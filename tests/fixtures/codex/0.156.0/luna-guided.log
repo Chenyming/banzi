@@ -1,0 +1,12 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.16s
+     Running tests/task_flow.rs (banzi/target/debug/deps/task_flow-dbef4c663c1c784d)
+
+running 2 tests
+test luna_parallel_review_continue_and_check ... Luna 并行分派完成:a_1,a_2
+Luna 完整工作流验收通过:双成员并行、check 唤醒、审查、continue_of、修改后合并
+ok
+test luna_three_tasks_read_write_and_superagent ... Luna 三任务验收通过:只读、worktree 提交/合并、superagent 分派/唤醒/完成
+ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 14 filtered out; finished in 116.40s
+

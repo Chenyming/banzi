@@ -1,0 +1,1 @@
+CREATE TABLE curator_runs (task_id INTEGER NOT NULL REFERENCES tasks(id), member TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'queued', session_id INTEGER REFERENCES sessions(id), started_at TEXT, error TEXT, PRIMARY KEY(task_id,member)) WITHOUT ROWID;

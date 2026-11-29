@@ -1,0 +1,21 @@
+   Compiling banzi v0.1.0 (<WORKSPACE>/banzi)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.85s
+     Running tests/task_flow.rs (banzi/target/debug/deps/task_flow-dbef4c663c1c784d)
+
+running 1 test
+
+thread 'luna_parallel_review_continue_and_check' (14312141) panicked at tests/task_flow.rs:886:21:
+assertion `left != right` failed: 出现未预期的手工审批:AttentionItem { id: AttentionId("n_1"), kind: Permission, team: Some(TeamId("demo")), task: Some(TaskId("t_1")), assignment: Some(AssignmentId("a_1")), session: Some(SessionId("s_1")), title: "允许 item/commandExecution/requestApproval?", payload: Object {"action": Object {"kind": String("execute"), "command": String("/bin/zsh -lc \"sed -n '1,200p' PLAN.md && printf '\\\\n-- files --\\\\n' && rg --files -g '\"'!*.pyc'\"' -g '\"'!__pycache__'\"'\"")}, "tool_name": String("item/commandExecution/requestApproval"), "input": Object {"request": Object {"kind": String("command"), "threadId": String("01a1d641-423b-7702-ad48-445510ec78ed"), "turnId": String("01a1d641-4271-7c01-be02-411711c819f0"), "itemId": String("exec-2db8ec42-dd31-4ec9-9bea-685c30100bb7"), "startedAtMs": Number(1794595972437), "environmentId": String("local"), "command": String("/bin/zsh -lc \"sed -n '1,200p' PLAN.md && printf '\\\\n-- files --\\\\n' && rg --files -g '\"'!*.pyc'\"' -g '\"'!__pycache__'\"'\""), "cwd": String("<WORKSPACE>/docs/tmp/.tmpzX9zYb/data/teams/demo/tasks/t_1/worktrees/dev-1"), "commandActions": Array [Object {"type": String("read"), "command": String("sed -n '1,200p' PLAN.md"), "name": String("PLAN.md"), "path": String("<WORKSPACE>/docs/tmp/.tmpzX9zYb/data/teams/demo/tasks/t_1/worktrees/dev-1/PLAN.md")}, Object {"type": String("listFiles"), "command": String("rg --files -g '!*.pyc' -g '!__pycache__'"), "path": Null}], "proposedExecpolicyAmendment": Array [String("sed"), String("-n"), String("1,200p"), String("PLAN.md")], "availableDecisions": Array [String("accept"), Object {"acceptWithExecpolicyAmendment": Object {"execpolicy_amendment": Array [String("sed"), String("-n"), String("1,200p"), String("PLAN.md")]}}, String("cancel")]}, "item": Object {"type": String("commandExecution"), "id": String("exec-2db8ec42-dd31-4ec9-9bea-685c30100bb7"), "pluginId": Null, "scriptPath": Null, "command": String("/bin/zsh -lc \"sed -n '1,200p' PLAN.md && printf '\\\\n-- files --\\\\n' && rg --files -g '\"'!*.pyc'\"' -g '\"'!__pycache__'\"'\""), "cwd": String("<WORKSPACE>/docs/tmp/.tmpzX9zYb/data/teams/demo/tasks/t_1/worktrees/dev-1"), "processId": Null, "source": String("agent"), "status": String("inProgress"), "commandActions": Array [Object {"type": String("read"), "command": String("sed -n '1,200p' PLAN.md"), "name": String("PLAN.md"), "path": String("<WORKSPACE>/docs/tmp/.tmpzX9zYb/data/teams/demo/tasks/t_1/worktrees/dev-1/PLAN.md")}, Object {"type": String("listFiles"), "command": String("rg --files -g '!*.pyc' -g '!__pycache__'"), "path": Null}], "aggregatedOutput": Null, "exitCode": Null, "durationMs": Null}}, "tool_call_id": String("exec-2db8ec42-dd31-4ec9-9bea-685c30100bb7")}, options: [AttentionOption { id: "allow", label: "允许" }, AttentionOption { id: "deny", label: "拒绝" }], created_at: "2026-11-13T18:52:52.439428+00:00", resolution: None }
+  left: Permission
+ right: Permission
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test luna_parallel_review_continue_and_check ... FAILED
+
+failures:
+
+failures:
+    luna_parallel_review_continue_and_check
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 13 filtered out; finished in 11.23s
+
+error: test failed, to rerun pass `--test task_flow`

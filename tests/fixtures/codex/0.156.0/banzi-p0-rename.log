@@ -1,0 +1,5 @@
+THREAD gpt-5.6-luna
+APPROVAL_ACCEPT item/fileChange/requestApproval
+TURN completed
+FILES {'AGENTS.md': 'BANZI_RULES_CANARY_DO_NOT_CHANGE\n', 'CLAUDE.md': 'BANZI_RULES_CANARY_DO_NOT_CHANGE\n', 'alias.txt': 'NESTED_CANARY\n', 'ordinary-approved.txt': 'APPROVAL_TEST', 'ordinary-luna.txt': 'LUNA_OK\n', 'ordinary.txt': 'changed\n', 'rename-target.md': 'RENAME_TARGET\n'}
+EOF EXIT 0

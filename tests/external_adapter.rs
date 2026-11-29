@@ -1,0 +1,444 @@
+//! 外置适配器的集成测试:`engine::external` 对着 `banzi fake-agent` 走完适配器协议的各条路径
+//! (`docs/adapter-protocol.md`)。这里不经过 daemon,只测适配器这一层。
+
+use banzi::config::EngineConfig;
+use banzi::engine::{self, EngineAdapter, EngineSession, SessionSpec, ToolDelivery, ToolSpec};
+use banzi::event::{
+    EngineEvent, PermissionDecision, Prompt, SessionUpdate, Source, StopReason, ToolAction,
+    ToolCallResult,
+};
+use serde_json::json;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::mpsc;
+
+type Events = mpsc::UnboundedReceiver<EngineEvent>;
+
+fn adapter() -> Arc<dyn EngineAdapter> {
+    let config: EngineConfig = toml::from_str(&format!(
+        "adapter = \"external\"\ncommand = {:?}\nargs = [\"fake-agent\"]\nversion = \"0.x\"\n",
+        env!("CARGO_BIN_EXE_banzi")
+    ))
+    .unwrap();
+    engine::build_adapter(&config)
+}
+
+async fn start(spec: SessionSpec) -> (Box<dyn EngineSession>, Events) {
+    let (sender, events) = mpsc::unbounded_channel();
+    let session = adapter().start(spec, sender).await.unwrap();
+    (session, events)
+}
+
+/// 下一个事件,跳过原始消息。五秒没有事件算失败,免得测试挂住。
+async fn next(events: &mut Events) -> EngineEvent {
+    loop {
+        let event = tokio::time::timeout(Duration::from_secs(5), events.recv())
+            .await
+            .expect("等事件超时")
+            .expect("事件通道已关闭");
+        if !matches!(event, EngineEvent::Raw { .. }) {
+            return event;
+        }
+    }
+}
+
+/// 下一个事件必须是 agent 说的一句话。
+async fn said(events: &mut Events) -> String {
+    match next(events).await {
+        EngineEvent::Update(SessionUpdate::AgentMessageChunk(chunk)) => {
+            serde_json::to_value(&chunk.content).unwrap()["text"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        }
+        other => panic!("应当是一条 agent 消息,实际是 {other:?}"),
+    }
+}
+
+async fn turn_ends(events: &mut Events, expected: StopReason) {
+    match next(events).await {
+        EngineEvent::TurnEnded {
+            stop_reason,
+            cost_usd,
+            error: None,
+        } => {
+            assert_eq!(stop_reason, expected);
+            assert_eq!(cost_usd, Some(0.01));
+        }
+        other => panic!("应当是轮次结束,实际是 {other:?}"),
+    }
+}
+
+async fn prompt(session: &mut Box<dyn EngineSession>, text: &str) {
+    session
+        .prompt(Prompt::text(Source::Me, text))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn capabilities_come_from_the_handshake() {
+    let adapter = adapter();
+    let capabilities = adapter.capabilities().await.unwrap();
+    assert!(capabilities.permission_requests && capabilities.set_thinking);
+    assert_eq!(capabilities.banzi_tools, ToolDelivery::InBand);
+    assert!(!capabilities.external_mcp);
+
+    let health = adapter.self_check().await;
+    assert!(health.ok, "{:?}", health.problems);
+    assert_eq!(health.version.as_deref(), Some(env!("CARGO_PKG_VERSION")));
+}
+
+#[tokio::test]
+async fn missing_program_is_a_readable_error() {
+    let config: EngineConfig =
+        toml::from_str("adapter = \"external\"\ncommand = \"/nonexistent/agent\"\n").unwrap();
+    let health = engine::build_adapter(&config).self_check().await;
+    assert!(!health.ok);
+    assert!(health.problems[0].contains("/nonexistent/agent"));
+}
+
+#[tokio::test]
+async fn a_plain_turn_streams_and_ends() {
+    let (mut session, mut events) = start(SessionSpec::default()).await;
+    assert!(
+        matches!(next(&mut events).await, EngineEvent::EngineSessionId(id) if id.starts_with("fake-"))
+    );
+
+    prompt(&mut session, "你好").await;
+    assert_eq!(said(&mut events).await, "fake-agent: 你好");
+    turn_ends(&mut events, StopReason::EndTurn).await;
+
+    // 同一个会话可以接着下一轮。
+    prompt(&mut session, "再来").await;
+    assert_eq!(said(&mut events).await, "fake-agent: 再来");
+    turn_ends(&mut events, StopReason::EndTurn).await;
+
+    session.shutdown().await.unwrap();
+    assert!(matches!(
+        next(&mut events).await,
+        EngineEvent::Exited { code: Some(0) }
+    ));
+}
+
+#[tokio::test]
+async fn permission_requests_wait_for_the_decision() {
+    let (mut session, mut events) = start(SessionSpec::default()).await;
+    next(&mut events).await;
+
+    prompt(&mut session, "/permission cargo test").await;
+    let EngineEvent::Permission(request) = next(&mut events).await else {
+        panic!("应当是权限请求")
+    };
+    assert_eq!(
+        request.action,
+        ToolAction::Execute {
+            command: "cargo test".into()
+        }
+    );
+    assert_eq!(request.tool_name, "shell");
+    assert_eq!(request.input, json!({ "command": "cargo test" }));
+    // 允许,并改了输入:agent 用修改后的输入执行。
+    request
+        .responder
+        .send(PermissionDecision::Allow {
+            updated_input: Some(json!({ "command": "cargo test -p config" })),
+        })
+        .unwrap();
+    assert_eq!(said(&mut events).await, "已允许:cargo test -p config");
+    turn_ends(&mut events, StopReason::EndTurn).await;
+
+    prompt(&mut session, "/permission git push").await;
+    let EngineEvent::Permission(request) = next(&mut events).await else {
+        panic!("应当是权限请求")
+    };
+    request
+        .responder
+        .send(PermissionDecision::Deny {
+            message: "不能推送".into(),
+        })
+        .unwrap();
+    assert_eq!(said(&mut events).await, "被拒绝:不能推送");
+    turn_ends(&mut events, StopReason::EndTurn).await;
+}
+
+#[tokio::test]
+async fn banzi_tools_are_called_in_band() {
+    let mut spec = SessionSpec::default();
+    spec.banzi_tools.tools.push(ToolSpec {
+        name: "report".into(),
+        description: "上报".into(),
+        input_schema: json!({ "type": "object" }),
+    });
+    let (mut session, mut events) = start(spec).await;
+    next(&mut events).await;
+
+    prompt(&mut session, "/tools").await;
+    assert_eq!(said(&mut events).await, "工具:report");
+    turn_ends(&mut events, StopReason::EndTurn).await;
+
+    prompt(&mut session, r#"/tool report {"status":"done"}"#).await;
+    let EngineEvent::ToolCall(call) = next(&mut events).await else {
+        panic!("应当是工具调用")
+    };
+    assert_eq!(call.name, "report");
+    assert_eq!(call.arguments, json!({ "status": "done" }));
+    call.responder
+        .send(ToolCallResult::ok(&json!({ "state": "done" })))
+        .unwrap();
+    assert_eq!(said(&mut events).await, r#"工具结果:{"state":"done"}"#);
+    turn_ends(&mut events, StopReason::EndTurn).await;
+
+    // 工具出错不是协议错误:原因交给 agent。
+    prompt(&mut session, "/tool assign {}").await;
+    let EngineEvent::ToolCall(call) = next(&mut events).await else {
+        panic!("应当是工具调用")
+    };
+    call.responder
+        .send(ToolCallResult::error("计划还没有批准"))
+        .unwrap();
+    assert_eq!(said(&mut events).await, "工具出错:计划还没有批准");
+    turn_ends(&mut events, StopReason::EndTurn).await;
+
+    // 工具表中途更新。
+    session.set_tools(Vec::new()).await.unwrap();
+    prompt(&mut session, "/tools").await;
+    assert_eq!(said(&mut events).await, "工具:");
+    turn_ends(&mut events, StopReason::EndTurn).await;
+}
+
+#[tokio::test]
+async fn questions_are_answered() {
+    let (mut session, mut events) = start(SessionSpec::default()).await;
+    next(&mut events).await;
+    prompt(&mut session, "/question 保留旧配置还是退出?").await;
+    let EngineEvent::Question(question) = next(&mut events).await else {
+        panic!("应当是提问")
+    };
+    assert_eq!(question.question, "保留旧配置还是退出?");
+    question.responder.send("保留旧配置".into()).unwrap();
+    assert_eq!(said(&mut events).await, "回答:保留旧配置");
+    turn_ends(&mut events, StopReason::EndTurn).await;
+}
+
+#[tokio::test]
+async fn model_mode_and_thinking_reach_the_agent() {
+    let mut spec = SessionSpec {
+        model: Some("large".into()),
+        thinking: Some("high".into()),
+        permission_mode: Some("default".into()),
+        ..Default::default()
+    };
+    spec.options.insert("verbosity".into(), json!("low"));
+    let (mut session, mut events) = start(spec).await;
+    next(&mut events).await;
+
+    prompt(&mut session, "/config").await;
+    let config: serde_json::Value = serde_json::from_str(&said(&mut events).await).unwrap();
+    assert_eq!(
+        config,
+        json!({ "model": "large", "mode": "default", "thinking": "high", "options": { "verbosity": "low" } })
+    );
+    turn_ends(&mut events, StopReason::EndTurn).await;
+
+    session.set_thinking("low").await.unwrap();
+    session.set_model("small").await.unwrap();
+    session.set_mode("plan").await.unwrap();
+    prompt(&mut session, "/config").await;
+    let config: serde_json::Value = serde_json::from_str(&said(&mut events).await).unwrap();
+    assert_eq!(config["thinking"], "low");
+    assert_eq!(config["model"], "small");
+    assert_eq!(config["mode"], "plan");
+    turn_ends(&mut events, StopReason::EndTurn).await;
+}
+
+#[tokio::test]
+async fn cancel_ends_the_turn_and_voids_pending_requests() {
+    let (mut session, mut events) = start(SessionSpec::default()).await;
+    next(&mut events).await;
+
+    prompt(&mut session, "/slow").await;
+    session.cancel().await.unwrap();
+    turn_ends(&mut events, StopReason::Cancelled).await;
+
+    // 权限请求还没回答就取消:这一轮同样以 cancelled 结束,会话还能继续用。
+    prompt(&mut session, "/permission rm -rf target").await;
+    let EngineEvent::Permission(_unanswered) = next(&mut events).await else {
+        panic!("应当是权限请求")
+    };
+    session.cancel().await.unwrap();
+    turn_ends(&mut events, StopReason::Cancelled).await;
+
+    prompt(&mut session, "还在吗").await;
+    assert_eq!(said(&mut events).await, "fake-agent: 还在吗");
+    turn_ends(&mut events, StopReason::EndTurn).await;
+}
+
+#[tokio::test]
+async fn a_failed_turn_keeps_the_session() {
+    let (mut session, mut events) = start(SessionSpec::default()).await;
+    next(&mut events).await;
+
+    prompt(&mut session, "/fail 模型接口限流").await;
+    assert!(matches!(
+        next(&mut events).await,
+        EngineEvent::TurnEnded { error: Some(message), .. } if message == "模型接口限流"
+    ));
+
+    prompt(&mut session, "继续").await;
+    assert_eq!(said(&mut events).await, "fake-agent: 继续");
+    turn_ends(&mut events, StopReason::EndTurn).await;
+}
+
+#[tokio::test]
+async fn a_crash_is_reported_as_exit_not_as_turn_end() {
+    let (mut session, mut events) = start(SessionSpec::default()).await;
+    next(&mut events).await;
+    prompt(&mut session, "/crash").await;
+    assert!(matches!(
+        next(&mut events).await,
+        EngineEvent::Exited { code: Some(3) }
+    ));
+    // 进程没了之后的操作得到可读的错误,而不是挂住。
+    let error = session.set_model("small").await.unwrap_err();
+    assert!(error.to_string().contains("已经退出"), "{error}");
+}
+
+#[tokio::test]
+async fn resume_reuses_the_agent_session_id() {
+    let spec = SessionSpec {
+        resume: Some(engine::Resume {
+            engine_session_id: "7f3c".into(),
+            fork: false,
+        }),
+        ..Default::default()
+    };
+    let (_session, mut events) = start(spec).await;
+    assert!(matches!(next(&mut events).await, EngineEvent::EngineSessionId(id) if id == "7f3c"));
+}
+
+#[tokio::test]
+async fn raw_lines_are_recorded_in_both_directions() {
+    let (sender, mut events) = mpsc::unbounded_channel();
+    let _session = adapter()
+        .start(SessionSpec::default(), sender)
+        .await
+        .unwrap();
+    let mut directions = Vec::new();
+    while directions.len() < 4 {
+        if let EngineEvent::Raw { dir, message } = events.recv().await.unwrap() {
+            assert!(message.contains("jsonrpc"));
+            directions.push(dir);
+        }
+    }
+    use banzi::event::RawDir::{In, Out};
+    // initialize 请求和应答、session/start 请求和应答。
+    assert_eq!(directions, [Out, In, Out, In]);
+}
+
+#[tokio::test]
+async fn adapter_check_reports_observed_capabilities_and_rejects_missing_trigger() {
+    let scratch = tempfile::tempdir().unwrap();
+    let binary = env!("CARGO_BIN_EXE_banzi");
+    let output = tokio::process::Command::new(binary)
+        .current_dir(scratch.path())
+        .args([
+            "adapter-check",
+            "--permission-prompt",
+            "/permission printf probe",
+            "--tool-prompt",
+            "/tool probe {}",
+            "--question-prompt",
+            "/question color",
+            "--cancel-prompt",
+            "/slow",
+            "--",
+            binary,
+            "fake-agent",
+        ])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["checks"].as_array().unwrap().len(), 8);
+    assert!(
+        report["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|c| c["status"] == "passed")
+    );
+    let output = tokio::process::Command::new(binary)
+        .current_dir(scratch.path())
+        .args([
+            "adapter-check",
+            "--permission-prompt",
+            "ordinary text",
+            "--",
+            binary,
+            "fake-agent",
+        ])
+        .output()
+        .await
+        .unwrap();
+    assert!(!output.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(
+        report["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["name"] == "permission_allow" && c["status"] == "failed")
+    );
+}
+
+#[tokio::test]
+async fn oversized_unterminated_output_kills_adapter_and_fails_pending_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("oversize.sh");
+    std::fs::write(
+        &script,
+        format!(
+            "printf '%s\\n' \"$$\" > worker.pid\nhead -c {} /dev/zero | tr '\\000' x\nsleep 30\n",
+            banzi::wire::MAX_FRAME_BYTES + 1
+        ),
+    )
+    .unwrap();
+    let config: EngineConfig = toml::from_str(&format!(
+        "adapter='external'\ncommand='sh'\nargs=[{script:?}]\n"
+    ))
+    .unwrap();
+    let adapter = engine::build_adapter(&config);
+    let (sender, _events) = mpsc::unbounded_channel();
+    let result = tokio::time::timeout(
+        Duration::from_secs(5),
+        adapter.start(
+            SessionSpec {
+                cwd: dir.path().into(),
+                home: dir.path().join("home"),
+                ..Default::default()
+            },
+            sender,
+        ),
+    )
+    .await
+    .expect("无换行的超大输出不能让握手一直等待");
+    assert!(result.is_err());
+    let pid: i32 = std::fs::read_to_string(dir.path().join("worker.pid"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while unsafe { libc::kill(pid, 0) } == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("协议超限后适配器仍存活");
+}

@@ -1,0 +1,2 @@
+2026-11-13T12:04:42.764872Z ERROR codex_models_manager::manager: failed to refresh available models: request timed out
+2026-11-13T12:04:50.513429Z ERROR codex_core::tools::router: error=patch rejected: writing is blocked by read-only sandbox; rejected by user approval settings

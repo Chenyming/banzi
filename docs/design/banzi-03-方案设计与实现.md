@@ -1,0 +1,1142 @@
+# banzi:方案设计与实现
+
+> 版本:v0.4.15(2026-11-23)。上层文档:[方向讨论](banzi-01-方向讨论.md)、[需求设计](banzi-02-需求设计.md);排期见[开发计划](banzi-04-开发计划.md)
+> 本文随实现调整;与上层文档冲突时以上层为准。需求编号(如 R-TASK-5)指向需求设计
+> 项目组能力目录和委派请求为阶段 2a 设计。第 13 节保留已完成的历史实测。
+
+## 1. 架构
+
+```mermaid
+flowchart TB
+    subgraph clients["客户端"]
+        editor["ACP 编辑器(stdio 桥接)"]
+        app["Android App"]
+        cli["CLI"]
+    end
+
+    subgraph daemon["banzi daemon"]
+        gw["网关<br/>设备令牌认证、版本握手"]
+        router["会话路由<br/>多端观察、先到者生效<br/>重放、分页"]
+        orch["编排<br/>任务、能力请求、分派、命令执行<br/>唤醒、限额、控制权、熔断"]
+        host["agent 托管<br/>每个实例一个进程<br/>引擎适配器、运行目录"]
+        ws["工作区与记忆<br/>worktree、提交与合并、检查点<br/>记忆和提议"]
+        rec["记录<br/>消息流、事件、快照"]
+        store[("SQLite")]
+        notify["通知(ntfy)"]
+        mcp["banzi 工具<br/>给 superagent:编排工具<br/>给成员:上报、能力请求、命令工具、项目组信息、记忆"]
+    end
+
+    subgraph external["技能中心(独立项目)"]
+        skillmcp["技能中心本地 MCP<br/>每个会话一个,由 banzi 注入"]
+        center["技能中心服务"]
+    end
+
+    subgraph agents["agent 进程"]
+        sa["superagent 会话<br/>每个任务一个"]
+        members["成员实例<br/>Claude Code / Codex / 以后的其他引擎"]
+    end
+
+    editor -- "ACP 投影(banzi acp 桥接)" --> gw
+    app -- "banzi 协议(JSON-RPC over WebSocket)" --> gw
+    cli -- "banzi 协议(本机 socket)" --> gw
+    gw --> router
+    router <--> orch
+    orch <--> host
+    orch <--> ws
+    orch --> rec --> store
+    orch --> store
+    orch --> notify
+    host <-- "Claude Code 适配器:headless stream-json + 控制消息<br/>prompt、取消、权限请求、提问、banzi 工具" --> sa
+    host <-- "适配器:各引擎的官方通道(同上)" --> members
+    host -- "agent 对 banzi 工具的调用" --> mcp
+    members -. "仅接收不了内带工具的引擎:MCP 转接程序" .-> mcp
+    mcp --> orch
+    sa -. "MCP(按范围)" .-> skillmcp
+    members -. "MCP(按范围)" .-> skillmcp
+    skillmcp -- "HTTP" --> center
+    orch -- "skit:分派前预加载" --> center
+```
+
+**模块与 crate 划分(从 acp-mux 迁出):**
+
+| 模块 | 职责 | 来源 |
+|---|---|---|
+| `gateway` | WebSocket / 本机 socket、设备令牌、协议版本握手、失败限流 | acp-mux `gateway.rs`,去掉 Zed `paths` 依赖 |
+| `router` | 会话的多端观察、待处理项先到者生效、重放与分页、轮次状态、排队发送 | acp-mux `router.rs`、`snapshot.rs` |
+| `api` | banzi 协议(第 11.2 节):方法、订阅与游标、待处理项、会话流;会话流事件复用 ACP `SessionUpdate` 类型 | 新,部分来自 acp-mux 的扩展方法 |
+| `acp_bridge` | `banzi acp`:编辑器侧的标准 ACP v1 agent,把 banzi 协议投影为会话子集(第 11.3 节) | acp-mux `attach.rs` 改造 |
+| `engine` | 引擎适配器 trait、统一事件模型(复用 ACP schema 类型)、Claude Code headless 适配器、Codex app-server 适配器、fake 适配器 | 新 |
+| `config` | TOML 加载、校验、热加载 | 新 |
+| `host` | 实例进程生命周期、运行目录生成、凭据链接;通过 `engine` 启动会话 | acp-mux `agent.rs` 扩展 |
+| `orchestrator` | 任务 / 分派 / 请求状态机、请求转交驱动方、唤醒、限额、熔断、控制权 | 新 |
+| `workspace` | 任务目录、worktree、自动提交、合并、租约、检查点、缓存清理 | 新 |
+| `memory` | 记忆仓库、提议、注入内容生成 | 新 |
+| `records` | NDJSON 消息流、事件表、`transcript.md` 生成、按需统计 | 新 |
+| `tools` | 给 agent 的 banzi 工具(编排、上报、能力请求、命令工具、项目组信息、记忆):内带和转接两条投递路径共用一份实现;`banzi mcp` 转接程序 | 新 |
+| `cli` | 所有子命令,经本机 socket 调 banzi 协议 | acp-mux `control.rs` |
+
+## 2. 进程与会话模型
+
+- **每个成员实例一个 agent 进程**(R-WS-9 的依据)。实例在第一次被分派时启动,空闲超过 `idle_timeout_minutes`(默认 30)后回收;有进行中分派的成员实例和任务未结束的 superagent 实例不回收(等待成员结果不算空闲),避免每次唤醒都要 resume;`max_agents_total` 按实例进程计数。
+- 进程级环境变量在实例启动时确定:`CLAUDE_CONFIG_DIR` / `CODEX_HOME` 指向成员运行目录;`BANZI_TEAM`、`BANZI_MEMBER`、`BANZI_INSTANCE`;`BANZI_PORT_BASE`(按实例分配的端口段起点,实例之间不重叠);agent 定义的 `cache_env`(`{cache}` 替换为该实例的缓存目录)。
+- 任务级信息(任务 ID、任务目录、分派说明)不走环境变量,写进首条 prompt,并可通过 `team_info` 工具随时读取。
+- 一个实例同一时间只服务一个分派;续接(R-TASK-5)复用同一实例的同一会话。
+- superagent 每个任务一个会话;superagent 进程也按实例管理,`max_concurrent_tasks` 即其实例上限。
+- banzi 工具默认由适配器内带送达,不启动额外进程;只有接收不了内带工具的引擎,会话才多一个 `banzi mcp` 转接进程(带该会话专属的凭据)。center 模式下每个会话另有一个技能中心本地 MCP 进程。
+
+### 2.1 引擎适配器
+
+**边界:** 适配器是 banzi 与 agent 之间唯一的接口。编排、记录、客户端代码只看到统一的会话操作和事件模型,不出现引擎特有的类型。
+
+**会话操作(trait):**
+
+| 操作 | 参数 | Claude Code(headless) | Codex(app-server) |
+|---|---|---|---|
+| 启动会话 | cwd、附加目录、系统提示词、允许 / 禁止的工具、按位置禁用的动作、权限模式、外部 MCP 服务、技能(目录或技能中心 MCP)、banzi 工具表、模型、思考深度、引擎特有的配置、轮次上限、配置目录、环境变量 | `claude -p --input-format stream-json --output-format stream-json --append-system-prompt … --allowedTools / --disallowedTools --add-dir … --mcp-config … --model … --effort … --max-turns … --permission-prompt-tool stdio`,`CLAUDE_CONFIG_DIR`;随后发 `initialize` 控制请求 | `codex app-server`,`thread/start` 带 cwd、沙箱策略、审批策略、MCP 配置、模型;`CODEX_HOME` |
+| prompt | 文本和附件 | stdin 写入 user 消息 | `turn/start` |
+| 取消 | — | 控制请求 `interrupt` | `turn/interrupt` |
+| resume / fork | 会话 ID | `--resume <id>`、`--fork-session` | `thread/resume` |
+| 设置模型、权限模式、思考深度 | 取值由引擎决定,原样来自 agent 定义或客户端 | 启动参数(思考深度是 `--effort`);会话中控制请求 `set_model`、`set_permission_mode`,思考深度的会话中修改待实测 | `turn/start` 参数(思考深度是推理强度) |
+| 权限请求 / 提问及其回答 | 工具名、完整输入、归一后的动作;决定(允许 / 拒绝 / 修改后输入) | claude 在 stdout 发控制请求 `can_use_tool`,适配器在 stdin 回 `control_response` | 回应服务端发来的审批请求 |
+| banzi 工具的调用 | 工具名、参数;结果 | 内带:banzi 登记为 `type: "sdk"` 的 MCP 服务,帧走控制请求 `mcp_message` | 待实测:客户端登记工具(内带),否则 MCP 配置挂转接程序 |
+| 更新 banzi 工具表 | 工具表 | 经 `mcp_message` 发 `tools/list_changed` | 待实测 |
+
+**事件模型:** 复用 `agent-client-protocol-schema` 的类型作为数据结构(不用它的 RPC):消息块、思考块、工具调用及更新(含 diff、终端输出)、计划、用量、权限请求、模式变化、轮次结束及原因。适配器把 headless 的 stream-json 事件和 app-server 的通知翻译成这套类型;客户端侧因此零翻译。
+
+**控制全部直连(R-ENG-9):** 上表的每一行都发生在适配器与引擎之间的那一条通道上,不经 MCP 转发。引擎发来的权限请求、提问、banzi 工具调用由适配器的读循环接住,变成统一事件交给上游,事件里带一个一次性的回答通道;上游回答后,适配器按引擎的格式写回。因此在适配器之上,所有引擎的权限请求是同一条路:适配器事件 → 编排的授权判定(第 4.7 节)→ 需要时生成待处理项推给客户端 → 回答 → 适配器。
+
+**能力声明(R-ENG-10):** 每个适配器声明自己能做什么,托管和编排按它降级,不按引擎名分支。
+
+| 能力 | 含义 | 为否时 |
+|---|---|---|
+| 权限请求 | 执行工具前会询问 | 授权策略不起作用,约束靠工具白名单、工作目录和沙箱;不为这种引擎做任何权限相关的功能 |
+| 提问 | 会发提问 | 无影响 |
+| 取消 | 能取消一轮而不结束进程 | 取消 = 结束进程后 resume |
+| 中途换模型 / 换模式 / 换思考深度 | 三项各自声明 | 只在启动时生效,会话中调用返回错误 |
+| resume / fork | 进程结束后能接着工作 | 续接和恢复改为新建会话并附上次结果 |
+| 外部 MCP | 能挂 agent 定义引用的 MCP、技能中心本地 MCP | agent 定义引用 MCP 时报配置错误;技能不能经 MCP 送达 |
+| 原生技能 | 能从目录原生加载技能 | 技能不能经目录送达;两种都不行时只有首条 prompt 里预加载的正文 |
+| banzi 工具的送达 | 内带 / 转接 / 不能 | 不能:只能用于直接对话,不能当 superagent 或成员 |
+| 工具表中途更新 | 分派收窄工具后立即生效 | 空闲时重启实例 |
+| 报告费用 | 轮次结束带费用 | 费用上限对这种引擎不生效 |
+
+**实现方式:**
+- **Claude Code（后续接入）:** 实测 headless 模式,Rust 直接解析 NDJSON,进程模型与现在一致。stdin / stdout 上除了普通的 stream-json 消息,还有 Agent SDK 使用的控制消息(`control_request` / `control_response`):`--permission-prompt-tool stdio` 让权限请求以 `can_use_tool` 控制请求发出,请求里带完整的工具输入;取消、换模型、换权限模式也是控制请求;banzi 工具登记为内带的 MCP 服务,帧走 `mcp_message`。这些名字在 claude 2.1.309 的可执行文件里核对过存在,但控制消息没有作为线上格式单独成文,将在 Claude 接入前实测;走不通时改为 Node 边车调 Agent SDK(R-ENG-8),对 banzi 说同一套适配器协议。hooks 通过成员运行目录的 settings 配置。
+- **Codex:** app-server 是 Codex IDE 扩展和 SDK 使用的官方协议;用 `codex app-server generate-json-schema` 从固定版本生成类型并入库,升级版本时重新生成并跑契约测试。
+- **fake:** 已实现本地 JSON v1 脚本，按会话内轮次顺序回放事件，经 responder 等待权限、提问和内带工具结果，支持取消、延时、挂起、故障。脚本相对配置目录解析，无脚本时回声。Host 和 daemon 主链路已有集成测试，格式与可运行样例见 [fake 文档](../api/06-fake.md)。恢复、分叉和原生技能的能力声明为 `false`。
+- **通用 ACP 适配器:** 可加回功能;内部模型沿用 ACP 词汇,成本低。
+- **以后的引擎(R-ENG-11…13):** 接入前各自实测,在第 13 节加一列。
+  - 三条原则:优先适配器直连,用不了的回退 MCP;每种引擎按实际情况定,没有的能力在能力声明里填否,不补做;差异由适配器覆盖,上游不变。
+  - pi:RPC 模式(stdin / stdout 上的 JSON 行)。pi 本身没有权限控制,也不支持 MCP;权限请求这项能力为否,不做权限相关的开发;banzi 工具的送达方式待实测(pi 的扩展可以注册工具)。
+  - opencode:`opencode serve` 的 HTTP 接口和事件流;权限请求是服务端事件,用 HTTP 回应;支持 MCP 配置,banzi 工具内带不了时走转接。
+  - 自研 agent:直接实现适配器协议,权限请求、提问、banzi 工具都在协议里,全部内带。
+- **外置适配器与适配器协议(R-ENG-8):** 适配器有两种写法。内置适配器是 banzi 里的模块(Claude Code、Codex);外置适配器是一个独立程序,在 stdin / stdout 上说 banzi 适配器协议,banzi 里只有一个通用的 `external` 适配器负责启动和转发(`[engines.<名>] adapter = "external"`,`command`、`args`)。协议就是本节的会话操作、事件模型和能力声明的 JSON 形式(JSON-RPC,一行一帧,一个进程一个会话),定义在 banzi 仓库的 `docs/adapter-protocol.md`(版本 1,已确认;banzi 一侧和参考程序 `banzi fake-agent` 已实现)。自研 agent 直接实现它;其他引擎走内置还是写边车,接入时定。
+- **新增一种引擎的工作范围:** 一个适配器模块(翻译规则写成纯函数,用录制的真实输出做契约测试)、如实填写能力声明、配置里加一个适配器类型、第 13 节加一列。适配器以外的模块不改;需要改时说明统一模型缺东西,先补模型。
+
+**版本与自检:** 引擎版本写在配置中;适配器启动时检查版本和关键参数是否被接受,不满足时该引擎标红,不影响其他引擎。原始消息按适配器原生格式记录(第 8 节),不做二次翻译。
+
+## 3. 配置
+
+### 3.1 全局:`~/.config/banzi/config.toml`
+
+```toml
+[gateway]
+listen = "127.0.0.1:8765"            # App(WebSocket);经 VPN 或 frp 访问
+socket = "~/.local/state/banzi/control.sock"   # CLI 和 banzi acp 桥接
+
+[engines.claude]
+adapter = "claude-headless"       # 官方 headless 模式,见第 2.1 节
+command = "claude"
+version = "2.1.x"                 # 固定版本,启动时自检
+
+[engines.codex]
+adapter = "codex-app-server"      # 官方 app-server(JSON-RPC over stdio)
+command = "codex"
+version = "0.129.x"
+
+[engines.fake]
+adapter = "fake"                  # 测试和 App fake 环境
+
+# [engines.myagent]               # 外置适配器:一个说 banzi 适配器协议的独立程序(自研 agent、边车)
+# adapter = "external"
+# command = "/usr/local/bin/myagent"
+# args = ["--banzi"]
+
+[mcp.context7]
+command = "npx"
+args = ["-y", "@upstash/context7-mcp"]
+
+# ---- agent 定义:独立于项目组,可复用。项目组的成员和 superagent 都引用它 ----
+# 一个定义 = 引擎(经适配器封装)+ 模型 + system prompt + 技能。不含任何项目相关的东西。
+[agents.orchestrator]
+engine = "claude"
+description = "带头人:拆任务、选人、分派、汇总结果"
+prompt_file = "prompts/superagent.md"
+skills = ["orchestration"]
+# 不用写 deny_tools:放在 superagent 位置上时,系统按位置禁改文件、禁执行命令
+
+[agents.coder]
+engine = "claude"
+description = "写代码,跑检查和测试"
+mode = "acceptEdits"
+thinking = "high"                 # 思考深度;取值由引擎决定,原样传给适配器
+mcp = ["context7"]
+skill_scope = { tags = ["git"] }  # 能检索到的技能范围
+skills = ["git-commit"]           # 每次启动都预加载的技能
+# options = { … }                 # 其余引擎特有的配置,键值原样传给适配器
+
+[agents.reviewer]
+engine = "codex"
+description = "审查 diff,找正确性和边界问题,不改代码"
+mode = "read-only"
+prompt_file = "prompts/reviewer.md"
+skill_scope = { tags = ["review"] }
+skills = ["code-review"]
+
+[agents.assistant]
+engine = "claude"
+model = "haiku"
+description = "整理文档、笔记之类的轻量工作"
+
+# 项目组没有自己指定时,superagent 位置用哪个 agent 定义
+[superagent]
+agent = "orchestrator"
+
+[skills]
+mode = "native"                          # native | center
+local_library = "~/.config/banzi/skills"
+skit = "skit"                        # 技能中心工具;同一个可执行文件:`skit mcp` 作为本地 MCP 注入,`skit load` 用于预加载
+cache = "~/.cache/skit"
+
+[auth]
+claude_home = "~/.claude"
+codex_home = "~/.codex"
+
+[limits]
+max_agents_total = 8             # 实例进程上限,按内存定
+idle_timeout_minutes = 30        # 空闲实例回收
+default_assignment_max_turns = 50
+default_assignment_max_minutes = 120
+default_task_max_wakeups = 30
+default_task_max_assignments = 20
+default_task_max_failed = 5
+
+# 按写入模式的默认授权策略;成员的 auto_approve / auto_approve_commands 在此基础上覆盖
+[policies.worktree]
+allow = ["read", "search", "edit", "registered_commands"]
+ask = ["git push", "network_write", "delete_outside_workdir"]
+[policies.read]
+allow = ["read", "search"]
+[policies.direct]
+allow = ["read", "search", "edit"]
+
+[breakers]
+member_crash = { count = 3, window_minutes = 10 }
+tool_failures = { count = 3, window_minutes = 30 }
+
+[recovery]
+auto_resume = false
+
+[records]
+raw_retention_days = 90
+
+[notify]
+ntfy_url = "https://ntfy.example.com/agents"
+
+[memory]
+isolate_native = true
+```
+
+设备令牌不写在配置里,由 CLI 管理(第 12 节)。
+
+### 3.2 项目组:`~/.config/banzi/teams/<项目组>.toml`
+
+```toml
+name = "zed"
+aliases = ["编辑器"]
+rules_file = "rules/zed.md"
+
+# ---- 路径 ----
+[roots.server]
+path = "/home/me/src/zed-editor"
+max_access = "write"
+direct_write = "exclusive"       # off | exclusive
+require_clean = false
+commands = { check = "./script/clippy", checkpoint = "git add -A && git commit -m 'banzi: 工作提交' && git rev-parse HEAD" }
+
+[roots.server-build-src]
+path = "/home/me/src/zed-build"  # 预先登记的构建源码目录
+max_access = "write"
+direct_write = "exclusive"
+commands = { build = "cargo build -p acp_mux", checkout = "git switch --detach" }
+
+[roots.app]
+path = "/home/me/src/zed-acpmux-app"
+max_access = "write"
+direct_write = "off"
+commands = { test = "./gradlew :app:testDebugUnitTest" }
+
+[roots.notes]
+path = "/home/me/notes"          # 不是 Git 仓库,只能直接写
+max_access = "write"
+direct_write = "exclusive"
+
+[roots.acp-spec]
+path = "/home/me/src/agent-client-protocol"
+max_access = "read"
+
+[workspace]
+cache_disk_limit_gb = 200
+
+# ---- superagent:每个项目组有且只有一个 ----
+[superagent]
+# agent = "orchestrator"         # 不写用全局 [superagent] agent
+plan_approval = true
+max_concurrent_tasks = 3
+max_workers = 4
+extra_rules = "改动超过 3 个 crate 时拆成多个子任务"
+skills = ["zed-team-conventions"]   # 在 agent 定义的技能之外追加
+
+# ---- 成员:引用一个 agent 定义,加上只属于本项目的绑定 ----
+[[members]]
+id = "server-dev"
+agent = "coder"
+description = "acp-mux 服务端的 Rust 开发"   # 不写用 agent 定义的
+skill_scope = { tags = ["rust", "acp"] }     # 技能只能追加,不能减少
+workdir = "server"
+mode = "worktree"
+read = ["acp-spec"]
+tools = ["checkpoint"]
+max_instances = 2
+
+[[members]]
+id = "server-build"
+agent = "coder"
+description = "在配置好的源码目录执行编译，定位构建错误并上报结果"
+workdir = "server-build-src"
+mode = "direct"
+capabilities = ["build"]          # 本成员具备的能力，供驱动方选择
+tools = ["build"]
+max_instances = 1
+cache_env = { CARGO_TARGET_DIR = "{cache}/target" }
+
+[[members]]
+id = "server-checkout"
+agent = "coder"
+description = "在构建源码目录中检出授权提交并上报实际版本"
+workdir = "server-build-src"
+mode = "direct"
+capabilities = ["checkout"]
+tools = ["checkout"]
+max_instances = 1
+
+[[members]]
+id = "android-dev"
+agent = "coder"                  # 同一个 agent 定义,绑到另一个目录
+description = "Android 客户端开发"
+skill_scope = { tags = ["android"] }
+workdir = "app"
+mode = "worktree"
+read = ["server", "acp-spec"]
+tools = ["test"]
+cache_env = { GRADLE_USER_HOME = "{cache}/gradle" }
+
+[[members]]
+id = "hotfix"
+agent = "coder"
+description = "在服务端主目录中直接做小修复"
+workdir = "server"
+mode = "direct"
+tools = ["check"]
+
+[[members]]
+id = "doc-writer"
+agent = "assistant"
+description = "整理笔记和文档"
+workdir = "notes"
+mode = "direct"
+
+[[members]]
+id = "reviewer"
+agent = "reviewer"               # 职责说明用 agent 定义的
+workdirs = ["server", "app"]     # 通用成员:分派时由驱动方指定
+mode = "read"
+
+[[members]]
+id = "curator"
+agent = "assistant"
+skills = ["memory-curation"]
+description = "整理记忆,只能写记忆提议"
+role = "memory_curator"
+
+# ---- 项目组能力目录(第 4.3 节)----
+[[capabilities]]
+id = "build"                      # 生成 request_build
+description = "请求构建执行成员配置的服务端源码。可引用已完成的检出请求。返回请求 ID，结果由 banzi 回送"
+requesters = ["server-dev", "reviewer"]
+input_schema = { type = "object", required = ["target"], additionalProperties = false, properties = { target = { enum = ["acp_mux"] }, checkout_request = { type = "string" } } }
+history_match_fields = ["target"] # 代分派时比较构建目标，检出结果仍从当前请求取
+result_schema = { type = "object", required = ["workdir", "exit_code", "log_path", "summary"], properties = { workdir = { type = "string" }, revision = { type = "string" }, dirty = { type = "boolean" }, exit_code = { type = "integer" }, log_path = { type = "string" }, summary = { type = "string" } } }
+timeout_minutes = 20              # 从受理起算，包含排队
+max_calls_per_task = 20
+
+[[capabilities]]
+id = "checkout"                   # 生成 request_checkout
+description = "请求在配置好的构建源码目录检出授权的 Git 提交。返回请求 ID，成功后可交给编译请求引用"
+requesters = ["server-dev"]
+input_schema = { type = "object", required = ["revision"], additionalProperties = false, properties = { revision = { type = "string" } } }
+result_schema = { type = "object", required = ["workdir", "revision"], properties = { workdir = { type = "string" }, revision = { type = "string" } } }
+timeout_minutes = 10
+max_calls_per_task = 20
+
+# ---- 命令工具(第 4.3 节)----
+[[tools]]
+name = "build"
+description = "编译当前配置目录中的源码，返回退出码和日志"
+command = "build"
+input_schema = { type = "object", properties = {}, additionalProperties = false }
+tail_lines = 200
+max_calls_per_task = 20
+
+[[tools]]
+name = "checkout"
+description = "在当前配置目录检出执行分派指定的提交"
+command = "checkout"
+input_schema = { type = "object", required = ["revision"], additionalProperties = false, properties = { revision = { type = "string" } } }
+args_template = "{revision}"
+max_calls_per_task = 20
+
+[[tools]]
+name = "checkpoint"
+description = "提交当前 worktree 的改动并返回完整 SHA"
+command = "checkpoint"
+
+[[tools]]
+name = "check"
+description = "在当前 worktree 运行静态检查,返回退出码和错误摘要"
+command = "check"                # 引用 roots.<workdir>.commands 中的键;按调用方的工作目录解析
+input_schema = { type = "object", properties = {} }
+tail_lines = 200                 # 交回给调用方的输出尾部行数
+max_calls_per_task = 20
+# timeout_minutes = 120          # 可选,默认不限时
+
+[[tools]]
+name = "test"
+description = "在当前 worktree 运行测试;filter 为测试名过滤"
+command = "test"
+input_schema = { type = "object", properties = { filter = { type = "string" } } }
+args_template = "{filter}"       # 校验后的参数拼接到命令末尾
+tail_lines = 300
+max_calls_per_task = 20
+
+# ---- 模板 ----
+[[templates]]
+id = "release-check"
+title = "发版前检查"
+driver = "superagent"            # 流程固定,一开始就交给 superagent;不写则由我驱动
+members = ["reviewer", "server-build"]
+prompt = "审查 {版本} 相对上一个 tag 的改动，按需请求构建已配置的源码目录，列出风险"
+```
+
+### 3.3 规则
+
+- **agent 定义和位置分开(R-TEAM-8、9):** 全局 `[agents.<名>]` 定义"一个 agent 是谁"(引擎、模型、思考深度、system prompt、技能、MCP、职责说明),不含项目相关的内容;项目组里 `[[members]]` 的每个条目是一个位置,引用一个定义,加上只属于本项目的绑定(工作目录、写入模式、命令工具、并发上限、放行规则)。同一个定义可以被引用多次。成员条目可以写自己的职责说明、追加技能,其余不覆盖定义。
+- **superagent 位置有且只有一个:** 项目组的 `[superagent] agent` 指定放哪个定义,不写用全局 `[superagent] agent`,两处都没有时配置无效。superagent 和成员用同一种定义;编排工具、禁改文件、禁执行命令、禁起子 agent 由系统按位置加上(第 4.1 节),不写在定义里,定义也不能叫 `superagent`。
+- **分层覆盖:** 全局 → 项目组 → 任务模板 → 这一次任务的临时修改。
+- **权限取最严:** `max_access = "read"` 的路径只允许 `read` 模式;`direct_write = "off"` 的路径不允许 `direct`;`worktree` 要求路径是 Git 仓库。每个成员只有一个工作目录(`workdirs` 的通用成员在分派时确定),`read` 中列出的其他路径只读。
+- **校验:** `banzi teams check` 和热加载时都校验:引用不存在的路径、agent 定义、成员或工具;模式与路径冲突;路径不存在;工具引用的命令在对应路径中不存在;`read` 模式的成员配置了命令工具(它的 cwd 是源码路径本身,不能在那里跑编译);schema 无效。出错的项目组标红并说明原因,不影响其他项目组。
+- **能力目录校验。** `teams check` 校验能力 ID 和生成的工具名是否唯一，检查输入与结果 schema、请求方名单和成员声明的能力是否已登记。`history_match_fields` 中的字段须在输入 schema 中声明。成员声明能力表明它可以被分派该类工作，任务范围、工作目录及工具权限仍在分派时校验。需委派能力的请求方直接执行权限按第 4.7 节约束。
+- **热加载:** 只影响新的分派和工具请求;agent 定义或成员的进程级设置变化时,该成员的实例在空闲时重启。
+- **配置不能被 agent 修改:** 配置目录不在任何成员可写的路径下。
+- **密钥不写进配置:** 只写环境变量名。
+
+## 4. 编排
+
+### 4.1 superagent
+
+**superagent 是一个位置,不是一种特殊的 agent。** 项目组的 superagent 位置上放一个普通的 agent 定义(R-TEAM-9),定义里和成员不同的只有 system prompt 等内容。其余差别由系统按位置加上,不靠提示词保证:
+
+| 差别 | 怎么保证 |
+|---|---|
+| 只有它有编排工具 | 工具表按位置生成(第 4.2 节);成员的工具表里没有编排工具 |
+| 不能改文件、执行命令、起子 agent | 启动会话时带"按位置禁用的动作",适配器映射成引擎自己的工具名(Claude Code:`Edit`、`Write`、`NotebookEdit`、`Bash`、`Task`);禁不掉的引擎,在权限请求那一层直接拒绝 |
+| 被唤醒、计划审批 | 只对 superagent 位置的会话生效(第 4.5 节) |
+| 工作目录 | 任务目录,不是任何源码路径 |
+
+所以任何 agent 定义都可以放到 superagent 位置上,包括以后用别的引擎;前提是该引擎能接收 banzi 工具(第 2.1 节的能力声明)。
+
+**首版(方案 A):** superagent 位置放 Claude Code 加编排专用的提示词。
+
+**切换到定制版(方案 B)的条件:** 需要不断加长提示词才能让它遵守流程;唤醒消息和我的消息互相干扰;需要结构化的计划状态;需要在多个模型之间切换。定制版基于 Claude Agent SDK,作为一个 Node 程序以 banzi 的适配器协议接入(与 R-ENG-8 的边车方案是同一接口),不需要再实现 ACP。
+
+**方案 A 的验证在阶段 2a 尽早进行**(开发计划第 2 节),这是整个方案最大的不确定点。
+
+### 4.2 编排接口与 MCP 工具
+
+**编排接口只有一套**,实现为编排模块的一组内部操作,再以三种方式暴露:
+
+| 暴露方式 | 调用方 | 形式 |
+|---|---|---|
+| banzi 工具 | superagent | 下表,由引擎适配器送达(默认内带;接收不了的引擎经 `banzi mcp` 转接) |
+| banzi 协议 `tasks/*` 方法 | App、`banzi tasks …` CLI | 第 11.2 节;参数与 MCP 工具相同 |
+| 编辑器桥接参数 | 我 | `banzi acp --task <id> --member <成员>`:桥接程序内部调用 `tasks/assign`,不是第四条路径 |
+
+每个驱动方操作带调用方(`me` / `superagent`),写进事件表。语义差异只有:`merge` 由我调用时直接执行,superagent 调用的是 `propose_merge`,进入"需要我处理";`ask_me` 只给 superagent。任务驱动方为 `me`(默认)时不启动 superagent 会话,已有会话的也不再唤醒,它的编排调用返回错误;为 `collab` 时我的每个编排操作生成一条"系统"消息唤醒 superagent(与插话同样的合并投递规则)。驱动方的切换见第 4.8 节。处理能力请求时，驱动方仍调用 `assign`，在分派事件中记录实际分派者和请求 ID。
+
+**给 superagent:**
+
+| 工具 | 作用 |
+|---|---|
+| `get_team`、`list_members` | 本项目组的路径、规则、名单(职责、已声明能力、工具、技能范围、当前占用) |
+| `assign(成员, 任务说明, 完成标准, 结果格式, workdir?, tools?, skills?, continue_of?, request?)` | 分派子任务，立即返回分派 ID。`request` 关联本任务中待分派的能力请求，由驱动方指定执行成员。`tools`、`skills` 只能收窄，`tools` 包含已授权的命令工具和能力请求工具。`continue_of` 指定本任务中同一成员实例的上一次分派,复用其会话和分支(R-TASK-5) |
+| `status`、`get_result` | 分派、命令工具请求和能力请求的状态与结果。`status` 提供本任务的手动分派摘要，`get_result` 可按请求或分派 ID 查阅详情 |
+| `read_transcript(分派, 范围)` | 读取成员的部分记录 |
+| `send_message(分派, 内容)` | 补充说明或回答成员的问题 |
+| `ask_me(问题, 上下文)` | 把问题升级给我(R-AUTH-3);返回我的回答,异步唤醒 |
+| `cancel(分派)` | 取消 |
+| `cancel_tool(请求)` | 取消命令工具请求或能力请求 |
+| `request_access(成员, 路径, 理由)` | 首版只返回"需要我在配置中登记并热加载",并把申请记入事件和"需要我处理" |
+| `diff(分派)` | 分支 diff(worktree 模式)或检查点 diff(直接写入模式) |
+| `shared_write(内容)` | 写任务的 `PLAN.md` |
+| `propose_merge(分派列表)` | 按列表顺序提出合并,由我确认 |
+| `finish_task(总结)`、`fail_task(原因)` | 结束任务(R-TASK-6)。有未终态的分派或能力请求时返回错误 |
+| `memory_search`、`memory_propose` | 第 7 节 |
+| `search_skills`、`load_skill`、`resolve_rule` | 技能中心本地 MCP 提供,范围为各成员范围的合集 |
+
+**给成员:**
+
+| 工具 | 作用 |
+|---|---|
+| `report(progress \| blocked \| done \| failed, 结构化结果, 产出文件)` | 唯一的上报途径;不解析回复文本 |
+| `request_<能力>` | 请求当前分派获准使用的项目组能力，立即返回请求 ID |
+| 该成员获准的命令工具 | 在执行成员的工作目录运行，第 4.3 节 |
+| `team_info` | 项目组规则、当前分派可请求的能力、任务 ID、任务目录、分派说明、`PLAN.md` 路径，可在上下文压缩后重新读取 |
+| `memory_search`、`memory_read`、`memory_propose` | 第 7 节 |
+| `search_skills`、`load_skill`、`resolve_rule` | 技能中心本地 MCP 提供,限成员范围 |
+| `diff(分派)` | 只给审查类成员 |
+
+**投递与调用方身份:** 工具的实现只有一份,按会话列出可用工具;送到 agent 手里有两条路,由适配器的能力决定(第 2.1 节)。
+
+- **内带(默认):** 适配器把工具表登记给引擎,agent 的调用从适配器的通道上来。调用方就是这条通道所属的会话,不需要凭据,也没有额外进程。
+- **转接(退路):** 引擎只接受外部 MCP 服务时,由引擎启动 `banzi mcp` 转接程序,启动参数中带该会话的凭据,转接程序据此连接 daemon。凭据对 agent 进程可见(它负责启动转接程序),这不是防护边界,只用于区分会话。
+
+权限请求和提问不是工具,不走这里(R-ENG-9)。
+
+### 4.3 项目组能力与命令工具
+
+**配置决定成员具备哪些能力、能发起哪些请求。默认由我或 superagent 逐次分派。** 我可以为当前任务开启「按历史代分派」，授权 banzi 沿用符合条件的历史分派。banzi 从能力目录生成 `request_<能力>`，按分派权限提供工具。成员的 `capabilities` 声明它能承接的工作。
+
+#### 能力请求
+
+能力条目登记请求描述、可请求的成员、输入和结果格式、超时和次数上限。执行成员结合分派说明与自身配置工作。工作目录、工作区模式、命令工具和缓存由成员绑定决定，职责和技能由 agent 定义提供。编译成员可直接使用登记的源码目录，也可使用配置的 worktree。
+
+源码检出可以由同一个成员在其获准的构建流程里准备，也可以登记为独立的 `checkout` 能力。下图以固定源码目录为例。调用方可以在编译请求中引用已完成的检出结果，驱动方分别决定两次请求的承接成员。
+
+```mermaid
+sequenceDiagram
+    participant A as server-dev（请求方）
+    participant S as banzi
+    participant D as 我或 superagent（驱动方）
+    participant C as server-checkout（检出成员）
+    participant B as server-build（执行方）
+
+    opt 需要检出指定版本
+        A->>S: request_checkout(revision)
+        S-->>A: 检出请求 ID、等待分派
+        S-->>D: 有待分派的检出请求
+        D->>S: assign(server-checkout, request=检出请求 ID)
+        S->>C: 分派检出，使用成员配置的目录
+        C->>S: report（检出结果）
+        S-->>A: 检出请求完成，回送目录和实际版本
+    end
+    A->>S: request_build(target, checkout_request?)
+    S-->>A: 请求 ID、已受理
+    Note over A: 可继续当前轮次<br/>等待结果时结束本轮
+    alt 已开启且有唯一合格的历史选择
+        Note over S: 沿用历史成员，记录分派依据
+    else 由驱动方分派
+        S-->>D: 有待分派的编译请求
+        D->>S: assign(server-build, request=编译请求 ID)
+    end
+    S->>B: 启动分派，使用成员配置的源码目录
+    B->>S: build()
+    S-->>B: 命令结果（退出码、日志）
+    B->>S: report（命令请求 ID、摘要）
+    S-->>A: 回送请求 ID、实际源码信息、退出码、摘要、日志
+```
+
+- **受理。** banzi 从会话取得项目组、任务和请求方分派，校验请求权限、参数和限额，持久化请求并返回 ID。引用检出结果时，校验它已成功、属于同一任务且调用方有权引用。
+- **分派。** 我或 superagent 查看请求、成员已声明的能力和占用，指定执行成员与分派说明。若任务开启历史代分派，则先按下述条件尝试沿用历史选择。需驱动方决定时，请求进入等待分派并按第 4.5 节通知。选中的成员暂忙时，分派在其队列等待。
+- **执行。** banzi 关联请求和分派，为执行成员提供请求参数和结果格式。引用独立检出结果时，校验驱动方选中的成员能访问对应工作区，按第 5 节核对源码状态。构建与检出分别使用相应的工具权限。
+- **结果。** 执行成员用 `report` 上报结果，banzi 按 `result_schema` 校验并回送原调用方。结果引用命令记录时，校验该记录属于本次执行分派。构建可回送非零退出码及日志。超时、取消和中断通过通用请求状态表达。
+
+工具发现与调用可使用 MCP 的 `tools/list`、`tools/call` 和 schema，工具投递沿用第 4.2 节的适配器内带及 MCP 转接。 [MCP Tools 规范](https://modelcontextprotocol.io/specification/2025-11-25/server/tools)
+
+#### 按历史代分派
+
+- 任务字段 `assignment_replay` 默认关闭。我可在任务运行中通过 App 开关或 `tasks assignment-replay <任务> on|off` 修改。它对 `me`、`collab` 和 `superagent` 同样生效，切换驱动方时沿用同一个值。
+- 开启后，banzi 检查新请求和仍在等待分派的请求。参考本任务中由我或 superagent 明确分派并完成的记录。跨任务参考仅使用创建任务时所选的、我已审阅的模板。自动代分派记录保留出处，供审计查询。
+- 匹配能力、请求成员和规范化请求参数。能力可通过 `history_match_fields` 声明决定同类请求的参数，例如编译的 `target`。未声明时比较全部请求参数。代分派使用当前请求的参数、源码和前置结果，历史记录提供执行成员。历史匹配必须指向唯一成员，且该成员仍满足当前任务的能力、路径和权限约束。无匹配、有冲突或校验未通过时，交回当前驱动方。
+- 创建分派时统一检查任务状态、计划审批、限额和权限。banzi 在绑定请求的同一事务内检查开关和待分派状态，避免与手动分派重复创建。关闭后，未绑定的请求由当前驱动方处理。已经绑定的分派按正常生命周期处理。
+- 代分派在事件中标记为 `system`，记录引用的历史分派事件，或模板版本和步骤。任务状态和时间线显示当前开关及分派依据。历史代分派仅处理待分派请求，执行失败后仍按原流程交给驱动方处理。
+
+#### 命令工具
+
+命令工具由有执行权限的成员发起。banzi 在该成员的工作目录和实例环境（包括 `cache_env`）中执行登记命令。能力目录要求委派的构建，由执行分派的成员发起命令。
+
+- **参数:** 按 `input_schema` 校验,不合法直接返回错误;通过后按 `args_template` 拼接到命令末尾,拼接时做 shell 转义。
+- **结果:** 退出码、最后 `tail_lines` 行输出、完整日志路径(在任务 `records/tools/` 下,调用方可读)。
+- **并发:** 同一实例同一时间只执行一个命令工具;Cargo、Gradle 对缓存目录自己有锁。
+- **限额与熔断:** `max_calls_per_task`;可选 `timeout_minutes`;时间窗内多次失败后熔断(第 10 节)。
+- **独占资源。** 测试手机、部署环境等可通过专用成员的 `max_instances = 1` 串行使用。
+
+### 4.4 状态机
+
+**任务:**
+
+```mermaid
+stateDiagram-v2
+    state "新建" as New
+    state "规划中" as Planning
+    state "待批准计划" as AwaitPlan
+    state "执行中" as Running
+    state "等待我" as WaitMe
+    state "已完成" as Done
+    state "失败" as Failed
+    state "已取消" as Cancelled
+
+    [*] --> New
+    New --> Planning: superagent 会话就绪(驱动方为 superagent / collab)
+    New --> Running: 驱动方为 me
+    Planning --> AwaitPlan: 提交计划(开启计划审批)
+    Planning --> Running: 未开启计划审批
+    AwaitPlan --> Running: 我批准
+    AwaitPlan --> Planning: 我退回
+    Running --> WaitMe: 限额超出、ask_me、合并待确认、中断
+    WaitMe --> Running: 我处理后继续
+    Running --> Done: finish(我或 superagent)
+    Running --> Failed: fail(我或 superagent)
+    Running --> Cancelled: 我取消
+    WaitMe --> Cancelled: 我取消
+    Done --> [*]
+    Failed --> [*]
+    Cancelled --> [*]
+```
+
+**分派:**
+
+```mermaid
+stateDiagram-v2
+    state "排队" as Queued
+    state "运行中" as Running
+    state "等待工具结果、能力结果或写入权" as Waiting
+    state "受阻" as Blocked
+    state "已完成" as Done
+    state "失败" as Failed
+    state "已取消" as Cancelled
+    state "已中断" as Interrupted
+
+    [*] --> Queued
+    Queued --> Running: 有空闲实例
+    Running --> Waiting: 提交请求后结束本轮,或等待写入权
+    Waiting --> Running: 被唤醒且取得运行名额
+    Waiting --> Cancelled: superagent 或我取消
+    Waiting --> Interrupted: daemon 或进程退出
+    Running --> Blocked: report blocked 或提问
+    Blocked --> Running: 得到回答
+    Running --> Done: report done（普通分派按工作区规则自动提交）
+    Running --> Failed: report failed;轮次或墙钟超限
+    Running --> Cancelled: superagent 或我取消
+    Running --> Interrupted: daemon 或进程退出
+    Done --> Running: continue_of 续接
+    Done --> [*]
+    Failed --> [*]
+    Cancelled --> [*]
+    Interrupted --> [*]
+```
+
+**工具请求:** 排队 → 执行中 → 已完成 / 失败 / 超时 / 已取消。`tasks/cancel_tool {request}`(CLI `tasks cancel-tool`,superagent 工具 `cancel_tool`)只取消指定请求,运行中会回收其进程组,不影响其他请求;状态和终态事件同事务条件更新。失败在配置窗口内达到熔断阈值后通知 superagent 一次,等待我重置。
+
+**能力请求。** 受理 → 待分派 → 已分派（跟踪执行分派的排队和运行） → 已完成、失败、超时、已取消或已中断。待分派请求可由驱动方分派，或在开关开启时由 banzi 按历史代分派。创建执行分派和绑定请求同事务更新，重复分派同一请求时返回已有状态。保留请求方分派、执行方分派、分派者、输入和结果，终态与事件同事务更新。复用 `cancel_tool` 取消指定请求及其关联的执行分派和命令。取消请求方分派或任务时也取消其未终态请求。执行分派被单独取消时回送取消结果。迟到的上报无法覆盖终态。任务结束前，所有分派和请求须进入终态。
+
+- daemon 异常退出后,运行中的分派和工具请求标记"已中断",任务转"等待我",按第 9 节恢复。非幂等操作(发送、合并)不自动重试。
+- 续接(`continue_of`)只允许指向本任务中同一实例的、处于"已完成"或"失败"状态的分派;实例已被回收时重新启动进程并用引擎的 resume 恢复会话,不可用时作为新会话并附上上次的结果。
+
+### 4.5 唤醒
+
+- 需要驱动方处理的能力请求由 banzi 发送通知。任务由我驱动时出现在「需要我处理」，由 superagent 驱动时唤醒它并提供请求 ID、请求参数和来源分派。分派、取消或超时后更新相应的待处理项。代分派成功后，可通过任务状态查看所选成员与依据。
+- 普通分派进入终态、受阻或提问时唤醒 superagent。命令工具请求结束时唤醒命令调用方。能力执行分派的终态由关联请求处理，结果送达原调用会话。执行成员的受阻或提问继续走第 4.7 节。`ask_me` 得到回答时唤醒 superagent。
+- 驱动方为 `me` 时没有 superagent 可唤醒:成员的终态、受阻和提问改为待处理项和通知,由我处理。
+- 被唤醒方空闲时立即投递一条标注为"系统"的消息;正在运行时排队,轮次结束后合并成一条投递。
+- 每个事件只投递一次;投递结果不明时不重发,标记为待确认。
+- 每个任务的唤醒次数有上限(`default_task_max_wakeups`),达到后任务转"等待我"。
+
+### 4.6 限额
+
+| 层级 | 限制 | 超出时 |
+|---|---|---|
+| 全局 | `max_agents_total`(实例进程) | 排队 |
+| 项目组 | `max_concurrent_tasks` | 新任务排队 |
+| 任务 | `max_workers`;分派总数、失败分派数、唤醒次数、费用上限 | 分派排队;其余转"等待我" |
+| 分派 | 轮次上限、墙钟上限(全局默认,`assign` 可指定更小值) | 分派失败,通知驱动方 |
+| 成员 | `max_instances` | 排队 |
+| 请求 | 命令工具和能力各自的 `max_calls_per_task`、`timeout_minutes`。能力超时包含等待驱动方分派和执行排队 | 返回错误或超时 |
+| 深度 | 普通成员可请求授权能力。能力执行分派禁止继续请求，成员会话均无编排工具 | 工具不提供，服务端拒绝调用 |
+
+请求方结束本轮后，若仅等待能力结果，则释放该任务的 `max_workers` 名额，保留会话和分派。驱动方完成分派后，系统可用该名额启动执行方。结果先入队，请求方重新取得名额后再继续。全局进程上限和成员实例上限继续生效。容量不足时由请求超时结束等待。
+
+费用只能在 agent 通过 `usage_update` 报告时统计;超出上限时暂停而不是失败。轮次和墙钟上限是费用统计不可用时的兜底。
+
+### 4.7 授权与问题的路由
+
+| 来源 | 类型 | 处理 |
+|---|---|---|
+| 成员 | 权限请求(执行命令、改文件) | 按写入模式的默认策略(`[policies.*]`)→ 成员的 `auto_approve`、`auto_approve_commands` 覆盖 → 推送给我(App、ntfy)。superagent 不能批准 |
+| 成员 | 问题(elicitation 或 `report blocked`) | 唤醒 superagent 回答;它可用 `ask_me` 升级给我。我随时可在成员会话里直接回答,先回答的生效 |
+| 成员 | 能力请求 | banzi 校验权限。具备代分派条件时按历史选择，其余交给当前驱动方 |
+| 成员 | 命令工具调用 | 校验当前分派的执行权限，在执行成员的工作目录运行 |
+| superagent | 编排工具调用 | 系统直接放行,由限额和状态机约束 |
+| superagent | `ask_me`、提交计划、提出合并、`request_access` | 进入"需要我处理" |
+
+默认策略中的类别由引擎适配器映射到各引擎的权限请求:`registered_commands` 指路径 `commands` 中登记的命令(权限请求都带完整命令:Claude Code 的 `can_use_tool` 控制请求,Codex 的审批请求;适配器把引擎的工具名和输入归一成统一的动作,策略不认识引擎的工具名);`network_write` 和 `delete_outside_workdir` 靠命令前缀和路径匹配,只防误操作。
+
+需委派能力的执行限制优先于 `registered_commands`、成员覆盖和通常的审批路径。请求方保留工作所需的读写、搜索及受约束的版本控制能力。适配器须通过工具白名单和权限 profile 约束 shell、脚本及可执行命令的外部工具。仅匹配 `cargo` 等命令名无法满足此约束。被拒绝的编译操作提示使用 `request_build`。配置校验和会话启动检查引擎可提供的控制能力，隔离级别见第 12 节。
+
+### 4.8 控制权与介入
+
+- 每个成员会话都是普通会话,所有客户端都能实时查看、审批和发消息。
+- **手动分派轨迹。** 我通过 CLI、App 或编辑器分派成员时，banzi 以 `me` 记录实际操作和所选成员。协作时，superagent 收到带分派 ID 和请求 ID 的摘要。它可以通过 `status` 或 `get_result` 查看分派说明、相关请求和已有结果，用来判断后续同类请求。
+- **按历史代分派开关。** 任务页提供开关，CLI 对应 `tasks assignment-replay <任务> on|off`。设置写入任务并记入事件，无需重启会话。匹配及生效规则见第 4.3 节。
+- **插话:** 我给成员发的消息照常送达,系统同时唤醒 superagent 告知。
+- **会话级接管:** 会话标记"用户接管",期间 superagent 对它的 `send_message`、`cancel` 返回错误;交还后唤醒 superagent,它可以读取接管期间的记录。
+- **驱动方切换(R-TASK-14):** 我和 superagent 是同一级的编排者,驱动方是任务上一个可变的字段,默认是我。
+  - `tasks hand-over [--driver collab|superagent]` 让 superagent 接入。这个任务还没有 superagent 会话时启动它,首条 prompt 是任务说明加到目前为止的情况(`PLAN.md`、各分派的状态和结果摘要,从事件表生成);已有会话时,把我驱动期间的摘要(新建、完成、取消了哪些分派,合并了什么)作为一条"系统"消息发给它。
+  - `tasks take-over` 改回由我驱动:superagent 不再被唤醒,它的编排调用返回"任务现在由我驱动";它的会话保留。
+  - 驱动方切换时，未分派的能力请求保留原 ID 并通知新驱动方。已创建的执行分派按任务原有规则继续。
+  - 我交接给 superagent 时，从事件表生成手动分派摘要。新会话在首条消息收到，已有会话通过系统消息收到。摘要包含移交范围内按时间排序的请求、执行成员和结果状态，更早的记录可通过 `status` 和 `get_result` 查询。
+  - 用模板创建的任务按模板的 `driver`;流程固定的模板写 `superagent`,一开始就交给它。
+- **来源标注:** 会话流事件的 `source` 字段标注发送方(我、superagent、系统);ACP 投影时放进 `_meta`。
+
+### 4.9 从任务生成模板
+
+`tasks save-template <任务> --id <模板名>`:
+1. 从事件表取出该任务的分派序列，包括分派者、关联的能力请求、执行成员、分派说明、完成标准、续接关系、工具和合并顺序。
+2. 把说明中与任务相关的具体值(分支名、版本号、文件名)替换为 `{参数}` 占位,能识别的只有明显的模式(版本号、路径),其余由我手改。
+3. 生成模板草案写到 `~/.config/banzi/teams/<项目组>.templates.d/<模板名>.toml`，包含 `agents`、`prompt` 和 `reference_flow`。每步记录历史上谁分派、涉及什么能力、选了哪个成员、说明模板及前序依赖。保留能力名和相对顺序，用于同类任务参考。
+4. 我编辑后,热加载即可使用。
+
+`reference_flow` 提供给 superagent 的首条 prompt 作参考。我驱动时 CLI 把它打印出来作为提示。对于可代分派的步骤，模板草案另保留原请求成员和参数，任务创建时填充模板参数。开启代分派后，banzi 可用符合第 4.3 节条件、参数可解析的步骤匹配已到达的请求。参考流程的步骤顺序用于理解历史。
+
+## 5. 工作区
+
+### 5.1 目录结构
+
+```
+<数据目录>/
+├─ state.sqlite                          任务、分派、工具请求、会话、设备、事件、会话快照
+├─ memory/                               全局记忆(Git 仓库)
+├─ sessions/<会话>/                      不属于任何任务的会话记录
+├─ logs/
+│   ├─ banzi.log
+│   └─ agents/<成员>-<实例>.log          agent 进程的标准错误输出,按大小轮转
+└─ teams/<项目组>/
+   ├─ memory/                            项目组记忆(Git 仓库)
+   ├─ homes/<成员>/                      成员运行目录:设置、凭据链接、原生模式下的技能链接
+   ├─ cache/<成员>-<实例>/               构建缓存,跨任务复用
+   └─ tasks/<任务>/
+      ├─ PLAN.md、<成员>.<名称>.*        任务共享文件,本任务的 agent 可读写
+      ├─ worktrees/<成员>-<实例>/        分支 banzi/<项目组>/<任务>/<成员>-<实例>
+      ├─ worktrees/<请求>/       配置为 worktree 的能力分派可用的临时目录
+      ├─ scratch/<成员>-<实例>/          草稿
+      └─ records/
+         ├─ sessions/<会话>.ndjson.zst   原始引擎消息(适配器原生格式)
+         ├─ tools/<请求>.log             命令工具完整输出
+         ├─ transcript.md                任务结束时生成
+         └─ manifest.json
+```
+
+**对应到适配器参数:** 会话 `cwd` 在 worktree 模式下是该实例的 worktree,直接写入和只读模式下是源码路径本身;附加目录(Claude Code `--add-dir`,Codex 的沙箱可写 / 可读路径)包含任务共享目录、成员 `read` 中的路径、技能缓存目录(center 模式)、审查类分派指定的被审 worktree。记忆目录不挂载(第 7 节)。
+
+### 5.2 任务共享文件
+
+| 内容 | 放在哪 | 别人怎么知道 |
+|---|---|---|
+| 本次任务的产出 | 任务目录,文件名以成员名开头 | `report` 附路径;superagent 写进其他分派的说明或 `send_message` |
+| 各方的约定 | `PLAN.md` | 驱动方用 `shared_write`(我用 `tasks plan-write`)写;系统在分派说明中告诉每个成员 |
+| 跨任务的知识 | 项目组记忆 | `memory_propose` → 审阅 |
+| 代码改动 | 自己的分支或源码路径 | `diff(分派)` 或 Git |
+
+`PLAN.md` 受保护:系统保存副本,每次唤醒前检查哈希,被改动时提醒我和 superagent,并可恢复。
+
+### 5.3 worktree 模式:创建、提交、合并
+
+**创建:**
+
+```
+git -C <源码路径> worktree add \
+    <数据目录>/teams/<项目组>/tasks/<任务>/worktrees/<成员>-<实例> \
+    -b banzi/<项目组>/<任务>/<成员>-<实例>  <基准分支>
+```
+
+- 基准分支:任务创建时记录路径当前检出的分支(或任务指定的分支),整个任务固定不变。
+- 放在数据目录,不出现在主仓库的 `git status`;仓库用 submodule 时自动 `git submodule update --init`;主仓库的 hooks 在 worktree 中同样生效。
+- 同一任务里同一实例的后续分派(`continue_of`)复用 worktree 和分支。
+
+**能力执行的 worktree。** 执行成员配置使用 `worktree` 时，banzi 按其路径和本次分派来源准备工作区。指定版本检出由获准承担源码准备的成员完成，结果须核对实际提交。能力独用的临时 worktree 不参与普通分派的自动提交、续接和合并。若交给其他成员继续使用，须在任务中登记该工作区和访问权限，共用同一工作区租约，并保留至依赖请求结束且进程退出。
+
+**自动提交(R-WS-3):** 普通 worktree 分派进入"已完成"或"失败"时,系统在该 worktree 执行 `git add -A && git commit`,提交信息为 `banzi(<任务>/<分派>): <report 中的 summary>`,无改动时跳过。成员自己中途提交也可以,系统不要求。分派结束后分支上没有未提交改动,`diff` 和合并都以提交为准。
+
+**合并(R-WS-5):**
+1. superagent 调用 `propose_merge([分派 A, 分派 B])`,顺序即合并顺序;进入待处理项。我驱动时直接 `tasks merge`,从第 3 步开始。
+2. 我确认(App,或 `banzi attention answer`)。
+3. 系统在源码路径执行:要求工作区干净(否则停下通知我);按顺序 `git merge --no-ff banzi/... -m "merge: <任务> <分派>"`;每次合并后运行该路径的 `check` 命令。这个检查属于已获授权的合并事务。成员请求提交级验证时使用第 4.3 节的能力链路。冲突或 check 失败时停在当前步骤,记录事件,通知我,不回滚已合并的部分。
+4. 全部成功后 worktree 删除(`git worktree remove` + `prune`),分支保留,由我用 CLI 清理。
+5. 冲突的处理:superagent 可以续接该分派让成员在自己的分支上合并基准分支并解决冲突,或由我自己处理。
+
+**审阅:** `diff(分派)` 为分支相对基准分支的 diff;App 复用现有 diff 界面。
+
+**构建缓存:** 按实例放在 `cache/`,通过 `cache_env` 注入;新任务的 worktree 可以增量编译。
+
+### 5.4 直接写入模式
+
+适用于固定源码目录中的构建与检出、非 Git 目录、直接修改文档和配置，以及不便创建额外 worktree 的仓库。
+
+**配置目录中的检出与构建。** 执行成员配置为 `direct` 时，在登记的源码目录执行，使用该目录的租约与构建成员的缓存。只需编译当前源码时，构建成员使用现有内容，结果记录实际工作目录和可确认的版本或未提交状态。
+
+检出单独委派时，检出成员在有权限的目录中准备源码并上报实际版本。示例中的 Git 检出请求使用完整提交 SHA，并按配置校验版本范围。banzi 核对实际提交和干净状态后记录成功，检出分派退出时释放租约。后续构建通过 `checkout_request` 引用该结果，在重新取得同一目录的租约后、启动命令前核对提交和源码状态。目录不匹配、提交变化或出现未提交改动时，回送失败原因，调用方可重新请求检出。租约覆盖 banzi 托管的操作。若检测到外部修改使源码状态无法确认，应在结果中明确标注。
+
+- **独占租约:** 同一路径同一时间只有一个分派能直接写,跨任务也一样;其他排队,`status` 显示"等待写入权"。
+- **检查点:** 分派开始和结束时用临时索引各记录一次工作区状态(不产生提交,不动我的分支和暂存区),二者的 diff 就是这次分派的改动;非 Git 目录无检查点。
+- **我自己可能也在改:** 检查点 diff 包含这段时间工作区的全部改动,界面上说明;`require_clean = true` 时工作区有未提交改动就不发放写入权。
+- **撤销:** 由我自己用 git 处理。
+
+### 5.5 多任务隔离
+
+| 层面 | 怎么隔离 |
+|---|---|
+| 代码改动(worktree) | 每个任务里每个实例一个 worktree 和分支 |
+| 代码改动(直接写入) | 同一路径串行 |
+| 任务共享文件 | 每个任务一个目录 |
+| 会话 | 每个任务一个 superagent 会话;每次分派一个成员会话 |
+| 构建缓存 | 按实例,同一实例同一时间只服务一个分派 |
+| 项目组记忆 | 所有任务只读共用;写入走提议 |
+| 合并回基准分支 | 各任务分别合并,后合并的可能冲突 |
+| 外部资源(端口、数据库、模拟器、测试手机) | 需要独占的做成 `max_instances = 1` 成员串行;其余由项目脚本读取 `BANZI_INSTANCE`、`BANZI_PORT_BASE` 决定端口、数据库名、临时目录 |
+
+更强的隔离(每个任务独立克隆)首版不需要。
+
+### 5.6 生命周期
+
+| 内容 | 保留 |
+|---|---|
+| 全局记忆、项目组记忆 | 长期,Git |
+| 构建缓存 | 一直保留,超出 `cache_disk_limit_gb` 时按最久未用清理 |
+| 任务共享文件、`transcript.md`、工具日志 | 长期;CLI 手动归档或删除 |
+| 原始消息流 | `raw_retention_days`(默认 90) |
+| 任务分支 | 合并后可删;放弃的保留,CLI 清理 |
+| worktree 目录 | 合并或放弃后删除 |
+| 能力执行的临时 worktree | 依赖请求和命令结束后清理。中断时按第 9 节核对 |
+| 草稿 | 任务结束后清理 |
+| 检查点 | 7 天 |
+
+## 6. 成员的封装与技能
+
+**封装层次:** 引擎(经适配器封装)→ agent 定义(全局、独立:引擎、模型、思考深度、system prompt、技能)→ 位置(项目组里的成员或 superagent:引用一个定义,加项目绑定)。下面说的"成员的 X"都是"定义的 X 加上成员条目追加的部分"。
+
+**技能跟着 agent 定义走,由适配器送达(R-SKILL-1、6):** agent 定义有预加载列表 `skills` 和可检索范围 `skill_scope`,成员条目只能追加。系统算出一个会话"有哪些技能",两种形式都准备好交给适配器:本地技能目录的列表,和技能中心本地 MCP 的配置。适配器用引擎支持的那一种:能原生加载技能的放进引擎自己的技能目录(第 6.3 节),能挂外部 MCP 的挂上技能中心本地 MCP(第 6.2 节)。两种都用不了的引擎,只有首条 prompt 里预加载的正文。
+
+### 6.1 注入层次
+
+| 层 | 注入方式 | 内容 | 说明 |
+|---|---|---|---|
+| 会话参数 | 适配器的启动参数(第 2.1 节):系统提示词、允许 / 禁止的工具、附加目录、MCP 服务、权限模式、模型、轮次上限 | banzi 的 MCP 服务、目录、权限、模型、角色说明 | 两种引擎都有官方参数,是主干 |
+| 首条 prompt | 第一条用户消息 | 分派说明、完成标准、结果格式、`PLAN.md` 路径、预加载技能、挑选的记忆 | 任务级信息 |
+| 进程级 | 成员运行目录作为 agent 配置目录(`CLAUDE_CONFIG_DIR`、`CODEX_HOME`);worktree 中的 `AGENTS.md` | agent 自己的设置、hooks、沙箱和权限规则、凭据链接、隔离原生记忆、原生模式的技能链接 | 每种引擎一个生成器 |
+
+- 长期规则双保险:首条 prompt 可能在上下文压缩时丢失,同时写进系统提示词和 `AGENTS.md`,并提供 `team_info` 中途重读。
+- 项目组的委派规则从同一份能力目录生成，注入所有成员的系统提示词，`team_info` 提供重读。统一规则为「需要其他成员完成目录中需委派的工作时，调用本会话提供的 `request_<能力>`。拿到请求编号后可结束本轮，由任务驱动方安排执行，收到最终结果后继续。工具缺失或请求被拒绝时，向任务驱动方报告。收到能力执行分派时，按分派执行并用 `report` 上报」。具体用法由工具描述提供，实际授权由 banzi 按分派检查。
+- 引擎适配器负责:配置目录生成、权限规则映射(第 4.7 节的类别)、工具关闭、原生记忆隔离、能力自检(第 13 节)。核心验收使用 Codex，随后接入 agy，Claude Code 排在后续。
+- 凭据:`[auth]` 中的登录目录内凭据文件以符号链接方式放入每个成员运行目录;多个进程共享一个刷新令牌的行为是实测项。
+
+### 6.2 技能:技能中心可用时(center 模式)
+
+- 适配器的 MCP 配置中加入技能中心本地 MCP(`skit mcp --tags … --project … --names …`),参数带该成员的技能范围(agent 定义的 `skill_scope` 加成员条目追加的);superagent 的范围为各成员范围的合集加它自己的。
+- 预加载:agent 定义和成员条目的 `skills`,以及 `assign(..., skills)` 指定的技能,分派前调用 `skit load <名称> --json`,把 SKILL.md 正文和本地路径写进首条 prompt。
+- 缓存目录(`[skills] cache`)由 banzi 传给本地 MCP 和 skit,并以只读方式加入每个会话的附加目录;banzi 不写这个目录。
+- 范围只管检索和加载,不是保密。
+- 每次分派实际加载的技能从消息流识别(`load_skill` 返回的内容摘要和技能库提交号),写进事件。技能中心没有语义化版本。
+- 入口提示三处:技能中心 MCP 的 instructions、首条 prompt、项目组规则。
+
+### 6.3 技能:技能中心可用前(native 模式)
+
+- 成员运行目录的原生技能目录只链接本地技能库中名称在 `skills` 中、或 `metadata.tags` 匹配 `skill_scope` 的技能(标签字段按需求设计第 5 节第 6 点)。
+- 只能按成员控制,不能按分派调整;修改后在该成员空闲时重启实例生效。
+- 无 `resolve_rule`。
+- 切换到 center 模式只改 `[skills] mode`。
+
+### 6.4 两种模式都要注意
+
+- 仓库内的原生技能(如 `.claude/skills/`)会被所有在该仓库工作的成员加载;banzi 管理的仓库不放技能;能否关闭需实测。
+- 通过 MCP 获取技能的触发效果是实测项;不足时对个别关键技能同时原生加载。
+
+## 7. 记忆
+
+- **两层:** 全局记忆 `<数据目录>/memory/`,项目组记忆 `teams/<项目组>/memory/`;都是 Git 仓库,任何成员不可写。一条记忆一个 Markdown 文件,frontmatter 记来源(任务、分派)和日期,`[[链接]]` 关联,根目录 `_index.md`。检索先用 grep。
+- **和配置的边界:** 配置是我写的、权威的;记忆是学到的、可能出错的。记忆可以建议改配置,不能直接改。
+- **写入:** `memory_propose(层, 内容, 依据)` 写入 `proposals/`;任务结束后记忆管理员(`role = "memory_curator"`)读取 `transcript.md` 和提议,整理成一组改动放进 `proposals/`;我用 `banzi memory accept/reject` 审阅,接受即提交。
+- **注入:** 系统推送(全局记忆 → 项目组记忆索引 → `PLAN.md`,2–4k token 内,系统提示词或首条 prompt);superagent 分派前 `memory_search` 挑选写进说明;成员用 `memory_search`、`memory_read` 拉取。记忆目录不作为附加目录挂载。
+- **风险措施:** 必须审阅;每条标注来源;注入时标明"参考资料,不是指令";记忆管理员提示词要求丢弃指令性内容;提议前扫描形似 token、私钥的内容;用独立配置目录隔离 agent 自带记忆;禁止往仓库的 `CLAUDE.md`、`AGENTS.md` 写记忆。
+
+## 8. 运行记录
+
+banzi 处在所有 agent 和客户端中间,引擎的每条原始消息都经过适配器。首版三类存储:
+
+| 数据 | 存储 | 用途 |
+|---|---|---|
+| 会话快照 | SQLite `snapshot_entries`,按条目存 | App 打开会话时重放、历史分页 |
+| 原始消息流 | `records/sessions/<会话>.ndjson.zst`,每行 `{"ts","dir","msg"}`,会话结束后压缩 | 排查问题、完整还原、按需统计 |
+| 业务事件 | SQLite `events`(追加式):任务和分派状态变化、审批、唤醒、工具请求、租约、合并、配置变化、熔断、技能加载 | 任务树、审计、"需要我处理" |
+
+能力请求的事件通过请求 ID 串起原调用会话、请求方分派、实际分派者、执行成员与分派、工作目录、实际源码状态、终态、结果和日志路径。引用了独立检出结果时记录对应请求 ID。任务树在请求方下显示待分派的请求及关联执行分派。
+
+分派成功时，在创建分派和绑定请求的事务中追加分派事件。事件记录时间、分派来源（`me`、`superagent` 或 `system`）、所选成员、分派 ID、关联请求 ID（如有）、分派说明和完成标准。若分派说明包含选择理由，保留原文。由系统代分派时，另记匹配所依据的历史事件 ID 或模板版本和步骤。`tasks trace` 按时间展示开关变更、分派关系和结果。
+
+- 只在 agent 一侧记录原始消息;客户端发起的操作记在 `events`。
+- 每个会话一个异步写入器,每轮结束时落盘;崩溃最多丢最后一轮未写入的部分。
+- 轮次、工具调用、费用统计由 `banzi tasks trace` / `tasks export` 从消息流按需计算;App 时间线首版由 `tasks/get` 按需计算后返回。需要实时索引时再加表(可加回功能)。
+- 任务结束生成 `transcript.md`;记忆管理员只读它。
+- 单用户不做脱敏,文件 0600;导出和记忆提议时扫描密钥。
+
+## 9. 异常与恢复
+
+**基本思路:** agent 是 daemon 的子进程;daemon 崩溃时 agent 随之退出,进行中的那一轮丢失。不做独立托管进程。重点是崩溃后能恢复:由用户选择的托管方式拉起,不限定 systemd / launchd,无需其专项验收;状态都在 SQLite(WAL),副作用按"先记录意图,再执行";重启后固定步骤清理和核对;用引擎的 resume 接着工作。
+
+| 场景 | 处理 |
+|---|---|
+| daemon 崩溃、被杀、OOM | 自动拉起,执行恢复步骤 |
+| 连续崩溃 | 限制重启次数(5 分钟 3 次),超过后不再重启;由选用的托管方式调用脚本发 ntfy(systemd `OnFailure=` 仅为可选示例) |
+| 主动重启或升级 | `banzi restart`:不再接受新轮次,落盘后退出;`--drain` 等所有 agent 空闲 |
+| 机器重启、断电 | 同崩溃;WAL 保证一致 |
+| 单个 agent 进程崩溃 | 分派标记"已中断",唤醒 superagent;下次分派重新启动,能 resume 就接着用;计入熔断 |
+| 转接程序与 daemon 断开(仅工具走转接的引擎) | 短暂重试后退出,agent 表现为工具调用失败;恢复后重新加载会话 |
+| 磁盘写满 | 原始日志写不进去时停止记录但 agent 继续,通知;SQLite 写不进去时拒绝新任务,通知 |
+| 客户端断开 | App 自动重连并按游标续传;ACP 桥接 60 秒内重连并用 `sessions/history` 续传 |
+
+**重启后的恢复步骤:**
+1. 打开 SQLite,加载配置。
+2. 清理残留进程:Linux 启动 agent 时设 `PR_SET_PDEATHSIG`;macOS 按记录的进程号和启动时间比对后结束。
+3. 核对副作用:释放全部租约;`git worktree prune` 并按记录核对目录;删除临时索引文件;执行到一半的合并按基准分支是否已含任务分支提交判定成功或失败,不重跑;截断原始日志末尾不完整的一行;未完成的自动提交补做。
+4. 运行中的分派和工具请求标记"已中断",任务转"等待我"。已受理且未终态的能力请求一并标记中断，保留执行分派和结果的关联。清理残留执行进程后回收临时 worktree 和提交保留引用。恢复时告知原调用会话中断结果，无自动重跑。
+5. 恢复会话:默认等我确认(`banzi recover <任务>` 或 App);`auto_resume = true` 时自动,但同一任务 10 分钟内中断两次仍停下。恢复时重新启动实例,用引擎的 resume 加载旧会话(Claude Code `--resume`,Codex 的线程恢复),发一条恢复说明(重启时间、中断位置、改动都在、外部操作结果未知请先确认)。agent 不支持加载时新建会话,由系统从原始日志整理交接摘要。
+6. 通知:"banzi 已重启,有 N 个任务被中断"。
+
+## 10. 熔断
+
+| 对象 | 触发 | 熔断后 |
+|---|---|---|
+| 成员进程 | 时间窗内多次崩溃(默认 10 分钟 3 次)或启动失败 | 不再启动该成员;派给它的分派排队并注明原因 |
+| 命令工具 | 时间窗内多次失败(默认 30 分钟 3 次;失败指非零退出、超时) | 后续调用立即返回"暂时不可用"及原因 |
+
+- 熔断后只能手动重置:`banzi breakers reset <对象>` 或 App;不做冷却、试探、退避。
+- 每次熔断通知我一次(ntfy、"需要我处理"),唤醒 superagent 一次,由它决定等待、改派或 `ask_me`;系统不自动转派。
+- 熔断写进事件;App 状态行显示"⛔ 熔断中 · 原因"。
+- 不做卡住检测;其他反复失败由唤醒次数、失败分派数、分派轮次上限兜底。
+
+## 11. 协议
+
+### 11.1 链路
+
+| 链路 | 协议 |
+|---|---|
+| App ↔ 系统 | banzi 协议:JSON-RPC 2.0 over WebSocket;HTTP 只用于健康检查 |
+| CLI ↔ 系统 | banzi 协议:同一套方法,走本机 Unix socket |
+| ACP 编辑器 ↔ 系统 | `banzi acp [--team] [--member] [--task]` 桥接:编辑器侧为标准 ACP v1(stdio),桥接内部用 banzi 协议连 daemon,只投影会话子集(第 11.3 节);忽略编辑器的 cwd;带 `--task` 时新建会话由桥接调用 `tasks/assign` |
+| 系统 ↔ superagent、成员 | 引擎适配器:Claude Code 为 headless stream-json(stdio),Codex 为 app-server JSON-RPC(stdio);不经过 ACP |
+| superagent、成员 ↔ 系统 | 引擎适配器的官方通道:prompt、取消、权限请求、提问、banzi 工具调用;仅接收不了内带工具的引擎,工具调用另经 `banzi mcp` 转接程序 |
+| superagent、成员 → 技能中心本地 MCP | MCP(stdio),由 banzi 注入 |
+| 系统 → 技能中心 | `skit load --json` |
+
+### 11.2 banzi 协议
+
+**原则:**
+- 一套方法,App 和 CLI 共用;编排方法与 superagent 的 MCP 工具同名同参。
+- 会话流的事件内容复用 ACP `SessionUpdate` 类型,外层加 banzi 字段;结构层(项目组、任务、分派、待处理项、总览)是 banzi 自己的类型,不借用 ACP 会话表达。
+- 每种可订阅资源有单调递增的游标;订阅按游标续传。
+- 握手校验协议版本,不匹配直接报错;不做兼容,系统和 App 一起升级。
+- 不兼容旧的 ACP + `_zed.dev/acpMux/` 接口。
+
+**方法分组(初稿):**
+
+| 分组 | 方法 |
+|---|---|
+| 握手 | `hello`(协议版本、设备令牌、客户端名和版本)→ 服务端 ID、banzi 版本、能力 |
+| 项目组 | `teams/list`、`teams/get` |
+| 任务 | `tasks/create`(文字或模板;`driver`)、`tasks/list`、`tasks/get`(任务树:分派、命令工具请求、能力请求及执行分派、待处理项、驱动方、历史代分派开关)、`tasks/set_assignment_replay`(我即时设置任务开关)、`tasks/cancel`、`tasks/cancel_tool`、`tasks/approve_plan`、`tasks/take_over`(我来驱动)、`tasks/hand_over`(让 superagent 接入)、`tasks/save_template`、`tasks/trace`、`tasks/export` |
+| 编排(与 MCP 工具同名同参) | `tasks/assign`、`tasks/send_message`、`tasks/cancel_assignment`、`tasks/status`、`tasks/get_result`、`tasks/read_transcript`、`tasks/diff`、`tasks/shared_write`、`tasks/merge`(我调用时直接执行)、`tasks/finish`、`tasks/fail` |
+| 待处理项 | `attention/list`、`attention/answer`;通知 `attention/added`、`attention/resolved`(含由谁、何时、选了什么) |
+| 总览 | `board/get`;通知 `board/updated`(最多每秒一次) |
+| 会话 | `sessions/list`、`sessions/create`(只用于不属于任务的直接对话:项目组 + 成员;任务内的成员会话由分派操作创建)、`sessions/get`、`sessions/history`(分页)、`sessions/prompt`、`sessions/cancel`、`sessions/set_mode`、`sessions/set_thinking`(换思考深度,引擎支持时可用)、`sessions/rename`、`sessions/take_over`、`sessions/hand_back`;通知 `sessions/event`(会话流)、`sessions/changed`、`sessions/turn_state` |
+| 工作区 | `workspace/browse`、`files/read`(限任务目录和登记路径) |
+| 记忆 | `memory/proposals`、`memory/decide` |
+| 熔断 | `breakers/list`、`breakers/reset` |
+| 订阅 | `subscribe(资源, 游标)`、`unsubscribe`;资源:`board`、`task:<id>`、`session:<id>`、`attention` |
+
+**待处理项**(App 中显示为"需要我处理"):权限请求、提问(含 `ask_me`)、计划审批、合并确认、追加目录、记忆提议、`PLAN.md` 被改动,统一为一种对象:类型、来源会话和分派、载荷(权限请求的完整工具输入、问题文本、合并列表、diff 摘要)、可选项、创建时间。任一端应答后对其他端推送 `attention/resolved`;权限请求同时在会话流里插入一条引用事件便于定位。由我驱动的待分派能力请求也显示在这里，通过 `tasks/assign` 关联请求或通过 `tasks/cancel_tool` 取消。
+
+**会话流事件:**
+
+```json
+{"session":"s_42","seq":1187,"ts":"2026-11-12T10:02:03.123Z",
+ "source":"superagent",            // me | superagent | system | agent
+ "assignment":"a_7",               // 可选
+ "update":{"sessionUpdate":"tool_call","toolCallId":"…","title":"assign server-dev","status":"in_progress", "…":"…"}}
+```
+
+`update` 直接使用 `agent-client-protocol-schema` 的 `SessionUpdate`(`user_message_chunk`、`agent_message_chunk`、`agent_thought_chunk`、`tool_call`、`tool_call_update`、`plan`、`usage` 等);引擎适配器输出的就是这套类型,到客户端零翻译。`source` 对用户消息必填。superagent 的编排工具调用在分派推进时持续发 `tool_call_update`(标题、状态、结果摘要),所以只看 superagent 会话也能看到分派进度。
+
+**会话信息:** 会话 ID、项目组、成员、实例、任务、分派、角色(`superagent` / `member` / `direct`)、驱动方、接管状态、标题、创建和更新时间、当前活动(最近工具调用标题,或"思考中"、"输出中")。
+
+### 11.3 ACP 投影(`banzi acp`)
+
+- 编辑器侧实现标准 ACP v1 agent:`initialize`、`session/new`、`session/load`、`session/prompt`、`session/cancel`、`session/set_mode`、`session/request_permission`、elicitation;`session/list` 返回该桥接参数范围内的会话。
+- 映射:`session/new` → 无 `--task` 时 `sessions/create`(直接对话),有 `--task` 时 `tasks/assign`;都忽略 cwd;`sessions/event` 的 `update` 原样转为 `session/update`,`source` 放进 `_meta`;权限类待处理项 → `session/request_permission`;提问 → elicitation(编辑器不支持时作为文本消息);编辑器声明 `unstable_subagents` 时,对每个分派发 `subagent_update`(子会话 ID、标题、角色、状态)。
+- 不投影:看板、编排操作、合并确认、接管、记忆。
+- 不向编辑器请求 `fs/*`、`terminal/*`(引擎自己读写文件);`initialize` 中不声明需要这些客户端能力。
+- 断线后 60 秒内重连并用 `sessions/history` 续传;超时才退出并报错。
+- ACP v2:用到的编辑器只支持 v2 时在桥接里做,daemon 不变。
+
+## 12. 安全
+
+**对外,一道门:** 网关只监听本机,经 VPN 或 frp(HTTPS);`banzi devices add <名称>` 生成长随机令牌,输出二维码或 `banzi://add?url=…&token=…` 链接(当前实现完整链接:地址来自 gateway.public_url,也可用 --url 覆盖;创建前校验,标准查询参数编码);只存哈希,可吊销,不过期,不分权限;沿用全局失败限流;App 记录服务端 ID,地址指向另一台服务器时提示。不细分权限,不做文件读取拒绝清单。
+
+**对 agent,设计重点:** 配置不可被 agent 修改;危险操作需授权且 superagent 不能代批;代码改动默认进 worktree,合并需确认;直接写入有租约和检查点;记忆必须审阅;限额。隔离级别:约定(提示词,首版)、agent 沙箱(agent 定义中的路径规则,首版)、操作系统隔离(不做)。
+
+**操作记录:** 授权回答、分派、工具请求、追加目录、接管、合并、记忆审阅写进 `events` 和日志。
+
+## 13. 实测清单(阶段 1)
+
+核心验收使用 Codex app-server 和固定模型 `gpt-5.6-luna`。完成后优先实测 Antigravity CLI（`agy`），Claude Code 降为后续优先级。接入排期见[开发计划](banzi-04-开发计划.md)。
+
+本机 `agy 1.5.15` 提供 `--input-format stream-json --output-format stream-json`。该 headless 接口通过 stdin 接收多轮输入，通过 stdout 发出 NDJSON 事件。官方文档说明指定的 `control_request` 和 `control_response` 消息会终止会话，headless 中无法取得交互式审批的操作会按权限策略拒绝。取消、权限控制和 banzi 工具投递需要按可验证的能力定案。[Antigravity CLI headless 文档](https://antigravity.google/docs/cli/headless/)
+
+以下 Codex 结论来自 macOS arm64 上 `codex-cli 0.156.0` 的真实运行;未触发的事件仍标待测,不把 schema 或可执行文件里的名称当作实测。首批为独立协议验证;2026-11-14 已据录制实现 Rust 适配器,端到端验收另列,不能把协议通过等同全部功能完成。
+
+| 验证项 | Claude Code(headless) | Codex(app-server) |
+|---|---|---|
+| stdin 流式输入格式:多轮 user 消息的实际格式 | 待测 | 已测:stdio 一行一个 JSON;`thread/start` 后多次 `turn/start`,`input: [{type: "text", text: "…"}]`;流式文本见 `item/agentMessage/delta` |
+| 控制消息:`initialize` 的字段;`interrupt`、`set_model`、`set_permission_mode` 的请求和应答 | 待测(没有单独成文,首要项) | 已测:`initialize` + `initialized`;`turn/interrupt` 取消等待审批 / 工具结果的轮次,随后仍能对话。`thread/settings/update` 可改审批策略、推理强度并重设相同模型;跨模型切换未测(保持指定 Luna) |
+| 权限请求:`--permission-prompt-tool stdio` 下 `can_use_tool` 的载荷含完整工具输入;`control_response` 里允许 / 拒绝 / 修改后输入的格式;长时间不回答是否超时 | 待测(首要项) | 已测:`item/commandExecution/requestApproval` 含完整 `command`、`cwd`、`commandActions`、关联 ID;`accept` 执行、`decline` 不执行。延迟 15 秒后可回答,期间 `thread/read` 正常;更长等待与修改输入未测 |
+| banzi 工具内带:`--mcp-config` 里 `type: "sdk"` 的写法、`initialize` 里的登记、`mcp_message` 的应答格式、`tools/list_changed` 是否生效 | 待测;走不通时该项改用转接 | 已测:开启 experimental API,`thread/start.dynamicTools` 登记函数,收到 `item/tool/call`;返回 `contentItems` + `success`,模型读到测试口令。不需要 MCP 转接;实时增删工具待测 |
+| `--disallowedTools` 对 Bash、Edit、Write、Task 生效(superagent 用) | 待测 | 部分已测:`read-only` + `never` 拒绝 apply_patch,文件未产生。不能据此认定能禁所有命令或子 agent;superagent 完整禁用策略待测 |
+| `--add-dir` 的读写语义;沙箱是否限制越出 cwd 和附加目录的写入 | 待测 | 已测:workspaceWrite.writableRoots 附加目录可写;readOnly 越界 apply_patch 发 item/fileChange/requestApproval,accept 后落盘 |
+| `--mcp-config` 同时注入内带的 banzi 服务和 stdio MCP(技能中心、agent 定义引用的);MCP instructions 是否进入上下文 | 待测 | 已验证 stdio MCP 的发现、调用和结果。两次启动说明口令试验未在模型答案中观察到该口令，仍需核验 `initialize.instructions` 的传递范围 |
+| `--resume` 在进程被结束后能否保留上下文接着工作;`--fork-session` | 待测 | 正常关闭和 macOS daemon 强杀场景已验收。ACP 桥接保留同一 banzi 会话，重连后可接收新 prompt。fork 待测 |
+| 思考深度:`--effort` 的取值;会话中途能否修改(`apply_flag_settings` 或 `set_max_thinking_tokens` 控制请求) | 待测 | 已测:`model/list` 列出 low / medium / high / xhigh / max;实际运行 low、medium,`turn/start.effort` 可逐轮指定;`thread/settings/update.effort` 也会发设置通知 |
+| 用量和费用在输出事件中的位置和粒度 | 待测 | 已测:`thread/tokenUsage/updated` 含 `total`、`last` 和输入/输出/缓存/推理 token。录制事件未见每轮美元费用;账户余额不能当作本轮费用 |
+| `plan`(TodoWrite)和思考块在 stream-json 中的表现 | 待测 | 0.156.0 显式启用 `tools.update_plan.enabled` 和 `model_reasoning_summary="detailed"` 后，真实 Luna 轮次产生非空计划和推理摘要增量，banzi 分别投影为 ACP `Plan` 和 `AgentThoughtChunk` |
+| 提问(AskUserQuestion / elicitation)如何表现;答案怎么带回(预期:`can_use_tool` 的修改后输入) | 待测 | 已测:Plan 模式下 `item/tool/requestUserInput`,按问题 ID 返回 `answers: {protocol_color: {answers: ["Blue"]}}`,模型回复 Blue;其他模式与超时待测 |
+| daemon 退出(管道断开)后进程是否随之退出;崩溃时的退出码 | 待测 | 已测空闲和活动轮次关闭 stdin 后 10 秒内退出码 0;活动测试的子进程 PID 随后不存在。强杀、任意后台后代和 Linux 待测 |
+| `CLAUDE_CONFIG_DIR` 下:hooks、settings、凭据符号链接(Linux、macOS);多进程共享刷新令牌 | 待测 | 部分已测:独立 CODEX_HOME + 指向现有 auth.json 的符号链接可启动并对话;未复制凭据内容。刷新令牌竞争、Linux 和完整配置隔离待测 |
+| 原生记忆隔离;原生技能只从配置目录加载;仓库内技能能否关闭 | 待测 | 已测:独立 CODEX_HOME 和 include_instructions=false 仍发现用户技能;逐路径 disabled 后启用列表为空,Luna 回复 NONE。原生记忆配置已禁用,canary 验证待测 |
+| 通过 MCP 获取技能能否主动检索并使用;缓存目录只读时能否读依赖、运行脚本 | 待测 | 测试 MCP 返回只读缓存中的脚本路径。Luna 经命令审批执行脚本，并读回同目录依赖口令。实际技能中心的检索与加载仍待验收 |
+| 一个进程一个会话的内存占用(决定 `max_agents_total` 默认值) | 待测 | 待测 |
+| 升级引擎版本时输出格式的变化(建立契约测试) | 待测 | 对比 0.146.0 和 0.156.0 的实验 schema。计划、推理摘要增量和内带工具调用顶层字段一致。命令审批新增 `kind`，部分线程与轮次请求字段有增量。真实验收固定 0.156.0 |
+
+
+### 13.1 Codex 首批协议实测记录(2026-11-13)
+
+环境:`codex-cli 0.156.0`,macOS arm64,ChatGPT 登录;所有 `thread/start` 固定 `model: "gpt-5.6-luna"`、`allowProviderModelFallback: false`,响应也返回该模型。`model/list` 确认该模型可见,实际完成多轮对话。独立运行目录在工作区 `tmp/banzi-codex-probe/`,临时目录使用工作区 `docs/tmp/`;未更改用户全局配置。模型目录刷新曾超时,但后续真实模型轮次完成,没有用目录列表冒充调用成功。
+
+证据: [`tests/fixtures/codex/0.156.0/`](../../tests/fixtures/codex/0.156.0/) 中的双向 NDJSON 与说明。消息保留原始 ID 和字段,路径替换为占位符,排除账户/额度/主机通知及与测试无关的模型目录。完整原始录制仅保留在工作区 tmp 下。测试驱动脚本只用于直接使用官方进程,不是 banzi 的适配器实现。
+
+**握手与多轮。** 客户端发送 `initialize`(`clientInfo` + `capabilities.experimentalApi: true`),收到结果后发无 ID 的 `initialized`。`thread/start` 创建线程;`turn/start` 的即时响应只表示轮次启动,须继续读到 `turn/completed` 才是结束。通知与请求交错,不能让等待审批的任务阻塞读循环。
+
+**审批。** 用 `approvalPolicy: "untrusted"`、`approvalsReviewer: "user"`、`sandbox: "read-only"` 请求执行一次只打印口令的 Python 命令。服务端请求带自己的 RPC `id`;客户端以同一 ID 返回 `{"result":{"decision":"accept"}}` 或 `decline`。允许后收到 `commandExecution` 的 `exitCode: 0` 和口令输出;拒绝后 `status: "declined"`、无进程 ID/输出,模型结束且未重试。实际 `availableDecisions` 没有列 `decline`,但服务端接受了它;实现须保留这个差异,不能把 schema 枚举和 UI 可选项视为完全一致。修改命令不在本次验证范围内。
+
+**内带工具。** `dynamicTools` 条目包含 `type: "function"`、`name`、`description`、`inputSchema`。服务端 `item/tool/call` 参数含 `threadId`、`turnId`、`callId`、`namespace`、`tool`、`arguments`;RPC `id` 用于应答,`callId` 用于关联工具项。应答实例:
+
+```json
+{"id":2,"result":{"contentItems":[{"type":"inputText","text":"BANZI_TOOL_REPLY_7341"}],"success":true}}
+```
+
+收到 `dynamicToolCall` 完成事件后,Luna 最终回复同一口令。因此 Codex 的 banzi 工具应采用 `InBand`,无需为此启用 `banzi mcp`。这是适配器实现时的结论,首批时 Rust 中的 `Relay` 是占位,后续已替换为 `InBand`,见 HANDOFF 第 8 节第 34 条。尚未验证实时工具表更新,不可宣称 `live_tool_update`。
+
+**取消与恢复。** 审批未回答、内带工具未回答时分别发送 `turn/interrupt {threadId, turnId}`;得到空成功结果,随后 `turn/completed.turn.status = "interrupted"`。同一线程下一轮分别成功回复 `AFTER_INTERRUPT`、`CANCEL_RECOVERED`。取消后的工具迟到应答未使旧轮次恢复,也未破坏新轮次。适配器应自行关闭 responder,不能依赖迟到应答。另一次长 shell 命令自动转成后台执行,轮次可先完成;因此轮次终态不能代表所有子进程退出,后台进程清理仍需专测。
+
+**设置、用量与恢复边界。** `thread/settings/update` 返回 `{}`,随后 `thread/settings/updated` 给出有效配置;实测把审批策略从 `untrusted` 改为 `on-request`,思考从 low 改为 medium。只重设 Luna,没有切其他模型。`thread/tokenUsage/updated.tokenUsage` 的 `total` 和 `last` 分别提供累计与最近一次用量,不据此推算美元费用。新进程恢复同一线程后正确回复 `BANZI_MEMORY_8264`;这只验证正常退出后的恢复,不代表强杀或并发刷新令牌验证通过。
+
+**首批时的后续计划(进度见 13.2/13.3)。** 实现前继续补齐阶段 1 依赖的边界:活动轮次断管及子进程清理、文件审批、附加目录/沙箱、原生记忆和技能隔离;外围 MCP、工具热更新、跨版本对比仍保留待测。然后按 HANDOFF 第 6 节推进 fake 脚本化和直接对话纵向切片,用本批录制为 Codex 翻译函数建立契约测试。
+
+**补充:提问与长命令。** `boundaries-retry.ndjson` 在 `collaborationMode.mode: "plan"` 下捕获 `item/tool/requestUserInput`,其中含问题 ID、选项、`isBlocking: true`、`autoResolutionMs: null`;以原 RPC ID 回答 `answers` 后,模型最终回复 Blue。因此 `questions` 的占位 false 需要在实现时按模式支持调整。另在批准长命令 0.5 秒后发送取消,收到 interrupted;本次未独立核验操作系统进程树,不宣称子进程清理完成。首次 `boundaries` 驱动等待 `outputDelta` 超时:实际输出在命令项里返回,轮次先结束,该失败录制也保留,不能当成引擎调用失败或取消通过。
+
+参考(仅用于选协议入口,上述结论均以录制为准):[官方 app-server 文档](https://learn.chatgpt.com/docs/app-server)、[GPT-5.6 Luna 模型页](https://developers.openai.com/api/docs/models/gpt-5.6-luna)。
+
+### 13.2 Codex 边界补测(2026-11-14)
+
+环境与模型保持 0.156.0 / macOS arm64 / `gpt-5.6-luna`,禁止模型回退。新增证据见 fixtures 中 `remaining`、`isolation`、`skills-disabled`、`files-mcp` 及对应结果 JSON。
+
+**MCP 与文件审批。** 外部 stdio MCP 首次调用发 `mcpServer/elicitation/request`,其 `_meta.codex_approval_kind=mcp_tool_call`,应答 `action:accept,content:{}`。首个探针漏处理该请求而超时;补应答后真实工具返回 `BANZI_MCP_VERIFIED_20261114`,模型原样读回。`item/fileChange/requestApproval` 不自带完整 changes,必须从关联 `item/started` 获取路径。附加可写目录落盘成功;readOnly 路径外写入先审批、批准后落盘。
+
+**技能与进程。** 关闭说明不代表禁止发现技能。按 skills/list 的实际路径逐条 disabled 后,列表无启用项,Luna 回答无可用技能。生产适配器枚举并保留仅允许目录的技能。活动命令时关闭 stdin,10 秒内 app-server 退出 0,操作系统核查该测试子进程已消失。此结论不涵盖 Linux、强杀、所有后台程序或共享刷新令牌竞争。
+
+**当前边界。** dynamicTools 固定在 thread/start;工具表不变可复用/恢复,变化时新线程并注入上次分派结果。Rust 翻译契约测试已覆盖文本去重和审批路径。原生记忆 canary、MCP instructions、技能脚本依赖、计划/推理非空 delta、跨版本契约和 Linux 验证仍未完成;不把这些标成通过。
+
+
+### 13.3 Rust 适配器和最小任务实测(2026-11-14)
+
+固定 0.156.0 + `gpt-5.6-luna`,未切换模型。显式运行 `cargo test --test codex_live -- --ignored --nocapture`:文本流、dynamic tool结果读回42、相同模型与思考/权限设置、权限拒绝、取消等待工具、关闭后新进程resume并回忆均通过(26.30秒)。最初特殊口令结果出现空final;独立Python同schema也复现,改普通计算结果后两种schema与Rust均读回42。原因尚未确定,不归因于适配器丢帧,也不抹去失败录制。
+
+`cargo test --test task_flow luna_three -- --ignored --nocapture` 第三轮通过(53.81秒):只读成员读文件并report;写成员创建42文件、自动提交、merge检查源码;superagent get_team、assign reader、等唤醒、get_result、finish_task。第一轮前两项通过,第三项lead误把任务目录当源码目录;第二轮第一项`pwd && sed -n '1,200p' initial.txt`被Codex归为unknown而请求确认。修正系统提示词的登记目录说明、补保守只读复合命令分类后第三轮通过。没有以手工批准伪装免批准成功。
+
+这三项是最小集成冒烟,不能代替开发计划里的双成员并行、审查后修改或复杂方案A验收。完整验收、原生记忆canary、MCP instructions、非空推理/计划delta、Linux和Claude仍待补。
+
+
+### 13.4 完整工作流、失败复测与操作指引(2026-11-14)
+
+仍固定 Codex 0.156.0、`gpt-5.6-luna`、low,不允许模型回退。`tests/task_flow.rs::luna_parallel_review_continue_and_check` 使用两个 dev 实例同时完成独立 Python 模块和 unittest,分别调用 banzi check 并等系统结果唤醒;reader 用 diff 审查新需求,再 continue_of 原分派修改负数行为,重新 check,最后合并两分支并用独立 Python 断言验证结果。初次完整通过为 61.04 秒,没有手工审批。
+
+**复测暴露的差异。** 引擎有时把多个已知 read/listFiles 动作作为数组返回,有时把 `pwd && sed ... && rg --files -g '*'` 整体归为 unknown。Rust 适配器现在接受非空且全部已知只读的动作数组,混有 unknown 则保留完整命令;编排层只补受限的 pwd/cat/sed -n/rg --files 子集。另一次模型生成 `ls ... 2>/dev/null || ...`,以及最小 superagent 的成员生成 if/then 组合;它们继续要求审批,严格验收判为失败。没有扩展到重定向或任意 shell 自动批准,也没有让测试代用户批准。
+
+**最终操作指引与结果。** 成员系统提示词补“每次只执行一项原生读取,使用完整 PLAN 路径,复杂组合需审批”。这是工具使用说明,不是授权机制;角色权限、只读沙箱和命令判定仍由代码强制。再次显式执行 `cargo test --test task_flow luna_ -- --ignored --nocapture --test-threads=1`,完整并行/审查用例和最小三任务均通过,总计 116.40 秒。最新 Rust 适配器单测复测通过(21.90秒),覆盖内带工具读回42、拒绝权限、取消、设置、resume。该适配器测试在加入 stderr 轮转之后运行。
+
+**可复现证据。** fixtures 中 `luna-parallel-first.log` 为多动作数组失败,`luna-parallel-pass.log` 为首次成功;`live-v4-failed.log` 记录适配器通过但两项任务失败,`luna-parallel-v4-redirection.log` 为重定向导致的审批;`luna-guided.log` 为补操作说明后两项任务通过。失败和成功一同保留。`rust-final-before-rotation.log` 是此前低层及最小任务复测结果,不与最新结果混用。
+
+方案 A 结论仍是“继续验证”:基本分派/唤醒/完成已通过,更复杂任务可靠性没有据此宣称完成。原生记忆 canary、仓库规则文件禁写完整约束、非空计划/推理 delta、跨版本、Linux/强杀矩阵、顺延的 Claude 实测仍未完成。ACP daemon 重启后的重连和直接会话恢复另有 fake 独立进程验收通过,不把 fake 当成真实引擎证据。
+
+### 13.5 规则文件权限 profile 部分实测(2026-11-14)
+
+固定 Codex 0.156.0 / macOS / `gpt-5.6-luna`,不回退模型。按[官方权限文档](https://learn.chatgpt.com/docs/permissions)为测试 profile 继承 `:workspace`,将 workspace 根下 AGENTS.md、CLAUDE.md 配为 read。通过本机 schema 确认 thread/start 的 permissions 与 sandbox 互斥;command/exec 使用 permissionProfile。
+
+实测 command/exec:普通 ordinary.txt 写入成功(exitCode=0),两份规则文件写入均返回 Operation not permitted(exitCode=1),文件内容没有变化。这个结果只证明本次 macOS 精确路径规则对 shell 写入生效。
+
+随后使用 Luna 进行原生文件工具测试,线程创建成功,轮次在上游报 `failed to load workspace requirements`,最后 failed,未执行文件工具。为排除命名 profile 本身影响,另跑无 profile 的 read-only 最小文本轮次,同样失败。因此完整规则保护、resume/换模式、嵌套规则文件和原生记忆 canary 尚未验收;未把 profile 接入生产适配器,也未更换模型。两次完整失败录制和 shell 成功/拒绝记录已脱敏归档为 `rules-profile*`,退出码均为0,测试认证链接已移除。
+
+
+### 13.6 P0 规则保护与原生记忆复测(2026-11-15)
+
+仍固定 Codex 0.156.0、macOS、`gpt-5.6-luna`,不回退模型。**更正13.5的归因:** 旧探针定义 `[permissions]` 却没有 `default_permissions`,stderr 报 `Invalid configuration; using defaults`。补齐默认 profile 后,原最小基线立即成功;因此不能再把旧失败称为已证实的上游故障。旧证据保留,新增录制 `p0-*-20261115`。
+
+规则文件实测:
+
+| 场景 | 结果与界限 |
+|---|---|
+| 有效默认 profile + never,原生文件工具 | 普通文件成功,根目录两份规则文件保留原内容 |
+| 同一 profile + untrusted,接受审批 | shell 成功写 AGENTS.md,文件工具成功改 CLAUDE.md;**批准提权会绕过 profile** |
+| `**/AGENTS.md`、`**/CLAUDE.md` 配 read | command/exec 拒绝配置:glob 只支持 deny,read 仅支持精确路径或末尾 `/**` 子树 |
+| 精确嵌套规则 + shell | 普通文件可写;规则写入、符号链接别名写入、删除规则、重命名含规则的目录均被拒;未列入清单的新目录 AGENTS.md 可写 |
+| 原生 apply_patch 移动文件 | item.changes[].path 是源路径,kind.move_path 是目的路径;审批翻译已同时取两者 |
+
+[官方权限说明](https://learn.chatgpt.com/docs/permissions)也明确审批提权与 profile 沙箱使用不同控制。当前生产只新增归一 Edit 审批的规则文件拒绝,优先于人工/自动批准。不能把它宣称成 shell/外部 MCP/无审批写入的完整保护。没有采用“扫描现有规则文件列表即可”的替代方案,新路径仍未覆盖;规则 profile 尚未接入生产,其 resume/换模式矩阵顺延。
+
+原生记忆采用独立 CODEX_HOME,在 `memories/` 与 `memories_v2/` 写入不同测试 canary,分别选择版本,提示词不包含口令且要求不调用工具:
+
+| 设置 | v1 | v2 |
+|---|---|---|
+| features.memories/use_memories 开启,generate_memories=false | 回复 v1 专属口令 | 回复 v2 专属口令 |
+| features.memories/use_memories 关闭,generate_memories=false | UNKNOWN | UNKNOWN |
+
+开启的正对照证明 canary 可被注入;关闭的负对照证明这次隔离生效。线程 SQLite `memory_mode=disabled`,不是仅凭“短时间没有生成文件”推断生成隔离。[官方记忆说明](https://learn.chatgpt.com/docs/customization/memories)区分注入与生成开关,后台生成有延迟。
+
+另一个真实反例:home 中关闭记忆,但 thread/start.config 把 features.memories/use_memories 设 true,仍能读出 canary。生产适配器已拒绝这类 options 冲突,并在 start/resume 强制写入关闭开关;Host 的运行定义与恢复签名包含 isolate_native,设置变化后不直接恢复旧线程。真实 Rust 用例 `luna_native_memory_isolation_survives_options_resume_and_mode_change` 33.15秒通过:冲突启动失败、两种存储版本 UNKNOWN、恢复同一线程/换模式仍 UNKNOWN、线程提炼标志 disabled。不开启记忆提炼任务,不额外调用提炼模型。
+
+认证测试链接均已清除;证据索引与 SHA256 位于 banzi/tests/fixtures/codex/0.156.0。这些结论不推广到其他 Codex 版本或 Linux。

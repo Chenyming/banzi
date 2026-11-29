@@ -1,0 +1,24 @@
+name: check
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  check:
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, macos-14]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: 工具链与工作区临时目录
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+          rustup default stable
+          mkdir -p tmp docs/tmp
+          echo "TMPDIR=$PWD/docs/tmp" >> "$GITHUB_ENV"
+          echo "TEMP=$PWD/docs/tmp" >> "$GITHUB_ENV"
+          echo "TMP=$PWD/docs/tmp" >> "$GITHUB_ENV"
+      - run: cargo fmt --check
+      - run: cargo test --locked --tests
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: python3 script/check-layers.py

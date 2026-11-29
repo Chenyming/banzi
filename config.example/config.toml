@@ -1,0 +1,106 @@
+[gateway]
+listen = "127.0.0.1:8765"            # App(WebSocket);经 VPN 或 frp 访问
+socket = "~/.local/state/banzi/control.sock"   # CLI 和 banzi acp 桥接
+# public_url = "wss://banzi.example.com/"    # App 实际可访问的 VPN/frp 地址,用于 devices add
+
+# Claude Code 接入顺延,当前示例全部使用实测通过的 Codex。
+
+[engines.codex]
+adapter = "codex-app-server"      # 官方 app-server(JSON-RPC over stdio)
+command = "codex"
+version = "0.156.0"
+
+[engines.fake]
+adapter = "fake"                  # 测试和 App fake 环境
+
+# [engines.myagent]               # 外置适配器:一个说 banzi 适配器协议的独立程序(自研 agent、边车)
+# adapter = "external"
+# command = "/usr/local/bin/myagent"
+# args = ["--banzi"]
+
+[mcp.context7]
+command = "npx"
+args = ["-y", "@upstash/context7-mcp"]
+
+# ---- agent 定义:独立于项目组,可复用。项目组的成员和 superagent 都引用它 ----
+# 一个定义 = 引擎(经适配器封装)+ 模型 + system prompt + 技能。不含任何项目相关的东西。
+[agents.orchestrator]
+engine = "codex"
+model = "gpt-5.6-luna"
+description = "带头人:拆任务、选人、分派、汇总结果"
+prompt_file = "prompts/superagent.md"
+skills = ["orchestration"]
+# 不用写 deny_tools:放在 superagent 位置上时,系统按位置禁改文件、禁执行命令
+
+[agents.coder]
+engine = "codex"
+model = "gpt-5.6-luna"
+description = "写代码,跑检查和测试"
+mode = "workspace-write"
+thinking = "high"                 # 思考深度;取值由引擎决定,原样传给适配器
+# mcp = ["context7"]             # 按需启用外部 MCP
+skill_scope = { tags = ["git"] }  # 能检索到的技能范围
+skills = ["git-commit"]           # 每次启动都预加载的技能
+# options = { … }                 # 其余引擎特有的配置,键值原样传给适配器
+
+[agents.reviewer]
+engine = "codex"
+model = "gpt-5.6-luna"
+description = "审查 diff,找正确性和边界问题,不改代码"
+mode = "read-only"
+prompt_file = "prompts/reviewer.md"
+skill_scope = { tags = ["review"] }
+skills = ["code-review"]
+
+[agents.assistant]
+engine = "codex"
+model = "gpt-5.6-luna"
+description = "整理文档、笔记之类的轻量工作"
+
+# 项目组没有自己指定时,superagent 位置用哪个 agent 定义
+[superagent]
+agent = "orchestrator"
+
+[skills]
+mode = "native"                          # native | center
+local_library = "~/.config/banzi/skills"
+skit = "skit"                        # 技能中心工具;同一个可执行文件:`skit mcp` 作为本地 MCP 注入,`skit load` 用于预加载
+cache = "~/.cache/skit"
+
+[auth]
+claude_home = "~/.claude"
+codex_home = "~/.codex"
+
+[limits]
+max_agents_total = 8             # 实例进程上限,按内存定
+idle_timeout_minutes = 30        # 空闲实例回收
+default_assignment_max_turns = 50
+default_assignment_max_minutes = 120
+default_task_max_wakeups = 30
+default_task_max_assignments = 20
+default_task_max_failed = 5
+
+# 按写入模式的默认授权策略;成员的 auto_approve / auto_approve_commands 在此基础上覆盖
+[policies.worktree]
+allow = ["read", "search", "edit", "registered_commands"]
+ask = ["git push", "network_write", "delete_outside_workdir"]
+[policies.read]
+allow = ["read", "search"]
+[policies.direct]
+allow = ["read", "search", "edit"]
+
+[breakers]
+member_crash = { count = 3, window_minutes = 10 }
+tool_failures = { count = 3, window_minutes = 30 }
+
+[recovery]
+auto_resume = false
+
+[records]
+raw_retention_days = 90
+
+[notify]
+# ntfy_url = "https://ntfy.example.com/agents"
+
+[memory]
+isolate_native = true

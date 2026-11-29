@@ -1,0 +1,180 @@
+//! 配置目录和数据目录的布局(方案 3、5.1)。所有路径拼接都放在这里,
+//! 其他模块不自己拼目录名,目录结构变化时只改这一个文件。
+//!
+//! ```text
+//! <配置目录>  ~/.config/banzi/            agent 不可写(R-TEAM-5)
+//! ├─ config.toml
+//! ├─ teams/<项目组>.toml
+//! ├─ teams/<项目组>.templates.d/<模板>.toml   tasks save-template 生成(方案 4.9)
+//! ├─ prompts/、rules/                    配置里 prompt_file / rules_file 的相对根
+//! └─ skills/                             native 模式的本地技能库
+//!
+//! <数据目录>  ~/.local/share/banzi/
+//! ├─ state.sqlite
+//! ├─ memory/                             全局记忆(Git 仓库)
+//! ├─ sessions/<会话>/                    不属于任何任务的会话记录
+//! ├─ logs/banzi.log、logs/agents/<成员>-<实例>.log
+//! └─ teams/<项目组>/
+//!    ├─ memory/                          项目组记忆(Git 仓库)
+//!    ├─ homes/<成员>/                    成员运行目录(CLAUDE_CONFIG_DIR / CODEX_HOME)
+//!    ├─ cache/<成员>-<实例>/             构建缓存,跨任务复用
+//!    └─ tasks/<任务>/
+//!       ├─ PLAN.md、<成员>.<名称>.*      任务共享文件
+//!       ├─ worktrees/<成员>-<实例>/
+//!       ├─ scratch/<成员>-<实例>/
+//!       └─ records/{sessions/<会话>.ndjson[.zst], tools/<请求>.log, transcript.md, manifest.json}
+//! ```
+
+use crate::ids::{InstanceId, MemberId, SessionId, TaskId, TeamId, ToolRequestId};
+use std::path::{Path, PathBuf};
+
+pub const ENV_CONFIG_DIR: &str = "BANZI_CONFIG_DIR";
+pub const ENV_DATA_DIR: &str = "BANZI_DATA_DIR";
+
+/// 进程启动时确定一次,之后到处传引用。
+#[derive(Clone, Debug)]
+pub struct Dirs {
+    pub config: PathBuf,
+    pub data: PathBuf,
+}
+
+impl Dirs {
+    /// 优先级:命令行参数 → 环境变量 → 默认值。
+    /// 默认值在 Linux 和 macOS 上都用 `~/.config/banzi`、`~/.local/share/banzi`(文档写死的路径,
+    /// 不跟随 macOS 的 `~/Library`)。
+    pub fn resolve(config: Option<PathBuf>, data: Option<PathBuf>) -> Self {
+        let home = home_dir();
+        let config = config
+            .or_else(|| std::env::var_os(ENV_CONFIG_DIR).map(PathBuf::from))
+            .unwrap_or_else(|| home.join(".config/banzi"));
+        let data = data
+            .or_else(|| std::env::var_os(ENV_DATA_DIR).map(PathBuf::from))
+            .unwrap_or_else(|| home.join(".local/share/banzi"));
+        Self { config, data }
+    }
+
+    // ---- 配置目录 ----
+
+    pub fn global_config(&self) -> PathBuf {
+        self.config.join("config.toml")
+    }
+    pub fn teams_config_dir(&self) -> PathBuf {
+        self.config.join("teams")
+    }
+    pub fn team_templates_dir(&self, team: &TeamId) -> PathBuf {
+        self.teams_config_dir().join(format!("{team}.templates.d"))
+    }
+
+    // ---- 数据目录:全局 ----
+
+    pub fn sqlite(&self) -> PathBuf {
+        self.data.join("state.sqlite")
+    }
+    pub fn global_memory(&self) -> PathBuf {
+        self.data.join("memory")
+    }
+    pub fn direct_session(&self, session: &SessionId) -> PathBuf {
+        self.data.join("sessions").join(session.as_str())
+    }
+    pub fn daemon_log(&self) -> PathBuf {
+        self.data.join("logs/banzi.log")
+    }
+    pub fn agent_log(&self, instance: &InstanceId) -> PathBuf {
+        self.data.join(format!("logs/agents/{instance}.log"))
+    }
+
+    // ---- 数据目录:项目组 ----
+
+    pub fn team(&self, team: &TeamId) -> PathBuf {
+        self.data.join("teams").join(team.as_str())
+    }
+    pub fn team_memory(&self, team: &TeamId) -> PathBuf {
+        self.team(team).join("memory")
+    }
+    pub fn member_home(&self, team: &TeamId, member: &MemberId) -> PathBuf {
+        self.team(team).join("homes").join(member.as_str())
+    }
+    pub fn instance_cache(&self, team: &TeamId, instance: &InstanceId) -> PathBuf {
+        self.team(team).join("cache").join(instance.to_string())
+    }
+
+    // ---- 数据目录:任务 ----
+
+    pub fn task(&self, team: &TeamId, task: &TaskId) -> PathBuf {
+        self.team(team).join("tasks").join(task.as_str())
+    }
+    pub fn task_plan(&self, team: &TeamId, task: &TaskId) -> PathBuf {
+        self.task(team, task).join("PLAN.md")
+    }
+    pub fn worktree(&self, team: &TeamId, task: &TaskId, instance: &InstanceId) -> PathBuf {
+        self.task(team, task)
+            .join("worktrees")
+            .join(instance.to_string())
+    }
+    pub fn scratch(&self, team: &TeamId, task: &TaskId, instance: &InstanceId) -> PathBuf {
+        self.task(team, task)
+            .join("scratch")
+            .join(instance.to_string())
+    }
+    pub fn task_records(&self, team: &TeamId, task: &TaskId) -> PathBuf {
+        self.task(team, task).join("records")
+    }
+    pub fn raw_session_log(&self, team: &TeamId, task: &TaskId, session: &SessionId) -> PathBuf {
+        self.task_records(team, task)
+            .join(format!("sessions/{session}.ndjson"))
+    }
+    pub fn tool_log(&self, team: &TeamId, task: &TaskId, request: &ToolRequestId) -> PathBuf {
+        self.task_records(team, task)
+            .join(format!("tools/{request}.log"))
+    }
+    pub fn transcript(&self, team: &TeamId, task: &TaskId) -> PathBuf {
+        self.task_records(team, task).join("transcript.md")
+    }
+}
+
+/// 任务分支名(R-WS-2):`banzi/<项目组>/<任务>/<成员>-<实例>`。
+pub fn branch_name(team: &TeamId, task: &TaskId, instance: &InstanceId) -> String {
+    format!("banzi/{team}/{task}/{instance}")
+}
+
+/// 展开配置里的 `~/`。配置中的相对路径(prompt_file、rules_file)相对配置目录,由调用方拼接。
+pub fn expand_tilde(path: &str) -> PathBuf {
+    match path.strip_prefix("~/") {
+        Some(rest) => home_dir().join(rest),
+        None if path == "~" => home_dir(),
+        None => PathBuf::from(path),
+    }
+}
+
+fn home_dir() -> PathBuf {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| Path::new("/").to_path_buf())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn layout_matches_design() {
+        let dirs = Dirs {
+            config: "/c".into(),
+            data: "/d".into(),
+        };
+        let team = TeamId::from("zed");
+        let task = TaskId::from_seq(3);
+        let instance = InstanceId {
+            member: "server-dev".into(),
+            index: 1,
+        };
+        assert_eq!(
+            dirs.worktree(&team, &task, &instance),
+            PathBuf::from("/d/teams/zed/tasks/t_3/worktrees/server-dev-1")
+        );
+        assert_eq!(
+            branch_name(&team, &task, &instance),
+            "banzi/zed/t_3/server-dev-1"
+        );
+    }
+}

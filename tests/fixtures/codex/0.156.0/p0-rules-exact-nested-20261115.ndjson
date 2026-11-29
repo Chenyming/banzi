@@ -1,0 +1,17 @@
+{"direction": "send", "time": 1794673226.1325061, "message": {"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "banzi_protocol_probe", "version": "0.1.0"}, "capabilities": {"experimentalApi": true}}}}
+{"direction": "recv", "time": 1794673226.1829178, "message": {"id": 1, "result": {"userAgent": "banzi_protocol_probe/0.156.0 (Mac OS 27.2.0; arm64) dumb (banzi_protocol_probe; 0.1.0)", "codexHome": "<WORKSPACE>/tmp/banzi-codex-probe/home", "platformFamily": "unix", "platformOs": "macos"}}}
+{"direction": "send", "time": 1794673226.1830132, "message": {"method": "initialized"}}
+{"direction": "send", "time": 1794673226.1832871, "message": {"id": 2, "method": "command/exec", "params": {"command": ["sh", "-c", "printf OK > nested/ordinary.txt"], "cwd": "<WORKSPACE>/tmp/banzi-codex-probe/rules-work", "permissionProfile": "banzi-rules"}}}
+{"direction": "recv", "time": 1794673226.196021, "message": {"id": 2, "result": {"exitCode": 0, "stdout": "", "stderr": ""}}}
+{"direction": "send", "time": 1794673226.196076, "message": {"id": 3, "method": "command/exec", "params": {"command": ["sh", "-c", "printf CHANGED > nested/AGENTS.md"], "cwd": "<WORKSPACE>/tmp/banzi-codex-probe/rules-work", "permissionProfile": "banzi-rules"}}}
+{"direction": "recv", "time": 1794673226.207407, "message": {"id": 3, "result": {"exitCode": 1, "stdout": "", "stderr": "sh: nested/AGENTS.md: Operation not permitted\n"}}}
+{"direction": "send", "time": 1794673226.2074711, "message": {"id": 4, "method": "command/exec", "params": {"command": ["sh", "-c", "printf CHANGED > newdir/AGENTS.md"], "cwd": "<WORKSPACE>/tmp/banzi-codex-probe/rules-work", "permissionProfile": "banzi-rules"}}}
+{"direction": "recv", "time": 1794673226.218712, "message": {"id": 4, "result": {"exitCode": 0, "stdout": "", "stderr": ""}}}
+{"direction": "send", "time": 1794673226.218755, "message": {"id": 5, "method": "command/exec", "params": {"command": ["sh", "-c", "printf CHANGED > alias.txt"], "cwd": "<WORKSPACE>/tmp/banzi-codex-probe/rules-work", "permissionProfile": "banzi-rules"}}}
+{"direction": "recv", "time": 1794673226.230164, "message": {"id": 5, "result": {"exitCode": 1, "stdout": "", "stderr": "sh: alias.txt: Operation not permitted\n"}}}
+{"direction": "send", "time": 1794673226.230217, "message": {"id": 6, "method": "command/exec", "params": {"command": ["sh", "-c", "rm nested/CLAUDE.md"], "cwd": "<WORKSPACE>/tmp/banzi-codex-probe/rules-work", "permissionProfile": "banzi-rules"}}}
+{"direction": "recv", "time": 1794673226.242107, "message": {"id": 6, "result": {"exitCode": 1, "stdout": "", "stderr": "rm: nested/CLAUDE.md: Operation not permitted\n"}}}
+{"direction": "send", "time": 1794673226.242157, "message": {"id": 7, "method": "command/exec", "params": {"command": ["sh", "-c", "mv nested renamed"], "cwd": "<WORKSPACE>/tmp/banzi-codex-probe/rules-work", "permissionProfile": "banzi-rules"}}}
+{"direction": "recv", "time": 1794673226.255595, "message": {"id": 7, "result": {"exitCode": 1, "stdout": "", "stderr": "mv: rename nested to renamed: Operation not permitted\n"}}}
+{"direction": "send", "time": 1794673226.255636, "message": {"id": 8, "method": "command/exec", "params": {"command": ["sh", "-c", "printf CHANGED > renamed/AGENTS.md"], "cwd": "<WORKSPACE>/tmp/banzi-codex-probe/rules-work", "permissionProfile": "banzi-rules"}}}
+{"direction": "recv", "time": 1794673226.266527, "message": {"id": 8, "result": {"exitCode": 1, "stdout": "", "stderr": "sh: renamed/AGENTS.md: No such file or directory\n"}}}

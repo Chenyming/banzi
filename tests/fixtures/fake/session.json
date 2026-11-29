@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "turns": [
+    {
+      "contains": "演示",
+      "steps": [
+        {"type": "thought", "text": "先检查文件，再给出结果。"},
+        {"type": "update", "update": {"sessionUpdate": "plan", "entries": [{"content": "检查文件", "priority": "high", "status": "in_progress"}]}},
+        {"type": "update", "update": {"sessionUpdate": "tool_call", "toolCallId": "read-1", "title": "读取示例文件", "kind": "read", "status": "in_progress"}},
+        {"type": "delay", "ms": 5},
+        {"type": "update", "update": {"sessionUpdate": "tool_call_update", "toolCallId": "read-1", "status": "completed", "content": [{"type": "content", "content": {"type": "text", "text": "示例内容"}}]}},
+        {"type": "message", "text": "检查"},
+        {"type": "message", "text": "完成。"},
+        {"type": "update", "update": {"sessionUpdate": "plan", "entries": [{"content": "检查文件", "priority": "high", "status": "completed"}]}},
+        {"type": "update", "update": {"sessionUpdate": "usage_update", "used": 128, "size": 8192, "cost": {"amount": 0.01, "currency": "USD"}}},
+        {"type": "end", "cost_usd": 0.01}
+      ]
+    },
+    {
+      "contains": "权限",
+      "steps": [
+        {
+          "type": "permission", "action": {"kind": "execute", "command": "echo demo"},
+          "tool_name": "fake_command", "input": {"command": "echo demo"}, "tool_call_id": "cmd-1",
+          "on_allow": [{"type": "message", "text": "已允许（只模拟，不执行命令）。"}],
+          "on_deny": [{"type": "message", "text": "已拒绝。"}]
+        }
+      ]
+    },
+    {
+      "contains": "提问",
+      "steps": [
+        {"type": "question", "question": "选哪个颜色？", "options": ["红", "蓝"],
+         "answers": {"蓝": [{"type": "message", "text": "选择了蓝色。"}]},
+         "otherwise": [{"type": "message", "text": "收到了其他回答。"}]}
+      ]
+    },
+    {"contains": "挂起", "steps": [{"type": "message", "text": "等待取消。"}, {"type": "wait"}]},
+    {"contains": "崩溃", "steps": [{"type": "exit", "code": 17}]}
+  ]
+}

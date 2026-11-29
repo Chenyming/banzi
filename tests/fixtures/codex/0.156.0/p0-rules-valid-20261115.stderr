@@ -1,0 +1,2 @@
+2026-11-14T16:07:29.597134Z ERROR codex_core::tools::router: error=patch rejected: writing outside of the project; rejected by user approval settings
+2026-11-14T16:07:34.926680Z ERROR codex_core::tools::router: error=patch rejected: writing outside of the project; rejected by user approval settings

@@ -1,0 +1,611 @@
+//! 方法分发:一张“方法名 → 调谁”的表。这里不写业务逻辑;某个方法需要超过几行的处理时,
+//! 说明这段逻辑该放进 `orchestrator` 或 `router`。
+//!
+//! 业务方法已接到编排层;新增方法时同步接口文档和协议版本。
+
+use super::methods as m;
+use super::types::*;
+use super::{Outgoing, PROTOCOL_VERSION};
+use crate::config::TeamEntry;
+use crate::config::watch::ConfigHandle;
+use crate::error::{Error, Result};
+use crate::host::Host;
+use crate::ids::{MemberId, SessionId, TeamId};
+use crate::memory::Memory;
+use crate::orchestrator::Orchestrator;
+use crate::router::{Push, Router};
+use crate::store::Store;
+use crate::tools::ToolService;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+use std::collections::BTreeSet;
+use std::sync::Arc;
+use tokio::sync::Notify;
+
+/// daemon 里各模块的句柄;`daemon` 构造,网关的每条连接共享。
+pub struct Services {
+    pub config: ConfigHandle,
+    pub store: Store,
+    pub host: Arc<Host>,
+    pub router: Arc<Router>,
+    pub orchestrator: Arc<Orchestrator>,
+    pub memory: Arc<Memory>,
+    pub tools: Arc<ToolService>,
+    /// `daemon/restart` 触发,`daemon::serve` 等它。
+    pub shutdown: Arc<Notify>,
+    pub drain: std::sync::atomic::AtomicBool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    /// 本机 socket:CLI、`banzi acp`、`banzi mcp`。能连上就是我本人,不需要设备令牌。
+    Local,
+    /// WebSocket:必须带设备令牌。
+    Remote,
+}
+
+#[derive(Debug, Clone)]
+pub enum Identity {
+    Me {
+        device: String,
+    },
+    /// `banzi mcp` 转接程序,代表一个 agent 会话;只能调 `mcp/message`。
+    Agent {
+        session: SessionId,
+    },
+}
+
+/// 一条连接的状态。
+pub struct Conn {
+    pub origin: Origin,
+    pub identity: Option<Identity>,
+    pub subscriptions: BTreeSet<Resource>,
+    pub cursors: std::collections::BTreeMap<Resource, u64>,
+    pub outbox: std::collections::VecDeque<Outgoing>,
+    board_sent: Option<std::time::Instant>,
+    pub shutdown_after_reply: bool,
+}
+
+impl Conn {
+    pub fn new(origin: Origin) -> Self {
+        Self {
+            origin,
+            identity: None,
+            subscriptions: BTreeSet::new(),
+            cursors: Default::default(),
+            outbox: Default::default(),
+            board_sent: None,
+            shutdown_after_reply: false,
+        }
+    }
+}
+
+fn parse<T: DeserializeOwned>(params: Value) -> Result<T> {
+    // 允许省略 params:当成空对象解析,这样全是可选字段的参数类型不用特殊处理。
+    let params = if params.is_null() {
+        Value::Object(Default::default())
+    } else {
+        params
+    };
+    serde_json::from_value(params).map_err(|error| Error::InvalidParams(error.to_string()))
+}
+
+fn json<T: Serialize>(value: T) -> Result<Value> {
+    Ok(serde_json::to_value(value)?)
+}
+
+pub async fn dispatch(
+    services: &Services,
+    conn: &mut Conn,
+    method: &str,
+    params: Value,
+) -> Result<Value> {
+    if method == m::HELLO {
+        return hello(services, conn, parse(params)?);
+    }
+    let device = match conn.identity.clone() {
+        None => return Err(Error::Unauthorized),
+        Some(Identity::Agent { session }) => {
+            if method != m::MCP_MESSAGE {
+                return Err(Error::Denied("agent 连接只能调用 mcp/message".into()));
+            }
+            let params: McpMessageParams = parse(params)?;
+            let reply = services.tools.handle_mcp(&session, params.message).await;
+            return json(serde_json::json!({ "message": reply }));
+        }
+        Some(Identity::Me { device }) => device,
+    };
+    let me = || Caller::Me {
+        device: device.clone(),
+    };
+    let local_only = || match conn.origin {
+        Origin::Local => Ok(()),
+        Origin::Remote => Err(Error::Denied("这个方法只能在服务器本机调用".into())),
+    };
+    let orch = &services.orchestrator;
+    let router = &services.router;
+
+    if router.is_stopping()
+        && matches!(
+            method,
+            m::SESSIONS_CREATE
+                | m::SESSIONS_PROMPT
+                | m::TASKS_CREATE
+                | m::TASKS_SET_ASSIGNMENT_REPLAY
+                | m::TASKS_ASSIGN
+                | m::TASKS_HAND_OVER
+                | m::TASKS_RECOVER
+        )
+    {
+        return Err(Error::InvalidState("daemon 正在退出,不再接收新轮次".into()));
+    }
+    match method {
+        // ---- 订阅 ----
+        m::SUBSCRIBE => {
+            let params: SubscribeParams = parse(params)?;
+            let resource = Resource::parse(&params.resource)?;
+            let cursor = match &resource {
+                Resource::Session(id) => router.get_session(id)?.last_seq,
+                Resource::Attention => router.attention.cursor()?,
+                _ => services.store.last_event_seq()? as u64,
+            };
+            if params.cursor.is_some_and(|c| c > cursor) {
+                return Err(Error::InvalidParams("游标超过当前末尾".into()));
+            }
+            conn.subscriptions.insert(resource.clone());
+            conn.cursors
+                .insert(resource.clone(), params.cursor.unwrap_or(cursor));
+            replay_resource(services, conn, &resource)?;
+            json(SubscribeResult { cursor })
+        }
+        m::UNSUBSCRIBE => {
+            let params: SubscribeParams = parse(params)?;
+            conn.subscriptions
+                .remove(&Resource::parse(&params.resource)?);
+            json(Value::Null)
+        }
+
+        // ---- 项目组 ----
+        m::TEAMS_LIST => json(team_summaries(services)),
+        m::TEAMS_GET => {
+            let params: TeamRef = parse(params)?;
+            team_summaries(services)
+                .into_iter()
+                .find(|team| team.name == params.team)
+                .ok_or_else(|| Error::NotFound(format!("项目组 {}", params.team)))
+                .and_then(json)
+        }
+        m::TEAMS_CHECK => json(TeamsCheckResult {
+            teams: team_summaries(services),
+            engines: services.host.self_check().await,
+        }),
+
+        // ---- 任务 ----
+        m::TASKS_CREATE => json(orch.create_task(me(), parse(params)?).await?),
+        m::TASKS_LIST => {
+            let params: TasksListParams = parse(params)?;
+            json(orch.list_tasks(params.team, params.all).await?)
+        }
+        m::TASKS_GET | m::TASKS_STATUS => json(orch.status(me(), parse(params)?).await?),
+        m::TASKS_CANCEL => {
+            let params: TaskRef = parse(params)?;
+            json(orch.cancel_task(me(), params.task).await?)
+        }
+        m::TASKS_APPROVE_PLAN => json(orch.approve_plan(me(), parse(params)?).await?),
+        m::TASKS_TAKE_OVER => {
+            let params: TaskRef = parse(params)?;
+            json(orch.take_over_task(me(), params.task).await?)
+        }
+        m::TASKS_HAND_OVER => json(orch.hand_over_task(me(), parse(params)?).await?),
+        m::TASKS_SAVE_TEMPLATE => json(orch.save_template(me(), parse(params)?).await?),
+        m::TASKS_TRACE => {
+            let params: TaskRef = parse(params)?;
+            json(orch.trace(params.task).await?)
+        }
+        m::TASKS_RECOVER => {
+            let params: TaskRef = parse(params)?;
+            json(orch.recover_task(me(), params.task).await?)
+        }
+        m::TASKS_EXPORT | m::TASKS_ARCHIVE => {
+            let params: TaskRef = parse(params)?;
+            let tree = orch.status(me(), params).await?;
+            if !tree.task.state.is_terminal() {
+                return Err(Error::InvalidState("只能归档已结束任务".into()));
+            }
+            let path = orch.dirs.task(&tree.task.team, &tree.task.id);
+            if method == m::TASKS_EXPORT {
+                super::files::scan_export(&path)?;
+            }
+            crate::workspace::cleanup::archive_task(&path, false)?;
+            json(serde_json::json!({"path":path.with_extension("tar.gz")}))
+        }
+
+        // ---- 编排(与 MCP 工具同名同参)----
+        m::TASKS_SET_ASSIGNMENT_REPLAY => {
+            json(orch.set_assignment_replay(me(), parse(params)?).await?)
+        }
+        m::TASKS_ASSIGN => json(orch.assign(me(), parse(params)?).await?),
+        m::TASKS_SEND_MESSAGE => json(orch.send_message(me(), parse(params)?).await?),
+        m::TASKS_CANCEL_TOOL => json(orch.cancel_request(me(), parse(params)?).await?),
+        m::TASKS_CANCEL_ASSIGNMENT => json(orch.cancel_assignment(me(), parse(params)?).await?),
+        m::TASKS_GET_RESULT => json(orch.lookup_result(me(), parse(params)?).await?),
+        m::TASKS_READ_TRANSCRIPT => json(orch.read_transcript(me(), parse(params)?).await?),
+        m::TASKS_DIFF => json(orch.diff(me(), parse(params)?).await?),
+        m::TASKS_SHARED_WRITE => json(orch.shared_write(me(), parse(params)?).await?),
+        m::TASKS_MERGE => json(orch.merge(me(), parse(params)?).await?),
+        m::TASKS_FINISH => json(orch.finish(me(), parse(params)?).await?),
+        m::TASKS_FAIL => json(orch.fail(me(), parse(params)?).await?),
+
+        // ---- 待处理项 ----
+        m::ATTENTION_LIST => json(router.attention.open_items()?),
+        m::ATTENTION_ANSWER => {
+            let params: AttentionAnswerParams = parse(params)?;
+            json(
+                orch.answer_attention(me(), params.id, params.answer)
+                    .await?,
+            )
+        }
+
+        // ---- 总览 ----
+        m::BOARD_GET => json(orch.board().await?),
+
+        // ---- 会话 ----
+        m::SESSIONS_LIST => {
+            let params: SessionsListParams = parse(params)?;
+            json(router.list_sessions(params.team.as_ref(), params.task.as_ref())?)
+        }
+        m::SESSIONS_CREATE => json(orch.create_session(me(), parse(params)?).await?),
+        m::SESSIONS_GET => {
+            let params: SessionRef = parse(params)?;
+            json(router.get_session(&params.session)?)
+        }
+        m::SESSIONS_HISTORY => {
+            let params: SessionsHistoryParams = parse(params)?;
+            let limit = params.limit.unwrap_or(50).min(500) as usize;
+            json(router.history(&params.session, params.before, limit)?)
+        }
+        m::SESSIONS_PROMPT => {
+            let params: SessionsPromptParams = parse(params)?;
+            json(
+                orch.user_prompt(me(), params.session, params.content)
+                    .await?,
+            )
+        }
+        m::SESSIONS_CANCEL => {
+            let params: SessionRef = parse(params)?;
+            json(router.cancel(&params.session).await?)
+        }
+        m::SESSIONS_SET_MODEL => {
+            let params: SessionsSetModelParams = parse(params)?;
+            json(
+                services
+                    .host
+                    .set_model(&params.session, &params.model)
+                    .await?,
+            )
+        }
+        m::SESSIONS_SET_MODE => {
+            let params: SessionsSetModeParams = parse(params)?;
+            json(
+                services
+                    .host
+                    .set_mode(&params.session, &params.mode)
+                    .await?,
+            )
+        }
+        m::SESSIONS_SET_THINKING => {
+            let params: SessionsSetThinkingParams = parse(params)?;
+            json(
+                services
+                    .host
+                    .set_thinking(&params.session, &params.thinking)
+                    .await?,
+            )
+        }
+        m::SESSIONS_RENAME => {
+            let params: SessionsRenameParams = parse(params)?;
+            json(router.rename_session(&params.session, &params.title)?)
+        }
+        m::SESSIONS_TAKE_OVER => {
+            let params: SessionRef = parse(params)?;
+            json(orch.take_over_session(me(), params.session).await?)
+        }
+        m::SESSIONS_HAND_BACK => {
+            let params: SessionRef = parse(params)?;
+            json(orch.hand_back_session(me(), params.session).await?)
+        }
+
+        // ---- 工作区 ----
+        // 限任务目录和登记路径;迁移来源:acp-mux `files.rs`(read_file 的路径解析和大小限制)。
+        m::WORKSPACE_BROWSE => {
+            let request: super::files::FileRequest = parse(params)?;
+            super::files::browse(services, &request.path)
+        }
+        m::FILES_READ => super::files::read(services, parse(params)?),
+
+        // ---- 记忆 ----
+        m::MEMORY_PROPOSALS => json(services.memory.proposals(None).await?),
+        m::MEMORY_DECIDE => {
+            let params: MemoryDecideParams = parse(params)?;
+            json(
+                orch.decide_memory(me(), &params.proposal, params.accept)
+                    .await?,
+            )
+        }
+
+        // ---- 熔断 ----
+        m::BREAKERS_LIST => json(orch.breakers().await?),
+        m::BREAKERS_RESET => {
+            let params: BreakersResetParams = parse(params)?;
+            json(orch.reset_breaker(me(), params.target).await?)
+        }
+
+        // ---- 设备(本机)----
+        m::DEVICES_ADD => {
+            local_only()?;
+            let params: DevicesAddParams = parse(params)?;
+            let (token, link) = orch.add_device(me(), &params.name, params.url.as_deref())?;
+            json(DevicesAddResult {
+                name: params.name,
+                token,
+                link,
+            })
+        }
+        m::DEVICES_LIST => {
+            local_only()?;
+            json(services.store.list_devices()?)
+        }
+        m::DEVICES_REVOKE => {
+            local_only()?;
+            let params: DevicesAddParams = parse(params)?;
+            json(services.store.revoke_device(&params.name)?)
+        }
+
+        // ---- 服务管理(本机)----
+        m::DAEMON_RELOAD => {
+            local_only()?;
+            json(services.config.reload()?)
+        }
+        m::DAEMON_RESTART => {
+            local_only()?;
+            let params: DaemonRestartParams = parse(params)?;
+            services
+                .drain
+                .store(params.drain, std::sync::atomic::Ordering::Release);
+            router.begin_shutdown();
+            conn.shutdown_after_reply = true;
+            json(Value::Null)
+        }
+
+        m::MCP_MESSAGE => Err(Error::Denied("mcp/message 只给 banzi mcp 转接程序".into())),
+        other => Err(Error::MethodNotFound(other.to_owned())),
+    }
+}
+
+fn hello(services: &Services, conn: &mut Conn, params: HelloParams) -> Result<Value> {
+    if params.protocol != PROTOCOL_VERSION {
+        return Err(Error::VersionMismatch {
+            client: params.protocol,
+            server: PROTOCOL_VERSION,
+        });
+    }
+    let identity = match (conn.origin, params.mcp, params.token) {
+        (Origin::Local, Some(mcp), _) => {
+            services.tools.verify(&mcp.session, &mcp.token)?;
+            Identity::Agent {
+                session: mcp.session,
+            }
+        }
+        (Origin::Local, None, _) => Identity::Me {
+            device: "local".into(),
+        },
+        (Origin::Remote, _, Some(token)) => match services.store.verify_device(&token)? {
+            Some(device) => Identity::Me { device },
+            None => return Err(Error::Unauthorized),
+        },
+        (Origin::Remote, _, None) => return Err(Error::Unauthorized),
+    };
+    let device = match &identity {
+        Identity::Me { device } => device.clone(),
+        Identity::Agent { session } => format!("agent:{session}"),
+    };
+    conn.identity = Some(identity);
+    json(HelloResult {
+        server_id: services.store.server_id()?,
+        version: env!("CARGO_PKG_VERSION").to_owned(),
+        protocol: PROTOCOL_VERSION,
+        device,
+        // 每完成一个方法分组就加到这里(接口文档同步)。
+        capabilities: [
+            "teams",
+            "sessions",
+            "attention",
+            "tasks",
+            "board",
+            "memory",
+            "files",
+            "breakers",
+        ]
+        .map(str::to_owned)
+        .to_vec(),
+    })
+}
+
+fn team_summaries(services: &Services) -> Vec<TeamSummary> {
+    let config = services.config.current();
+    config
+        .teams
+        .iter()
+        .map(|(name, entry)| match entry {
+            TeamEntry::Ok(team) => TeamSummary {
+                name: name.clone(),
+                aliases: team.aliases.clone(),
+                ok: true,
+                errors: Vec::new(),
+                superagent: config
+                    .global
+                    .superagent_agent(team)
+                    .ok()
+                    .map(|(name, _)| name.to_owned()),
+                members: team
+                    .members
+                    .iter()
+                    .map(|member| MemberSummary {
+                        id: MemberId::from(member.id.as_str()),
+                        description: config.global.description_of(member).to_owned(),
+                        agent: member.agent.clone(),
+                        engine: config
+                            .global
+                            .agents
+                            .get(&member.agent)
+                            .map(|agent| agent.engine.clone())
+                            .unwrap_or_default(),
+                        mode: member.mode,
+                        tools: member.tools.clone(),
+                        capabilities: member.capabilities.clone(),
+                        max_instances: member.max_instances,
+                    })
+                    .collect(),
+                templates: team.templates.iter().map(|t| t.id.clone()).collect(),
+            },
+            TeamEntry::Broken { errors } => TeamSummary {
+                name: TeamId::from(name.as_str()),
+                aliases: Vec::new(),
+                ok: false,
+                errors: errors.clone(),
+                superagent: None,
+                members: Vec::new(),
+                templates: Vec::new(),
+            },
+        })
+        .collect()
+}
+
+/// 把推送总线上的一条消息转成这条连接该收到的通知;没订阅对应资源时返回 None。
+/// `sessions/changed` 不需要订阅:会话列表是所有“我”的连接都关心的(沿用 acp-mux 的做法)。
+pub fn notification_for(conn: &mut Conn, push: &Push) -> Option<Outgoing> {
+    if !matches!(conn.identity, Some(Identity::Me { .. })) {
+        return None;
+    }
+    if let Push::SessionEvent(event) = push {
+        let resource = Resource::Session(event.session.clone());
+        if !conn.subscriptions.contains(&resource) {
+            return None;
+        }
+        let cursor = conn.cursors.entry(resource).or_default();
+        if event.seq <= *cursor {
+            return None;
+        }
+        *cursor = event.seq;
+    }
+    let subscribed = |resource: Resource| conn.subscriptions.contains(&resource);
+    match push {
+        Push::SessionEvent(event) if subscribed(Resource::Session(event.session.clone())) => Some(
+            Outgoing::notification(m::N_SESSIONS_EVENT, to_json(event.as_ref())),
+        ),
+        Push::TurnState {
+            session,
+            state,
+            stop_reason,
+            error,
+        } if subscribed(Resource::Session(session.clone())) => Some(Outgoing::notification(
+            m::N_SESSIONS_TURN_STATE,
+            serde_json::json!({ "session": session, "state": state, "stop_reason": stop_reason, "error":error }),
+        )),
+        Push::SessionsChanged(info) => Some(Outgoing::notification(
+            m::N_SESSIONS_CHANGED,
+            to_json(info.as_ref()),
+        )),
+        Push::AttentionAdded(item) if subscribed(Resource::Attention) => Some(
+            Outgoing::notification(m::N_ATTENTION_ADDED, to_json(item.as_ref())),
+        ),
+        Push::AttentionResolved(item) if subscribed(Resource::Attention) => Some(
+            Outgoing::notification(m::N_ATTENTION_RESOLVED, to_json(item.as_ref())),
+        ),
+        Push::TaskUpdated { task, seq } if subscribed(Resource::Task(task.clone())) => {
+            Some(Outgoing::notification(
+                m::N_TASKS_UPDATED,
+                serde_json::json!({ "task": task, "cursor": seq }),
+            ))
+        }
+        Push::BoardUpdated { seq } if subscribed(Resource::Board) => Some(Outgoing::notification(
+            m::N_BOARD_UPDATED,
+            serde_json::json!({ "cursor": seq }),
+        )),
+        _ => None,
+    }
+}
+
+/// 这些类型的序列化不会失败(都是普通结构体);万一失败发 null,而不是断开连接。
+fn to_json<T: Serialize>(value: &T) -> Value {
+    serde_json::to_value(value).unwrap_or(Value::Null)
+}
+
+/// 会话补发与实时推送共用游标过滤;即使广播乱序也先从持久日志按序补齐。
+pub fn replay_resource(services: &Services, conn: &mut Conn, resource: &Resource) -> Result<()> {
+    let cursor = *conn.cursors.get(resource).unwrap_or(&0);
+    match resource {
+        Resource::Session(session) => {
+            for event in services.router.events_after(session, cursor)? {
+                if let Some(outgoing) = notification_for(conn, &Push::SessionEvent(Arc::new(event)))
+                {
+                    conn.outbox.push_back(outgoing);
+                }
+            }
+        }
+        Resource::Attention => {
+            for (seq, method, mut item) in services.router.attention.events_after(cursor)? {
+                item["cursor"] = serde_json::json!(seq);
+                conn.outbox.push_back(Outgoing::notification(
+                    if method == m::N_ATTENTION_ADDED {
+                        m::N_ATTENTION_ADDED
+                    } else {
+                        m::N_ATTENTION_RESOLVED
+                    },
+                    item,
+                ));
+                conn.cursors.insert(resource.clone(), seq);
+            }
+        }
+        Resource::Board | Resource::Task(_) => {
+            if matches!(resource, Resource::Board)
+                && conn
+                    .board_sent
+                    .is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(1))
+            {
+                return Ok(());
+            }
+            let seq: u64 = match resource {
+                Resource::Task(task) => services.store.conn().query_row(
+                    "SELECT coalesce(max(seq),0) FROM events WHERE task_id=?",
+                    [crate::store::seq_of(task.as_str())],
+                    |r| r.get::<_, i64>(0).map(|v| v as u64),
+                )?,
+                _ => services.store.last_event_seq()? as u64,
+            };
+            if seq > cursor {
+                let (method, params) = match resource {
+                    Resource::Task(task) => (
+                        m::N_TASKS_UPDATED,
+                        serde_json::json!({"task":task,"cursor":seq}),
+                    ),
+                    _ => (m::N_BOARD_UPDATED, serde_json::json!({"cursor":seq})),
+                };
+                conn.outbox
+                    .push_back(Outgoing::notification(method, params));
+                conn.cursors.insert(resource.clone(), seq);
+                if matches!(resource, Resource::Board) {
+                    conn.board_sent = Some(std::time::Instant::now());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+pub fn replay_subscriptions(services: &Services, conn: &mut Conn) -> Result<()> {
+    for resource in conn.subscriptions.clone() {
+        replay_resource(services, conn, &resource)?;
+    }
+    Ok(())
+}

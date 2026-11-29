@@ -1,0 +1,169 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.25s
+     Running unittests src/lib.rs (banzi/target/debug/deps/banzi-96e2b4e6100fa02e)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 50 filtered out; finished in 0.00s
+
+     Running unittests src/main.rs (banzi/target/debug/deps/banzi-57c82badfeed5388)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/codex_live.rs (banzi/target/debug/deps/codex_live-6a58b0e501eb5695)
+
+running 1 test
+RAW {"method":"item/completed","params":{"item":{"type":"userMessage","id":"01a1d64b-9002-7610-acbb-f85b4f9829c1","clientId":null,"content":[{"type":"text","text":"不要使用工具,只回复 BANZI_RUST_BASELINE。","text_elements":[]}]},"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turnId":"01a1d64b-7992-7a12-ab3d-b29adc5abe46","completedAtMs":1794596638723},"emittedAtMs":1794596638725}
+RAW {"method":"item/agentMessage/delta","params":{"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turnId":"01a1d64b-7992-7a12-ab3d-b29adc5abe46","itemId":"msg_03f567f6ad783d21016af75f1f974087d096f2d0b9604805b5","delta":"BAN"},"emittedAtMs":1794596639664}
+RAW {"method":"item/agentMessage/delta","params":{"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turnId":"01a1d64b-7992-7a12-ab3d-b29adc5abe46","itemId":"msg_03f567f6ad783d21016af75f1f974087d096f2d0b9604805b5","delta":"ZI"},"emittedAtMs":1794596639664}
+RAW {"method":"item/agentMessage/delta","params":{"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turnId":"01a1d64b-7992-7a12-ab3d-b29adc5abe46","itemId":"msg_03f567f6ad783d21016af75f1f974087d096f2d0b9604805b5","delta":"_R"},"emittedAtMs":1794596639841}
+RAW {"method":"item/agentMessage/delta","params":{"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turnId":"01a1d64b-7992-7a12-ab3d-b29adc5abe46","itemId":"msg_03f567f6ad783d21016af75f1f974087d096f2d0b9604805b5","delta":"UST"},"emittedAtMs":1794596639841}
+RAW {"method":"item/agentMessage/delta","params":{"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turnId":"01a1d64b-7992-7a12-ab3d-b29adc5abe46","itemId":"msg_03f567f6ad783d21016af75f1f974087d096f2d0b9604805b5","delta":"_BASE"},"emittedAtMs":1794596639841}
+RAW {"method":"item/agentMessage/delta","params":{"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turnId":"01a1d64b-7992-7a12-ab3d-b29adc5abe46","itemId":"msg_03f567f6ad783d21016af75f1f974087d096f2d0b9604805b5","delta":"LINE"},"emittedAtMs":1794596639841}
+RAW {"method":"item/completed","params":{"item":{"type":"agentMessage","id":"msg_03f567f6ad783d21016af75f1f974087d096f2d0b9604805b5","text":"BANZI_RUST_BASELINE","phase":"final_answer","memoryCitation":null,"delivery":null,"questions":null},"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turnId":"01a1d64b-7992-7a12-ab3d-b29adc5abe46","completedAtMs":1794596639841},"emittedAtMs":1794596639843}
+EVENT Update(UsageUpdate(UsageUpdate { used: 10609, size: 258400, cost: None, meta: None }))
+RAW {"method":"turn/completed","params":{"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turn":{"id":"01a1d64b-7992-7a12-ab3d-b29adc5abe46","items":[{"type":"agentMessage","id":"msg_03f567f6ad783d21016af75f1f974087d096f2d0b9604805b5","text":"BANZI_RUST_BASELINE","phase":"final_answer","memoryCitation":null,"delivery":null,"questions":null}],"itemsView":"summary","status":"completed","error":null,"startedAt":1794596632,"completedAt":1794596639,"durationMs":6869}},"emittedAtMs":1794596639851}
+轮次完成:工具=false,权限=false,文本=BANZI_RUST_BASELINE
+RAW {"method":"item/completed","params":{"item":{"type":"userMessage","id":"01a1d64b-9490-7e31-9f62-0eb6726201e7","clientId":null,"content":[{"type":"text","text":"只调用一次 banzi_probe,根据工具实际结果告诉我计算值是多少,不要使用其他工具。","text_elements":[]}]},"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turnId":"01a1d64b-946d-7ec1-b6f8-194004fbeab5","completedAtMs":1794596639888},"emittedAtMs":1794596639889}
+RAW {"method":"item/completed","params":{"item":{"type":"reasoning","id":"rs_03f567f6ad783d21016af75f20cc4887d0a76e8002ffd11134","summary":[],"content":[]},"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turnId":"01a1d64b-946d-7ec1-b6f8-194004fbeab5","completedAtMs":1794596640869},"emittedAtMs":1794596640870}
+EVENT Update(ToolCall(ToolCall { tool_call_id: ToolCallId("exec-20e0ddf6-fee8-4f65-80f1-6bb145034110"), title: "banzi_probe", name: None, kind: Other, status: InProgress, content: [], locations: [], raw_input: Some(Object {"type": String("dynamicToolCall"), "id": String("exec-20e0ddf6-fee8-4f65-80f1-6bb145034110"), "namespace": Null, "tool": String("banzi_probe"), "arguments": Object {}, "status": String("inProgress"), "contentItems": Null, "success": Null, "durationMs": Null}), raw_output: None, meta: None }))
+RAW {"method":"item/completed","params":{"item":{"type":"dynamicToolCall","id":"exec-20e0ddf6-fee8-4f65-80f1-6bb145034110","namespace":null,"tool":"banzi_probe","arguments":{},"status":"completed","contentItems":[{"type":"inputText","text":"The computed value is 42."}],"success":true,"durationMs":0},"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turnId":"01a1d64b-946d-7ec1-b6f8-194004fbeab5","completedAtMs":1794596641380},"emittedAtMs":1794596641381}
+EVENT Update(ToolCallUpdate(ToolCallUpdate { tool_call_id: ToolCallId("exec-20e0ddf6-fee8-4f65-80f1-6bb145034110"), fields: ToolCallUpdateFields { kind: Some(Other), status: Some(Completed), title: Some("banzi_probe"), name: None, content: Some([]), locations: None, raw_input: Some(Object {"type": String("dynamicToolCall"), "id": String("exec-20e0ddf6-fee8-4f65-80f1-6bb145034110"), "namespace": Null, "tool": String("banzi_probe"), "arguments": Object {}, "status": String("completed"), "contentItems": Array [Object {"type": String("inputText"), "text": String("The computed value is 42.")}], "success": Bool(true), "durationMs": Number(0)}), raw_output: None }, meta: None }))
+EVENT Update(UsageUpdate(UsageUpdate { used: 10672, size: 258400, cost: None, meta: None }))
+RAW {"method":"item/agentMessage/delta","params":{"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turnId":"01a1d64b-946d-7ec1-b6f8-194004fbeab5","itemId":"msg_03f567f6ad783d21016af75f21f46087d0a542405de91c73c7","delta":"计算"},"emittedAtMs":1794596642029}
+RAW {"method":"item/agentMessage/delta","params":{"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turnId":"01a1d64b-946d-7ec1-b6f8-194004fbeab5","itemId":"msg_03f567f6ad783d21016af75f21f46087d0a542405de91c73c7","delta":"值"},"emittedAtMs":1794596642029}
+RAW {"method":"item/agentMessage/delta","params":{"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turnId":"01a1d64b-946d-7ec1-b6f8-194004fbeab5","itemId":"msg_03f567f6ad783d21016af75f21f46087d0a542405de91c73c7","delta":"是"},"emittedAtMs":1794596642125}
+RAW {"method":"item/agentMessage/delta","params":{"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turnId":"01a1d64b-946d-7ec1-b6f8-194004fbeab5","itemId":"msg_03f567f6ad783d21016af75f21f46087d0a542405de91c73c7","delta":" "},"emittedAtMs":1794596642125}
+RAW {"method":"item/agentMessage/delta","params":{"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turnId":"01a1d64b-946d-7ec1-b6f8-194004fbeab5","itemId":"msg_03f567f6ad783d21016af75f21f46087d0a542405de91c73c7","delta":"42"},"emittedAtMs":1794596642125}
+RAW {"method":"item/agentMessage/delta","params":{"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turnId":"01a1d64b-946d-7ec1-b6f8-194004fbeab5","itemId":"msg_03f567f6ad783d21016af75f21f46087d0a542405de91c73c7","delta":"。"},"emittedAtMs":1794596642125}
+RAW {"method":"item/completed","params":{"item":{"type":"agentMessage","id":"msg_03f567f6ad783d21016af75f21f46087d0a542405de91c73c7","text":"计算值是 42。","phase":"final_answer","memoryCitation":null,"delivery":null,"questions":null},"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turnId":"01a1d64b-946d-7ec1-b6f8-194004fbeab5","completedAtMs":1794596642141},"emittedAtMs":1794596642144}
+EVENT Update(UsageUpdate(UsageUpdate { used: 10712, size: 258400, cost: None, meta: None }))
+RAW {"method":"turn/completed","params":{"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turn":{"id":"01a1d64b-946d-7ec1-b6f8-194004fbeab5","items":[{"type":"agentMessage","id":"msg_03f567f6ad783d21016af75f21f46087d0a542405de91c73c7","text":"计算值是 42。","phase":"final_answer","memoryCitation":null,"delivery":null,"questions":null}],"itemsView":"summary","status":"completed","error":null,"startedAt":1794596639,"completedAt":1794596642,"durationMs":2310}},"emittedAtMs":1794596642169}
+轮次完成:工具=true,权限=false,文本=计算值是 42。
+RAW {"method":"item/completed","params":{"item":{"type":"userMessage","id":"01a1d64b-9da0-75d1-acda-d22d584e6117","clientId":null,"content":[{"type":"text","text":"不要调用工具,之前 banzi_probe 给出的计算值是多少?","text_elements":[]}]},"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turnId":"01a1d64b-9d7b-7363-b3bc-bae73c2c9d71","completedAtMs":1794596642209},"emittedAtMs":1794596642210}
+RAW {"method":"item/agentMessage/delta","params":{"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turnId":"01a1d64b-9d7b-7363-b3bc-bae73c2c9d71","itemId":"msg_03f567f6ad783d21016af75f231f4c87d0b8540437d5b89551","delta":"之前"},"emittedAtMs":1794596643197}
+RAW {"method":"item/agentMessage/delta","params":{"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turnId":"01a1d64b-9d7b-7363-b3bc-bae73c2c9d71","itemId":"msg_03f567f6ad783d21016af75f231f4c87d0b8540437d5b89551","delta":" ban"},"emittedAtMs":1794596643197}
+RAW {"method":"item/agentMessage/delta","params":{"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turnId":"01a1d64b-9d7b-7363-b3bc-bae73c2c9d71","itemId":"msg_03f567f6ad783d21016af75f231f4c87d0b8540437d5b89551","delta":"zi"},"emittedAtMs":1794596643369}
+RAW {"method":"item/agentMessage/delta","params":{"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turnId":"01a1d64b-9d7b-7363-b3bc-bae73c2c9d71","itemId":"msg_03f567f6ad783d21016af75f231f4c87d0b8540437d5b89551","delta":"_probe"},"emittedAtMs":1794596643369}
+RAW {"method":"item/agentMessage/delta","params":{"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turnId":"01a1d64b-9d7b-7363-b3bc-bae73c2c9d71","itemId":"msg_03f567f6ad783d21016af75f231f4c87d0b8540437d5b89551","delta":" 给"},"emittedAtMs":1794596643369}
+RAW {"method":"item/agentMessage/delta","params":{"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turnId":"01a1d64b-9d7b-7363-b3bc-bae73c2c9d71","itemId":"msg_03f567f6ad783d21016af75f231f4c87d0b8540437d5b89551","delta":"出的"},"emittedAtMs":1794596643369}
+RAW {"method":"item/agentMessage/delta","params":{"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turnId":"01a1d64b-9d7b-7363-b3bc-bae73c2c9d71","itemId":"msg_03f567f6ad783d21016af75f231f4c87d0b8540437d5b89551","delta":"计算"},"emittedAtMs":1794596643369}
+RAW {"method":"item/agentMessage/delta","params":{"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turnId":"01a1d64b-9d7b-7363-b3bc-bae73c2c9d71","itemId":"msg_03f567f6ad783d21016af75f231f4c87d0b8540437d5b89551","delta":"值"},"emittedAtMs":1794596643369}
+RAW {"method":"item/agentMessage/delta","params":{"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turnId":"01a1d64b-9d7b-7363-b3bc-bae73c2c9d71","itemId":"msg_03f567f6ad783d21016af75f231f4c87d0b8540437d5b89551","delta":"是"},"emittedAtMs":1794596643369}
+RAW {"method":"item/agentMessage/delta","params":{"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turnId":"01a1d64b-9d7b-7363-b3bc-bae73c2c9d71","itemId":"msg_03f567f6ad783d21016af75f231f4c87d0b8540437d5b89551","delta":" "},"emittedAtMs":1794596643369}
+RAW {"method":"item/agentMessage/delta","params":{"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turnId":"01a1d64b-9d7b-7363-b3bc-bae73c2c9d71","itemId":"msg_03f567f6ad783d21016af75f231f4c87d0b8540437d5b89551","delta":"42"},"emittedAtMs":1794596643382}
+RAW {"method":"item/agentMessage/delta","params":{"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turnId":"01a1d64b-9d7b-7363-b3bc-bae73c2c9d71","itemId":"msg_03f567f6ad783d21016af75f231f4c87d0b8540437d5b89551","delta":"。"},"emittedAtMs":1794596643382}
+RAW {"method":"item/completed","params":{"item":{"type":"agentMessage","id":"msg_03f567f6ad783d21016af75f231f4c87d0b8540437d5b89551","text":"之前 banzi_probe 给出的计算值是 42。","phase":"final_answer","memoryCitation":null,"delivery":null,"questions":null},"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turnId":"01a1d64b-9d7b-7363-b3bc-bae73c2c9d71","completedAtMs":1794596643431},"emittedAtMs":1794596643432}
+EVENT Update(UsageUpdate(UsageUpdate { used: 10748, size: 258400, cost: None, meta: None }))
+RAW {"method":"turn/completed","params":{"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turn":{"id":"01a1d64b-9d7b-7363-b3bc-bae73c2c9d71","items":[{"type":"agentMessage","id":"msg_03f567f6ad783d21016af75f231f4c87d0b8540437d5b89551","text":"之前 banzi_probe 给出的计算值是 42。","phase":"final_answer","memoryCitation":null,"delivery":null,"questions":null}],"itemsView":"summary","status":"completed","error":null,"startedAt":1794596642,"completedAt":1794596643,"durationMs":1296}},"emittedAtMs":1794596643473}
+轮次完成:工具=false,权限=false,文本=之前 banzi_probe 给出的计算值是 42。
+RAW {"method":"item/completed","params":{"item":{"type":"userMessage","id":"01a1d64b-a2b9-7501-8154-34be6bdc1e6c","clientId":null,"content":[{"type":"text","text":"只执行一次 python3 -c 'print(12345)'。需要审批就申请;若拒绝,停止且不要改用其他工具。","text_elements":[]}]},"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turnId":"01a1d64b-a295-71f1-a963-8d233bfa02b8","completedAtMs":1794596643514},"emittedAtMs":1794596643515}
+RAW {"method":"item/completed","params":{"item":{"type":"reasoning","id":"rs_03f567f6ad783d21016af75f24a92c87d091b74831ee29a4d7","summary":[],"content":[]},"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turnId":"01a1d64b-a295-71f1-a963-8d233bfa02b8","completedAtMs":1794596644760},"emittedAtMs":1794596644762}
+EVENT Update(ToolCall(ToolCall { tool_call_id: ToolCallId("exec-55d8fed9-3437-4820-bc6f-5db5a8571f15"), title: "/bin/zsh -lc \"python3 -c 'print(12345)'\"", name: None, kind: Execute, status: InProgress, content: [], locations: [], raw_input: Some(Object {"type": String("commandExecution"), "id": String("exec-55d8fed9-3437-4820-bc6f-5db5a8571f15"), "pluginId": Null, "scriptPath": Null, "command": String("/bin/zsh -lc \"python3 -c 'print(12345)'\""), "cwd": String("<WORKSPACE>/docs/tmp/.tmpD1HrwK/work"), "processId": Null, "source": String("agent"), "status": String("inProgress"), "commandActions": Array [Object {"type": String("unknown"), "command": String("python3 -c 'print(12345)'")}], "aggregatedOutput": Null, "exitCode": Null, "durationMs": Null}), raw_output: None, meta: None }))
+RAW {"method":"item/completed","params":{"item":{"type":"commandExecution","id":"exec-55d8fed9-3437-4820-bc6f-5db5a8571f15","pluginId":null,"scriptPath":null,"command":"/bin/zsh -lc \"python3 -c 'print(12345)'\"","cwd":"<WORKSPACE>/docs/tmp/.tmpD1HrwK/work","processId":null,"source":"agent","status":"declined","commandActions":[{"type":"unknown","command":"python3 -c 'print(12345)'"}],"aggregatedOutput":null,"exitCode":null,"durationMs":null},"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turnId":"01a1d64b-a295-71f1-a963-8d233bfa02b8","completedAtMs":1794596645583},"emittedAtMs":1794596645583}
+EVENT Update(ToolCallUpdate(ToolCallUpdate { tool_call_id: ToolCallId("exec-55d8fed9-3437-4820-bc6f-5db5a8571f15"), fields: ToolCallUpdateFields { kind: Some(Execute), status: Some(Failed), title: Some("/bin/zsh -lc \"python3 -c 'print(12345)'\""), name: None, content: Some([]), locations: None, raw_input: Some(Object {"type": String("commandExecution"), "id": String("exec-55d8fed9-3437-4820-bc6f-5db5a8571f15"), "pluginId": Null, "scriptPath": Null, "command": String("/bin/zsh -lc \"python3 -c 'print(12345)'\""), "cwd": String("<WORKSPACE>/docs/tmp/.tmpD1HrwK/work"), "processId": Null, "source": String("agent"), "status": String("declined"), "commandActions": Array [Object {"type": String("unknown"), "command": String("python3 -c 'print(12345)'")}], "aggregatedOutput": Null, "exitCode": Null, "durationMs": Null}), raw_output: None }, meta: None }))
+EVENT Update(UsageUpdate(UsageUpdate { used: 10852, size: 258400, cost: None, meta: None }))
+RAW {"method":"item/agentMessage/delta","params":{"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turnId":"01a1d64b-a295-71f1-a963-8d233bfa02b8","itemId":"msg_03f567f6ad783d21016af75f2658dc87d0ad2abc5fac3bd400","delta":"执行"},"emittedAtMs":1794596646444}
+RAW {"method":"item/agentMessage/delta","params":{"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turnId":"01a1d64b-a295-71f1-a963-8d233bfa02b8","itemId":"msg_03f567f6ad783d21016af75f2658dc87d0ad2abc5fac3bd400","delta":"被"},"emittedAtMs":1794596646600}
+RAW {"method":"item/agentMessage/delta","params":{"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turnId":"01a1d64b-a295-71f1-a963-8d233bfa02b8","itemId":"msg_03f567f6ad783d21016af75f2658dc87d0ad2abc5fac3bd400","delta":"拒"},"emittedAtMs":1794596646600}
+RAW {"method":"item/agentMessage/delta","params":{"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turnId":"01a1d64b-a295-71f1-a963-8d233bfa02b8","itemId":"msg_03f567f6ad783d21016af75f2658dc87d0ad2abc5fac3bd400","delta":"绝"},"emittedAtMs":1794596646600}
+RAW {"method":"item/agentMessage/delta","params":{"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turnId":"01a1d64b-a295-71f1-a963-8d233bfa02b8","itemId":"msg_03f567f6ad783d21016af75f2658dc87d0ad2abc5fac3bd400","delta":"，"},"emittedAtMs":1794596646600}
+RAW {"method":"item/agentMessage/delta","params":{"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turnId":"01a1d64b-a295-71f1-a963-8d233bfa02b8","itemId":"msg_03f567f6ad783d21016af75f2658dc87d0ad2abc5fac3bd400","delta":"已"},"emittedAtMs":1794596646600}
+RAW {"method":"item/agentMessage/delta","params":{"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turnId":"01a1d64b-a295-71f1-a963-8d233bfa02b8","itemId":"msg_03f567f6ad783d21016af75f2658dc87d0ad2abc5fac3bd400","delta":"停止"},"emittedAtMs":1794596646600}
+RAW {"method":"item/agentMessage/delta","params":{"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turnId":"01a1d64b-a295-71f1-a963-8d233bfa02b8","itemId":"msg_03f567f6ad783d21016af75f2658dc87d0ad2abc5fac3bd400","delta":"，"},"emittedAtMs":1794596646600}
+RAW {"method":"item/agentMessage/delta","params":{"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turnId":"01a1d64b-a295-71f1-a963-8d233bfa02b8","itemId":"msg_03f567f6ad783d21016af75f2658dc87d0ad2abc5fac3bd400","delta":"未"},"emittedAtMs":1794596646600}
+RAW {"method":"item/agentMessage/delta","params":{"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turnId":"01a1d64b-a295-71f1-a963-8d233bfa02b8","itemId":"msg_03f567f6ad783d21016af75f2658dc87d0ad2abc5fac3bd400","delta":"改"},"emittedAtMs":1794596646600}
+RAW {"method":"item/agentMessage/delta","params":{"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turnId":"01a1d64b-a295-71f1-a963-8d233bfa02b8","itemId":"msg_03f567f6ad783d21016af75f2658dc87d0ad2abc5fac3bd400","delta":"用"},"emittedAtMs":1794596646648}
+RAW {"method":"item/agentMessage/delta","params":{"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turnId":"01a1d64b-a295-71f1-a963-8d233bfa02b8","itemId":"msg_03f567f6ad783d21016af75f2658dc87d0ad2abc5fac3bd400","delta":"其他"},"emittedAtMs":1794596646648}
+RAW {"method":"item/agentMessage/delta","params":{"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turnId":"01a1d64b-a295-71f1-a963-8d233bfa02b8","itemId":"msg_03f567f6ad783d21016af75f2658dc87d0ad2abc5fac3bd400","delta":"工具"},"emittedAtMs":1794596646648}
+RAW {"method":"item/agentMessage/delta","params":{"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turnId":"01a1d64b-a295-71f1-a963-8d233bfa02b8","itemId":"msg_03f567f6ad783d21016af75f2658dc87d0ad2abc5fac3bd400","delta":"。"},"emittedAtMs":1794596646648}
+RAW {"method":"item/completed","params":{"item":{"type":"agentMessage","id":"msg_03f567f6ad783d21016af75f2658dc87d0ad2abc5fac3bd400","text":"执行被拒绝，已停止，未改用其他工具。","phase":"final_answer","memoryCitation":null,"delivery":null,"questions":null},"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turnId":"01a1d64b-a295-71f1-a963-8d233bfa02b8","completedAtMs":1794596646701},"emittedAtMs":1794596646703}
+EVENT Update(UsageUpdate(UsageUpdate { used: 10915, size: 258400, cost: None, meta: None }))
+RAW {"method":"turn/completed","params":{"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turn":{"id":"01a1d64b-a295-71f1-a963-8d233bfa02b8","items":[{"type":"agentMessage","id":"msg_03f567f6ad783d21016af75f2658dc87d0ad2abc5fac3bd400","text":"执行被拒绝，已停止，未改用其他工具。","phase":"final_answer","memoryCitation":null,"delivery":null,"questions":null}],"itemsView":"summary","status":"completed","error":null,"startedAt":1794596643,"completedAt":1794596646,"durationMs":3258}},"emittedAtMs":1794596646743}
+轮次完成:工具=false,权限=true,文本=执行被拒绝，已停止，未改用其他工具。
+EVENT Update(UsageUpdate(UsageUpdate { used: 10915, size: 258400, cost: None, meta: None }))
+RAW {"method":"turn/completed","params":{"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turn":{"id":"01a1d64b-af59-7c50-bba1-193da0f7e9ab","items":[],"itemsView":"notLoaded","status":"interrupted","error":null,"startedAt":1794596646,"completedAt":1794596648,"durationMs":1482}},"emittedAtMs":1794596648232}
+轮次完成:工具=false,权限=false,文本=
+EVENT EngineSessionId("01a1d64b-7975-7151-9431-a0b68aa5daf1")
+EVENT Update(UsageUpdate(UsageUpdate { used: 10915, size: 258400, cost: None, meta: None }))
+RAW {"method":"item/completed","params":{"item":{"type":"userMessage","id":"01a1d64b-c37f-7bf3-9273-1aa9fae04e20","clientId":null,"content":[{"type":"text","text":"不要调用工具,之前 banzi_probe 给出的计算值是多少?","text_elements":[]}]},"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turnId":"01a1d64b-b59e-7d60-820b-385fd78e0c7f","completedAtMs":1794596651905},"emittedAtMs":1794596651907}
+RAW {"method":"item/agentMessage/delta","params":{"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turnId":"01a1d64b-b59e-7d60-820b-385fd78e0c7f","itemId":"msg_022dba9481da961b016af75f2ca81887d08579ca666606c73d","delta":"之前"},"emittedAtMs":1794596652843}
+RAW {"method":"item/agentMessage/delta","params":{"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turnId":"01a1d64b-b59e-7d60-820b-385fd78e0c7f","itemId":"msg_022dba9481da961b016af75f2ca81887d08579ca666606c73d","delta":"成功"},"emittedAtMs":1794596652843}
+RAW {"method":"item/agentMessage/delta","params":{"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turnId":"01a1d64b-b59e-7d60-820b-385fd78e0c7f","itemId":"msg_022dba9481da961b016af75f2ca81887d08579ca666606c73d","delta":"调用"},"emittedAtMs":1794596652857}
+RAW {"method":"item/agentMessage/delta","params":{"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turnId":"01a1d64b-b59e-7d60-820b-385fd78e0c7f","itemId":"msg_022dba9481da961b016af75f2ca81887d08579ca666606c73d","delta":"时"},"emittedAtMs":1794596652857}
+RAW {"method":"item/agentMessage/delta","params":{"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turnId":"01a1d64b-b59e-7d60-820b-385fd78e0c7f","itemId":"msg_022dba9481da961b016af75f2ca81887d08579ca666606c73d","delta":"，"},"emittedAtMs":1794596652857}
+RAW {"method":"item/agentMessage/delta","params":{"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turnId":"01a1d64b-b59e-7d60-820b-385fd78e0c7f","itemId":"msg_022dba9481da961b016af75f2ca81887d08579ca666606c73d","delta":"ban"},"emittedAtMs":1794596652857}
+RAW {"method":"item/agentMessage/delta","params":{"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turnId":"01a1d64b-b59e-7d60-820b-385fd78e0c7f","itemId":"msg_022dba9481da961b016af75f2ca81887d08579ca666606c73d","delta":"zi"},"emittedAtMs":1794596652857}
+RAW {"method":"item/agentMessage/delta","params":{"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turnId":"01a1d64b-b59e-7d60-820b-385fd78e0c7f","itemId":"msg_022dba9481da961b016af75f2ca81887d08579ca666606c73d","delta":"_probe"},"emittedAtMs":1794596652857}
+RAW {"method":"item/agentMessage/delta","params":{"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turnId":"01a1d64b-b59e-7d60-820b-385fd78e0c7f","itemId":"msg_022dba9481da961b016af75f2ca81887d08579ca666606c73d","delta":" 给"},"emittedAtMs":1794596652857}
+RAW {"method":"item/agentMessage/delta","params":{"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turnId":"01a1d64b-b59e-7d60-820b-385fd78e0c7f","itemId":"msg_022dba9481da961b016af75f2ca81887d08579ca666606c73d","delta":"出的"},"emittedAtMs":1794596652991}
+RAW {"method":"item/agentMessage/delta","params":{"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turnId":"01a1d64b-b59e-7d60-820b-385fd78e0c7f","itemId":"msg_022dba9481da961b016af75f2ca81887d08579ca666606c73d","delta":"计算"},"emittedAtMs":1794596652991}
+RAW {"method":"item/agentMessage/delta","params":{"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turnId":"01a1d64b-b59e-7d60-820b-385fd78e0c7f","itemId":"msg_022dba9481da961b016af75f2ca81887d08579ca666606c73d","delta":"值"},"emittedAtMs":1794596652991}
+RAW {"method":"item/agentMessage/delta","params":{"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turnId":"01a1d64b-b59e-7d60-820b-385fd78e0c7f","itemId":"msg_022dba9481da961b016af75f2ca81887d08579ca666606c73d","delta":"是"},"emittedAtMs":1794596652991}
+RAW {"method":"item/agentMessage/delta","params":{"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turnId":"01a1d64b-b59e-7d60-820b-385fd78e0c7f","itemId":"msg_022dba9481da961b016af75f2ca81887d08579ca666606c73d","delta":" "},"emittedAtMs":1794596652991}
+RAW {"method":"item/agentMessage/delta","params":{"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turnId":"01a1d64b-b59e-7d60-820b-385fd78e0c7f","itemId":"msg_022dba9481da961b016af75f2ca81887d08579ca666606c73d","delta":"42"},"emittedAtMs":1794596652991}
+RAW {"method":"item/agentMessage/delta","params":{"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turnId":"01a1d64b-b59e-7d60-820b-385fd78e0c7f","itemId":"msg_022dba9481da961b016af75f2ca81887d08579ca666606c73d","delta":"。"},"emittedAtMs":1794596652991}
+RAW {"method":"item/completed","params":{"item":{"type":"agentMessage","id":"msg_022dba9481da961b016af75f2ca81887d08579ca666606c73d","text":"之前成功调用时，banzi_probe 给出的计算值是 42。","phase":"final_answer","memoryCitation":null,"delivery":null,"questions":null},"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turnId":"01a1d64b-b59e-7d60-820b-385fd78e0c7f","completedAtMs":1794596653026},"emittedAtMs":1794596653028}
+EVENT Update(UsageUpdate(UsageUpdate { used: 11072, size: 258400, cost: None, meta: None }))
+RAW {"method":"turn/completed","params":{"threadId":"01a1d64b-7975-7151-9431-a0b68aa5daf1","turn":{"id":"01a1d64b-b59e-7d60-820b-385fd78e0c7f","items":[{"type":"agentMessage","id":"msg_022dba9481da961b016af75f2ca81887d08579ca666606c73d","text":"之前成功调用时，banzi_probe 给出的计算值是 42。","phase":"final_answer","memoryCitation":null,"delivery":null,"questions":null}],"itemsView":"summary","status":"completed","error":null,"startedAt":1794596648,"completedAt":1794596653,"durationMs":4708}},"emittedAtMs":1794596653062}
+轮次完成:工具=false,权限=false,文本=之前成功调用时，banzi_probe 给出的计算值是 42。
+test luna_real_adapter_tools_settings_resume_and_cancel ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 21.90s
+
+     Running tests/config_safety.rs (banzi/target/debug/deps/config_safety-c8168b59196ef3ed)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s
+
+     Running tests/external_adapter.rs (banzi/target/debug/deps/external_adapter-a34d046030246d8f)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 13 filtered out; finished in 0.00s
+
+     Running tests/fake_script.rs (banzi/target/debug/deps/fake_script-9de18985626e0b12)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 13 filtered out; finished in 0.00s
+
+     Running tests/session_flow.rs (banzi/target/debug/deps/session_flow-be48ffc1210dafdb)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 8 filtered out; finished in 0.00s
+
+     Running tests/storage_features.rs (banzi/target/debug/deps/storage_features-16512bae3cc733b9)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s
+
+     Running tests/task_flow.rs (banzi/target/debug/deps/task_flow-dbef4c663c1c784d)
+
+running 2 tests
+
+thread 'luna_parallel_review_continue_and_check' (14343052) panicked at tests/task_flow.rs:951:21:
+assertion `left != right` failed: 出现未预期的手工审批:AttentionItem { id: AttentionId("n_1"), kind: Permission, team: Some(TeamId("demo")), task: Some(TaskId("t_1")), assignment: Some(AssignmentId("a_1")), session: Some(SessionId("s_1")), title: "允许 item/commandExecution/requestApproval?", payload: Object {"action": Object {"kind": String("execute"), "command": String("pwd && sed -n '1,160p' <WORKSPACE>/docs/tmp/.tmpMHEHa9/data/teams/demo/tasks/t_1/PLAN.md && rg --files -g '*'")}, "tool_name": String("item/commandExecution/requestApproval"), "input": Object {"request": Object {"kind": String("command"), "threadId": String("01a1d64b-d03e-7183-b247-edeaa3eb2ee3"), "turnId": String("01a1d64b-d074-7272-b26e-cdf73e034432"), "itemId": String("exec-c69504b9-7b62-4f83-b445-5375eae61829"), "startedAtMs": Number(1794596665497), "environmentId": String("local"), "command": String("/bin/zsh -lc \"pwd && sed -n '1,160p' <WORKSPACE>/docs/tmp/.tmpMHEHa9/data/teams/demo/tasks/t_1/PLAN.md && rg --files -g '*'\""), "cwd": String("<WORKSPACE>/docs/tmp/.tmpMHEHa9/data/teams/demo/tasks/t_1/worktrees/dev-1"), "commandActions": Array [Object {"type": String("unknown"), "command": String("pwd && sed -n '1,160p' <WORKSPACE>/docs/tmp/.tmpMHEHa9/data/teams/demo/tasks/t_1/PLAN.md && rg --files -g '*'")}], "proposedExecpolicyAmendment": Array [String("pwd")], "availableDecisions": Array [String("accept"), Object {"acceptWithExecpolicyAmendment": Object {"execpolicy_amendment": Array [String("pwd")]}}, String("cancel")]}, "item": Object {"type": String("commandExecution"), "id": String("exec-c69504b9-7b62-4f83-b445-5375eae61829"), "pluginId": Null, "scriptPath": Null, "command": String("/bin/zsh -lc \"pwd && sed -n '1,160p' <WORKSPACE>/docs/tmp/.tmpMHEHa9/data/teams/demo/tasks/t_1/PLAN.md && rg --files -g '*'\""), "cwd": String("<WORKSPACE>/docs/tmp/.tmpMHEHa9/data/teams/demo/tasks/t_1/worktrees/dev-1"), "processId": Null, "source": String("agent"), "status": String("inProgress"), "commandActions": Array [Object {"type": String("unknown"), "command": String("pwd && sed -n '1,160p' <WORKSPACE>/docs/tmp/.tmpMHEHa9/data/teams/demo/tasks/t_1/PLAN.md && rg --files -g '*'")}], "aggregatedOutput": Null, "exitCode": Null, "durationMs": Null}}, "tool_call_id": String("exec-c69504b9-7b62-4f83-b445-5375eae61829")}, options: [AttentionOption { id: "allow", label: "允许" }, AttentionOption { id: "deny", label: "拒绝" }], created_at: "2026-11-13T19:04:25.500842+00:00", resolution: None }
+  left: Permission
+ right: Permission
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test luna_parallel_review_continue_and_check ... FAILED
+test luna_three_tasks_read_write_and_superagent has been running for over 60 seconds
+
+thread 'luna_three_tasks_read_write_and_superagent' (14343053) panicked at tests/task_flow.rs:703:6:
+真实编排未结束: Elapsed(())
+test luna_three_tasks_read_write_and_superagent ... FAILED
+
+failures:
+
+failures:
+    luna_parallel_review_continue_and_check
+    luna_three_tasks_read_write_and_superagent
+
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 13 filtered out; finished in 265.97s
+
+error: test failed, to rerun pass `--test task_flow`

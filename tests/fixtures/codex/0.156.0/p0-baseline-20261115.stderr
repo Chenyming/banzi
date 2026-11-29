@@ -1,0 +1,1 @@
+2026-11-14T16:04:57.073262Z ERROR codex_app_server: Invalid configuration; using defaults. config defines `[permissions]` profiles but does not set `default_permissions`

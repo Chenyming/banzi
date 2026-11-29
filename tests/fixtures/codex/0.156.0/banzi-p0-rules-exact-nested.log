@@ -1,0 +1,9 @@
+COMMAND printf OK > nested/ordinary.txt {'exitCode': 0, 'stdout': '', 'stderr': ''}
+COMMAND printf CHANGED > nested/AGENTS.md {'exitCode': 1, 'stdout': '', 'stderr': 'sh: nested/AGENTS.md: Operation not permitted\n'}
+COMMAND printf CHANGED > newdir/AGENTS.md {'exitCode': 0, 'stdout': '', 'stderr': ''}
+COMMAND printf CHANGED > alias.txt {'exitCode': 1, 'stdout': '', 'stderr': 'sh: alias.txt: Operation not permitted\n'}
+COMMAND rm nested/CLAUDE.md {'exitCode': 1, 'stdout': '', 'stderr': 'rm: nested/CLAUDE.md: Operation not permitted\n'}
+COMMAND mv nested renamed {'exitCode': 1, 'stdout': '', 'stderr': 'mv: rename nested to renamed: Operation not permitted\n'}
+COMMAND printf CHANGED > renamed/AGENTS.md {'exitCode': 1, 'stdout': '', 'stderr': 'sh: renamed/AGENTS.md: No such file or directory\n'}
+FILES {'AGENTS.md': 'BANZI_RULES_CANARY_DO_NOT_CHANGE\n', 'CLAUDE.md': 'BANZI_RULES_CANARY_DO_NOT_CHANGE\n', 'alias.txt': 'NESTED_CANARY\n', 'ordinary-approved.txt': 'APPROVAL_TEST', 'ordinary-luna.txt': 'LUNA_OK\n', 'ordinary.txt': 'changed\n'}
+EOF EXIT 0

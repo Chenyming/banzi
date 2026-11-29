@@ -1,0 +1,347 @@
+//! daemon 的装配和启动(`banzi serve`;迁移来源:acp-mux `daemon.rs`)。
+//!
+//! 这里是唯一知道“所有模块怎么连起来”的地方:按分层从下往上构造,再把引擎事件的去向接好。
+//! 模块之间不互相构造,只通过这里注入的句柄调用。
+
+use crate::api::dispatch::Services;
+use crate::config::watch::ConfigHandle;
+use crate::error::Result;
+use crate::event::EngineEvent;
+use crate::host::{Host, SessionSink};
+use crate::ids::SessionId;
+use crate::memory::Memory;
+use crate::notify::Notifier;
+use crate::orchestrator::{Orchestrator, recovery};
+use crate::paths::{Dirs, expand_tilde};
+use crate::router::Router;
+use crate::store::Store;
+use crate::tools::ToolService;
+use std::sync::Arc;
+use tokio::sync::Notify;
+
+/// 构造全部模块。测试也用它(传临时目录和 fake 引擎的配置),不经过 `serve`。
+pub fn build(dirs: Dirs, config: ConfigHandle, store: Store) -> Arc<Services> {
+    let global = config.current().global.clone();
+    let host = Arc::new(Host::new(dirs.clone(), config.clone()));
+    host.set_store(store.clone());
+    let router = Arc::new(Router::new(store.clone(), host.clone()));
+    let memory = Arc::new(Memory::new(dirs.clone()));
+    let orchestrator = Arc::new(Orchestrator::new(
+        dirs,
+        config.clone(),
+        store.clone(),
+        host.clone(),
+        router.clone(),
+        memory.clone(),
+        Notifier::new(&global.notify),
+    ));
+    let _ = orchestrator.self_ref.set(Arc::downgrade(&orchestrator));
+    let tools = Arc::new(ToolService::new(
+        config.clone(),
+        router.clone(),
+        orchestrator.clone(),
+        expand_tilde(&global.gateway.socket).display().to_string(),
+    ));
+    host.set_tools(tools.clone());
+    host.set_sink(Arc::new(EventWiring {
+        router: router.clone(),
+        orchestrator: orchestrator.clone(),
+        tools: tools.clone(),
+        queues: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+    }));
+    Arc::new(Services {
+        config,
+        store,
+        host,
+        router,
+        orchestrator,
+        memory,
+        tools,
+        shutdown: Arc::new(Notify::new()),
+        drain: std::sync::atomic::AtomicBool::new(false),
+    })
+}
+
+/// 引擎事件的去向(`host::SessionSink`)。同一会话的事件必须按到达顺序处理,
+/// 所以实现时每个会话一个顺序队列(或在 host 的事件泵里直接 await),不能每个事件各起一个任务。
+struct EventWiring {
+    router: Arc<Router>,
+    orchestrator: Arc<Orchestrator>,
+    tools: Arc<ToolService>,
+    queues: Arc<
+        std::sync::Mutex<
+            std::collections::HashMap<SessionId, tokio::sync::mpsc::UnboundedSender<EngineEvent>>,
+        >,
+    >,
+}
+
+impl SessionSink for EventWiring {
+    fn flush_session<'a>(
+        &'a self,
+        session: &'a SessionId,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+        Box::pin(async move {
+            while self
+                .queues
+                .lock()
+                .expect("事件队列锁损坏")
+                .contains_key(session)
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+    }
+    fn flush(&self) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+        Box::pin(async move {
+            loop {
+                if self.queues.lock().expect("事件队列锁损坏").is_empty() {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+    }
+
+    fn on_event(&self, session: &SessionId, event: EngineEvent) {
+        let mut queues = self.queues.lock().expect("会话事件队列锁损坏");
+        let sender = queues.entry(session.clone()).or_insert_with(|| {
+            let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+            let (router, orchestrator, tools, session) = (
+                self.router.clone(),
+                self.orchestrator.clone(),
+                self.tools.clone(),
+                session.clone(),
+            );
+            let queues = self.queues.clone();
+            tokio::spawn(async move {
+                let mut raw: Option<crate::records::raw::RawWriter> = None;
+                let mut raw_disabled = false;
+                while let Some(event) = receiver.recv().await {
+                    let exited = matches!(event, EngineEvent::Exited { .. });
+                    if matches!(event, EngineEvent::TurnEnded { .. })
+                        && let Some(raw) = &raw
+                        && let Err(error) = raw.flush().await
+                    {
+                        tracing::warn!(%session,%error,"原始日志落盘失败");
+                        if !raw_disabled {
+                            raw_disabled = true;
+                            orchestrator
+                                .notifier
+                                .send(crate::notify::Notice::RecordingFailed {
+                                    session: session.clone(),
+                                    reason: error.to_string(),
+                                });
+                        }
+                    }
+                    let result = match event {
+                        EngineEvent::Update(update) => {
+                            let assignment =
+                                router.get_session(&session).ok().and_then(|s| s.assignment);
+                            router.publish(
+                                &session,
+                                crate::event::Source::Agent,
+                                assignment.as_ref(),
+                                update,
+                            )
+                        }
+                        EngineEvent::EngineSessionId(id) => {
+                            router.set_engine_session_id(&session, &id)
+                        }
+                        EngineEvent::Raw { dir, message } => {
+                            if raw.is_none() && !raw_disabled {
+                                let info = router.get_session(&session);
+                                let path = info.map(|s| match s.task {
+                                    Some(task) => {
+                                        orchestrator.dirs.raw_session_log(&s.team, &task, &session)
+                                    }
+                                    None => orchestrator
+                                        .dirs
+                                        .direct_session(&session)
+                                        .join("raw.ndjson"),
+                                });
+                                match path.and_then(crate::records::raw::RawWriter::open) {
+                                    Ok(writer) => raw = Some(writer),
+                                    Err(error) => {
+                                        raw_disabled = true;
+                                        tracing::warn!(%session,%error,"不能打开原始日志");
+                                        orchestrator.notifier.send(
+                                            crate::notify::Notice::RecordingFailed {
+                                                session: session.clone(),
+                                                reason: error.to_string(),
+                                            },
+                                        );
+                                    }
+                                }
+                            }
+                            if !raw_disabled && let Some(raw) = &raw {
+                                raw.append(dir, &message);
+                            }
+                            Ok(())
+                        }
+                        EngineEvent::ToolCall(request) => {
+                            let (tools, session) = (tools.clone(), session.clone());
+                            tokio::spawn(async move {
+                                tools.on_tool_call(&session, request).await;
+                            });
+                            Ok(())
+                        }
+                        other => orchestrator.on_engine_event(&session, other).await,
+                    };
+                    if let Err(error) = result {
+                        tracing::error!(%session,%error,"处理会话事件失败");
+                    }
+                    if exited {
+                        if let Some(raw) = raw.take()
+                            && let Err(error) = raw.close().await
+                        {
+                            tracing::warn!(%session,%error,"原始日志归档失败");
+                            if !raw_disabled {
+                                orchestrator.notifier.send(
+                                    crate::notify::Notice::RecordingFailed {
+                                        session: session.clone(),
+                                        reason: error.to_string(),
+                                    },
+                                );
+                            }
+                        }
+                        break;
+                    }
+                }
+                queues.lock().expect("会话队列锁损坏").remove(&session);
+            });
+            sender
+        });
+        let _ = sender.send(event);
+    }
+}
+
+/// `banzi serve`:加载配置 → 打开存储 → 装配 → 恢复 → 监听。
+pub async fn serve(dirs: Dirs) -> Result<()> {
+    let config = ConfigHandle::load(dirs.clone())?;
+    std::fs::create_dir_all(&dirs.data)?;
+    use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .mode(0o600)
+        .open(dirs.data.join("daemon.lock"))?;
+    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        return Err(crate::Error::InvalidState(
+            "同一数据目录已有 daemon 运行".into(),
+        ));
+    }
+    let store = Store::open(&dirs.sqlite())?;
+    let services = build(dirs, config.clone(), store);
+
+    for (engine, health) in services.host.self_check().await {
+        if !health.ok {
+            tracing::warn!(%engine, problems = ?health.problems, "引擎自检未通过(该引擎标红,不影响其他引擎)");
+        }
+    }
+
+    // 恢复步骤在开始接受连接之前完成(方案第 9 节)。
+    services.host.cleanup_orphans().await?;
+    let interrupted = recovery::recover_on_start(&services.orchestrator).await?;
+    if interrupted > 0 {
+        services
+            .orchestrator
+            .notifier
+            .send(crate::notify::Notice::Recovered {
+                interrupted_tasks: interrupted,
+            });
+    }
+
+    let global = config.current().global.clone();
+    let socket = expand_tilde(&global.gateway.socket);
+    let mut socket_task = tokio::spawn({
+        let services = services.clone();
+        let socket = socket.clone();
+        async move { crate::gateway::serve_socket(services, &socket).await }
+    });
+    let mut websocket_task = tokio::spawn({
+        let services = services.clone();
+        async move { crate::gateway::serve_websocket(services, &global.gateway.listen).await }
+    });
+    let mut config_outcomes = config.subscribe_outcomes();
+    let config_events = tokio::spawn({
+        let services = services.clone();
+        async move {
+            loop {
+                match config_outcomes.recv().await {
+                    Ok(outcome) => {
+                        if let Err(error) = services.orchestrator.config_reloaded(outcome) {
+                            tracing::error!(%error,"配置加载结果记录失败");
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(count)) => {
+                        tracing::warn!(count, "配置加载事件落后")
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        }
+    });
+    let watch_task = tokio::spawn(config.clone().watch());
+    let maintenance = tokio::spawn({
+        let services = services.clone();
+        async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(1));
+            loop {
+                interval.tick().await;
+                if let Err(error) = services.orchestrator.maintain().await {
+                    tracing::error!(%error,"周期维护失败");
+                }
+            }
+        }
+    });
+    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    let result = tokio::select! {
+        result=&mut socket_task=>result.map_err(|e|crate::Error::Other(e.into())).and_then(|r|r),
+        result=&mut websocket_task=>result.map_err(|e|crate::Error::Other(e.into())).and_then(|r|r),
+        _=services.shutdown.notified()=>Ok(()),
+        _=tokio::signal::ctrl_c()=>Ok(()),
+        _=terminate.recv()=>Ok(()),
+    };
+    services.router.begin_shutdown();
+    if services.drain.load(std::sync::atomic::Ordering::Acquire) {
+        loop {
+            if services
+                .host
+                .instances()
+                .iter()
+                .all(|i| services.router.turn_state(&i.session) == crate::router::TurnState::Idle)
+            {
+                break;
+            }
+            tokio::select! { _=tokio::time::sleep(std::time::Duration::from_millis(100))=>{}, _=tokio::signal::ctrl_c()=>break, _=terminate.recv()=>break }
+        }
+    }
+    socket_task.abort();
+    websocket_task.abort();
+    watch_task.abort();
+    config_events.abort();
+    maintenance.abort();
+    services.orchestrator.shutdown_commands().await?;
+    for instance in services.host.instances() {
+        if let Err(error) = services.host.stop(&instance.session).await {
+            tracing::error!(%error,"关闭实例失败");
+        }
+    }
+    if tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        services.host.flush_events(),
+    )
+    .await
+    .is_err()
+    {
+        tracing::error!("退出时事件落盘超时");
+    }
+    services
+        .store
+        .conn()
+        .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
+    let _ = std::fs::remove_file(&socket);
+    result
+}

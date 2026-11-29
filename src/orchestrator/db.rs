@@ -1,0 +1,204 @@
+//! 编排状态的读写与同事务事件。调用方负责权限与状态机。
+use super::*;
+use crate::error::Error;
+use crate::store::events::{Actor, BusinessEvent, EventKind};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Serialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+
+pub(super) fn id(value: &str, prefix: &str) -> Result<i64> {
+    value
+        .strip_prefix(prefix)
+        .and_then(|s| s.parse::<i64>().ok())
+        .filter(|n| *n > 0 && value == format!("{prefix}{n}"))
+        .ok_or_else(|| Error::InvalidParams(format!("无效 ID: {value}")))
+}
+pub(super) fn name(value: &impl Serialize) -> String {
+    serde_json::to_value(value)
+        .expect("枚举可序列化")
+        .as_str()
+        .expect("枚举是字符串")
+        .to_owned()
+}
+pub(super) fn decode<T: DeserializeOwned>(value: String) -> rusqlite::Result<T> {
+    serde_json::from_str(&value).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e))
+    })
+}
+pub(super) fn actor(caller: &Caller) -> Actor {
+    match caller {
+        Caller::Me { .. } => Actor::Me,
+        Caller::Superagent { .. } => Actor::Superagent,
+        Caller::Member { .. } => Actor::Member,
+        Caller::System => Actor::System,
+    }
+}
+pub(super) fn task_on(conn: &Connection, task: &TaskId) -> Result<TaskInfo> {
+    let seq = id(task.as_str(), "t_")?;
+    conn.query_row("SELECT t.*, (SELECT s.id FROM sessions s WHERE s.task_id=t.id AND s.role='superagent' ORDER BY s.id DESC LIMIT 1) AS lead FROM tasks t WHERE t.id=?",[seq], |r| Ok(TaskInfo {
+        id:task.clone(),team:r.get::<_,String>("team")?.into(),title:r.get("title")?,driver:decode(serde_json::to_string(&r.get::<_,String>("driver")?).expect("字符串"))?,state:decode(serde_json::to_string(&r.get::<_,String>("state")?).expect("字符串"))?,wait_reason:r.get("wait_reason")?,plan_approval:r.get("plan_approval")?,plan_approved:r.get("plan_approved")?,assignment_replay:r.get("assignment_replay")?,superagent_session:r.get::<_,Option<i64>>("lead")?.map(SessionId::from_seq),cost_usd:r.get("cost_usd")?,wakeups:r.get("wakeups")?,created_at:r.get("created_at")?,updated_at:r.get("updated_at")?,ended_at:r.get("ended_at")?,summary:r.get("summary")?
+    })).optional()?.ok_or_else(||Error::NotFound(format!("任务 {task}")))
+}
+pub(super) fn assignment_on(
+    conn: &Connection,
+    assignment: &AssignmentId,
+) -> Result<AssignmentInfo> {
+    let seq = id(assignment.as_str(), "a_")?;
+    let mut info=conn.query_row("SELECT a.*, s.activity, c.id AS capability_request, c.replay_basis FROM assignments a LEFT JOIN sessions s ON a.session_id=s.id LEFT JOIN capability_requests c ON c.assignment_id=a.id WHERE a.id=?",[seq],|r| {
+        let p:AssignParams=decode(r.get("params")?)?;
+        let member:String=r.get("member")?;
+        Ok(AssignmentInfo {id:assignment.clone(),task:TaskId::from_seq(r.get("task_id")?),member:member.clone().into(),instance:r.get::<_,Option<u32>>("instance")?.map(|i|format!("{member}-{i}")),session:r.get::<_,Option<i64>>("session_id")?.map(SessionId::from_seq),continue_of:r.get::<_,Option<i64>>("continue_of")?.map(AssignmentId::from_seq),created_by:r.get("created_by")?,created_at:r.get("created_at")?,request:p.request,replay_basis:r.get::<_,Option<String>>("replay_basis")?.map(decode).transpose()?,done_criteria:p.done_criteria,state:decode(serde_json::to_string(&r.get::<_,String>("state")?).expect("字符串"))?,wait_reason:r.get("wait_reason")?,brief:p.brief,workdir:r.get("workdir")?,mode:r.get::<_,Option<String>>("mode")?.map(|s|decode(serde_json::to_string(&s).expect("字符串"))).transpose()?,branch:r.get("branch")?,turns:r.get("turns")?,report:r.get::<_,Option<String>>("report")?.map(decode).transpose()?,merged:r.get::<_,Option<String>>("merged_at")?.is_some(),activity:r.get("activity")?,started_at:r.get("started_at")?,ended_at:r.get("ended_at")?,tool_requests:vec![]})
+    }).optional()?.ok_or_else(||Error::NotFound(format!("分派 {assignment}")))?;
+    info.tool_requests = conn
+        .prepare("SELECT * FROM tool_requests WHERE assignment_id=? ORDER BY id")?
+        .query_map([seq], |r| {
+            Ok(ToolRequestInfo {
+                id: crate::ids::ToolRequestId::from_seq(r.get("id")?),
+                tool: r.get("tool")?,
+                args: decode(r.get("args")?)?,
+                state: decode(
+                    serde_json::to_string(&r.get::<_, String>("state")?).expect("字符串"),
+                )?,
+                exit_code: r.get("exit_code")?,
+                log_path: r.get("log_path")?,
+                started_at: r.get("started_at")?,
+                ended_at: r.get("ended_at")?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(info)
+}
+impl Orchestrator {
+    pub(super) fn task_info(&self, task: &TaskId) -> Result<TaskInfo> {
+        task_on(&self.store.conn(), task)
+    }
+    pub(super) fn assignment_info(&self, assignment: &AssignmentId) -> Result<AssignmentInfo> {
+        assignment_on(&self.store.conn(), assignment)
+    }
+    pub(super) fn assignment_params(&self, assignment: &AssignmentId) -> Result<AssignParams> {
+        let text: String = self.store.conn().query_row(
+            "SELECT params FROM assignments WHERE id=?",
+            [id(assignment.as_str(), "a_")?],
+            |r| r.get(0),
+        )?;
+        Ok(serde_json::from_str(&text)?)
+    }
+    pub(super) fn task_assignments(&self, task: &TaskId) -> Result<Vec<AssignmentInfo>> {
+        let conn = self.store.conn();
+        let ids = conn
+            .prepare("SELECT id FROM assignments WHERE task_id=? ORDER BY id")?
+            .query_map([id(task.as_str(), "t_")?], |r| r.get::<_, i64>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        ids.into_iter()
+            .map(|n| assignment_on(&conn, &AssignmentId::from_seq(n)))
+            .collect()
+    }
+    pub(super) fn authorize_task(caller: &Caller, task: &TaskInfo) -> Result<()> {
+        match caller {
+            Caller::Me { .. } | Caller::System => Ok(()),
+            Caller::Superagent { task: id, .. }
+                if *id == task.id && task.driver.has_superagent() =>
+            {
+                Ok(())
+            }
+            Caller::Superagent { task: id, .. } if *id == task.id => {
+                Err(Error::Denied("任务现在由我驱动".into()))
+            }
+            _ => Err(Error::Denied("无权编排此任务".into())),
+        }
+    }
+    pub(super) fn event(
+        &self,
+        caller: &Caller,
+        task: &TaskInfo,
+        assignment: Option<AssignmentId>,
+        kind: EventKind,
+        data: Value,
+    ) -> BusinessEvent {
+        BusinessEvent {
+            kind,
+            actor: actor(caller),
+            team: Some(task.team.clone()),
+            task: Some(task.id.clone()),
+            assignment,
+            session: match caller {
+                Caller::Superagent { session, .. } | Caller::Member { session, .. } => {
+                    Some(session.clone())
+                }
+                _ => None,
+            },
+            data,
+        }
+    }
+    pub(super) fn mutate<T>(
+        &self,
+        event: BusinessEvent,
+        write: impl FnOnce(&Connection) -> Result<T>,
+    ) -> Result<T> {
+        self.mutate_event(event, |tx, _| write(tx))
+    }
+
+    pub(super) fn mutate_event<T>(
+        &self,
+        mut event: BusinessEvent,
+        write: impl FnOnce(&Connection, &mut BusinessEvent) -> Result<T>,
+    ) -> Result<T> {
+        let (value, seq) = {
+            let conn = self.store.conn();
+            let tx = conn.unchecked_transaction()?;
+            let value = write(&tx, &mut event)?;
+            let seq = Store::append_event_on(&tx, &event)?;
+            tx.commit()?;
+            (value, seq)
+        };
+        if let Some(task) = event.task {
+            self.router
+                .push(crate::router::Push::TaskUpdated { task, seq });
+        }
+        self.router.push(crate::router::Push::BoardUpdated { seq });
+        Ok(value)
+    }
+    pub(super) fn change_task(
+        &self,
+        caller: &Caller,
+        task: &TaskInfo,
+        change: task::TaskEvent,
+        reason: Option<&str>,
+    ) -> Result<TaskInfo> {
+        let state = task::transition(task.state, change)?;
+        self.mutate(self.event(caller,task,None,EventKind::TaskStateChanged,json!({"from":task.state,"state":state,"reason":reason})),|tx|{
+            let changed=tx.execute("UPDATE tasks SET state=?,wait_reason=?,updated_at=?,ended_at=CASE WHEN ? THEN ? ELSE ended_at END WHERE id=? AND state=?",params![name(&state),reason,chrono::Utc::now().to_rfc3339(),state.is_terminal(),chrono::Utc::now().to_rfc3339(),id(task.id.as_str(),"t_")?,name(&task.state)])?;
+            if changed!=1{return Err(Error::InvalidState("任务状态已变化,请重新读取".into()));} Ok(())
+        })?;
+        self.task_info(&task.id)
+    }
+    pub(super) fn change_assignment(
+        &self,
+        caller: &Caller,
+        assignment: &AssignmentInfo,
+        change: assignment::AssignmentEvent,
+        reason: Option<&str>,
+    ) -> Result<AssignmentInfo> {
+        let state = assignment::transition(assignment.state, change)?;
+        let task = self.task_info(&assignment.task)?;
+        self.mutate(self.event(caller,&task,Some(assignment.id.clone()),EventKind::AssignmentStateChanged,json!({"from":assignment.state,"state":state,"reason":reason})),|tx|{
+            let changed=tx.execute("UPDATE assignments SET state=?,wait_reason=?,ended_at=CASE WHEN ? THEN ? ELSE ended_at END WHERE id=? AND state=?",params![name(&state),reason,state.is_terminal(),chrono::Utc::now().to_rfc3339(),id(assignment.id.as_str(),"a_")?,name(&assignment.state)])?;
+            if changed!=1{return Err(Error::InvalidState("分派状态已变化,请重新读取".into()));} Ok(())
+        })?;
+        self.assignment_info(&assignment.id)
+    }
+    pub(super) fn intent(&self, kind: &str, data: Value) -> Result<i64> {
+        let conn = self.store.conn();
+        conn.execute(
+            "INSERT INTO intents(kind,data,created_at) VALUES(?,?,?)",
+            params![kind, data.to_string(), chrono::Utc::now().to_rfc3339()],
+        )?;
+        Ok(conn.last_insert_rowid())
+    }
+    pub(super) fn intent_done(&self, intent: i64) -> Result<()> {
+        self.store
+            .conn()
+            .execute("DELETE FROM intents WHERE id=?", [intent])?;
+        Ok(())
+    }
+}

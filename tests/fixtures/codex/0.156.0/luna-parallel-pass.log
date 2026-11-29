@@ -1,0 +1,12 @@
+   Compiling banzi v0.1.0 (<WORKSPACE>/banzi)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.74s
+     Running tests/task_flow.rs (banzi/target/debug/deps/task_flow-dbef4c663c1c784d)
+
+running 1 test
+Luna 并行分派完成:a_1,a_2
+test luna_parallel_review_continue_and_check has been running for over 60 seconds
+Luna 完整工作流验收通过:双成员并行、check 唤醒、审查、continue_of、修改后合并
+test luna_parallel_review_continue_and_check ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 13 filtered out; finished in 61.04s
+

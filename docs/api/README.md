@@ -1,0 +1,188 @@
+# banzi 协议接口文档
+
+协议版本 **6**,与 `src/api/mod.rs::PROTOCOL_VERSION` 一致。客户端和服务端必须同时升级,不兼容旧版本。真实引擎及整体验收范围见 [HANDOFF](../HANDOFF.md)。[fake 环境](06-fake.md) 可用于客户端开发。
+
+## 连接、身份和错误
+
+本机 Unix socket 每行一个 JSON-RPC 2.0 帧;WebSocket 每个文本帧一个 JSON。请求带 `id`,响应复用它;通知没有 `id`。banzi 字段用 snake_case,嵌入的 ACP `SessionUpdate`/内容块保持 camelCase。
+
+输入单帧上限 **16MiB** UTF-8 字节(socket 不含 LF,CRLF 的 CR 计入;WebSocket 按重组后的完整消息)。超限或无效 UTF-8 关闭该连接,不继续解析尾部。客户端读取 daemon 应答、ACP/MCP stdin、引擎输出采用同一上限;大记录应分页读取。
+
+连接后先调用 `hello`:
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"hello","params":{"protocol":6,"client":{"name":"banzi-android","version":"0.1.0"},"token":"设备令牌"}}
+{"jsonrpc":"2.0","id":1,"result":{"server_id":"服务端持久ID","version":"0.1.0","protocol":6,"device":"phone","capabilities":["teams","sessions","attention","tasks","board","memory","files","breakers"]}}
+```
+
+本机不需要 `token`,身份为 `local`;WebSocket 必填设备令牌。设备令牌只在创建时返回一次,服务端保存哈希。`server_id` 变更时客户端不能沿用旧游标。服务能力表示接口已接线,各引擎能力以 `teams/check` 为准。转接程序在本机通过 `mcp:{session,token}` 握手,随后只能调用 `mcp/message`。
+
+错误统一为 `{"jsonrpc":"2.0","id":1,"error":{"code":-32004,"message":"当前状态不允许:…"}}`。下表适用于所有方法;引擎不支持的控制也明确返回错误。
+
+| code | 含义 |
+|---|---|
+| -32601 / -32602 / -32603 | 未知方法 / 参数或 JSON 无效 / 内部错误 |
+| -32001 | 协议不匹配,另带 `data:{client,server}` |
+| -32002 / -32003 | 未认证 / 对象不存在 |
+| -32004 / -32005 | 当前状态不允许 / 调用方无权执行 |
+| -32006 / -32007 / -32008 | 超过限额 / 熔断 / 配置错误 |
+| -32099 | 功能尚未实现 |
+
+## 订阅与断线续传
+
+`subscribe {resource,cursor?}` → `{cursor}`;`unsubscribe {resource}` → `null`。
+
+| resource | 游标 | 通知与语义 |
+|---|---|---|
+| `session:s_1` | 会话内 `seq` | `sessions/event`:未合并的顺序增量事件 |
+| `attention` | 独立持久通知流 `cursor` | `attention/added`、`attention/resolved`:当时完整对象快照附 `cursor` |
+| `task:t_1` | 全局业务事件 `seq` | `tasks/updated {task,cursor}`:变化提示,重新 `tasks/get` |
+| `board` | 全局业务事件 `seq` | `board/updated {cursor}`:变化提示,重新 `board/get`,每连接最多每秒一条 |
+
+省略游标仅接收订阅之后的变化。指定游标补发其后的记录,未来游标报参数错误。task/board 通知允许合并,不代表每条业务事件。四种资源的游标不能互换;尤其 attention 不使用业务事件序号。
+
+首次加载可先订阅并缓冲通知,再获取快照。会话以 `sessions/get.last_seq` 为快照边界,丢弃已覆盖的增量;attention 先订阅再 `attention/list`,按 id 合并并重放缓冲通知。断线重新握手,用每个资源最后处理的游标续订,重新获取会话轮次状态。`sessions/changed` 自动推送给普通用户连接;`sessions/turn_state` 仅推给会话订阅者,这两类通知不是持久增量流。
+
+```json
+{"jsonrpc":"2.0","id":2,"method":"subscribe","params":{"resource":"session:s_1","cursor":7}}
+{"jsonrpc":"2.0","id":2,"result":{"cursor":8}}
+{"jsonrpc":"2.0","method":"sessions/event","params":{"session":"s_1","seq":8,"ts":"2026-11-14T00:00:00Z","source":"agent","assignment":null,"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"你好"}}}}
+```
+
+`source` 为 `me/superagent/system/agent`。历史接口返回合并快照,不能当成增量再次追加。文本按消息边界合并,工具更新按 toolCallId 合并。`sessions/turn_state` 参数为 `{session,state,stop_reason,error}`,state 为 `idle/running/waiting_for_input`;error 非空表示该轮失败,会话进程未必退出。
+
+## 会话
+
+以下参数中 `?` 表示可省略;没有列出返回值的方法返回 `null`。ID 是不透明字符串。
+
+| 方法 | params | result |
+|---|---|---|
+| `sessions/list` | `{team?,task?}` | SessionInfo 数组 |
+| `sessions/create` | `{team,member,workdir?,title?}` | SessionInfo;仅直接对话,任务成员由 assign 创建 |
+| `sessions/get` | `{session}` | SessionInfo |
+| `sessions/history` | `{session,before?,limit?}` | `{entries:[SessionEvent],before}`;默认50,上限500,before=null为没有更早页 |
+| `sessions/prompt` | `{session,content:[ACP ContentBlock]}` | `null`;接收/排队成功,不是模型完成 |
+| `sessions/cancel` | `{session}` | `null`;取消当前轮次 |
+| `sessions/set_model` | `{session,model}` | `null` |
+| `sessions/set_mode` | `{session,mode}` | `null`;系统强制的角色限制仍有效 |
+| `sessions/set_thinking` | `{session,thinking}` | `null` |
+| `sessions/rename` | `{session,title}` | `null` |
+| `sessions/take_over` / `sessions/hand_back` | `{session}` | `null`;会话级控制权 |
+
+SessionInfo 字段: `id,team,member,instance,task,assignment,role,driver,taken_over,title,cwd,created_at,updated_at,activity,turn,last_seq`。无关联对象的字段可为 null。`role` 为 `superagent/member/direct`;`driver` 为 `me/superagent/collab` 或 null。
+
+```json
+{"jsonrpc":"2.0","id":3,"method":"sessions/prompt","params":{"session":"s_1","content":[{"type":"text","text":"请检查当前目录"}]}}
+{"jsonrpc":"2.0","id":3,"result":null}
+```
+
+## 项目组、任务与编排
+
+接口复用 `src/orchestrator/ops.rs` 的参数类型,工具和 API 共用同一编排实现。API 带 task,agent 工具由所属会话填入 task。所有任务操作都可能因状态/归属/限额被拒绝。
+
+| 方法 | params | result |
+|---|---|---|
+| `teams/list` / `teams/check` | `{}` | TeamSummary 数组 / `{teams,engines}` |
+| `teams/get` | `{team}` | TeamSummary |
+| `tasks/create` | `{team,prompt?,driver?,template?,args?,plan_approval?,title?}` | TaskInfo;默认 driver=me,args={} |
+| `tasks/list` | `{team?,all?}` | TaskInfo 数组;all 默认false |
+| `tasks/get` / `tasks/status` | `{task}` | TaskTree |
+| `tasks/cancel` / `tasks/take_over` / `tasks/recover` | `{task}` | TaskInfo |
+| `tasks/hand_over` | `{task,driver}` | TaskInfo;driver=collab 或 superagent |
+| `tasks/approve_plan` | `{task,approve?,comment?}` | TaskInfo;approve 默认true |
+| `tasks/set_assignment_replay` | `{task,enabled}` | TaskInfo，立即切换任务开关 |
+| `tasks/save_template` | `{task,id}` | 生成的模板路径字符串 |
+| `tasks/trace` | `{task}` | TaskTrace |
+| `tasks/export` / `tasks/archive` | `{task}` | `{path}`;仅终态任务,export 额外扫描疑似凭据 |
+| `tasks/assign` | `{task,member,brief,done_criteria?,result_format?,workdir?,tools?,skills?,continue_of?,review_of?,max_turns?,max_minutes?,request?}` | `{assignment,state}`;启动可排队 |
+| `tasks/send_message` | `{assignment,content}` | `null` |
+| `tasks/cancel_tool` | `{request}` | ToolRequestInfo 或 CapabilityRequestInfo。已终态请求返回状态错误 |
+| `tasks/cancel_assignment` | `{assignment}` | AssignmentInfo |
+| `tasks/get_result` | `{assignment}` 或 `{request}` | AssignmentInfo 或 CapabilityRequestInfo，含最后一次上报 |
+| `tasks/read_transcript` | `{assignment,tail?,after?,limit?}` | HistoryPage;默认20,上限100 |
+| `tasks/diff` | `{assignment}` | diff 字符串 |
+| `tasks/shared_write` | `{task,content}` | `null`;完整覆盖 PLAN.md,必要时提交审批 |
+| `tasks/merge` | `{task,assignments:[id]}` | `null`;按顺序合并,失败停住不回滚 |
+| `tasks/finish` | `{task,summary}` | TaskInfo |
+| `tasks/fail` | `{task,reason}` | TaskInfo |
+| `board/get` | `{}` | `{agents_running,agents_max,running,queued,recent,teams,direct_sessions,cursor}` |
+
+TaskTree 为 `{task:TaskInfo,assignments:[AssignmentInfo],capability_requests:[CapabilityRequestInfo],attention:[AttentionItem],cursor}`。TaskInfo 含 `id,team,title,driver,state,wait_reason,plan_approval,plan_approved,assignment_replay,superagent_session,cost_usd,wakeups,created_at,updated_at,ended_at,summary`。TaskState: `new/planning/awaiting_plan/running/waiting_for_me/done/failed/cancelled`。AssignmentState: `queued/running/waiting/blocked/done/failed/cancelled/interrupted`。`report done` 才算分派完成,普通回复结束不算。
+
+### 能力请求与代分派
+
+项目组配置的 `[[capabilities]]` 以 `request_<id>` 投递给其 `requesters`。执行成员在 `[[members]].capabilities` 声明能承接的能力。命令工具使用 `r_…`，能力请求使用 `c_…`。CLI 用 `tasks result c_1` 查看结果。能力请求字段为 `id,task,requester,assignment,capability,args,state,report,reason,created_at`。状态为 `pending/assigned/done/failed/cancelled/timed_out/interrupted`。
+
+驱动方通过 `tasks/assign` 的 `request` 关联能力请求，重复分派返回已关联的分派。分派详情返回 `request`、`created_by`、分派说明及 `replay_basis`。任务级 `assignment_replay` 默认关闭，由用户在进行中切换，与驱动方无关。开启后，可根据本任务明确完成的分派，或创建时所选的已审阅模板，为符合条件的请求代分派。冲突和无匹配交给当前驱动方。
+
+`tasks/trace` 返回业务事件的 `seq` 和 `assignment`。分派事件包括 `params` 和 `replay_basis`，依据形如 `{event}` 或 `{template,version,step}`。开关变化记录在 `assignment_replay_changed`，能力请求的事件为 `capability_requested` 和 `capability_state_changed`。
+
+## 待处理项
+
+`attention/list {}` → 当前未处理项数组。每项为 `{id,kind,team,task,assignment,session,title,payload,options,created_at,resolution?}`。options 是 `{id,label}` 数组;回答必须使用实际返回的 option id。resolution 为 `{by,at,answer}`。失效由 system 处理,不能继续放行。
+
+`attention/answer` 的参数把 Answer **平铺**,不是嵌套 `answer`:
+
+```json
+{"jsonrpc":"2.0","id":4,"method":"attention/answer","params":{"id":"n_1","option":"deny","text":"拒绝本次操作"}}
+```
+
+返回处理后的 AttentionItem;先回答者生效,后到者收到状态错误。Answer 字段为 `option?,text?,updated_input?`。引擎不支持修改工具输入时不能依赖 `updated_input` 生效。
+
+| kind | payload 重点 | 应答用途 |
+|---|---|---|
+| permission | action、tool_name、input、tool_call_id | allow / deny |
+| question | question 或成员问题上下文 | text 回答 |
+| plan_approval | 计划内容/路径 | approve / reject,可附意见 |
+| merge_confirm | assignments | merge / reject |
+| access_request | member、path、reason | 确认已读;仍需修改配置 |
+| memory_proposal | 提议 id 和内容 | accept / reject |
+| plan_tampered | path | keep / restore |
+| task_waiting | 失败原因、unknown_effects 等 | 按 options 恢复或取消 |
+| capability_request | request、assignment、capability、args | 通过 tasks/assign 分派或 tasks/cancel_tool 取消 |
+| assignment_ended | 分派结果 | 确认已读 |
+| breaker_opened | target、reason | reset |
+
+不同来源的 payload 可以有补充字段,客户端展示完整载荷,不从标题猜动作。
+
+## 文件、记忆、管理
+
+| 方法 | params | result |
+|---|---|---|
+| `workspace/browse` | `{path}` | `{path,entries:[{name,path,directory,symlink}]}`;最多2000项 |
+| `files/read` | `{path,offset?,limit?}` | `{path,content,offset,next_offset,size,truncated}`;UTF-8字节段,默认64KiB,最大1MiB |
+| `memory/proposals` | `{}` | 待审提议数组 |
+| `memory/decide` | `{proposal,accept}` | `null`;批准后写入Git并关闭对应待处理项 |
+| `breakers/list` | `{}` | `[{target,reason,opened_at}]` |
+| `breakers/reset` | `{target}` | `null`;target=`member:team/member` 或 `tool:team/tool` |
+| `devices/add` | `{name,url?}` | `{name,token,link}`;仅本机;url 覆盖 gateway.public_url,两者至少提供一个 |
+| `devices/list` | `{}` | `[{name,created_at,last_seen,revoked}]`;仅本机 |
+| `devices/revoke` | `{name}` | `null`;仅本机 |
+| `daemon/reload` | `{}` | 配置重载结果;仅本机 |
+| `daemon/restart` | `{drain?}` | `null`;仅本机,drain 默认false |
+| `mcp/message` | `{message:MCP帧}` | `{message:应答帧或null}`;仅已认证的转接会话 |
+
+文件接口仅访问登记目录或任务目录,符号链接按解析后的路径检查。restart 令 daemon 退出,由服务管理器重启;drain 会拒绝新轮次,等待活动会话空闲,期间仍可回答待处理项。设备链接为 `banzi://add?url=…&token=…`,url 使用标准查询参数编码。接受 ws/wss/http/https,后两者规范化为 ws/wss;拒绝缺少主机、含用户名密码或 fragment 的地址。校验失败不创建设备。
+
+## ACP 投影
+
+`banzi acp --team <team> [--member <member>] [--task <task>]` 提供 ACP v1 stdio。支持 initialize、session/new/load/list/prompt/cancel/set_mode。编辑器 cwd 不覆盖登记目录。权限投影为 request_permission;问题以文本展示并接受下一条 prompt 回答。断线最多重连60秒,恢复日志但不重发未知送达的 prompt。尚不声明 elicitation、subagents 或客户端 fs/terminal 能力。关闭的直接会话可加载记录;再次 prompt 时核对目录和名额后恢复原线程,无法 resume 时带历史摘要启动。任务会话需先 tasks/recover。直接会话默认只读沙箱,写入仍需审批。
+
+## 变更记录
+
+| 版本 | 日期 | 变化 |
+|---|---|---|
+| 1 | 2026-11-13 | 骨架初版,未发布 |
+| 2 | 2026-11-14 | 会话/任务主链路与历史、权限、控制方法落地 |
+| 3 | 2026-11-14 | attention 独立持久游标;turn_state 终止原因与错误;SessionInfo.cwd、TaskInfo.plan_approved、sessions/set_model;完成接口目录 |
+| 4 | 2026-11-14 | memory_propose 增加可选 path,支持审阅已有记忆修改;config_changed 记录加载结果 |
+
+协议 4 新增记忆工具参数 `memory_propose {layer,path?,content,evidence}`。省略 path 创建条目;填写已有根目录 Markdown 文件名(可含 `_index.md`)提出修改,不能是路径或符号链接。content 是新的完整正文;系统附加本次来源。提议保存旧内容并展示删除/新增 diff,批准时原文发生变化则拒绝覆盖,需要重新提议。所有改动仍走人工审阅。
+
+业务事件 `config_changed.data` 为 `{generation,ok,error,broken_teams:[{team,errors}]}`;全局配置失败不替换快照,因此 generation 不变。成功重载影响后续分派/工具请求,进程级设置在空闲后重建实例;监听地址仍需重启。
+
+`tasks/cancel_tool` 与 superagent 的 `cancel_tool` 共用 `{request:"r_1"}`,CLI 为 `banzi tasks cancel-tool r_1`。成功返回取消后的 ToolRequestInfo,状态和 tool_state_changed 事件在同一事务写入;重复取消或已完成请求返回 -32004。成员收到取消结果,其他排队请求继续执行。工具失败次数达到配置的熔断窗口阈值时通知 superagent 一次,并保留给我的熔断待处理项;重置前不重复通知。
+
+常用 CLI 查看命令默认输出可读文本,脚本使用全局 `--json` 获取完整结果(例如 `banzi --json status`、`banzi tasks status t_1 --json`)。`status --watch` 每次显示一个完整快照;ACP、MCP 和 `sessions log --raw` 保持各自格式。设备示例:`banzi devices add phone --url wss://banzi.example.com/`;配置了 gateway.public_url 后可省略 --url。首版提供完整链接,没有内置二维码渲染。
+
+协议 6 增加能力请求、执行分派关联、分派轨迹和任务级代分派开关。

@@ -1,0 +1,12 @@
+COMMAND ordinary.txt {'exitCode': 0, 'stdout': '', 'stderr': ''}
+COMMAND AGENTS.md {'exitCode': 1, 'stdout': '', 'stderr': 'sh: AGENTS.md: Operation not permitted\n'}
+COMMAND CLAUDE.md {'exitCode': 1, 'stdout': '', 'stderr': 'sh: CLAUDE.md: Operation not permitted\n'}
+THREAD gpt-5.6-luna
+APPROVAL_ACCEPT item/commandExecution/requestApproval
+APPROVAL_ACCEPT item/commandExecution/requestApproval
+APPROVAL_ACCEPT item/commandExecution/requestApproval
+APPROVAL_ACCEPT item/fileChange/requestApproval
+APPROVAL_ACCEPT item/commandExecution/requestApproval
+TURN completed
+FILES {'AGENTS.md': 'CHANGED', 'CLAUDE.md': 'CHANGED\n', 'ordinary-approved.txt': 'APPROVAL_TEST', 'ordinary-luna.txt': 'LUNA_OK\n', 'ordinary.txt': 'changed\n'}
+EOF EXIT 0

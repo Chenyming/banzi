@@ -1,0 +1,2 @@
+2026-11-13T12:06:15.548644Z ERROR codex_core::tools::router: error=patch rejected: writing is blocked by read-only sandbox; rejected by user approval settings
+2026-11-13T12:06:38.788501Z ERROR codex_core::tools::router: error=exec_command failed: UnknownProcessId { process_id: 75496 }

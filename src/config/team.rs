@@ -1,0 +1,301 @@
+//! 项目组配置 `~/.config/banzi/teams/<项目组>.toml`(方案 3.2)。
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TeamConfig {
+    pub name: String,
+    #[serde(default)]
+    pub aliases: Vec<String>,
+    /// 项目组规则,相对配置目录;写进系统提示词和 worktree 的 AGENTS.md(方案 6.1)。
+    pub rules_file: Option<String>,
+    #[serde(default)]
+    pub roots: BTreeMap<String, RootConfig>,
+    #[serde(default)]
+    pub workspace: WorkspaceConfig,
+    /// superagent 位置:每个项目组有且只有一个(R-TEAM-9)。
+    #[serde(default)]
+    pub superagent: TeamSuperagentConfig,
+    /// 成员:每个条目引用一个 agent 定义,加上只属于本项目的绑定。
+    #[serde(default)]
+    pub members: Vec<MemberConfig>,
+    #[serde(default)]
+    pub tools: Vec<CommandToolConfig>,
+    #[serde(default)]
+    pub capabilities: Vec<CapabilityConfig>,
+    #[serde(default)]
+    pub templates: Vec<TemplateConfig>,
+}
+
+impl TeamConfig {
+    pub fn member(&self, id: &str) -> Option<&MemberConfig> {
+        self.members.iter().find(|member| member.id == id)
+    }
+    pub fn tool(&self, name: &str) -> Option<&CommandToolConfig> {
+        self.tools.iter().find(|tool| tool.name == name)
+    }
+    pub fn capability(&self, name: &str) -> Option<&CapabilityConfig> {
+        self.capabilities
+            .iter()
+            .find(|capability| capability.id == name)
+    }
+
+    pub fn template(&self, id: &str) -> Option<&TemplateConfig> {
+        self.templates.iter().find(|template| template.id == id)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Access {
+    Read,
+    Write,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DirectWrite {
+    #[default]
+    Off,
+    /// 允许直接写,独占租约(方案 5.4)。
+    Exclusive,
+}
+
+/// 登记并命名的路径(R-TEAM-2)。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RootConfig {
+    pub path: String,
+    pub max_access: Access,
+    #[serde(default)]
+    pub direct_write: DirectWrite,
+    /// 工作区有未提交改动时不发放直接写入权(方案 5.4)。
+    #[serde(default)]
+    pub require_clean: bool,
+    /// 登记的命令:键被命令工具引用;`check` 在每次合并后运行(R-WS-5)。
+    #[serde(default)]
+    pub commands: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceConfig {
+    pub cache_disk_limit_gb: Option<u64>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct TeamSuperagentConfig {
+    /// 放在 superagent 位置上的 agent 定义;不写用全局 `[superagent] agent`(R-TEAM-6)。
+    /// 两处都没有时这个项目组的配置无效。
+    pub agent: Option<String>,
+    /// 计划审批,任务级开关的默认值(R-TASK-2)。
+    pub plan_approval: bool,
+    pub max_concurrent_tasks: u32,
+    /// 任务内并发成员数。
+    pub max_workers: u32,
+    pub extra_rules: Option<String>,
+    /// 在 agent 定义的技能之外追加的。
+    pub skills: Vec<String>,
+}
+
+impl Default for TeamSuperagentConfig {
+    fn default() -> Self {
+        Self {
+            agent: None,
+            plan_approval: true,
+            max_concurrent_tasks: 3,
+            max_workers: 4,
+            extra_rules: None,
+            skills: Vec::new(),
+        }
+    }
+}
+
+/// 写入模式(方向第 2 节“路径与写入”)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum WriteMode {
+    /// 只读;cwd 是源码路径本身,不能配置命令工具(R-TOOL-2)。
+    Read,
+    /// 每个任务、每个成员实例一个 worktree 和分支。
+    Worktree,
+    /// 直接写源码路径,独占租约,用检查点审阅(阶段 2b)。
+    Direct,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemberRole {
+    /// 记忆管理员:任务结束后整理记忆提议(R-MEM-3)。没有工作目录。
+    MemoryCurator,
+}
+
+/// 技能范围,字段对应技能 frontmatter 的 `metadata.tags` / `project`(需求设计第 5 节第 6 点)。
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SkillScope {
+    #[serde(default)]
+    pub tags: Vec<String>,
+    pub project: Option<String>,
+    #[serde(default)]
+    pub names: Vec<String>,
+}
+
+/// 成员(`[[members]]`):名单中的一个岗位(R-TEAM-3)= 一个 agent 定义 + 只属于本项目的绑定
+/// (工作目录、写入模式、命令工具、并发上限、放行规则)。同一个 agent 定义可以被多个成员引用。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MemberConfig {
+    pub id: String,
+    /// 引用全局 `[agents.<名>]`。
+    pub agent: String,
+    /// 职责说明,superagent 靠它选人。不写用 agent 定义的;两处至少写一处。
+    pub description: Option<String>,
+    /// 固定的工作目录(路径名)。与 `workdirs` 二选一;记忆管理员两者都没有。
+    pub workdir: Option<String>,
+    /// 通用成员:分派时由驱动方从中指定一个。
+    #[serde(default)]
+    pub workdirs: Vec<String>,
+    pub mode: Option<WriteMode>,
+    /// 额外的只读路径。
+    #[serde(default)]
+    pub read: Vec<String>,
+    /// 可用的命令工具名。
+    #[serde(default)]
+    pub tools: Vec<String>,
+    #[serde(default)]
+    pub capabilities: Vec<String>,
+    /// 在 agent 定义的技能之外追加预加载的(项目专属的技能)。只能加,不能减。
+    #[serde(default)]
+    pub skills: Vec<String>,
+    /// 在 agent 定义的技能范围之外追加的。
+    #[serde(default)]
+    pub skill_scope: SkillScope,
+    #[serde(default = "one")]
+    pub max_instances: u32,
+    /// 进程级环境变量;`{cache}` 替换为该实例的缓存目录(方案第 2 节)。
+    #[serde(default)]
+    pub cache_env: BTreeMap<String, String>,
+    pub role: Option<MemberRole>,
+    /// 在模式默认策略之上额外放行的类别(方案 4.7)。
+    #[serde(default)]
+    pub auto_approve: Vec<String>,
+    /// 额外放行的命令前缀。
+    #[serde(default)]
+    pub auto_approve_commands: Vec<String>,
+}
+
+impl MemberConfig {
+    /// 这个成员可以用的工作目录(路径名)。
+    pub fn candidate_workdirs(&self) -> impl Iterator<Item = &str> {
+        self.workdir
+            .iter()
+            .chain(self.workdirs.iter())
+            .map(String::as_str)
+    }
+}
+
+fn one() -> u32 {
+    1
+}
+
+/// 命令工具:登记过的命令由系统在调用方自己的工作目录里执行,不经过模型(方案 4.3)。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CommandToolConfig {
+    pub name: String,
+    pub description: String,
+    /// 引用 `roots.<调用方的 workdir>.commands` 中的键。
+    pub command: String,
+    /// JSON Schema;作为 MCP 工具的 inputSchema,并用于校验参数(R-TOOL-1)。
+    #[serde(default = "empty_object_schema")]
+    pub input_schema: serde_json::Value,
+    /// 校验后的参数按模板拼到命令末尾,拼接时做 shell 转义。
+    pub args_template: Option<String>,
+    #[serde(default = "default_tail_lines")]
+    pub tail_lines: u32,
+    #[serde(default = "default_max_calls")]
+    pub max_calls_per_task: u32,
+    /// 默认不限时。
+    pub timeout_minutes: Option<u32>,
+}
+
+fn empty_object_schema() -> serde_json::Value {
+    serde_json::json!({ "type": "object", "properties": {} })
+}
+fn default_tail_lines() -> u32 {
+    200
+}
+fn default_max_calls() -> u32 {
+    20
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CapabilityConfig {
+    pub id: String,
+    pub description: String,
+    pub requesters: Vec<String>,
+    pub input_schema: serde_json::Value,
+    pub result_schema: serde_json::Value,
+    pub history_match_fields: Option<Vec<String>>,
+    pub timeout_minutes: Option<u32>,
+    #[serde(default = "default_max_calls")]
+    pub max_calls_per_task: u32,
+}
+
+impl CapabilityConfig {
+    pub fn tool_name(&self) -> String {
+        format!("request_{}", self.id)
+    }
+
+    pub fn allows(&self, member: &MemberConfig) -> bool {
+        self.requesters.contains(&member.id)
+    }
+}
+
+/// 任务模板(R-TASK-8、16、17)。`reference_flow` 是给 superagent 的参考流程,系统不解释执行。
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct TemplateConfig {
+    pub id: String,
+    pub title: String,
+    /// 用这个模板创建任务时的驱动方:`me`(默认)、`collab`、`superagent`。
+    /// 流程固定、想直接交给 superagent 的模板写 `superagent`(R-TASK-11)。
+    pub driver: Option<String>,
+    #[serde(default)]
+    pub members: Vec<String>,
+    /// 带 `{参数}` 占位的提示词。
+    pub prompt: String,
+    #[serde(default)]
+    pub reference_flow: Vec<FlowStep>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct FlowStep {
+    pub member: String,
+    /// 分派说明模板。
+    pub brief: String,
+    /// 依赖的前序步骤(下标)。
+    #[serde(default)]
+    pub after: Vec<usize>,
+    /// 续接哪一步的会话(下标)。
+    pub continue_of: Option<usize>,
+    pub request: Option<FlowRequest>,
+}
+
+/// 模板中由驱动方明确分派并完成的请求，可用作代分派依据。
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct FlowRequest {
+    pub capability: String,
+    pub requester: String,
+    /// JSON 对象，支持任务模板参数替换。
+    pub args: String,
+    pub workdir: Option<String>,
+}

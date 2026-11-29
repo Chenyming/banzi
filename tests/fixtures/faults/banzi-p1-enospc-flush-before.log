@@ -1,0 +1,19 @@
+   Compiling banzi v0.1.0 (<WORKSPACE>/banzi)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.74s
+     Running tests/task_flow.rs (banzi/target/debug/deps/task_flow-dbef4c663c1c784d)
+
+running 1 test
+
+thread 'real_enospc_rolls_back_task_and_recovers_logs_after_space_is_released' (15482759) panicked at tests/task_flow.rs:1489:5:
+写入失败后不能静默恢复,否则记录缺口不可见
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test real_enospc_rolls_back_task_and_recovers_logs_after_space_is_released ... FAILED
+
+failures:
+
+failures:
+    real_enospc_rolls_back_task_and_recovers_logs_after_space_is_released
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 21 filtered out; finished in 35.22s
+
+error: test failed, to rerun pass `--test task_flow`

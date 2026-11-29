@@ -1,0 +1,606 @@
+//! agent 托管(方案第 2 节、6.1;迁移来源:acp-mux `agent.rs`)。
+//!
+//! 负责:实例进程的生命周期(每个成员实例一个进程)、把 agent 定义 + 成员配置 + 调用方给的
+//! 任务级参数组装成 `engine::SessionSpec`、成员运行目录、进程级环境变量、空闲回收、
+//! 重启后清理残留进程。
+//!
+//! 不负责:该不该启动(并发上限、排队、熔断由 `orchestrator` 判断后才调 [`Host::launch`])、
+//! 会话流的存储和分发(事件原样交给 [`SessionSink`],由 `daemon` 接到 router / records /
+//! orchestrator / tools)、banzi 工具有哪些(向 [`ToolProvider`] 要)。
+//!
+//! host 不认识具体引擎:只通过 `engine` 的 trait 调用,按 [`Capabilities`] 决定怎么降级。
+
+mod spec;
+
+pub use spec::{instance_env, port_base};
+
+use crate::config::watch::ConfigHandle;
+use crate::engine::{
+    self, AddDir, Capabilities, EngineHealth, EngineSession, McpServerSpec, Resume, SkillsSpec,
+    ToolDelivery, ToolSpec,
+};
+use crate::error::{Error, Result};
+use crate::event::{EngineEvent, Prompt};
+use crate::ids::{InstanceId, SessionId, TaskId, TeamId};
+use crate::paths::Dirs;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, OnceLock};
+use tokio::sync::mpsc;
+
+/// 会话的角色(R-API-6)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum SessionRole {
+    Superagent,
+    Member,
+    /// 不属于任何任务的直接对话(`sessions/create`)。
+    Direct,
+}
+
+/// 引擎事件的去向。由 `daemon` 实现并注入:
+/// `Update` → router(快照、分发);`Raw` → records;
+/// `Permission` / `Question` / `TurnEnded` / `Exited` → orchestrator(再由它驱动 router);
+/// `ToolCall` → tools。
+pub trait SessionSink: Send + Sync + 'static {
+    fn on_event(&self, session: &SessionId, event: EngineEvent);
+    fn flush(&self) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+        Box::pin(async {})
+    }
+    fn flush_session<'a>(
+        &'a self,
+        _session: &'a SessionId,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+        Box::pin(async {})
+    }
+}
+
+/// banzi 工具的来源。由 `tools::ToolService` 实现、`daemon` 注入;host 自己不知道有哪些工具。
+pub trait ToolProvider: Send + Sync + 'static {
+    /// 该会话当前可见的工具(按角色、成员配置、当前分派现算)。
+    fn tools(&self, session: &SessionId) -> Result<Vec<ToolSpec>>;
+    /// 转接程序的启动配置(会签发会话凭据)。只在引擎做不到内带投递时调用。
+    fn relay(&self, session: &SessionId) -> Result<McpServerSpec>;
+}
+
+/// 启动一个会话所需的、host 自己不知道的部分。agent 定义、运行目录、环境变量由 host 补齐。
+#[derive(Debug, Clone)]
+pub struct LaunchRequest {
+    pub session: SessionId,
+    pub team: TeamId,
+    pub instance: InstanceId,
+    pub role: SessionRole,
+    pub task: Option<TaskId>,
+    /// worktree 模式下是实例的 worktree;直接写入和只读模式下是源码路径;superagent 是任务目录。
+    pub cwd: PathBuf,
+    pub add_dirs: Vec<AddDir>,
+    /// 追加在 agent 定义提示词之后:角色说明、项目组规则、superagent 的 extra_rules。
+    pub system_prompt: String,
+    /// 分派时收窄后的引擎工具禁用列表(只能在 agent 定义基础上增加)。
+    pub extra_deny_tools: Vec<String>,
+    /// 除 agent 定义引用的 MCP 之外要注入的外部 MCP。
+    /// banzi 自己的工具不用调用方管,host 在启动时向 [`ToolProvider`] 取;技能走 `skills`。
+    pub mcp_servers: BTreeMap<String, McpServerSpec>,
+    /// 这个位置能用的技能(agent 定义的 + 成员追加的),由 `skills::session_skills` 算出;
+    /// 怎么送达由适配器决定。
+    pub skills: SkillsSpec,
+    pub max_turns: Option<u32>,
+    pub resume: Option<Resume>,
+}
+
+/// 给总览用的实例状态(“进程 5/8”)。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InstanceInfo {
+    pub team: TeamId,
+    pub instance: InstanceId,
+    pub session: SessionId,
+    pub pid: Option<u32>,
+}
+
+struct Running {
+    team: TeamId,
+    instance: InstanceId,
+    /// 异步锁:prompt / cancel 要跨 await 持有会话。
+    session: Arc<tokio::sync::Mutex<Box<dyn EngineSession>>>,
+    pid: Option<u32>,
+    capabilities: Capabilities,
+    slot: u32,
+    tools: Vec<ToolSpec>,
+    definition: String,
+    restart: bool,
+}
+
+pub struct Host {
+    pumps: Mutex<HashMap<SessionId, tokio::task::JoinHandle<()>>>,
+    dirs: Dirs,
+    config: ConfigHandle,
+    sink: OnceLock<Arc<dyn SessionSink>>,
+    tools: OnceLock<Arc<dyn ToolProvider>>,
+    running: Arc<Mutex<HashMap<SessionId, Running>>>,
+    store: OnceLock<crate::store::Store>,
+    launches: tokio::sync::Mutex<()>,
+}
+
+impl Host {
+    pub fn new(dirs: Dirs, config: ConfigHandle) -> Self {
+        Self {
+            pumps: Mutex::new(HashMap::new()),
+            dirs,
+            config,
+            sink: OnceLock::new(),
+            tools: OnceLock::new(),
+            running: Arc::new(Mutex::new(HashMap::new())),
+            store: OnceLock::new(),
+            launches: tokio::sync::Mutex::new(()),
+        }
+    }
+
+    pub fn set_store(&self, store: crate::store::Store) {
+        let _ = self.store.set(store);
+    }
+
+    /// `daemon` 在所有模块构造完之后调用一次。
+    pub fn set_sink(&self, sink: Arc<dyn SessionSink>) {
+        let _ = self.sink.set(sink);
+    }
+
+    /// `daemon` 在所有模块构造完之后调用一次。没有注入时会话没有 banzi 工具(单元测试)。
+    pub fn set_tools(&self, tools: Arc<dyn ToolProvider>) {
+        let _ = self.tools.set(tools);
+    }
+
+    /// 各引擎的能力声明(R-ENG-10),键是配置里的引擎名。`teams check` 和总览用。
+    /// 取不到能力的引擎(外置适配器的程序起不来)不在结果里,原因看 [`Self::self_check`]。
+    pub async fn engine_capabilities(&self) -> BTreeMap<String, Capabilities> {
+        let mut result = BTreeMap::new();
+        for (name, adapter) in engine::build_adapters(&self.config.current().global) {
+            if let Ok(capabilities) = adapter.capabilities().await {
+                result.insert(name.clone(), capabilities);
+            }
+        }
+        result
+    }
+
+    /// 运行中会话所用引擎的能力。上游在调用可能不支持的操作前先看它。
+    pub fn capabilities(&self, session: &SessionId) -> Result<Capabilities> {
+        self.running
+            .lock()
+            .expect("host lock poisoned")
+            .get(session)
+            .map(|entry| entry.capabilities)
+            .ok_or_else(|| Error::NotFound(format!("会话 {session} 没有运行中的实例")))
+    }
+
+    /// 各引擎的能力自检(R-ENG-5)。daemon 启动和 `teams check` 时调用。
+    pub async fn self_check(&self) -> BTreeMap<String, EngineHealth> {
+        let mut result = BTreeMap::new();
+        for (name, adapter) in engine::build_adapters(&self.config.current().global) {
+            result.insert(name.clone(), adapter.self_check().await);
+        }
+        result
+    }
+
+    /// 当前实例进程数,`max_agents_total` 按它计(方案 4.6)。
+    pub fn running_count(&self) -> usize {
+        self.running.lock().expect("host lock poisoned").len()
+    }
+
+    pub fn instances(&self) -> Vec<InstanceInfo> {
+        let running = self.running.lock().expect("host lock poisoned");
+        running
+            .iter()
+            .map(|(session, entry)| InstanceInfo {
+                team: entry.team.clone(),
+                instance: entry.instance.clone(),
+                session: session.clone(),
+                pid: entry.pid,
+            })
+            .collect()
+    }
+
+    /// 启动实例进程并建立会话。事件泵把引擎事件转给 [`SessionSink`],直到进程退出。
+    pub async fn launch(&self, request: LaunchRequest) -> Result<()> {
+        let _launch = self.launches.lock().await;
+        if self.is_running(&request.session) {
+            return Err(Error::InvalidState("会话已有运行实例".into()));
+        }
+        let config = self.config.current();
+        let slot = {
+            let running = self.running.lock().expect("实例锁损坏");
+            if running
+                .values()
+                .any(|i| i.team == request.team && i.instance == request.instance)
+            {
+                return Err(Error::InvalidState("成员实例已占用".into()));
+            }
+            (0..config.global.limits.max_agents_total.min(455))
+                .find(|n| !running.values().any(|r| r.slot == *n))
+                .ok_or_else(|| Error::LimitExceeded("没有空闲实例槽位".into()))?
+        };
+        let definition = definition(&config, &request.team, request.instance.member.as_str())?;
+        let (engine_name, mut spec) = spec::build(&self.dirs, &config, &request)?;
+        spec.env
+            .insert("BANZI_PORT_BASE".into(), port_base(slot).to_string());
+        let adapter = engine::build_adapter(
+            config
+                .global
+                .engines
+                .get(&engine_name)
+                .ok_or_else(|| Error::Config(format!("引擎 {engine_name} 未配置")))?,
+        );
+        let capabilities = adapter.capabilities().await?;
+
+        // banzi 工具:工具表向 ToolProvider 取,送达方式看引擎的能力。
+        if let Some(provider) = self.tools.get() {
+            spec.banzi_tools.tools = provider.tools(&request.session)?;
+            match capabilities.banzi_tools {
+                ToolDelivery::InBand => {}
+                ToolDelivery::Relay => {
+                    spec.banzi_tools.relay = Some(provider.relay(&request.session)?);
+                }
+                ToolDelivery::None if request.role != SessionRole::Direct => {
+                    return Err(Error::Config(format!(
+                        "引擎 {engine_name} 接收不了 banzi 工具,只能用于直接对话"
+                    )));
+                }
+                ToolDelivery::None => spec.banzi_tools.tools.clear(),
+            }
+        }
+        // 技能:引擎用不了的形式不给它;两样都用不了时只剩首条 prompt 里预加载的正文。
+        if !capabilities.native_skills {
+            spec.skills.dirs.clear();
+        }
+        if !capabilities.external_mcp {
+            spec.skills.mcp = None;
+        }
+        if !capabilities.external_mcp && !spec.mcp_servers.is_empty() {
+            return Err(Error::Config("此引擎不支持配置的外部 MCP".into()));
+        }
+        if spec.resume.is_some() && !capabilities.resume {
+            return Err(Error::Config("此引擎不支持恢复会话".into()));
+        }
+        engine::prepare_runtime_home(adapter.as_ref(), &config.global, &spec)?;
+        let cache = self.dirs.instance_cache(&request.team, &request.instance);
+        std::fs::create_dir_all(&cache)?;
+        std::fs::File::open(&cache)?
+            .set_times(std::fs::FileTimes::new().set_modified(std::time::SystemTime::now()))?;
+        let tools = spec.banzi_tools.tools.clone();
+
+        let (sender, mut receiver) = mpsc::unbounded_channel();
+        let mut session = adapter.start(spec, sender).await?;
+        let pid = session.pid();
+        let started = if let Some(pid) = pid {
+            process_identity(pid).await?
+        } else {
+            None
+        };
+        if let Some(store) = self.store.get() {
+            let result = store.conn().execute("INSERT OR REPLACE INTO instances(team,member,idx,pid,started_at,port_base,session_id) VALUES(?,?,?,?,?,?,?)", rusqlite::params![request.team.as_str(),request.instance.member.as_str(),request.instance.index,pid,started,port_base(slot),crate::store::seq_of(request.session.as_str())]);
+            if let Err(error) = result {
+                let _ = session.shutdown().await;
+                return Err(error.into());
+            }
+        }
+        if let Some(store) = self.store.get() {
+            store.conn().execute(
+                "UPDATE sessions SET launch_signature=?,tool_schema=? WHERE id=?",
+                rusqlite::params![
+                    definition,
+                    serde_json::to_string(&tools)?,
+                    crate::store::seq_of(request.session.as_str())
+                ],
+            )?;
+        }
+        self.running.lock().expect("host lock poisoned").insert(
+            request.session.clone(),
+            Running {
+                team: request.team.clone(),
+                instance: request.instance.clone(),
+                session: Arc::new(tokio::sync::Mutex::new(session)),
+                pid,
+                capabilities,
+                slot,
+                tools,
+                definition,
+                restart: false,
+            },
+        );
+
+        let sink = self.sink.get().cloned();
+        let running = self.running.clone();
+        let session_id = request.session;
+        let store = self.store.get().cloned();
+        let pump_id = session_id.clone();
+        let pump = tokio::spawn(async move {
+            while let Some(event) = receiver.recv().await {
+                let exited = matches!(event, EngineEvent::Exited { .. });
+                if let Some(sink) = &sink {
+                    sink.on_event(&session_id, event);
+                }
+                if exited {
+                    break;
+                }
+            }
+            if let Some(store) = store
+                && let Some(id) = crate::store::seq_of(session_id.as_str())
+            {
+                let _ = store
+                    .conn()
+                    .execute("DELETE FROM instances WHERE session_id=?", [id]);
+            }
+            running
+                .lock()
+                .expect("host lock poisoned")
+                .remove(&session_id);
+        });
+        let mut pumps = self.pumps.lock().expect("事件泵锁损坏");
+        pumps.retain(|_, pump| !pump.is_finished());
+        pumps.insert(pump_id, pump);
+        Ok(())
+    }
+
+    fn session(&self, id: &SessionId) -> Result<Arc<tokio::sync::Mutex<Box<dyn EngineSession>>>> {
+        self.running
+            .lock()
+            .expect("host lock poisoned")
+            .get(id)
+            .map(|entry| entry.session.clone())
+            .ok_or_else(|| Error::NotFound(format!("会话 {id} 没有运行中的实例")))
+    }
+
+    pub fn is_running(&self, id: &SessionId) -> bool {
+        self.running
+            .lock()
+            .expect("host lock poisoned")
+            .contains_key(id)
+    }
+
+    /// 只负责把 prompt 交给引擎。排队、合并、记录用户消息在 `router`,
+    /// 除 router 之外的模块不要直接调这个方法。
+    pub async fn prompt(&self, session: &SessionId, prompt: Prompt) -> Result<()> {
+        self.session(session)?.lock().await.prompt(prompt).await
+    }
+
+    pub async fn cancel(&self, session: &SessionId) -> Result<()> {
+        self.session(session)?.lock().await.cancel().await
+    }
+
+    pub async fn set_model(&self, session: &SessionId, model: &str) -> Result<()> {
+        if !self.capabilities(session)?.set_model {
+            return Err(Error::InvalidState("这种引擎不能在会话中途换模型".into()));
+        }
+        self.session(session)?.lock().await.set_model(model).await
+    }
+
+    pub async fn set_mode(&self, session: &SessionId, mode: &str) -> Result<()> {
+        if !self.capabilities(session)?.set_mode {
+            return Err(Error::InvalidState(
+                "这种引擎不能在会话中途换权限模式".into(),
+            ));
+        }
+        self.session(session)?.lock().await.set_mode(mode).await
+    }
+
+    pub async fn set_thinking(&self, session: &SessionId, level: &str) -> Result<()> {
+        if !self.capabilities(session)?.set_thinking {
+            return Err(Error::InvalidState(
+                "这种引擎不能在会话中途换思考深度".into(),
+            ));
+        }
+        self.session(session)?
+            .lock()
+            .await
+            .set_thinking(level)
+            .await
+    }
+
+    /// 重新取该会话的 banzi 工具表并交给引擎。分派开始(工具被收窄、审查类分派)和
+    /// 分派结束时由 orchestrator 调用。
+    pub async fn refresh_tools(&self, session: &SessionId) -> Result<()> {
+        let Some(provider) = self.tools.get() else {
+            return Ok(());
+        };
+        let tools = provider.tools(session)?;
+        self.session(session)?
+            .lock()
+            .await
+            .set_tools(tools.clone())
+            .await?;
+        if let Some(running) = self.running.lock().expect("实例锁损坏").get_mut(session) {
+            running.tools = tools;
+        }
+        Ok(())
+    }
+
+    /// 结束实例进程(任务结束、空闲回收、取消分派且不再续接时)。
+    pub async fn stop(&self, session: &SessionId) -> Result<()> {
+        let engine = self.session(session)?;
+        engine.lock().await.shutdown().await?;
+        self.running
+            .lock()
+            .expect("host lock poisoned")
+            .remove(session);
+        Ok(())
+    }
+
+    pub async fn flush_events(&self) {
+        let pumps = self
+            .pumps
+            .lock()
+            .expect("事件泵锁损坏")
+            .drain()
+            .map(|(_, h)| h)
+            .collect::<Vec<_>>();
+        for pump in pumps {
+            let _ = pump.await;
+        }
+        if let Some(sink) = self.sink.get() {
+            sink.flush().await;
+        }
+    }
+    pub async fn flush_session(&self, session: &SessionId) {
+        let pump = self.pumps.lock().expect("事件泵锁损坏").remove(session);
+        if let Some(pump) = pump {
+            let _ = pump.await;
+        }
+        if let Some(sink) = self.sink.get() {
+            sink.flush_session(session).await;
+        }
+    }
+
+    /// 空闲回收:空闲超过 `idle_timeout_minutes` 的实例结束进程。有进行中分派的成员实例和
+    /// 任务未结束的 superagent 实例不回收(等待成员结果不算空闲,方案第 2 节);
+    /// “是否空闲”由调用方(orchestrator)提供,host 只管计时和结束。
+    pub async fn reap_idle(&self, idle: &[SessionId]) -> Result<()> {
+        for session in idle {
+            if self.is_running(session) {
+                self.stop(session).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// 空闲边界由编排器判断;运行中的轮次不受新配置影响。
+    pub async fn restart_when_idle(&self, team: &TeamId, member: &str) -> Result<()> {
+        for entry in self.running.lock().expect("实例锁损坏").values_mut() {
+            if entry.team == *team && entry.instance.member.as_str() == member {
+                entry.restart = true;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn needs_restart(&self, session: &SessionId) -> Result<bool> {
+        let tools = self.tools.get().map(|p| p.tools(session)).transpose()?;
+        let running = self.running.lock().expect("实例锁损坏");
+        let entry = running
+            .get(session)
+            .ok_or_else(|| Error::NotFound("实例不存在".into()))?;
+        Ok(entry.restart
+            || definition(
+                &self.config.current(),
+                &entry.team,
+                entry.instance.member.as_str(),
+            )
+            .map_or(true, |d| d != entry.definition)
+            || (!entry.capabilities.live_tool_update && tools.is_some_and(|t| t != entry.tools)))
+    }
+
+    /// 仅在引擎、进程配置和工具表都一致时恢复旧线程。
+    pub async fn resume_candidate(
+        &self,
+        team: &TeamId,
+        member: &str,
+        old: Option<&SessionId>,
+        new: &SessionId,
+    ) -> Result<Option<Resume>> {
+        let (Some(store), Some(old), Some(provider)) = (self.store.get(), old, self.tools.get())
+        else {
+            return Ok(None);
+        };
+        use rusqlite::OptionalExtension;
+        let row: Option<(Option<String>, Option<String>, Option<String>)> = store
+            .conn()
+            .query_row(
+                "SELECT engine_session_id,launch_signature,tool_schema FROM sessions WHERE id=?",
+                [crate::store::seq_of(old.as_str())],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let Some((Some(engine_id), Some(signature), Some(schema))) = row else {
+            return Ok(None);
+        };
+        let config = self.config.current();
+        if definition(&config, team, member)? != signature
+            || serde_json::to_string(&provider.tools(new)?)? != schema
+        {
+            return Ok(None);
+        }
+        let (_, agent) = config.global.agent_for(config.team(team)?, member)?;
+        let engine = config
+            .global
+            .engines
+            .get(&agent.engine)
+            .ok_or_else(|| Error::Config("引擎已删除".into()))?;
+        if engine::build_adapter(engine).capabilities().await?.resume {
+            Ok(Some(Resume {
+                engine_session_id: engine_id,
+                fork: false,
+            }))
+        } else {
+            Ok(None)
+        }
+    }
+
+    pub fn port_slot(&self, session: &SessionId) -> Result<u32> {
+        self.running
+            .lock()
+            .expect("实例锁损坏")
+            .get(session)
+            .map(|e| e.slot)
+            .ok_or_else(|| Error::NotFound("实例不存在".into()))
+    }
+
+    /// 仅结束 PID 与操作系统启动标识都匹配的残留进程,避免 PID 复用误杀。
+    pub async fn cleanup_orphans(&self) -> Result<usize> {
+        let Some(store) = self.store.get() else {
+            return Ok(0);
+        };
+        let rows = store
+            .conn()
+            .prepare("SELECT pid,started_at FROM instances WHERE pid IS NOT NULL")?
+            .query_map([], |r| {
+                Ok((r.get::<_, u32>(0)?, r.get::<_, Option<String>>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut count = 0;
+        for (pid, started) in rows {
+            if pid <= 1 || pid == std::process::id() {
+                continue;
+            }
+            if let Some(started) = started
+                && process_identity(pid).await?.as_deref() == Some(&started)
+            {
+                // 内置和外置适配器都创建独立进程组。确认组长后才结束整组。
+                unsafe {
+                    if libc::getpgid(pid as i32) == pid as i32 {
+                        libc::kill(-(pid as i32), libc::SIGKILL);
+                    } else {
+                        libc::kill(pid as i32, libc::SIGKILL);
+                    }
+                }
+                count += 1;
+            }
+        }
+        store.conn().execute("DELETE FROM instances", [])?;
+        Ok(count)
+    }
+}
+
+fn definition(config: &crate::config::Config, team: &TeamId, member: &str) -> Result<String> {
+    let team = config.team(team)?;
+    let (_, agent) = config.global.agent_for(team, member)?;
+    Ok(format!(
+        "{:?}",
+        (
+            agent,
+            team.member(member),
+            &team.superagent,
+            &config.global.skills,
+            &config.global.mcp,
+            config.global.memory.isolate_native,
+        )
+    ))
+}
+async fn process_identity(pid: u32) -> Result<Option<String>> {
+    let output = tokio::process::Command::new("/bin/ps")
+        .args(["-p", &pid.to_string(), "-o", "lstart="])
+        .env("LC_ALL", "C")
+        .kill_on_drop(true)
+        .output()
+        .await?;
+    let token = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    Ok((output.status.success() && !token.is_empty()).then_some(token))
+}

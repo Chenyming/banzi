@@ -1,0 +1,6 @@
+[Unit]
+Description=banzi 故障通知
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/env python3 %h/.local/lib/banzi/supervise.py --notify-only

@@ -1,0 +1,19 @@
+# systemd 用户单元(N-OPS-1、R-REC0-1)。安装:
+#   cp script/banzi.service ~/.config/systemd/user/ && systemctl --user enable --now banzi
+# 连续崩溃(5 分钟 3 次)后不再重启,并触发 banzi-failed.service 发通知。
+[Unit]
+Description=banzi 智能体管理系统
+After=network.target
+StartLimitIntervalSec=300
+StartLimitBurst=3
+OnFailure=banzi-failed.service
+
+[Service]
+ExecStart=%h/.local/bin/banzi serve
+Restart=always
+RestartSec=2
+# agent 是 daemon 的子进程:daemon 退出时连同整个控制组一起结束(方案第 9 节)。
+KillMode=control-group
+
+[Install]
+WantedBy=default.target

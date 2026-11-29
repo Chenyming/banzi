@@ -1,0 +1,51 @@
+[package]
+name = "banzi"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "自托管的智能体管理系统:把现成的 agent(Claude Code、Codex)编成项目组"
+publish = false
+
+[lib]
+name = "banzi"
+path = "src/lib.rs"
+
+[[bin]]
+name = "banzi"
+path = "src/main.rs"
+
+# 只列骨架已经用到的依赖。后续阶段建议加入的依赖见 docs/HANDOFF.md 第 7 节。
+[dependencies]
+# 统一事件模型复用 ACP 的类型(只用数据结构,不用它的 RPC);版本固定,升级时跑契约测试
+agent-client-protocol-schema = "=1.12.0"
+anyhow = "1"
+async-trait = "0.1"
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4", features = ["derive"] }
+rusqlite = { version = "0.42", features = ["bundled"] }
+schemars = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+toml = "0.9"
+tracing = "0.1"
+tracing-subscriber = "0.3"
+
+sha2 = "0.10"
+getrandom = "0.3"
+subtle = "2"
+futures-util = { version = "0.3", features = ["sink"] }
+tokio-tungstenite = "0.28"
+libc = "0.2"
+zstd = "0.13"
+serde_yaml_ng = "0.10"
+jsonschema = { version = "0.51", default-features = false }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+lto = "thin"
+strip = true

@@ -1,0 +1,534 @@
+# banzi 开发交接文档
+
+> 2026-11-24 更新，对应设计文档 v0.4.15。供后续开发和验收使用。
+> 本文记录实现、验证、剩余工作和设计偏离。它不重复设计文档的内容,只给指向。
+
+## 1. 现状
+
+`banzi/` 已实现 Codex/fake/external 的会话、编排、工作区、权限、记录和记忆主链路。用户要求开发全部已定功能;**整体尚未全部验收,持续开发中**。不能用已接线或没有 nyi 代替需求验收。
+
+| 项 | 当前验证状态 |
+|---|---|
+| 常规测试 | 2026-11-24 本地回归通过 142 项。11 项真实 Luna 和 1 项独立测试卷用例默认跳过，显式验收记录见第 10 节 |
+| 真实 Codex | 0.156.0 + `gpt-5.6-luna`:有效配置基线通过;原生记忆 v1/v2 正负 canary、options 冲突拒绝、resume/换模式通过。旧 workspace requirements 失败是探针配置错误,不是已证实的上游阻塞 |
+| 真实任务 | 用户驱动和 superagent 驱动的并行、审查、续接与合并均通过。会话及任务接管、插话、分派轮次上限和构建请求往返已实测 |
+| ACP | macOS 上 fake 与真实 Codex 均通过空闲重启和活动输出、审批等待、工具等待期间的强杀，以及持续离线的验收。重连期限覆盖握手和恢复，旧 prompt 不重发，迟到审批失效 |
+| 数据库 | 追加迁移 v2–v7，覆盖事件与队列、检查点、attention 通知流、整理队列、resume 签名和能力请求 |
+| 协议 | banzi v6，外置适配器 v1。接口目录见 [协议文档](api/README.md) |
+| 能力请求 | 已实现手动分派、superagent 分派、默认关闭的任务级历史代分派、检出与构建交接，由 fake 集成测试覆盖。Android 客户端仍使用 acp-mux |
+| 运行辅助 | stderr 轮转、周期清理、配置重载事件、drain、adapter-check 已实现;systemd/launchd/CI 模板已提供,未安装或远端运行 |
+
+**已实现并有测试覆盖:** socket/WebSocket、设备认证与吊销、会话历史与续传、权限与问题先答生效、任务/分派/计划审批、名额排队、命令工具与单请求取消/失败升级、worktree/直接写入检查点/合并、模板、接管、恢复分派、技能范围与预加载、记忆检索/新增与修改提议/审阅、任务结束后的只读整理、16MiB 协议输入限制、设备完整连接链接和常用 CLI 可读输出。Host 使用每实例 home、进程组、PID 启动时间核验、配置变更后的空闲重启和 resume 签名。关闭直接会话后再次 prompt,先排空旧事件,能 resume 就恢复线程,否则带历史摘要启动并保留原始日志。daemon 有单实例锁、drain、命令回收、事件落盘和 WAL checkpoint。
+
+**真实验收边界:** 完整工作流测试已验证两个独立 Python 实现并行、异步 check 唤醒、只读审查、continue_of 修改、两分支合并与独立断言,一次全程通过为 61.04 秒。后续复测的只读命令形式发生变化,严格测试在权限处停下;保留失败证据,不手工批准来制造成功。系统提示词补“每次读取一项、使用准确路径”的操作说明,授权仍由代码决定。补操作说明后两项任务测试均通过(116.40秒)。方案 A 继续验证,不能由这些成功推出复杂任务可靠。
+
+**仍需完成或验证。** P0 是仓库规则文件完整禁写。P1 还包括 Linux 后台进程回收、跨介质崩溃窗口、真实编排的插话和接管等行为，以及 Codex 专项。先完成核心验收，随后优先接入 Antigravity CLI（`agy`），Claude 适配器降为后续优先级。详见第 6、9、10 节。
+
+**现在就能跑的:**
+
+```sh
+cargo build
+banzi --config-dir <目录> teams check        # 离线校验配置,出错的项目组逐条说明
+banzi --config-dir <目录> --data-dir <目录> serve   # 起 daemon:加载配置、建库、监听本机 socket
+banzi teams list                              # CLI → socket → hello → 分发 → 返回
+banzi tasks assign t_1 server-dev --brief x   # 已创建任务后可创建分派,用 fake / external 验证
+banzi restart                                 # daemon 退出
+banzi fake-agent                              # 说适配器协议的参考程序,从 stdin 读一行一帧的 JSON-RPC
+```
+
+也就是说,"CLI → 本机 socket → 握手 → 方法分发 → 编排操作"这条链路已经通了,每个方法都接到了对应的函数上;后续工作主要是补齐验收、恢复边界与顺延引擎;不能只按 nyi 数量判断完成。
+
+**已经实现、可作为样板的模块**(可以当作写法的样板):配置(`config/`:agent 定义、项目组、校验)和外置适配器(`engine/external.rs` 加 `cli/fake_agent.rs`,有 14 个集成测试),以及 fake 脚本适配器(`engine/fake.rs`、`engine/fake/script.rs`,13 个测试)。其他主链路也已实现,逐项验证状态见本节与第 10 节。
+
+**开工前请先读:** 本文第 3 节(尤其 3.3 的八条设计)、第 5 节、第 6 节里当前阶段的小节;`CLAUDE.md` 是同一批约定的短版。阶段 1 的第一步改为实测 Codex app-server(`gpt-5.6-luna`),先使用官方程序验证协议,再写适配器。首批结论见方案第 13 节。
+
+**还没做、需要我决定的:** 见第 9 节。
+
+## 2. 文档地图
+
+| 文档 | 位置 | 用途 |
+|---|---|---|
+| 方向讨论 | [design/banzi-01-方向讨论.md](design/banzi-01-方向讨论.md) | 做什么、不做什么、已定决策。**动手前必读第 1、2 节** |
+| 需求设计 | [design/banzi-02-需求设计.md](design/banzi-02-需求设计.md) | 编号需求 `R-XXX-n` 和验收口径 |
+| 方案设计与实现 | [design/banzi-03-方案设计与实现.md](design/banzi-03-方案设计与实现.md) | 配置、机制、协议、实测清单 |
+| 开发计划 | [design/banzi-04-开发计划.md](design/banzi-04-开发计划.md) | 阶段划分和每阶段的验收 |
+| 本文 | `HANDOFF.md` | 设计要点、目录、分阶段指南和验证记录 |
+| 接口文档 | [api/README.md](api/README.md) | banzi 协议 v6，含方法目录与游标规则 |
+| 适配器协议 | [adapter-protocol.md](adapter-protocol.md) | 外置适配器（自研 agent、边车）与 banzi 之间的协议 v1，banzi 一侧已实现 |
+
+规则(来自方向讨论):下层文档与上层冲突时以上层为准。代码注释里的 `R-TASK-5` 指需求编号,"方案 4.3"指方案文档的章节。
+
+**实现与设计不一致时:** 不要悄悄按自己的理解写。先在本文第 8 节登记,再改代码;影响线上格式的同时改 `docs/api/` 并提升协议版本。
+
+## 3. 设计要点
+
+### 3.1 进程和数据流
+
+```mermaid
+flowchart LR
+    subgraph clients["客户端一侧(同一个可执行文件的不同子命令)"]
+        cli["cli<br/>banzi tasks …"]
+        bridge["acp_bridge<br/>banzi acp"]
+        relay["cli::relay<br/>banzi mcp(仅转接投递的引擎)"]
+    end
+    app["Android App"]
+
+    subgraph daemon["banzi serve"]
+        gw["gateway<br/>本机 socket / WebSocket"]
+        api["api::dispatch<br/>方法 → 函数"]
+        tools["tools::ToolService<br/>工具 → 函数"]
+        orch["orchestrator<br/>状态机、唤醒、限额、授权"]
+        router["router<br/>会话流、快照、待处理项、推送总线"]
+        host["host<br/>实例进程"]
+        engine["engine<br/>claude / codex / fake / …"]
+        ws["workspace / memory / skills / records"]
+        store[("store<br/>SQLite")]
+    end
+    agent["agent 进程"]
+
+    cli & bridge --> gw
+    app --> gw
+    relay --> gw
+    gw --> api --> orch
+    api -- "mcp/message" --> tools --> orch
+    orch --> router --> host --> engine
+    engine <-- "引擎的官方通道:prompt、取消、换模型<br/>权限请求、提问、工具调用" --> agent
+    orch --> ws
+    orch & router --> store
+    agent -. "stdio MCP(退路)" .-> relay
+    engine -. "EngineEvent" .-> host -. "SessionSink(daemon 接线)" .-> router & orch & tools
+    router -. "Push" .-> gw
+```
+
+三条典型路径,读代码时可以顺着走:
+
+1. **我发一条消息:** `gateway::serve_socket` → `api::dispatch`(`sessions/prompt`)→ `Orchestrator::user_prompt` → `Router::prompt`(记录用户消息、忙时排队)→ `Host::prompt` → `EngineSession::prompt`。回来的路:适配器发 `EngineEvent` → `Host` 的事件泵 → `daemon::EventWiring` → `Router::publish`(编 seq、写快照)→ `Push::SessionEvent` → 各连接按订阅过滤后发 `sessions/event`。
+2. **权限请求(所有引擎同一条路):** 引擎在自己的通道上发出请求(Claude Code 是 stdout 上的 `can_use_tool` 控制请求,Codex 是 app-server 的审批请求)→ 适配器归一成 `EngineEvent::Permission`(带 `ToolAction` 和 `responder`)→ `Host` 的事件泵 → `daemon::EventWiring` → `Orchestrator::on_engine_event` → `authorize` → `policy::classify` / `decide`。放行则直接回 `responder`;否则建待处理项、推给所有客户端、通知我,等 `attention/answer` → `Orchestrator::answer_attention` → `responder` → 适配器按引擎的格式写回。全程不经 MCP。
+3. **一次分派:** `assign`(CLI 或 superagent 的工具,同一个函数)→ 写 `assignments` 行和事件 → `schedule` → `workspace::worktree::ensure` → `Router::create_session` → `Host::launch`(向 `ToolProvider` 取这个会话的工具表)→ `Router::prompt`(首条 prompt)。成员干完调工具 `report`:适配器发 `EngineEvent::ToolCall` → `ToolService::on_tool_call` → `Orchestrator::report` → 自动提交 → 给 superagent 排一条唤醒(或在我驱动时建待处理项)。
+
+### 3.2 模块依赖顺序
+
+每个模块只能依赖排在它前面的模块(同一行内从左到右)。`script/check-layers.py` 检查这一点,改动后跑一下。
+
+```text
+ 1  error  ids  paths  wire           基础类型、目录布局、有界协议输入
+ 2  config  event                     配置快照;统一事件模型(复用 ACP 类型)
+ 3  store                             SQLite:迁移、业务事件、设备
+ 4  engine                            引擎适配器(claude / codex / fake,以后的 pi / opencode / 自研)
+ 5  records  workspace  skills  memory  notify
+ 6  host                              实例进程托管
+ 7  router                            会话路由:会话流、快照、待处理项、推送总线
+ 8  orchestrator                      编排:状态机、唤醒、限额、授权、熔断、控制权
+ 9  tools                             给 agent 的 banzi 工具(工具 → 编排操作)
+10  api                               banzi 协议(方法 → 编排操作 / 会话路由)
+11  gateway  daemon                   监听与装配
+12  acp_bridge  cli                   客户端一侧:只用 api 的类型,经 socket 调 daemon
+```
+
+现在是单 crate。日后要拆 crate 时,按这张表的行切分即可,依赖方向已经是单向的。
+
+### 3.3 八条贯穿全局的设计
+
+**(1) 编排接口只有一套(R-TASK-12)。** `Orchestrator` 的每个公开方法就是一个编排操作,第一个参数是 `ops::Caller`(我 / superagent / 成员 / 系统)。参数类型定义在 `orchestrator/ops.rs`,三处共用:
+
+- `api::dispatch` 把 `tasks/*` 方法的 `params` 直接解成这些类型;
+- `tools::catalog` 用 `schemars` 从这些类型生成工具的参数 schema(去掉 `task` 字段,由会话填入);
+- CLI 用这些类型构造请求。
+
+权限检查、事件记录、协作时告知 superagent 都写在 `Orchestrator` 的方法里,入口层(api、tools、cli)不写。这样"同一操作由我和 superagent 各做一次,事件记录除来源外相同"的验收不用额外保证。
+
+**(2) 并发模型:锁内决定,锁外执行。** 权威状态在 SQLite;`Orchestrator::runtime` 只放可丢弃的运行时数据(待回答的 oneshot、唤醒队列、定时器)。每个操作三步:锁内(同步锁 + SQLite 事务)校验、状态机迁移、写状态和事件和意图、收集副作用;锁外执行副作用(起进程、git、发 prompt);结果经 `on_*` 方法重新进锁。同步锁的守卫不是 `Send`,持锁 `await` 编译不过。意图表 `intents` 里剩下的条目就是崩溃恢复时要核对的东西。详见 `orchestrator/mod.rs` 开头。
+
+**(3) 统一事件模型(R-ENG-1)。** `event.rs` 复用 `agent-client-protocol-schema` 的 `SessionUpdate` 等类型(只用数据结构)。适配器产出 `EngineEvent`;router 把其中的 `SessionUpdate` 包上 `session / seq / ts / source / assignment` 成为 `SessionEvent`,这就是快照条目的存储格式,也是 `sessions/event` 的线上格式。引擎特有的类型只在 `engine/` 的各个私有子模块内部。引擎的工具名也不出适配器:权限请求里的工具调用由适配器归一成 `event::ToolAction`(命令全文、路径),`orchestrator/policy.rs` 只看它。
+
+**(4) prompt 只有一个入口,唤醒在编排层合并。** 任何人发给 agent 的消息都走 `Router::prompt`:记录用户消息及来源、会话忙时排队。唤醒(方案 4.5)由 `Orchestrator` 自己按会话攒着,目标会话空闲时用 `wake::merge` 合成一条再交给 `Router::prompt`。所以 router 不需要认识消息内容,"两个成员同时完成时 superagent 只收到一条"由 `wake` 保证。
+
+**(5) 对 agent 的控制全部直连(R-ENG-9)。** banzi 对 agent 做的每件事(发 prompt、取消、换模型、换模式、回答权限请求、回答提问)都走适配器与引擎之间的那条官方通道,不经 MCP 转发。agent 发来的权限请求、提问、工具调用从同一条通道上来,变成 `EngineEvent::Permission` / `Question` / `ToolCall`,各带一个 oneshot `responder`;适配器的读循环等到回答后按引擎的格式写回。因此 `EngineSession` 上没有"回答权限请求"的方法,`Orchestrator::authorize` 不区分引擎。
+
+banzi 给 agent 的工具(编排、上报、命令工具)也由适配器负责送达:默认内带(`ToolDelivery::InBand`,工具表登记给引擎,调用以 `ToolCall` 事件上来,不启动额外进程,不需要凭据);只有接收不了内带工具的引擎才用 `banzi mcp` 转接(`ToolDelivery::Relay`)。两条路在 `tools::ToolService::call` 汇合,工具实现只有一份。
+
+**(6) 待处理项:router 登记,orchestrator 生效。** `router::attention` 只做登记、先到者生效、广播;应答之后的效果(放行工具、批准计划、执行合并、恢复任务……)由 `Orchestrator::answer_attention` 按类型分发。外部入口一律调 orchestrator。
+
+**(7) 上游不认识引擎,只认能力(R-ENG-10)。** 每个适配器用 `engine::Capabilities` 如实声明:发不发权限请求和提问、能否取消 / 中途换模型 / 换模式、能否 resume / fork、能否挂外部 MCP、banzi 工具怎么送达、报不报费用。host 和 orchestrator 按能力降级(调用前拒绝并说明原因、`teams check` 提示 agent 定义用不了的功能),不写 `if 引擎 == …`。新增引擎(pi、opencode、自研 agent)的步骤在 `engine/mod.rs` 开头;做完那五步之后不应该需要改任何上游模块。
+
+**(8) agent 定义和位置分开;superagent 是一个位置(R-TEAM-8、9)。** 全局 `[agents.<名>]` 定义"一个 agent 是谁"(引擎、模型、思考深度、system prompt、技能),不含项目相关的内容;项目组里 `[[members]]` 的条目和 `[superagent]` 是位置,各引用一个定义,成员再加上只属于本项目的绑定。解析位置用 `GlobalConfig::agent_for` / `superagent_agent` / `description_of`,技能的合并用 `skills::member_scope` 等,不要在别处自己拼。
+
+superagent 和成员用同一种定义,**差别全部由位置决定、由系统强制**,代码里对应三处:工具表按 `SessionRole` 生成(`tools::catalog::tools_for`);`host/spec.rs` 给 superagent 位置的会话加 `SessionSpec::deny_actions`(禁改文件、禁执行命令、禁起子 agent,适配器映射成引擎的工具名);`Orchestrator::authorize` 对 superagent 位置的这类权限请求直接拒绝(给禁不掉工具的引擎兜底)。不要通过在 agent 定义里写 `deny_tools`、或者靠提示词来实现这些约束。
+
+我和 superagent 是同一级的编排者:任务的驱动方默认是我(`Driver::Me`),此时不启动 superagent;`hand_over_task` 让它接入,`take_over_task` 拿回来;模板可以指定一开始就交给它。
+
+### 3.4 身份和连接
+
+- **本机 socket** 上的连接不需要设备令牌(能连上就是我本人),身份是 `Me { device: "local" }`。
+- **WebSocket** 连接的 `hello` 必须带设备令牌。
+- **agent 调 banzi 工具时的身份:** 内带投递的引擎,身份就是事件所属的会话,没有凭据。走转接的引擎,`banzi mcp` 连本机 socket,`hello` 里带 `mcp: { session, token }`;这条连接的身份是那个 agent 会话,只能调 `mcp/message`。凭据只用于区分会话,不是防护边界(方案 4.2)。
+- 帧格式:socket 上一行一个 JSON;WebSocket 上一个文本帧一个 JSON。
+
+### 3.5 存储
+
+- `src/store/schema.sql` 是完整的第 1 版表结构,阶段 2b、3 用到的表(租约、熔断、意图)也已经建好,避免早期频繁迁移。结构变化时往 `MIGRATIONS` 追加,不改已有项。
+- 对外 ID = 前缀 + 自增主键:`t_`任务、`a_`分派、`s_`会话、`r_`工具请求、`n_`待处理项、`d_`设备。
+- 订阅游标:会话资源用会话内的 `seq`;`board`、`task:<id>` 用业务事件表的 `seq`;`attention` 用独立持久通知流的 `seq`(第 8 节第 43 条)。
+- 一个连接一把同步锁。单用户的写入量不需要连接池。
+
+## 4. 目录结构
+
+项目仍是独立单 crate;路径以下均相对于 `banzi/`。表中的“已实现”描述代码状态,不替代第 6/10 节的验收。
+
+| 目录/文件 | 当前内容 |
+|---|---|
+| `src/config/` | TOML、定义/位置分离、路径校验、模板目录、内容指纹热加载 |
+| `src/store/` | SQLite、追加迁移 v2–v6、设备令牌哈希、业务事件 |
+| `src/engine/codex.rs`、`codex/` | app-server 启动/控制、独立 home、审批/提问/内带工具、事件翻译、版本校验 |
+| `src/engine/fake.rs`、`fake/` | 可编脚本的确定性引擎 |
+| `src/engine/external.rs`、`mcp_frame.rs`、`log.rs` | 外置适配器 v1、工具帧、stderr 大小轮转 |
+| `src/engine/claude.rs` | 顺延的 Claude 接口草案;仍有 2 个 nyi,不可使用 |
+| `src/host/` | 实例进程、home/cache/端口、resume 签名、事件泵、孤儿进程回收 |
+| `src/router/` | 会话快照/事件流/提示队列、attention 独立持久通知流 |
+| `src/orchestrator/flow.rs`、`db.rs` | 任务/分派/报告/计划/合并、数据库操作 |
+| `src/orchestrator/sessions.rs`、`commands.rs` | 对话/控制/权限、命令队列/回收/结果唤醒 |
+| `src/orchestrator/recovery.rs`、`curation.rs` | 中断恢复、意图核对、周期维护、记忆整理队列 |
+| `src/orchestrator/{task,assignment,policy,wake,limits,prompts,breaker,template}.rs` | 状态机、策略、限额、提示和模板 |
+| `src/workspace/` | worktree、共享文件、直接写入检查点、租约、命令、合并、清理 |
+| `src/records/` | 原始 NDJSON、断尾修复、压缩/恢复追加、trace、导出扫描 |
+| `src/memory.rs`、`skills.rs`、`notify.rs` | 记忆 Git/提议/审阅凭据、技能原生/中心投递、ntfy |
+| `src/tools/` | 按角色工具表与 JSON Schema、内带/MCP 统一分发 |
+| `src/api/` | 协议 v6、方法分发、文件接口、共用 socket 客户端 |
+| `src/gateway/`、`daemon.rs` | socket/WebSocket、鉴权、游标补发、装配、drain |
+| `src/acp_bridge.rs` | ACP v1 会话投影,声明实际支持的能力 |
+| `src/cli/` | CLI、fake-agent、MCP relay、adapter-check;输出为 JSON |
+| `tests/` | fake/external/会话/任务/存储/配置集成测试,3 个显式真实 Luna 用例 |
+| `tests/fixtures/codex/0.156.0/` | 脱敏协议录制、成功与失败日志、校验和 |
+| `config.example/` | Codex 0.156.0 / gpt-5.6-luna 示例配置、规则与提示词;路径需按本机修改 |
+| `script/`、`.github/workflows/` | 分层检查、systemd/launchd、监护/崩溃通知、CI 模板 |
+| `docs/` | HANDOFF、API、外置适配器协议、部署文档 |
+
+## 5. 约定
+
+**占位。** 未实现的函数返回 `nyi("阶段", "需求编号 + 说明")`,不用 `todo!()`(daemon 不能 panic)。`rg 'nyi\("2a"' src/` 列出某个阶段的待办。函数内部的未尽事项写 `// TODO(阶段): …`。实现后删除对应 nyi 并测试真实行为;walking_skeleton 已改为实行为验收。
+
+**先写纯函数。** 骨架里凡是规则明确的部分(状态机、限额、策略判定、唤醒文字、命令拼接、路径)都写成了不碰 IO 的函数并带测试。继续保持:新规则先写成纯函数加测试,再接到 `Orchestrator` 里。
+
+**测试用 fake 引擎。** 集成测试按 `tests/walking_skeleton.rs` 的写法:`daemon::build` 装配、临时目录、`[engines.fake]`。不要让测试依赖真实的 `claude`。fake 的脚本化是阶段 1 的早期工作,后面所有集成测试都靠它。引擎适配器的翻译函数用录制的真实输出做契约测试。
+
+**错误消息是给人和模型看的。** `Error` 的文字会原样出现在 CLI、App 和 agent 看到的工具结果里。写清楚发生了什么、对方可以怎么做。
+
+**事件。** 每个状态变化写一条业务事件(R-REC-3),和状态更新在同一个事务里。事件只在 `Orchestrator` 里写。新增事件种类加到 `store/events.rs` 的 `event_kinds!`,`data` 字段的结构写进接口文档。
+
+**线上格式。** banzi 自己的字段一律 snake_case;ACP 类型保持它原有的 camelCase。任何线上格式变化都要改 `docs/api/` 并提升 `api::PROTOCOL_VERSION`。
+
+**简化原则(方向 1.4)适用于实现。** 只有我一个人用;我在场,不需要自愈;能用确定性程序做的不交给模型;不为假想的需求加抽象。拿不准要不要做时,去查方向讨论第 1.5 节和第 8 节的"不做"和"可加回"清单。
+
+**实际依赖。** 已使用 tokio-tungstenite、sha2、zstd、jsonschema、libc、reqwest、getrandom、serde_yaml_ng 等;以 Cargo.toml/Cargo.lock 为准。配置监视使用内容指纹轮询,没有引入 notify crate。MCP 帧为最小手写实现,不引入 SDK。
+
+## 6. 分阶段填充指南
+
+每个阶段的范围和验收以开发计划第 2 节为准。这里给的是顺序、落点和容易踩的地方。每完成一个阶段,按开发计划第 6 节更新方案文档、接口文档版本和估算。
+
+### 当前验收矩阵（2026-11-24）
+
+| 阶段 | 已实现/已验收 | 尚未完成的验收或功能 |
+|---|---|---|
+| 1 | Codex 真实控制协议、直接会话、非空计划和推理增量、macOS 真实 Codex 断线矩阵和 Linux fake ACP。WebSocket 认证、设备链接、游标、配置监视与 stderr 轮转已有覆盖 | 其他 Codex 版本的运行时兼容性、Linux 真实引擎断线和后台进程回收 |
+| 2a | 真实 Luna 覆盖完整并行编排、会话和任务接管与交还、用户插话、分派轮次限额、命令熔断与失败唤醒，以及构建能力请求往返。历史代分派有 fake 集成覆盖 | 更长任务的免审批稳定性和真实构建成员 |
+| 2b | 记录/清理/恢复/熔断/检查点/端口/费用能力降级/通知/总览/adapter-check、单请求取消与失败升级、协议输入限制 | 任意崩溃点、磁盘写满全矩阵、Linux 后代进程;未知外部效果必须人工核对 |
+| 3 | 两层 Markdown+Git、提议/审阅/整理、原生记忆 v1/v2 canary、恢复和换模式隔离、规则文件审批拒绝 | 仓库规则文件禁写的完整约束(尤其无审批 shell/新目录) |
+| 更多引擎 | 通用外置适配器和一致性检查已实现 | 核心验收后优先实测 agy 官方 headless `stream-json`，Claude 降为后续优先级。pi、opencode、自研 agent 的接入顺序待定 |
+
+以下保留原分阶段指南和验收口径,按上表确定剩余工作,不要重新从空骨架实现。
+
+### 阶段 1:独立运行
+
+目标:替代现有 acp-mux。此阶段只有"直接对话"(`sessions/create`),没有任务。
+
+**建议顺序:**
+
+1. **实测 Codex app-server**(方案第 13 节,先做,模型固定 `gpt-5.6-luna`)。先跑 `initialize`、`thread/start` / `turn/start`、审批请求和应答、`turn/interrupt`、`dynamicTools` / `item/tool/call`,记录真实双向消息到 `tests/fixtures/codex/<版本>/`。2026-11-13 首批实测已完成,剩余项仍以方案第 13 节为准。Claude Code 实测顺延到接入该引擎前。
+2. **fake 适配器脚本化:已完成**(`engine/fake.rs`、`engine/fake/script.rs`)。覆盖消息块、思考、工具调用及更新、权限请求、提问、计划、用量、延时、崩溃、不结束本轮。格式为独立版本 1 的 JSON,见 `docs/api/06-fake.md`;13 个测试包含配置目录相对路径、Host 等待态取消、迟到回答失效和多线程终态竞争。App 链路仍需完成后续会话模块。
+3. **router(已实现并有会话集成测试)**:会话登记、`publish`、快照(`snapshot.rs`,合并规则从 acp-mux `snapshot.rs` 迁移)、历史分页、`prompt` 队列、轮次状态。
+4. **待处理项(权限请求部分,已验证)**:`router/attention.rs` + `Orchestrator::authorize` / `answer_attention`。除系统禁止的规则文件编辑外,直接对话的权限请求交给我。
+5. **工具服务的会话部分**:`ToolService::caller / tools`。此阶段只有直接对话,工具表是空的;权限请求不是工具,走第 4 步。
+6. **`Orchestrator::create_session`、`user_prompt`、`on_engine_event`**(会话部分)。
+7. **Codex 适配器**(`engine/codex.rs`,由 2b 提前):`start`(读循环:普通消息翻译、控制请求分发、等 `responder` 后写回)、翻译函数、把工具名和输入归一成 `ToolAction`、`prepare_home`、`self_check`。
+8. **订阅与游标**(`api/dispatch.rs` 的 `subscribe` 和 `gateway` 里 `Lagged` 的处理)。验收是"断网 30 秒后重连,事件不丢不重"(R-API-4)。
+9. **设备令牌和 WebSocket 网关(已验证)**(`store/devices.rs`、`gateway::serve_websocket`)。
+10. **`banzi acp` 桥接**(`acp_bridge.rs`)。
+11. 配置文件监视、进程日志轮转、`files/read`、可选的进程托管模板和崩溃通知脚本;部署方式不限定,无需 systemd/launchd 专项验收。
+12. **接口文档第一版**和 fake 环境的使用说明。
+
+**从 acp-mux 迁移的对应关系**(源码在 `../zed-editor/crates/acp_mux/src/`):
+
+| acp-mux | banzi | 说明 |
+|---|---|---|
+| `gateway.rs` | `gateway/mod.rs`、`store/devices.rs` | WebSocket、令牌校验、失败限流;去掉 Zed 的 `paths` 依赖 |
+| `router.rs`(3.9k 行) | `router/mod.rs`、`router/attention.rs` | 只迁会话、观察者、先到者生效、排队发送;agent 侧的 RPC 处理不迁,已被适配器取代 |
+| `session.rs`、`snapshot.rs` | `router/mod.rs`、`router/snapshot.rs` | `Value` 换成 `SessionEvent`,内存换成 SQLite |
+| `agent.rs` | `host/mod.rs`、`engine/claude.rs` | 进程启动和读写循环的写法可参考;ACP 初始化那部分不迁 |
+| `attach.rs` | `acp_bridge.rs` | 从"透传 ACP"变成"banzi 协议 → ACP 投影" |
+| `control.rs` | `cli/`、`api/` | 握手和控制命令变成协议方法 |
+| `notify.rs` | `notify.rs` | 阶段 2b |
+| `files.rs` | `files/read` 方法 | 路径解析和大小限制 |
+| `daemon.rs` | `daemon.rs`、`gateway/mod.rs` | |
+| `deleted_sessions.rs`、`web/` | 不迁 | |
+
+acp-mux 用 smol,banzi 用 tokio;迁移的是逻辑,不是照搬代码。
+
+**注意:**
+
+- **适配器的读循环不能被回答挂住。** 权限请求可能等很久(等我回答)。读循环收到请求后发事件、另起任务等 `responder`,自己继续读;写 stdin 的地方因此有多个(prompt、控制请求、各个应答),用一个写队列或一把锁串起来。
+- **会话结束时没回答完的请求。** 进程退出后适配器丢掉手里的等待;orchestrator 那边要在 `Exited` 时关闭该会话遗留的权限类待处理项。
+- **事件顺序。** 已换成每会话一个顺序队列;工具应答独立任务,避免等待工具与控制事件互锁。
+- 握手里的 `capabilities` 列表随实现的方法分组增加。
+
+### 阶段 2a:最小编排闭环
+
+目标:worktree 模式成员,从发起任务到合并走通。**先让我驱动(CLI)跑通,再接 superagent。** 这个顺序是设计决定:编排接口先给我用,方案 A 验证失败也不影响其余部分。
+
+**建议顺序:**
+
+1. `store` 加 `tasks`、`assignments`、`tool_requests` 的读写子模块。
+2. `create_task`(driver = me)、`status`、`list_tasks`、`cancel_task`。
+3. `workspace::worktree`、`workspace::shared`。
+4. `assign` + `schedule`(名额、排队)+ 首条 prompt(`prompts.rs`)。
+5. 成员的工具:`ToolService::caller` 解析成员身份、`tools` 按分派列工具、`report`、`team_info`;自动提交。分派开始和结束时调 `Host::refresh_tools`。
+6. `policy::classify` 的细分(登记命令、越界路径),把 `authorize` 接上策略。验收:一个典型实现分派全程不需要我批准(R-AUTH-2)。
+7. 命令工具:`call_tool`、`workspace::command::run`、同实例串行、结果唤醒。
+8. `diff`、`merge`(我直接执行)、`finish` / `fail`。
+9. 限额:轮次计数、墙钟定时器、任务级限额转"等待我"。
+10. 到这里,用 CLI 完成开发计划里的 3 个真实任务(单成员实现、双成员并行、审查后修改)。
+11. 接 superagent:`hand_over_task`(我驱动的任务让它接入,要生成"到目前为止的情况")和 `take_over_task`;`create_task`(driver = collab / superagent,或模板指定)启动 superagent 会话;`wake` 队列和投递;`shared_write` 与计划审批;`propose_merge`;`ask_me`;问题路由;协作时告知(R-TASK-13);插话(R-AUTH-5)。
+12. `banzi acp --task --member`。
+13. 技能:`skills::native_skill_dirs`(列出范围内的本地技能目录)→ `skills::session_skills` 算出 `SkillsSpec` 放进 `LaunchRequest::skills` → 适配器送达(Claude Code 在 `prepare_home` 里链接进运行目录)。范围用 `skills::member_scope` / `superagent_scope`,不要自己合并。
+14. **方案 A 验证**,书面结论记在本文第 10 节。
+
+**注意:**
+
+- **fake 引擎已支持调 banzi 工具**:脚本 `tool` 步骤直接发 `EngineEvent::ToolCall`,检查当前工具表,按结果分支。编排闭环测试需由 ToolService 提供真实工具表和应答。
+- `continue_of` 的实例可能已被回收:重新启动进程并用引擎的 resume,不可用时新建会话并附上上次的结果(`prompts::FirstPrompt::previous_result`)。
+- 成员没调 `report done` 就结束了本轮,分派不算完成(R-TASK-7)。`on_engine_event` 的注释里写了处理方式。
+- 合并失败时停在当前步骤,不回滚(R-WS-5)。
+
+### 阶段 2b:外围机制
+
+内容见开发计划。落点:
+
+| 内容 | 文件 |
+|---|---|
+| 原始消息流、压缩、保留期 | `records/raw.rs`;`daemon::EventWiring` 的 `Raw` 分支 |
+| `tasks trace / export`、`transcript.md` | `records/trace.rs`;适配器加一个"从原始消息行提取轮次 / 工具调用 / 费用"的方法 |
+| 恢复 | `orchestrator/recovery.rs`、`host::cleanup_orphans`、`intents` 表 |
+| 熔断 | `orchestrator/breaker.rs`、`breakers` 表 |
+| 直接写入 | `workspace/direct.rs`、`leases` 表、`limits::QueueReason::WriteLease` |
+| 会话级接管 | `take_over_session / hand_back_session`(任务级的驱动方切换在阶段 2a) |
+| 模板 | `orchestrator/template.rs`、`config/mod.rs` 合并 `*.templates.d/` |
+| 端口段 | `host/spec.rs` 的 `slot` 分配 |
+| 费用 | `on_engine_event(TurnEnded { cost_usd })`、`limits::task_exceeded` |
+| 通知 | `notify.rs` |
+| 技能 center 模式 | `skills.rs`(`skit` 的命令行参数对照 `../skit/src/cli.rs`) |
+| Claude Code(顺延) | `engine/claude.rs`;先补测方案第 13 节 Claude Code 一列。工具能内带就内带,否则走转接:`ToolService::issue_token / verify`、`cli/relay.rs` |
+| 总览 | `Orchestrator::board`、`BoardUpdated` 限速推送、`status --watch` |
+
+### 阶段 3:记忆
+
+`memory.rs`、`memory_*` 工具(`tools/catalog.rs` 和 `tools/mod.rs` 里的 TODO)、任务结束后触发记忆管理员(`finish` 的后续步骤)、`prompts.rs` 里已经预留了注入位置。
+
+### 之后:更多引擎
+
+计划接入 pi、opencode 和我自研的 agent(需求 R-ENG-11…13,阶段"后")。三条已定的原则(2026-11-13):
+
+1. **优先适配器直连,用不了的回退 MCP。** 控制一律直连;banzi 工具能内带就内带,引擎接收不了时才用 `banzi mcp` 转接。
+2. **每种引擎按实际情况定,差异由适配器盖住。** 引擎没有的能力就在 `Capabilities` 里填否,不补做。例如 pi 本身没有权限控制:不为它开发任何权限相关的功能(不写拦截扩展,不加提示),授权策略对它不起作用就是了。
+3. **适配器协议先出文档再开发。** `docs/adapter-protocol.md` 已确认(协议版本 1)。banzi 一侧的通用外置适配器(`engine/external.rs`)和参考程序 `banzi fake-agent`(`cli/fake_agent.rs`)已经实现,13 个集成测试在 `tests/external_adapter.rs`。`banzi adapter-check` 已实现并有正反例测试;自研 agent 和各引擎边车尚未接入。工具服务、router 和 daemon 接线已实现。
+
+接入方式有两种:内置适配器(`engine/` 下的一个私有子模块,步骤在 `engine/mod.rs` 开头)和外置适配器(独立程序说适配器协议;自研 agent 直接实现,其他引擎可以写边车)。两种方式的工作都限于适配器;如果发现要改 host 或 orchestrator,说明统一模型缺东西,先补模型(并在第 8 节登记)。
+
+协议文档里的 JSON 就是 `engine::Capabilities`、`event::ToolAction` 等类型的序列化结果,`engine/external.rs` 里有一个测试锁定这一点:改这些类型的字段时要同步改协议文档。
+
+`engine/external.rs` 也是其他适配器可以参考的写法:一个写队列、读任务不被回答挂住、进程退出后在等的请求立即失败、取消时作废没回答完的请求。Codex 适配器的读循环(阶段 1 第 7 步)也按这一原则实现。
+
+## 7. 给接手者的工作方式建议
+
+- 一次做一个能验证的纵向切片(例如"直接对话能收发消息"),而不是把某一层全部写完。骨架的接线是完整的,切片可以从 CLI 一直打到引擎。
+- 每个切片:实现 → 单元测试 → 在 `tests/` 加一条用 fake 引擎的端到端用例 → `cargo clippy --all-targets` → `python3 script/check-layers.py`。
+- 需要改接口签名时可以改,骨架的签名是第一版推演,不是约束。但第 3.3 节的八条设计和依赖顺序如果要动,先在第 8 节登记理由。
+- 涉及引擎行为的地方先实测再写,不要凭记忆写 Claude Code 的输出格式。
+
+## 8. 骨架对设计文档的解释、补充和偏离
+
+2026-11-19：方案 v0.4.14 增加能力请求和历史代分派。现有代码只有命令工具请求，能力请求将复用分派、唤醒和事件记录，并由现有任务协议提供 CLI 和 App 所需的控制接口。
+
+写骨架时遇到文档没写明或互相不一致的地方,做了下面这些选择。**每一条都可以推翻**;推翻时改代码并更新这张表。标"待确认"的是我认为应该由用户过目的。
+
+| # | 事项 | 骨架的选择 | 理由 | 状态 |
+|---|---|---|---|---|
+| 1 | crate 划分(方案第 1 节写"模块与 crate 划分") | 单 crate,按模块分;依赖顺序用脚本检查 | 单二进制、一个人维护;早期跨 crate 改签名成本高。日后可按依赖顺序表拆 | 待确认 |
+| 2 | 异步运行时和存储库 | tokio + rusqlite(bundled,同步调用) | acp-mux 用 smol 是因为在 Zed 工作区里;独立后 tokio 生态更全。单用户不需要异步数据库驱动 | 待确认 |
+| 3 | 续接(`continue_of`)的记录方式 | 新建一条分派记录,复用原分派的实例、会话、分支;原记录停在终态 | 方案 4.4 的图画的是"已完成 → 运行中",但 `assign` 返回新的分派 ID、模板提取需要续接关系,两者都要求是独立记录 | 待确认 |
+| 4 | superagent 怎么"提交计划" | 任务在规划中且开启计划审批时,`shared_write`(写 PLAN.md)即提交计划 | 方案 4.2 的工具表里没有单独的提交计划工具,而 PLAN.md 就是计划的载体 | 待确认 |
+| 5 | 任务排队的状态 | 停在"新建",`wait_reason = "queued"` | 方案 4.4 的图没有排队状态,R-TASK-9 要求"显示排队" | 待确认 |
+| 6 | 取消、超限、中断的状态迁移 | 任务可从任何非终态取消;分派的取消、超限、中断可从排队 / 等待 / 受阻发起 | 图只画了从"运行中"出发的边;R-TASK-6 写"我可以随时取消",等待中的分派也要能触发墙钟上限 | 已按需求 |
+| 7 | 待处理项的类型 | 在文档列的 7 种之外加了 `task_waiting`、`assignment_ended`、`breaker_opened` | 方案 4.4、4.5、第 10 节都写了"转等待我 / 改为待处理项 / 进入需要我处理",但 11.2 的类型列表没列 | 待确认 |
+| 8 | 协议里补的方法 | `teams/check`、`tasks/recover`、`tasks/archive`、`devices/*`、`daemon/restart`、`daemon/reload`、`mcp/message`,通知 `tasks/updated` | CLI 子命令(需求 3.1)需要对应方法;`mcp/message` 是转接程序的通道(只有工具走转接的引擎用)。`src/api/methods.rs` 里标了 `[补]` | 待确认 |
+| 9 | `assign` 的参数 | 加了 `review_of`(审查哪些分派,只读挂载它们的 worktree)、`max_turns`、`max_minutes` | R-WS-4 和方案 4.6 描述了这些能力,但工具签名里没有对应参数 | 待确认 |
+| 10 | 字段命名 | banzi 自己的字段 snake_case;ACP 类型保持 camelCase | 方法名已经是 snake_case;方案 11.2 的示例外层字段是小写单词 | 待确认 |
+| 11 | 回答权限请求的方式 | 请求里带 oneshot,由适配器的读循环写回引擎;不在 `EngineSession` 上设方法 | 见 3.3 节第 5 条 | 实现细节 |
+| 12 | 本机 socket 的认证 | 不需要设备令牌 | CLI 在服务器本机运行;文档只说了设备令牌用于"设备" | 待确认 |
+| 13 | 默认数据目录 | `~/.local/share/banzi`,macOS 上也是 | 文档只写了"数据目录"和 socket 路径 | 待确认 |
+| 14 | 直接对话里 worktree 模式成员的写入 | 不建 worktree,cwd 是源码路径,按 read 模式的策略处理(写操作都问我) | 文档没说不属于任务的会话怎么对待写入模式;这是最保守的做法 | 待确认 |
+| 15 | daemon 没运行时的 `banzi acp` | 报错退出,不代为启动 | acp-mux 会自动拉起 daemon;banzi 的 daemon 由用户选择的方式启动和托管,不限定 systemd / launchd | 待确认 |
+| 16 | 新增的配置项 | `[engines.fake] script`、`[limits] default_task_max_cost_usd`、agent 定义的 `allow_tools`;所有配置结构 `deny_unknown_fields` | 前三项是文档提到但示例里没有的;拒绝未知键是为了防我自己写错 | 实现细节 |
+| 17 | MCP 帧的实现 | 手写最小实现(`engine/mcp_frame.rs`),不引 SDK;内带和转接共用 | 只用到工具这一项能力;参考 skit 的做法 | 实现细节 |
+| 18 | `tasks/get` 与 `tasks/status` | 同一个实现 | 两者都返回任务树 | 实现细节 |
+| 19 | 权限请求和提问的通道 | 全部走适配器自己的通道;Claude Code 用 `--permission-prompt-tool stdio` 加控制消息,去掉 MCP 的 `permission` 工具 | 用户 2026-11-12 决定:对 agent 的控制都直接操作,不经 MCP 转发。设计文档 v0.4.5 已同步(R-ENG-2、R-ENG-9) | 已定 |
+| 20 | banzi 工具(agent 调 banzi)的投递 | 也由适配器负责:默认内带(`EngineEvent::ToolCall`),`banzi mcp` 转接只留给接收不了内带工具的引擎 | 这是我对第 19 条的延伸:工具调用不算"控制",但内带之后 Claude Code 会话不再启动转接进程,也不需要凭据;pi 不支持 MCP,转接对它本来就不可用。用户 2026-11-13 确认:优先适配器直连,用不了的回退 MCP | 已定 |
+| 21 | 能力声明 | `engine::Capabilities`,上游按它降级,不按引擎名分支(R-ENG-10) | 要接 pi、opencode、自研 agent,各引擎能力差别大(pi 不发权限请求、不支持 MCP)。用户 2026-11-13 确认:按实际情况定,没有的能力不补做,由适配器覆盖 | 已定 |
+| 22 | 引擎工具名的归一 | 适配器把权限请求里的工具调用归一成 `event::ToolAction`,`policy::classify` 不再出现引擎的工具名 | 方案 4.7 本来就写"类别由引擎适配器映射";原骨架把映射放在 policy 里,引擎一多就要每种改一遍 | 实现细节 |
+| 23 | 模块名 | `mcp` 改名 `tools`(方案第 1 节的模块表已同步) | MCP 现在只是一种帧格式和一条退路,模块的内容是"给 agent 的工具" | 实现细节 |
+| 24 | 自研 agent 的接入方式 | 实现适配器协议(R-ENG-8 扩展为通用的外置适配器);协议在 `docs/adapter-protocol.md`,配置用 `adapter = "external"`、`command`、`args` | 一个通用适配器同时覆盖自研 agent 和各种边车。用户 2026-11-13 确认:先出文档再开发;同日确认协议草案,banzi 一侧和参考程序已实现 | 已定 |
+| 25 | 思考深度等 agent 配置 | agent 定义加 `thinking`(思考深度)和 `options`(其余引擎特有的配置,原样传给适配器);`SessionSpec` 带上它们;`EngineSession::set_thinking` 和能力 `set_thinking` 支持会话中途修改;协议补了 `sessions/set_thinking`;Claude Code 启动时映射为 `--effort`,会话中途的做法待实测 | 用户 2026-11-13 要求。取值和模型名、权限模式名一样不做归一,agent 定义写什么传什么 | 已定;线上格式有新增,接口文档第一版时写入 |
+| 26 | 一轮因引擎故障没有正常完成 | `EngineEvent::TurnEnded` 加了 `error` 字段;进程退出仍然是 `Exited` | 实现外置适配器时发现统一模型里没有地方表示"这一轮失败但会话还在"(接口报错、限流);Claude 适配器也会用到 | 实现细节 |
+| 27 | 适配器能力的获取 | `EngineAdapter::capabilities` 改为异步、可失败:内置适配器返回常量,外置适配器第一次调用时探测并缓存 | 外置适配器的能力来自握手,不启动程序就不知道 | 实现细节 |
+| 28 | 组织方式(用户 2026-11-13 提出并确认) | 全局 `[agents.<名>]` 是独立的 agent 定义(原 `[profiles.*]`,并入 `description`、`skills`、`skill_scope`);项目组里 `[[members]]`(原 `[[agents]]`)引用它,`description` 可省;`[superagent] agent` 指定 superagent 位置的定义,全局给默认;每个项目组有且只有一个 superagent,缺了校验报错 | 见 3.3 节第 8 条 | 已定 |
+| 29 | superagent 的禁写 | 不再写在定义的 `deny_tools` 里,由系统按位置加:`SessionSpec::deny_actions` + 适配器映射 + 权限请求层兜底 | 用户确认"差别由位置决定";否则把别的定义放到 superagent 位置就没有约束了 | 已定 |
+| 30 | 驱动方 | 默认 `me`;`CreateTaskParams.driver` 可省(模板的 `driver` 优先于默认);新增 `tasks/hand_over`(原 `tasks/hand_back`)带 `driver` 参数;去掉任务上单独的"接管"标志,接管 = 驱动方改成我;阶段从 2b 提前到 2a | 用户:我和 superagent 同级,一般我主控,需要时让它接入,流程固定时直接交给它 | 已定 |
+| 31 | 技能 | 技能跟着 agent 定义走,成员只能追加;送达方式由适配器决定:`SessionSpec::skills`(目录列表 + 技能中心 MCP),能力 `native_skills` 和 `external_mcp` 决定用哪种 | 用户:适配器实现技能的推送(MCP 或原生目录) | 已定 |
+| 32 | "成员"的命名 | 凡是指项目组里某个成员的参数都叫 `member`:`AssignParams.member`、工具 `list_members`、`banzi acp --member`、环境变量 `BANZI_MEMBER`、模板的 `members` | 我的延伸:配置里 agent 指定义、member 指位置,参数沿用同一套叫法才不混 | 待确认 |
+| 33 | 阶段 1 首个引擎及实测顺序 | 按用户本轮要求改为先实测 Codex app-server,指定 `gpt-5.6-luna`;先验证权限请求、取消、内带工具的真实控制消息,再实现适配器。Claude Code 验证顺延 | 用户 2026-11-13 指令覆盖原“Claude 先行、Codex 2b”的顺序;只调整顺序,不改变适配器边界 | 已定;首批实测完成,见方案第 13 节 |
+| 34 | Codex 内带工具与能力占位 | 0.156.0 实测支持 `thread/start.dynamicTools` → `item/tool/call` → `contentItems/success`;实现时应把 `banzi_tools` 从 `Relay` 改成 `InBand`。`thread/settings/update` 可改审批策略;Plan 模式 `requestUserInput` 已验证,`questions: false` 也需调整;其余能力逐项按实测收敛 | 原 `engine/codex.rs` 是未经实测的预期值;后续已实现 Rust 能力声明和真实端到端测试 | 已实现,真实适配器验收通过 |
+| 35 | fake 脚本格式与执行语义 | 采用独立版本 1 的 JSON 脚本,按会话内 prompt 顺序消费 turns,可用 contains 校验输入;步骤直接复用 SessionUpdate,权限/提问/工具结果可分支。工具调用脚本由 2a 提前,用于阶段 1 测试。取消必须释放 pending responder,每轮仅一个终态;脚本耗尽或不匹配明确报错 | 原注释仅“建议 TOML”,JSON 可直接复用 ACP 事件而不另造格式。脚本属于本地测试输入,不改 banzi/外置适配器线上格式;fake 未实现的 resume/fork/native_skills 能力改为 false | 已实现并验证;不依赖 Codex 剩余实测 |
+| 36 | 会话续传与快照 | 新增 session_events 保存未合并事件,快照每次发布事务内更新;新增 sessions.turn/merge_boundary、持久 prompt 队列、attention.title。历史读快照,游标续传读事件表,不把合并条目当增量 | 合并会覆盖旧 seq,仅存快照无法满足 R-API-4;每次落盘避免尾部丢失,先保证正确再优化 IO。事件泵按会话 await 保序,工具应答另起任务防互锁 | 实现中;迁移追加,不改 schema.sql |
+| 37 | 配置监视与 worktree 注入 | 配置目录每 500ms 比较内容指纹,失败保留旧配置;新会话按最新配置构造适配器。worktree 仅在不存在 AGENTS.md 时写系统副本,已有项目规则不覆盖,系统限制仍通过 SessionSpec/授权强制 | 避免平台专用监视依赖;Git 已跟踪的 AGENTS.md 无法用 exclude 隐藏,覆盖会污染提交 | 已实现;验收边界见第 6/10 节 |
+| 38 | 启动失败与基准记录 | 任务、分派分别增加内部 StartupFailed / StartFailed 迁移;记录任务创建时的基准分支与提交,worktree 从固定提交创建,合并仍要求检出原基准分支。副作用保留意图,启动失败不自动重试 | 原状态图没有进程尚未启动就失败的入口;仅存分支名会让稍晚启动的成员使用变化后的基线 | 已实现;验收边界见第 6/10 节 |
+| 39 | 恢复时的分派记录 | 增加内部 RecoveryRequested(Interrupted → Queued),保留分派 ID、历史与工作区;默认等待我 recover;显式配置 auto_resume 且无未知效果、10 分钟内未重复中断时才自动恢复。启动失败的分派不自动重试 | 原图将 Interrupted 作为终态但同时要求任务恢复,需要明确人工恢复入口 | 已实现;验收边界见第 6/10 节 |
+| 40 | Codex 技能隔离与工具更新 | 0.156.0 实测独立 CODEX_HOME、关闭技能说明仍会发现用户技能;必须枚举后逐路径禁用非允许技能。dynamicTools 只在 thread/start 登记,工具表变化改用新线程;原线程仅在工具表不变时 resume | 已验证逐路径禁用后 enabled 列表为空且 Luna 回复 NONE;不能把 include_instructions=false 当成隔离证明 | 已实现并回填方案第 13 节 |
+| 41 | MCP 的审批与通用 elicitation | Codex 实测 MCP 首次调用还会发 `mcpServer/elicitation/request`;按 `_meta.codex_approval_kind=mcp_tool_call` 转权限请求,其余表单转提问并校验 JSON Schema | 不能仅实现命令/文件审批,否则外部 MCP 会挂起;权限未知类别仍问我 | 已实现;验收边界见第 6/10 节 |
+| 42 | 合并后检查与清理 | 已包含提交仍执行 check,防上次 check 失败被重复合并绕过;任务终态只自动删除干净 worktree,脏工作区保留并生成待处理项 | 保留用户未提交改动,重试不能把已合并等同已通过检查 | 已实现;验收边界见第 6/10 节 |
+| 43 | 待处理项续传游标 | attention 增加独立持久通知流,包含新增、应答、轮次结束失效的完整快照;不借用业务事件表游标。task/board 仍用业务游标,通知表示需重取快照,允许合并 | 失效也必须能续传;不能用当前对象伪造历史新增事件。协议提升为 3,同步 API 文档 | 已实现;验收边界见第 6/10 节 |
+| 44 | ACP 首版边界 | 共用 socket 客户端移至 api/client(避免 acp_bridge 反向依赖 cli);ACP v1 投影直接连接本机协议,权限走 request_permission,提问先文本回显并由下一条 prompt 回答;不声明不支持的 elicitation、subagents 或文件/终端客户端能力 | 只声明实际实现能力;恢复连接按会话 seq 续传,不重发可能已送达的 prompt | 已实现;验收边界见第 6/10 节 |
+| 45 | 记忆整理运行 | 任务结束后以持久队列启动配置中的 memory_curator;一轮只读整理会话关联原任务,仅开放 memory 工具,不作为已结束任务的新分派;失败不自动重试 | 终态任务不能接受普通分派;沿用 direct 会话类型,用角色配置强制禁写和禁命令。所有提议仍需我审阅 | 已实现;验收边界见第 6/10 节 |
+| 46 | 只读成员与技能空范围 | 只读成员保留引擎原生 shell 以便执行 cat/rg 等读取,按只读沙箱与动作策略处理,不开放 banzi 命令工具;superagent/记忆管理员仍关闭 shell。技能空范围在 native/center 均表示没有可检索技能 | 纠正先前把只读成员和 superagent 的禁命令混为一谈;方案 4.3 的“只读也可调命令工具”与 R-TOOL-2 冲突,按需求禁止 | 已实现;验收边界见第 6/10 节 |
+| 47 | 保守识别复合只读命令 | 实测组合读取被引擎归为 unknown;编排策略仅识别 pwd、cat、数字行号 sed -n、带明确列举参数的 rg --files。拒绝未引用的 glob/brace 展开、重定向、替换、后台和未知命令 | 双成员后续复测又触发 rg 列目录,需补相同只读子集;不能放行整个未知 shell 程序或以人工批准伪装免批准验收 | 已实现,保留每次失败证据并复测 |
+| 48 | 同成员多实例的运行目录 | 运行目录改为 homes/成员/实例,避免并发进程改写同一个引擎配置。resume 复用相同实例索引;旧版父目录中的线程不自动搬移 | 旧设计的单成员目录无法隔离不同实例的 MCP/模型设置;认证仍只软链接既有文件 | 已实现并有回归 |
+| 49 | 本地副作用恢复 | 自动提交意图携带完整 report,与分派终态同事务删除;记忆审阅另存持久结果凭据,补齐 Git/文件与 SQLite 之间的崩溃窗口。只补已批准的本地动作,不重发未知 prompt 或外部命令 | 原实现先删意图再写状态,会丢失恢复依据;内存里的待答对象不能作为持久完成证明 | 已实现并有回归 |
+| 50 | 多段原生只读动作 | Codex 的 commandActions 非空且全部为 read/search/listFiles 时归一为读取或搜索;出现 unknown 时仍保留完整命令交策略处理 | 双成员实测返回多个只读动作,原适配器只处理长度为 1 的数组,导致无谓审批;不在编排层解释引擎 shell 包装 | 已实现;契约通过,真实复测记录见第 10 节 |
+| 51 | 修改已有记忆 | memory_propose 增加可选 path,只接受仓库根下已有 Markdown;提议保存旧内容,审阅时做乐观冲突检查,不得覆盖后来的修改;索引可经同一审阅流程整理 | R-MEM-3 要求整理既有记忆,原实现只能新增;线上协议升为 4 并同步 API | 已实现并有回归 |
+| 52 | 进程日志与退出 | stderr 由适配器共同的字节流收集器写入,单文件 10MiB、保留 3 份备份、0600;写失败仍排空管道。退出前取消命令工作者并等待事件泵,外置进程自然退出也清理同组后代 | R-REC-5 要求大小轮转,原直接继承文件描述符无法在运行中轮转;避免后台进程持有管道导致等待不结束 | 已实现并有回归 |
+| 53 | 配置重载观测 | 成功和失败都广播加载结果,由编排层写 config_changed;失败保留快照,成功同步通知设置。500ms 内容指纹监视仍保留 | 原 watcher 只写日志且 ntfy 使用启动时配置,不能完整反映热加载 | 已实现并有回归 |
+| 54 | 中断合并的核对 | merge 意图固定分支提交和 check 命令。恢复只读 Git:记录当前分支、干净状态和是否包含该提交;没有 check 的已完成合并可补数据库,需要 check 但结果未知时保留意图等待我 | 祖先关系只能证明 Git 已合并,不能证明合并后检查成功;不自动重跑外部命令 | 已实现并有回归 |
+| 55 | 成员读取命令的使用说明 | 系统提示词说明一次只读一项,使用给出的 PLAN 完整路径,复杂 shell 仍需审批;不扩展到重定向自动放行 | 连续实测出现不同 shell 组合,不能靠不断增加语法特例掩盖权限边界;提示用于操作指引,授权仍由代码判定 | 已更新,继续真实验收 |
+| 56 | 单个命令请求取消与失败升级 | 新增 tasks/cancel_tool、CLI cancel-tool 和 superagent cancel_tool,参数 request;取消排队或运行中的单个请求,终态不可再次取消,不停止同实例其他请求。运行请求通过独立取消通道回收进程组;状态和事件用条件更新防完成/取消竞争;结果唤醒明确区分启动/日志失败与取消。熔断首次打开时向 superagent 投递 ToolFailing | 补齐 R-TOOL-6;协议升至 5,外置适配器协议类型不变 | 已实现并有回归 |
+| 57 | 协议输入大小上限 | 基础层新增 wire:NDJSON 单帧最多 16MiB(不含换行),超限/非法 UTF-8 终止连接,保留 select 取消时已读取的片段;socket、客户端、ACP/MCP、Codex/外置适配器共用,WebSocket 同限。MCP 断线直接失败,不重放送达未知的调用 | 无界 next_line 会让未结束的输入持续占内存;按方向的“不自动重试”修正旧转接注释。客户端协议随本批升 5 | 已实现并有回归 |
+| 58 | 设备注册完整地址 | gateway.public_url 作为设备连接地址,devices/add 可通过 url 覆盖;URL 校验后才创建令牌,按 URL 编码生成 banzi://add?url=…&token=…。首版输出完整链接,不内置二维码渲染 | 方案写“二维码或链接”,完整链接满足首版;旧 token-only 链接不能直接连接。参数纳入本批协议 5 | 已实现并有回归 |
+| 59 | CLI 可读输出 | 常用查看命令默认展示任务树/待处理项/时间线/设备链接;全局 --json 保留完整结构化结果。其他未定制格式仍展示 JSON,ACP/MCP/raw 日志不改格式 | CLI 原先始终输出 JSON,补齐开发主入口;纯展示不改变线上协议 | 已实现并有回归 |
+| 60 | 部署方式不限定(2026-11-15 用户决定) | systemd/launchd 模板仅作可选示例,无需这两种服务管理器的专项验收;不再作为交付前置条件 | 用户明确取消固定部署方式及其验证要求;保留与托管方式无关的退出、恢复、进程回收等验证 | 已同步需求、方案、计划与部署说明 |
+| 61 | 规则文件 profile 实测更正 | 旧探针漏配 default_permissions,Codex 报配置无效并回退默认配置;补齐后 Luna 基线和文件工具均成功。批准提权能绕过路径只读规则,实测两份测试规则文件被改写 | 撤回“上游故障阻塞”的判断;profile 本身不足以满足 R-MEM-5,完整保护未接入生产。保留失败与绕过证据,继续验证可强制的边界 | 已更正并归档;方案第13.6节 |
+| 62 | ACP 持续离线与握手超时 | 断线时立即结束未完成 prompt 并明确送达未知;60 秒重连期限覆盖 socket 握手、重新订阅与会话恢复,不重发 prompt | 原实现等待重连成功才回应 prompt,且握手无界等待能突破 60 秒期限;不改变线上字段 | 已实现并通过回归 |
+| 63 | 原生记忆隔离优先级 | Codex 私有 home 关闭记忆时,thread/start/resume 的 options 不能重新开启 memories、use_memories 或 generate_memories;显式冲突报配置错误 | R-MEM-5 是系统约束,原 options 透传能盖过 prepare_home 配置;隔离开关纳入 Host 重启/resume 签名,避免重新使用旧隔离设置的线程;不改变 SessionSpec/线上协议。v1/v2 开启能读到 canary、关闭均回复 UNKNOWN,四线程 memory_mode 均为 disabled | 已实现;真实适配器33.15秒通过 |
+| 64 | 真实卷写满验收 | 只在独立、有容量上限的测试卷运行显式 ignored 用例,触发 OS ENOSPC 后验证 SQLite 回滚、原始日志故障与释放容量后的恢复 | 补齐 max_page_count 模拟的覆盖边界;不写满工作区所在卷、不依赖服务管理器 | macOS 16MiB HFS+ 独立卷通过 |
+| 65 | 原始日志 flush 失败 | flush/sync 失败后保持失败状态,丢弃后续输入;close 即使失败也等待工作线程退出,不隐式重试缓冲数据、不压缩/删除原文 | 独立卷 ENOSPC 复现原 flush 失败后释放容量会静默恢复,违反“落盘失败停止记录”的契约;避免关闭失败后后台写入与恢复截尾竞争 | 已复现失败并修复,真实卷回归通过 |
+| 66 | 规则文件审批兜底 | 归一 Edit 路径包含 AGENTS.md/CLAUDE.md(含嵌套、大小写变体与能解析的符号链接)时系统拒绝并记录,优先于成员自动批准;Codex 移动文件同时提供源、目的路径 | 仅覆盖实际进入 banzi 的文件审批,不宣称拦住无审批写入、任意 shell/外部工具。0.156.0 实测拒绝 read 文件名 glob,精确清单漏掉新目录,批准提权可绕过 profile;完整 R-MEM-5 禁写仍未完成 | 审批兜底已实现并回归;完整约束未完成 |
+
+## 9. 没做、需要我决定的事
+
+2026-11-23 调整顺序。先完成核心验收，随后接入 Antigravity CLI（`agy`）。Claude 适配器排在 agy 之后。
+
+以下按代码核对区分功能缺口与验收工作,不是只按 nyi/TODO 数量判断:
+
+| 优先级 | 剩余工作 | 性质与完成标准 |
+|---|---|---|
+| P0 | 仓库规则文件完整禁写 | 已覆盖送达审批层的规则文件编辑和移动路径。macOS 外层按文件名拒写探针可覆盖新目录和符号链接，仍无法保护经已有硬链接写入或父目录改名的规则文件。生产保护需要同时覆盖这些路径和批准提权的命令 |
+| P1 | 崩溃与存储故障验收 | HFS+、APFS、Linux tmpfs 独立卷 ENOSPC 和 Git 已合并至 SQLite 记账之间的强杀通过。Linux 外置适配器随 daemon 强杀退出，同组后台后代在重启后继续存活。仍需修复后台进程回收，并验收 Linux 持久卷和其他跨介质崩溃窗口。见 [故障验收](fault-validation.md) |
+| P1 | Linux 上的活动轮次断线验收 | macOS 上真实 Codex 断线矩阵以及 Linux 上 6 项 fake ACP 测试已通过。Linux 真实 Codex 仍需验收 |
+| P1 | 真实复杂编排与引擎专项验收 | 已覆盖真实 superagent 完整编排、会话与任务接管、插话、分派轮次限额、命令熔断与失败唤醒、Luna 构建请求往返，以及非空计划与推理增量。仍需真实构建成员、实际技能中心和 MCP instructions |
+| P2 | 交付整理与独立验收 | 外部通知、远端 CI 验收和旧进度清理。部署方式由用户选择 |
+
+App 是独立开发线;pi/opencode/自研 agent 和定期记忆整理仍属于后续阶段,不混入本轮核心收尾。
+
+- **版本控制。** `banzi/` 已是独立 Git 仓库，目前尚无初始提交，也未配置远端。
+- **部署方式(2026-11-15 用户决定)。** 不限定 systemd、launchd 或其他方式,无需验证这两种服务管理器的启停、重启或集成生命周期。现有模板仅作可选示例,未安装不算未完成任务。banzi 自身的退出、恢复、进程回收和通知逻辑仍按功能要求验证;外部通知与远端 CI 尚未实际执行。
+- **未决事项**(方向讨论第 8 节):费用上限默认值(骨架里默认不设)、分派的轮次和墙钟上限默认值(骨架按建议的 50 轮、120 分钟)。
+- **适配器能力验收。** adapter-check 已实现 8 类握手/控制检查;resume、技能隔离、费用等仍需引擎专项实测。
+- **pi、opencode、自研 agent 的接入时间和顺序。** 需求里标为"后";pi 和 opencode 用内置适配器还是边车,接入时按实测定。
+- **第 8 节里标"待确认"的各条。**
+
+## 10. 验证记录
+
+### 2026-11-23 至 11-24 核心验收增量
+
+- Codex 0.156.0、`gpt-5.6-luna`。原生记忆隔离、低层适配器、用户驱动的完整并行工作流及最小 superagent 四项复测全部通过。
+- 新增真实 superagent 端到端用例。计划批准前无分派，两项实现的运行时间有重叠，三个写入分派都经 `check`，只读审查上报修改要求，续接复用原分支。批准合并后，独立 Python 断言通过。耗时 160.33 秒。
+- Luna 作为请求方调用 `request_build`，在 `max_workers=1` 下让出名额，手动分派的 fake 构建成员返回结构化结果，Luna 收到结果后上报完成。该用例验证请求、让出名额和回传，构建成员使用固定结果。耗时 22.31 秒。
+- 真实 Luna 会话与任务接管、交还通过。会话接管时 superagent 发消息被拒，用户仍可插话且收到回复。第二轮结束达到分派限额，superagent 会话收到失败唤醒。任务接管期间编排调用被拒，交还后继续使用原 superagent 会话。耗时 30.09 秒。
+- 真实 Luna 调用注册检查命令，失败后打开工具熔断器。真实 superagent 会话只收到一次熔断升级通知。耗时 28.94 秒。
+- 显式打开 `tools.update_plan.enabled` 和 `model_reasoning_summary` 后，真实适配器收到了包含两条计划的 ACP `Plan` 和非空 `AgentThoughtChunk`。耗时 29.31 秒。
+- 比较本机 Codex 0.146.0 与 0.156.0 生成的 schema。计划、推理摘要增量和内带工具调用顶层字段一致。0.156.0 的命令审批新增 `kind`，另有线程与轮次请求字段变化。0.146.0 的运行时兼容性仍待验证。
+- 真实 app-server 通过测试 MCP 取得只读缓存中的技能脚本路径，经一次明确的命令审批后执行脚本，读回同目录依赖的口令。实际技能中心仍待验收。两次测试未在模型答案中观察到 MCP `initialize.instructions` 的独立口令。
+- fake 和真实 Codex 的工具等待用例均在内带记忆提议工具等待 Git 初始化时强杀 daemon。验证旧 prompt 立即报告送达未知、无工具重放和待审批提议，原桥接进程能在同一会话继续。真实 Codex 的空闲重启、活动输出、审批等待和持续离线也通过。
+- 独立 APFS 卷 ENOSPC 与真实 Git 合并后的崩溃恢复通过。通知发送器的五类请求已在回环 HTTP 验证，包含正文、点击目标和发送次数。
+- 在临时目录试验 macOS 外层按文件名拒写策略。普通文件可写，现有规则文件、新目录中的规则文件以及经符号链接写入均被拒绝。已有硬链接写入和父目录改名仍可改变受保护内容或路径，完整禁写维持 P0。
+- Linux arm64 虚拟机实际运行 banzi，6 项 fake ACP 用例和独立 16 MiB tmpfs ENOSPC 用例通过。强杀 daemon 后，直接外置适配器进程退出，但同组后台后代在 daemon 重启后继续存活，探针随后回收该进程。
+- 142 项常规回归、Clippy `-D warnings`、`cargo fmt --check` 和分层检查通过。11 项真实 Luna 和 1 项独立测试卷用例另行显式运行并通过。
+
+### 2026-11-23 文档迁移与本地回归
+
+四份设计文档和 v0.3.15 归档已迁入 `docs/design/`，工作区原索引指向新位置。macOS 本地运行 `cargo test --locked`，140 项通过，5 项按默认配置跳过。`cargo clippy --locked --all-targets -- -D warnings` 和 `python3 script/check-layers.py` 均通过。
+
+### 2026-11-19 能力请求与历史代分派
+
+能力请求复用 `assign`、任务调度和事件表。CLI 提供 `tasks assignment-replay`、`tasks assign --request` 和按能力请求 ID 查结果。协议 v6 提供任务页面需要的查询与开关。现有 Android 客户端仍走 acp-mux，本次未修改客户端。
+
+fake 集成覆盖分派和代分派并发、驱动方切换、模板来源、历史冲突、并发名额、取消与超时、中断恢复，以及检出与构建交接。该次常规回归通过 140 项，Clippy `-D warnings` 通过。真实引擎与限定故障测试卷用例仍需按各自的显式运行条件执行。
+
+2026-11-13 首批 Codex 协议验证已完成,固定模型 `gpt-5.6-luna`,未切换模型。脱敏双向录制和失败案例见 `tests/fixtures/codex/0.156.0/README.md`;行为断言已核验通过。该批次仅更新文档和实测证据,未实现 Rust 适配器;当时回归 61 个测试通过。
+
+2026-11-13 后续开发完成阶段 1 第 2 步:fake 脚本适配器和格式文档。原回声单元测试迁入集成测试,新增权限/提问/工具分支、取消/关闭/崩溃、失败后继续、独立游标、输入校验、工具表更新和 Host 接线覆盖。73 个测试通过;`cargo check --all-targets`、`cargo clippy --all-targets`、`python3 script/check-layers.py` 通过。没有新增依赖或改变线上协议,原有 112 处 nyi 不变(此次替换的是 TODO 脚本占位)。
+
+- **方案第 13 节实测结论:** 写进方案文档的表格,不在这里重复。
+- **方案 A 验证(阶段 2a):** 记录提示词(`config.example/prompts/superagent.md`)和工具说明(`tools/catalog.rs`)每次调整的原因,以及最终结论(继续 / 开始定制版 / 暂只保留我驱动)。
+
+2026-11-14 后续:92 项常规测试通过(46 单元、12 external、13 fake、6 session_flow、3 storage_features、8 task_flow、4 walking_skeleton);另有2项显式运行的真实测试。Rust Luna 适配器测试通过(26.30秒),最小三任务通过(53.81秒)。`cargo clippy --all-targets -- -D warnings` 上轮通过;本轮修复后重跑。实际命令、日志和失败记录见 fixtures/codex/0.156.0/README.md。
+
+方案 A 当前结论:继续验证。系统提示词新增“先 get_team,登记目录不是任务目录,分派说明必须自足,分派后结束本轮等待唤醒”;原因是第一次真实 lead 传错路径。第三轮最小编排成功,尚不足以代替双成员并行与审查修改的验收。
+
+2026-11-14 本轮补齐:每实例 home、直接会话恢复及原始日志追加、周期清理、配置路径隔离、熔断重置计数、自动提交/记忆审阅意图恢复、adapter-check、部署模板、stderr 轮转、配置重载事件、退出命令清理。新增记忆修改/索引整理与乐观冲突检查,协议为 4。最近全量 109 项通过,Clippy `-D warnings` 和分层通过;新增合并恢复专项通过,最终全量将在下方追加。
+
+真实验收新增:双成员并行→check 唤醒→审查→续接修改→合并成功(61.04秒)。后续复测两项任务又因复杂只读 shell 停在权限处;没有放行未知命令。补 rg --files 子集后另一轮带 `2>/dev/null` 仍被拒,因此补成员操作说明(单项读取、准确 PLAN 路径),保留严格测试继续验证。适配器最近复测单独通过(21.90秒)。失败记录一并归档,不只保留绿色结果。
+
+2026-11-14 最终真实复测:补成员读取指引后,完整并行/审查/续接/合并与最小三任务两项全部通过,合计 116.40 秒。低层 Rust 适配器最近复测 21.90 秒通过。完整失败原因和操作指引调整见方案 13.4,证据在 fixtures/codex/0.156.0。ACP 新增独立 daemon 重启测试通过(2.06秒),验证同桥接进程、同会话 ID、保留历史并再次 prompt。
+
+下一轮优先级:记忆 canary 与 AGENTS.md/CLAUDE.md 禁写约束;Linux/磁盘写满/活动断线矩阵;顺延的 Claude 实测。设备完整连接链接与常用 CLI 的非 JSON 展示仍待补。不要重复已完成的周期清理、配置隔离、adapter-check 或部署模板工作。
+
+最终回归:111 项常规测试全部通过(50 lib、3 config_safety、13 external_adapter、13 fake_script、9 session_flow、4 storage_features、14 task_flow、5 walking_skeleton),另3项真实模型用例默认 ignored、已显式验收。`cargo clippy --all-targets -- -D warnings`、分层检查、launchd plist 语法检查通过。外部服务未安装,ntfy 未发送,CI 未在远端触发。原始日志在工作区 tmp/banzi-final-tests.log、tmp/banzi-final-clippy.log;真实证据已脱敏归档。
+
+记忆规则文件保护的后续实测入口已核对:本机0.156.0生成的 thread/start、turn/start schema 支持命名 permissions profile,不能与 sandbox/sandboxPolicy 同时指定。[官方权限文档](https://learn.chatgpt.com/docs/permissions)说明可为路径设置 read 规则。尚未实测它在此版本对原生文件编辑、shell、恢复/换模式的行为,因此本轮不把该设置当作已经实现的保护。
+
+### 2026-11-14 核心收尾增量
+
+用户已明确 Claude 适配器独立开发,本批没有修改 Claude 适配器。
+
+- R-TOOL-6 已补齐:单个排队/运行请求取消,API `tasks/cancel_tool`、内带工具 `cancel_tool`、CLI `tasks cancel-tool` 共用编排方法。取消会结束本次命令进程组,其他请求继续执行;成员和跨任务调用被拒绝,终态不可重复取消。完成/取消竞争只有一条终态业务事件。普通日志/启动错误的唤醒显示执行失败。工具失败达到窗口阈值时首次打开熔断并通知 superagent,重置后重新计数;检查与打开处于同一 SQLite 事务。
+- 协议输入统一限制为16MiB。覆盖 socket/client、ACP/MCP、fake-agent、Codex/外置适配器和 WebSocket 消息。取消 read future 不丢字节;超限/非法 UTF-8 后不解析尾部;超大无换行引擎输出会结束进程组并使等待请求失败。MCP 断线不重试、不重放送达未知的调用。
+- 独立 ACP 进程通过活动输出和权限等待期间强杀 daemon 的验收:保持桥接进程,重连明确返回旧 prompt 送达未知,已收到的输出不重复,旧审批作废且迟到回答无效,同一会话可继续新 prompt。尚不能推广到工具等待、持续离线或真实引擎全部场景。
+- 设备链接支持 gateway.public_url / devices/add.url / CLI --url;先校验再创建令牌,拒绝无地址、错误协议、内嵌凭据和 fragment。标准 URL 编码保留路径、查询参数和中文;http/https 规范化为ws/wss。首版使用方案允许的完整链接,不内置二维码渲染。默认 CLI 展示任务树/总览/待处理项/时间线等,全局 --json 保留完整结果。
+- 存储故障验证:SQLite max_page_count 触发 SQLITE_FULL,任务/事件/意图全部回滚,解除上限后能继续使用;命令日志目录无法创建时请求失败并唤醒,不会误报取消。这里没有填满真实磁盘卷,真实 ENOSPC 和更多跨介质崩溃窗口仍待测。
+- Codex 权限 profile 只完成部分实测:macOS 的 command/exec 普通文件可写,根目录两份规则文件写入均被拒绝。指定 Luna 的文件工具轮次和无 profile 的最小基线轮次都报 `failed to load workspace requirements`,最终 failed。生产权限实现未据此更换;结论、失败录制和后续边界已回填方案第13.5节,测试认证链接已清除。
+
+本批最终验证:125 项常规测试通过(54 lib、3 config_safety、14 external_adapter、13 fake_script、13 session_flow、4 storage_features、19 task_flow、5 walking_skeleton);3项真实测试默认 ignored,本批不宣称复测通过。cargo fmt --check、cargo clippy --all-targets -- -D warnings、分层检查均通过。脱敏证据40文件SHA256校验通过。本批日志:工作区 tmp/banzi-remaining-tests.log、tmp/banzi-remaining-clippy.log、tmp/banzi-acp-active-tests.log、tmp/banzi-device-cli-tests.log;真实录制已归档 fixtures/codex/0.156.0/rules-profile*。没有部署服务、发送外部通知或触发远端 CI。
+
+接口升级为 banzi v5,外置适配器 v1 不变。下次从第9节剩余表推进,不要重复本批已完成项。此处旧“等待 Luna 上游恢复”的判断已由2026-11-15实测推翻,见下文;Linux 进程行为验收仍需对应环境;部署方式不限定,systemd/launchd 专项验收已按用户决定移出范围。
+
+### 2026-11-15 部署范围调整
+
+按用户决定,部署方式不固定为 systemd 或 launchd,取消对应专项验收任务。现有模板保留为可选参考;不将未安装或未跑服务管理器生命周期算作功能缺口。同步更新上层需求、方案、开发计划和部署说明。本次仅修改文档,未安装服务或运行部署验证。
+
+### 2026-11-15 P0/P1 增量
+
+- 更正旧故障归因:探针缺少 `default_permissions`,stderr 明确报配置无效;补齐后 Luna 基线、原生文件工具成功。实测审批提权能改写受 profile 保护的文件,文件名 read glob 被拒,精确列表漏掉新目录。保留失败与绕过录制。完整规则禁写仍是 P0,没有将不完整 profile 接入生产。
+- 文件审批兜底:直接会话和成员都不能批准 AGENTS.md/CLAUDE.md 编辑;包括嵌套路径、大小写变体、可解析的符号链接。移动文件同时检查源与目的路径。拒绝写业务事件,普通工作区文件仍可按策略放行。这里不覆盖任意 shell 或无审批写入。
+- 原生记忆:开启时 v1/v2 分别读出对应 canary,关闭后均 UNKNOWN;5个探针线程提炼标志均 disabled。复现 options 重新开启记忆后,适配器改为拒绝冲突并强制关闭注入/生成;真实 Rust 测试33.15秒通过,含 start/resume/换模式和两种存储版本。隔离开关变化会使 Host 运行定义/resume 签名失效。
+- ACP:断线立即回应未完成 prompt 的送达未知,不等 daemon 恢复;60秒期限包含 hello 和重新订阅/恢复。持续离线独立进程、静默 hello、离线重试超时及原有重连用例通过。
+- 真 ENOSPC:在工作区内16MiB HFS+ 镜像卷写满,SQLite 任务/事件/意图全部回滚;发现 flush 报错后释放空间会静默恢复的日志缺陷,修复为保持失败并等待工作线程退出。复测通过(35.18秒),释放空间后数据库可创建任务、integrity_check=ok,日志截尾/重开/压缩保留前后完整记录。测试卷已卸载。重现方式见 [故障验收](fault-validation.md)。
+
+常规133项通过(58 lib、3 config_safety、14 external_adapter、13 fake_script、16 session_flow、4 storage_features、20 task_flow、5 walking_skeleton);格式、Clippy `-D warnings`、分层检查通过。真实工作流两项复测172.36秒通过,低层适配器工具/设置/取消/resume复测36.72秒通过;4项真实Luna用例及1项真实卷用例本批均显式运行通过。未更换模型,未修改 Claude 适配器,未增加固定部署方式验证。
+
+证据收尾:Codex 脱敏录制/日志77文件与故障日志2文件的 SHA256 校验通过,两处探针 auth.json 链接已删除,独立测试卷已卸载。常规回归与 Clippy 日志在工作区 tmp/banzi-p0-p1-*.log;真实复测与故障前后证据归档 tests/fixtures/codex/0.156.0 和 tests/fixtures/faults。

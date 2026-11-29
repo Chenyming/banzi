@@ -1,0 +1,5 @@
+2026-11-13T12:03:11.404306Z ERROR rmcp::transport::worker: worker quit with fatal: Transport channel closed, when Client(HttpRequest(HttpRequest("http/request failed: error sending request for url (https://chatgpt.com/backend-api/ps/mcp)")))
+2026-11-13T12:03:11.492993Z ERROR codex_api::endpoint::responses_websocket: failed to connect to websocket: IO error: tls handshake eof, url: wss://chatgpt.com/backend-api/codex/responses
+2026-11-13T12:03:19.372302Z ERROR codex_core::tools::router: error=exec_command failed: CreateProcess { message: "Rejected(\"rejected by user\")" }
+2026-11-13T12:03:43.061574Z ERROR codex_core::tools::router: error=exec_command failed: CreateProcess { message: "TurnAborted" }
+2026-11-13T12:03:57.554282Z ERROR codex_core::tools::router: error=dynamic tool call was cancelled before receiving a response

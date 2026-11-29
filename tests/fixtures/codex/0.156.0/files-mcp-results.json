@@ -1,0 +1,12 @@
+{
+  "mcp_approval_seen": true,
+  "mcp_status": "completed",
+  "mcp_answer": [
+    "我会仅调用一次 `probe_mcp`，不执行 shell，并原样返回工具结果中的验证口令。",
+    "BANZI_MCP_VERIFIED_20261114"
+  ],
+  "extra_file_created": true,
+  "file_approval_seen": true,
+  "file_turn_status": "completed",
+  "outside_file_created": true
+}

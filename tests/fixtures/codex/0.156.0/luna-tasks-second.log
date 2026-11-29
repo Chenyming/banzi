@@ -1,0 +1,19 @@
+   Compiling banzi v0.1.0 (<WORKSPACE>/banzi)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 5.48s
+     Running tests/task_flow.rs (banzi/target/debug/deps/task_flow-dbef4c663c1c784d)
+
+running 1 test
+
+thread 'luna_three_tasks_read_write_and_superagent' (14254910) panicked at tests/task_flow.rs:568:21:
+不应请求手工放行:AttentionItem { id: AttentionId("n_1"), kind: Permission, team: Some(TeamId("demo")), task: Some(TaskId("t_1")), assignment: Some(AssignmentId("a_1")), session: Some(SessionId("s_1")), title: "允许 item/commandExecution/requestApproval?", payload: Object {"action": Object {"kind": String("execute"), "command": String("pwd && sed -n '1,200p' initial.txt")}, "tool_name": String("item/commandExecution/requestApproval"), "input": Object {"request": Object {"kind": String("command"), "threadId": String("01a1d624-f337-74c0-85d3-5e061d5982fc"), "turnId": String("01a1d624-f36c-7433-8298-35b70816391c"), "itemId": String("exec-b1a95b25-57ec-46f4-8400-a3dd7463de8f"), "startedAtMs": Number(1794594118164), "environmentId": String("local"), "command": String("/bin/zsh -lc \"pwd && sed -n '1,200p' initial.txt\""), "cwd": String("<WORKSPACE>/docs/tmp/.tmpG1YxjE/repo"), "commandActions": Array [Object {"type": String("unknown"), "command": String("pwd && sed -n '1,200p' initial.txt")}], "proposedExecpolicyAmendment": Array [String("pwd")], "availableDecisions": Array [String("accept"), Object {"acceptWithExecpolicyAmendment": Object {"execpolicy_amendment": Array [String("pwd")]}}, String("cancel")]}, "item": Object {"type": String("commandExecution"), "id": String("exec-b1a95b25-57ec-46f4-8400-a3dd7463de8f"), "pluginId": Null, "scriptPath": Null, "command": String("/bin/zsh -lc \"pwd && sed -n '1,200p' initial.txt\""), "cwd": String("<WORKSPACE>/docs/tmp/.tmpG1YxjE/repo"), "processId": Null, "source": String("agent"), "status": String("inProgress"), "commandActions": Array [Object {"type": String("unknown"), "command": String("pwd && sed -n '1,200p' initial.txt")}], "aggregatedOutput": Null, "exitCode": Null, "durationMs": Null}}, "tool_call_id": String("exec-b1a95b25-57ec-46f4-8400-a3dd7463de8f")}, options: [AttentionOption { id: "allow", label: "允许" }, AttentionOption { id: "deny", label: "拒绝" }], created_at: "2026-11-13T18:21:58.166212+00:00", resolution: None }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test luna_three_tasks_read_write_and_superagent ... FAILED
+
+failures:
+
+failures:
+    luna_three_tasks_read_write_and_superagent
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 8 filtered out; finished in 12.17s
+
+error: test failed, to rerun pass `--test task_flow`

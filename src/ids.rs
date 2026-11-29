@@ -1,0 +1,121 @@
+//! 各种 ID 的新类型,避免把任务 ID 当成分派 ID 传。
+//!
+//! 运行时对象的 ID 是 `前缀 + SQLite 自增序号`(如 `t_12`、`a_7`、`s_42`),短、可读、
+//! 能在 CLI 里手敲。配置对象(项目组、成员、路径、工具)的 ID 就是配置里写的名字。
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use std::fmt;
+
+macro_rules! string_id {
+    ($(#[$doc:meta])* $name:ident) => {
+        $(#[$doc])*
+        #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+        #[serde(transparent)]
+        pub struct $name(pub String);
+
+        impl $name {
+            pub fn as_str(&self) -> &str {
+                &self.0
+            }
+        }
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(&self.0)
+            }
+        }
+        impl From<String> for $name {
+            fn from(value: String) -> Self {
+                Self(value)
+            }
+        }
+        impl From<&str> for $name {
+            fn from(value: &str) -> Self {
+                Self(value.to_owned())
+            }
+        }
+    };
+    ($(#[$doc:meta])* $name:ident, $prefix:literal) => {
+        string_id!($(#[$doc])* $name);
+        impl $name {
+            pub const PREFIX: &'static str = $prefix;
+            /// 由 SQLite 自增序号生成。
+            pub fn from_seq(seq: i64) -> Self {
+                Self(format!("{}{}", $prefix, seq))
+            }
+        }
+    };
+}
+
+string_id!(
+    /// 项目组名(配置里的 `name`)。
+    TeamId
+);
+string_id!(
+    /// 成员 ID(配置里 `[[members]]` 的 `id`),如 `server-dev`。superagent 固定为 `superagent`。
+    MemberId
+);
+string_id!(
+    /// 登记路径的名字(`[roots.<名字>]`)。
+    RootId
+);
+string_id!(
+    /// 任务。
+    TaskId,
+    "t_"
+);
+string_id!(
+    /// 分派:驱动方交给某个成员实例的子任务。
+    AssignmentId,
+    "a_"
+);
+string_id!(
+    /// banzi 会话(不是引擎自己的会话 ID,后者存在 `sessions.engine_session_id` 里供 resume)。
+    SessionId,
+    "s_"
+);
+string_id!(
+    /// 命令工具请求。
+    ToolRequestId,
+    "r_"
+);
+string_id!(
+    /// 成员发给驱动方的能力请求。
+    CapabilityRequestId,
+    "c_"
+);
+string_id!(
+    /// 待处理项(App 中的“需要我处理”)。
+    AttentionId,
+    "n_"
+);
+string_id!(
+    /// 设备。
+    DeviceId,
+    "d_"
+);
+
+impl MemberId {
+    pub const SUPERAGENT: &'static str = "superagent";
+
+    pub fn superagent() -> Self {
+        Self(Self::SUPERAGENT.to_owned())
+    }
+}
+
+/// 成员实例:成员的一个并发槽位,对应一个 agent 进程和一份构建缓存。
+/// 显示为 `<成员>-<序号>`(如 `server-dev-1`),目录名、分支名、日志名都用这个形式。
+#[derive(
+    Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+pub struct InstanceId {
+    pub member: MemberId,
+    /// 从 1 开始,不超过成员的 `max_instances`。
+    pub index: u32,
+}
+
+impl fmt::Display for InstanceId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}-{}", self.member, self.index)
+    }
+}

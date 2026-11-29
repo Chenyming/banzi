@@ -1,0 +1,467 @@
+# banzi 适配器协议
+
+> 协议版本号 `1`,2026-11-13 确认。banzi 一侧已经实现(`src/engine/external.rs`),参考程序是 `banzi fake-agent`(第 11 节)。
+> 对应需求 R-ENG-8、R-ENG-9、R-ENG-10、R-ENG-13;上层设计见方案设计与实现第 2.1 节。
+
+## 1. 定位
+
+banzi 通过引擎适配器接入 agent。适配器有两种写法:
+
+- **内置适配器**:写在 banzi 里的 Rust 模块,把某个引擎的官方接口翻译成 banzi 的统一模型。Claude Code、Codex 用这种。
+- **外置适配器**:一个独立的程序,在 stdin / stdout 上说本文定义的协议。banzi 里只有一个通用的 `external` 适配器负责启动它、转发消息。
+
+本协议就是把 banzi 内部的适配器接口(会话参数、会话操作、统一事件)原样搬到线上。说这套协议的程序下文叫 **agent 程序**,它可以是:
+
+| 用途 | 说明 |
+|---|---|
+| 自研 agent | agent 自己直接实现本协议,不需要中间层 |
+| 边车 | 一个小程序包住某个引擎的 SDK,对 banzi 说本协议。例如 Node 程序调 Claude Agent SDK(Claude Code 内置适配器走不通时的退路),或者包住 pi、opencode |
+
+**设计原则:**
+
+1. **一条通道。** banzi 对 agent 的全部控制(发 prompt、取消、换模型、权限请求及回答、提问及回答)和 agent 对 banzi 工具的调用,都在这一对管道上,不经 MCP 转发(R-ENG-9)。
+2. **只定义 banzi 用得到的东西。** 一个进程一个会话;没有多会话、没有客户端提供的文件系统和终端、没有认证。
+3. **内容类型复用 ACP。** 会话流的事件(消息块、思考、工具调用、计划)用 ACP v1 的 `SessionUpdate`,prompt 的内容用 ACP v1 的 `ContentBlock`。banzi 内部和客户端一侧用的是同一套类型,所以 agent 程序发出的事件不经翻译就能到 App。
+4. **按能力实现。** agent 程序在握手时声明能力;没有的能力不用实现,banzi 不会调用。**没有权限控制的 agent 不需要实现权限请求**,banzi 也不为它另做权限功能。
+
+**为什么不直接用 ACP:** ACP 假设客户端是编辑器:文件读写和终端由客户端提供、一个进程多个会话、工具由 agent 自带。banzi 需要的几样东西它没有:banzi 提供的工具在同一条通道上调用、带归一动作的权限请求、能力声明、费用上报、按引擎会话 ID 恢复。把这些塞进 ACP 的扩展字段,得到的仍是私有协议。原生支持 ACP 的 agent 另由通用 ACP 适配器接入(R-ENG-7,可加回功能)。
+
+## 2. 进程与传输
+
+- banzi 按配置启动 agent 程序,每个成员实例一个进程,一个进程只承载一个会话。
+
+  ```toml
+  [engines.myagent]
+  adapter = "external"
+  command = "/usr/local/bin/myagent"
+  args = ["--banzi"]
+  ```
+
+- **输入限制:** banzi 接收的单行最多 16MiB UTF-8 字节,不含 LF(CRLF 的 CR 计入)。即使没有换行也立即检测上限;超限或非法 UTF-8 结束适配器进程组,等待中的请求失败,不把后续片段当新帧。ACP/MCP 转接也采用同一上限。
+- **帧:** stdin 和 stdout 上一行一个 JSON 对象(UTF-8,对象内不含换行),格式是 JSON-RPC 2.0。stdout 只能出现协议帧;日志写 stderr,banzi 把它收进该实例的进程日志。
+- **双向:** 两边都会发请求,也都会收请求。请求可以并发,应答按 `id` 对应,不保证顺序。agent 程序在一轮进行中必须仍能收 `session/cancel`。
+- **进程环境**由 banzi 在启动时设好,不在协议里重复:工作目录是会话的 cwd;环境变量有 `BANZI_TEAM`、`BANZI_MEMBER`、`BANZI_INSTANCE`、`BANZI_PORT_BASE` 和成员配置的缓存变量。
+- **字段命名:** 本协议自己的字段用 snake_case;ACP 类型保持它原有的 camelCase。和 banzi 协议的约定相同。
+- **记录:** banzi 把两个方向的每一行原样写进该会话的原始消息记录(R-REC-2),agent 程序不需要为此做任何事。
+- **banzi 一侧的等待时间:** `initialize` 10 秒;`session/start` 120 秒;取消、换模型等控制请求 30 秒;`shutdown` 之后 5 秒。`session/prompt` 没有时限(一轮多长由 banzi 的轮次和墙钟上限管)。超时的请求按失败处理,不会结束进程。
+
+## 3. 生命周期
+
+```mermaid
+sequenceDiagram
+    participant B as banzi(external 适配器)
+    participant A as agent 程序
+    B->>A: 启动进程
+    B->>A: initialize
+    A-->>B: 协议版本、能力
+    B->>A: session/start(会话参数、工具表)
+    A-->>B: session_id
+    loop 每一轮
+        B->>A: session/prompt
+        A--)B: session/update(通知,多条)
+        A->>B: session/permission(可选)
+        B-->>A: 允许 / 拒绝
+        A->>B: session/tool_call(可选)
+        B-->>A: 工具结果
+        A-->>B: session/prompt 的应答:stop_reason
+    end
+    B->>A: shutdown
+    A-->>B: 应答后退出
+```
+
+- `initialize` 之后不一定跟着 `session/start`:banzi 在 daemon 启动和 `teams check` 时会做一次**探测**(启动、`initialize`、`shutdown`),用来确认版本和能力。所以 `initialize` 里不要做昂贵的事。
+- 一轮 = 一次 `session/prompt` 请求。banzi 保证上一轮结束前不发下一个 prompt。
+- stdin 被关闭而没有收到 `shutdown`,说明 banzi 已经不在了,agent 程序应当退出。
+
+## 4. 方法一览
+
+**banzi → agent 程序**
+
+| 方法 | 类型 | 需要的能力 | 说明 |
+|---|---|---|---|
+| `initialize` | 请求 | — | 握手:版本、能力 |
+| `session/start` | 请求 | — | 建立会话;带 `resume` 时需要 `resume` |
+| `session/prompt` | 请求 | — | 开始一轮;应答即本轮结束 |
+| `session/cancel` | 请求 | `cancel` | 取消当前一轮 |
+| `session/set_model` | 请求 | `set_model` | 会话中途换模型 |
+| `session/set_mode` | 请求 | `set_mode` | 会话中途换权限模式 |
+| `session/set_thinking` | 请求 | `set_thinking` | 会话中途换思考深度 |
+| `session/set_tools` | 请求 | `live_tool_update` | 替换 banzi 工具表 |
+| `shutdown` | 请求 | — | 结束 |
+
+**agent 程序 → banzi**
+
+| 方法 | 类型 | 需要的能力 | 说明 |
+|---|---|---|---|
+| `session/update` | 通知 | — | 会话流事件 |
+| `session/permission` | 请求 | `permission_requests` | 权限请求,等 banzi 的决定 |
+| `session/question` | 请求 | `questions` | 向驱动方提问,等回答 |
+| `session/tool_call` | 请求 | `banzi_tools = "in_band"` | 调用 banzi 提供的工具 |
+
+没有声明的能力,banzi 不会调对应的方法,agent 程序也不要发对应的请求。
+
+## 5. 方法详述
+
+下面的示例省略了 `"jsonrpc":"2.0"`。
+
+### 5.1 `initialize`
+
+```json
+→ {"id":1,"method":"initialize","params":{
+     "protocol_version":1,
+     "host":{"name":"banzi","version":"0.1.0"}}}
+← {"id":1,"result":{
+     "protocol_version":1,
+     "agent":{"name":"myagent","version":"0.3.0"},
+     "capabilities":{
+       "permission_requests":true,"questions":false,
+       "cancel":true,"set_model":true,"set_mode":false,"set_thinking":true,
+       "resume":true,"fork":false,
+       "external_mcp":false,"banzi_tools":"in_band","live_tool_update":true,
+       "reports_cost":true}}}
+```
+
+agent 程序不支持 banzi 给的版本时,返回错误 `-32001`,`data` 里带它支持的版本:`{"agent_protocol_version":2}`。banzi 把这个引擎标红并说明原因,不影响其他引擎。
+
+`agent.version` 用于和配置里固定的 `version` 比对(R-ENG-5)。
+
+### 5.2 `session/start`
+
+```json
+→ {"id":2,"method":"session/start","params":{
+     "cwd":"/data/banzi/teams/zed/worktrees/t_12/server-dev-1",
+     "add_dirs":[{"path":"/data/banzi/teams/zed/tasks/t_12","writable":true},
+                 {"path":"/code/zed/docs","writable":false}],
+     "system_prompt":"你是 zed 项目组的 server-dev……",
+     "allow_tools":[],
+     "deny_tools":["web_search"],
+     "deny_actions":[],
+     "permission_mode":"default",
+     "model":"my-model-large",
+     "thinking":"high",
+     "options":{"verbosity":"low"},
+     "max_turns":50,
+     "home":"/data/banzi/teams/zed/homes/server-dev",
+     "mcp_servers":{"skills":{"command":"skit","args":["mcp","--tags","rust"],"env":{}}},
+     "skill_dirs":[],
+     "tools":[{"name":"report","description":"上报进展或结果……","input_schema":{"type":"object","properties":{}}}],
+     "resume":null}}
+← {"id":2,"result":{"session_id":"7f3c…"}}
+```
+
+| 字段 | 含义 |
+|---|---|
+| `cwd` | 会话的工作目录(与进程的工作目录相同) |
+| `add_dirs` | 工作目录之外允许访问的目录;`writable` 为假表示只读 |
+| `system_prompt` | 追加的系统提示词:角色说明、项目组规则。可能为 null |
+| `allow_tools`、`deny_tools` | agent 自带工具的白名单和黑名单,名字是 agent 自己的工具名,原样来自 agent 定义 |
+| `deny_actions` | 按位置禁用的动作:`edit`(改文件)、`execute`(执行命令)、`delegate`(起子 agent)。放在 superagent 位置上的会话三项都禁,只能通过 banzi 的编排工具做事;成员和直接对话是空数组。agent 程序把对应的自带工具关掉。这是系统按位置加的限制,不来自 agent 定义 |
+| `permission_mode` | agent 自己的权限模式名,原样来自 agent 定义。可能为 null |
+| `model` | 可能为 null,表示用 agent 的默认值 |
+| `thinking` | 思考深度(推理强度)。取值由 agent 自己定义,原样来自 agent 定义;可能为 null |
+| `options` | agent 特有的其余配置,键值原样来自 agent 定义的 `options`;没有时是空对象。不认识的键应当在这里报错(`-32602`),不要悄悄忽略 |
+| `max_turns` | 第二道保险;权威的轮次计数在 banzi |
+| `home` | 成员运行目录:agent 的设置、凭据链接放这里 |
+| `mcp_servers` | 要挂的外部 stdio MCP 服务:agent 定义引用的;名为 `skills` 的是技能中心的本地 MCP(已带这个位置的技能范围)。没有 `external_mcp` 能力时总是空的 |
+| `skill_dirs` | 本地技能目录的列表(每个目录一个技能,含 `SKILL.md`)。有 `native_skills` 能力的 agent 把它们加载为自己的技能;没有这个能力时总是空的 |
+| `tools` | banzi 提供给这个会话的工具,见 5.9。没有内带能力时总是空的 |
+| `resume` | `{"session_id":"…","fork":false}`:接着之前的会话;`fork` 为真表示从它分叉出新会话 |
+
+应答里的 `session_id` 是 agent 程序自己的会话标识,banzi 只把它存下来,以后放进 `resume` 用。
+
+一个进程只能 `session/start` 一次,第二次返回 `-32004`。`resume` 指的会话找不到时返回 `-32003`,banzi 会改为新建会话并在首条 prompt 里附上次的结果。
+
+### 5.3 `session/prompt`
+
+```json
+→ {"id":3,"method":"session/prompt","params":{
+     "source":"superagent",
+     "content":[{"type":"text","text":"实现配置热加载,完成标准:……"}]}}
+   …(本轮进行中:session/update、session/permission、session/tool_call)…
+← {"id":3,"result":{"stop_reason":"end_turn","cost_usd":0.42}}
+```
+
+| 字段 | 含义 |
+|---|---|
+| `source` | 谁发的:`me`(我)、`superagent`、`system`(唤醒、恢复说明)。只是告知,agent 程序可以忽略 |
+| `content` | ACP v1 的 `ContentBlock` 数组(文本、图片、资源链接) |
+| `stop_reason` | ACP v1 的 `StopReason`:`end_turn`、`max_tokens`、`max_turn_requests`、`refusal`、`cancelled` |
+| `cost_usd` | 这一轮的费用。没有 `reports_cost` 能力或算不出来时不带 |
+
+这一轮因为 agent 自身的故障没法完成时,返回 JSON-RPC 错误;banzi 把它当作一轮失败,会话仍然可用。进程直接退出则按中断处理。
+
+### 5.4 `session/update`(通知)
+
+```json
+← {"method":"session/update","params":{
+     "update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"我先看一下现有的加载逻辑。"}}}}
+← {"method":"session/update","params":{
+     "update":{"sessionUpdate":"tool_call","toolCallId":"c1","title":"cargo test -p config","kind":"execute","status":"in_progress"}}}
+```
+
+`update` 是 ACP v1 的 `SessionUpdate`,banzi 不改内容,编上序号后存快照、推给客户端。常用的几种:`agent_message_chunk`、`agent_thought_chunk`、`tool_call`、`tool_call_update`、`plan`。不要发 `user_message_chunk`:用户消息由 banzi 自己记录。
+
+### 5.5 `session/permission`
+
+agent 准备执行一个需要许可的工具时发出,**然后等待**。
+
+```json
+← {"id":"p1","method":"session/permission","params":{
+     "tool_call_id":"c1",
+     "tool_name":"shell",
+     "input":{"command":"cargo test -p config"},
+     "action":{"kind":"execute","command":"cargo test -p config"}}}
+→ {"id":"p1","result":{"decision":"allow"}}
+```
+
+| 字段 | 含义 |
+|---|---|
+| `tool_call_id` | 对应会话流里的哪个工具调用。可以不带 |
+| `tool_name`、`input` | agent 自己的工具名和完整输入。banzi 只用来展示和记录 |
+| `action` | **归一后的动作**,banzi 的授权策略只看它,见下表 |
+
+`action` 的取值:
+
+| `kind` | 其他字段 | 含义 |
+|---|---|---|
+| `read` | `paths` | 读文件 |
+| `search` | — | grep、glob、列目录 |
+| `edit` | `paths` | 新建、修改、删除、移动文件 |
+| `execute` | `command` | 执行命令,带命令全文 |
+| `fetch` | — | 网络读取 |
+| `banzi_tool` | — | 调 banzi 的工具(一般不需要为它发权限请求) |
+| `other` | — | 其余;策略默认交给我 |
+
+应答:
+
+```json
+{"decision":"allow"}
+{"decision":"allow","updated_input":{"command":"cargo test -p config -- --nocapture"}}
+{"decision":"deny","message":"未登记的命令,需要我确认后在配置里登记"}
+```
+
+- `updated_input` 存在时,用它代替原输入执行。
+- `deny` 的 `message` 是给模型看的,应当作为工具结果交给它。
+- 这个请求可能挂很久(等我在手机上回答)。**agent 程序不要给它设超时。**
+- banzi 的默认策略会自动放行大部分请求(工作目录内的修改、登记过的命令),所以该问就问,不用为了减少打扰而自己判断。
+
+没有 `permission_requests` 能力的 agent 不发这个请求,banzi 的授权策略对它不起作用;能做什么完全由 `allow_tools` / `deny_tools`、工作目录和 agent 自己的沙箱决定。
+
+### 5.6 `session/question`
+
+```json
+← {"id":"q1","method":"session/question","params":{
+     "question":"热加载失败时保留旧配置还是退出?",
+     "options":["保留旧配置","退出"]}}
+→ {"id":"q1","result":{"answer":"保留旧配置"}}
+```
+
+`options` 为空表示自由回答。谁来回答由 banzi 决定(superagent 或我),agent 程序不需要知道。
+
+### 5.7 `session/cancel`
+
+```json
+→ {"id":4,"method":"session/cancel"}
+← {"id":4,"result":{}}
+← {"id":3,"result":{"stop_reason":"cancelled"}}
+```
+
+应答 `session/cancel` 表示已经收到;随后尽快结束当前一轮,让挂着的 `session/prompt` 以 `cancelled` 返回。没有进行中的一轮时直接应答,不算错误。
+
+取消时 agent 程序还在等的请求,banzi 都会给出应答:`session/permission` 得到 `deny`,`session/question` 和 `session/tool_call` 得到错误 `-32009`。agent 程序不需要自己清理。
+
+### 5.8 `session/set_model`、`session/set_mode`、`session/set_thinking`
+
+```json
+→ {"id":5,"method":"session/set_model","params":{"model":"my-model-small"}}
+← {"id":5,"result":{}}
+→ {"id":6,"method":"session/set_mode","params":{"mode":"plan"}}
+← {"id":6,"result":{}}
+→ {"id":7,"method":"session/set_thinking","params":{"thinking":"low"}}
+← {"id":7,"result":{}}
+```
+
+从下一轮开始生效。名字不认识时返回 `-32602`。
+
+模型、权限模式、思考深度这三项都是“启动时给初值,会话中途可以单独改”,取值都由 agent 自己定义,协议不规定名字:agent 定义里写什么,banzi 就传什么。其余的配置只在 `session/start` 的 `options` 里给,会话中途不改;要改就改 agent 定义,实例空闲时重启生效。
+
+### 5.9 banzi 工具:`tools`、`session/tool_call`、`session/set_tools`
+
+banzi 给 agent 提供工具:superagent 的编排工具(`assign`、`status`、`propose_merge`……),成员的 `report`、`team_info` 和命令工具。工具表在 `session/start` 的 `tools` 里:
+
+```json
+{"name":"report",
+ "description":"上报进展或结果。这是唯一的上报途径……",
+ "input_schema":{"type":"object","properties":{"status":{"type":"string"}},"required":["status"]}}
+```
+
+agent 程序把它们登记给模型(怎么命名、怎么呈现由 agent 决定),模型调用时发:
+
+```json
+← {"id":"t1","method":"session/tool_call","params":{
+     "name":"report","arguments":{"status":"done","summary":"……"}}}
+→ {"id":"t1","result":{"text":"{\"assignment\":\"a_7\",\"state\":\"done\"}","is_error":false}}
+```
+
+- `name` 用工具表里的原名,不带 agent 自己加的前缀。
+- `text` 原样作为工具结果交给模型。`is_error` 为真时 `text` 是失败原因,同样交给模型,不要当成协议错误处理。
+- banzi 的工具都是立即返回的。耗时的操作(分派、命令工具)先返回一个编号,结果稍后以 `source = "system"` 的 prompt 送达。
+- 调 banzi 工具不需要再发 `session/permission`。
+
+工具表会变(分派收窄了工具、审查类分派多一个 `diff`)。有 `live_tool_update` 能力时 banzi 发:
+
+```json
+→ {"id":8,"method":"session/set_tools","params":{"tools":[ … ]}}
+← {"id":8,"result":{}}
+```
+
+整表替换,从下一次模型调用开始生效。没有这个能力时,banzi 在实例空闲时重启进程并用 `resume` 接上。
+
+**做不到内带的 agent:** `banzi_tools` 声明为 `"relay"`,banzi 会在 `mcp_servers` 里多放一个名为 `banzi` 的 stdio MCP 服务(`banzi mcp --session … --token …`),agent 按普通 MCP 服务挂上即可,此时 `tools` 为空、不使用 `session/tool_call`。声明为 `"none"` 的 agent 只能用于直接对话,不能当 superagent 或成员。优先内带,转接只是退路。
+
+### 5.10 `shutdown`
+
+```json
+→ {"id":9,"method":"shutdown"}
+← {"id":9,"result":{}}
+```
+
+应答后退出,退出码 0。banzi 随后关闭 stdin;5 秒内没退出就结束进程。
+
+## 6. 能力
+
+`initialize` 应答里的 `capabilities`。全部必填,做不到就填 `false`,**不用为了凑能力去实现**。
+
+| 字段 | 取值 | 为真表示 | 为假时 banzi 怎么做 |
+|---|---|---|---|
+| `permission_requests` | bool | 执行工具前发 `session/permission` | 授权策略不起作用;不为这种 agent 做任何权限功能 |
+| `questions` | bool | 会发 `session/question` | 无影响 |
+| `cancel` | bool | 支持 `session/cancel` | 取消 = 结束进程,需要时再 `resume` |
+| `set_model` | bool | 支持会话中途换模型 | 只在 `session/start` 时生效 |
+| `set_mode` | bool | 支持会话中途换权限模式 | 同上 |
+| `set_thinking` | bool | 支持会话中途换思考深度 | 同上 |
+| `resume` | bool | `session/start` 接受 `resume` | 续接和恢复改为新建会话并附上次结果 |
+| `fork` | bool | `resume.fork` 可用 | 不使用分叉 |
+| `external_mcp` | bool | 能挂 `mcp_servers` 里的服务 | agent 定义引用了 MCP 时报配置错误;技能不经 MCP 送达 |
+| `native_skills` | bool,可省略(默认 false) | 能从 `skill_dirs` 加载技能 | 技能不经目录送达 |
+| `banzi_tools` | `"in_band"` / `"relay"` / `"none"` | 见 5.9 | 见 5.9 |
+| `live_tool_update` | bool | 支持 `session/set_tools` | 工具表变化时重启实例 |
+| `reports_cost` | bool | `session/prompt` 的应答带 `cost_usd` | 费用上限对这种 agent 不生效 |
+
+## 7. 错误
+
+JSON-RPC 错误对象:`{"code":…,"message":"…","data":…}`。`message` 会显示给我或交给模型,写清楚发生了什么。
+
+| 码 | 含义 | 谁会返回 |
+|---|---|---|
+| `-32601` | 方法不存在(包括没声明能力的方法) | 双方 |
+| `-32602` | 参数不合法 | 双方 |
+| `-32603` | 内部错误 | 双方 |
+| `-32001` | 协议版本不支持 | agent 程序 |
+| `-32003` | 找不到(`resume` 指的会话) | agent 程序 |
+| `-32004` | 状态不对(重复 `session/start`、上一轮没结束又来 prompt) | agent 程序 |
+| `-32009` | 请求因取消或会话结束而作废 | banzi |
+
+前几个码与 banzi 协议的错误码一致(同一个含义用同一个数);`-32009` 是本协议新增的。
+
+## 8. 版本与兼容
+
+- `protocol_version` 是一个整数,现在是 `1`。只在不兼容的变化时增加。
+- 兼容的扩展:新增可选字段、新增由能力开关控制的方法。双方都要**忽略不认识的字段**。
+- 每个对象都可以带 `_meta` 字段放自定义数据,对方原样忽略。
+
+## 9. 完整示例
+
+一个成员会话的一轮:收到分派,跑一条命令(问了权限),上报结果。`→` 是 banzi 发出,`←` 是 agent 程序发出。
+
+```text
+→ {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":1,"host":{"name":"banzi","version":"0.1.0"}}}
+← {"jsonrpc":"2.0","id":1,"result":{"protocol_version":1,"agent":{"name":"myagent","version":"0.3.0"},"capabilities":{"permission_requests":true,"questions":false,"cancel":true,"set_model":true,"set_mode":false,"set_thinking":true,"resume":true,"fork":false,"external_mcp":false,"banzi_tools":"in_band","live_tool_update":true,"reports_cost":true}}}
+→ {"jsonrpc":"2.0","id":2,"method":"session/start","params":{"cwd":"/w/server-dev-1","add_dirs":[],"system_prompt":"……","allow_tools":[],"deny_tools":[],"deny_actions":[],"permission_mode":null,"model":null,"thinking":"high","options":{},"max_turns":50,"home":"/h/server-dev","mcp_servers":{},"skill_dirs":[],"tools":[{"name":"report","description":"……","input_schema":{"type":"object"}}],"resume":null}}
+← {"jsonrpc":"2.0","id":2,"result":{"session_id":"7f3c"}}
+→ {"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"source":"superagent","content":[{"type":"text","text":"给 config 加热加载……"}]}}
+← {"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"先跑一遍现有测试。"}}}}
+← {"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"tool_call","toolCallId":"c1","title":"cargo test -p config","kind":"execute","status":"pending"}}}
+← {"jsonrpc":"2.0","id":"p1","method":"session/permission","params":{"tool_call_id":"c1","tool_name":"shell","input":{"command":"cargo test -p config"},"action":{"kind":"execute","command":"cargo test -p config"}}}
+→ {"jsonrpc":"2.0","id":"p1","result":{"decision":"allow"}}
+← {"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"tool_call_update","toolCallId":"c1","status":"completed"}}}
+← {"jsonrpc":"2.0","id":"t1","method":"session/tool_call","params":{"name":"report","arguments":{"status":"done","summary":"热加载已实现,测试通过"}}}
+→ {"jsonrpc":"2.0","id":"t1","result":{"text":"{\"assignment\":\"a_7\",\"state\":\"done\"}","is_error":false}}
+← {"jsonrpc":"2.0","id":3,"result":{"stop_reason":"end_turn","cost_usd":0.42}}
+→ {"jsonrpc":"2.0","id":4,"method":"shutdown"}
+← {"jsonrpc":"2.0","id":4,"result":{}}
+```
+
+## 10. 与 banzi 内部类型的对应
+
+协议就是这些 Rust 类型的 JSON 形式,字段名一一对应。`src/engine/external.rs` 里有测试锁定这一点:改这些类型的字段时测试会失败,要同步改本文;不兼容的变化要提升协议版本。
+
+| 协议 | banzi 内部(`src/`) |
+|---|---|
+| `capabilities` | `engine::Capabilities`、`engine::ToolDelivery` |
+| `session/start` 的参数 | `engine::SessionSpec`(`env` 不上线,在进程环境里) |
+| `tools` 的元素 | `engine::ToolSpec` |
+| `session/prompt` | `EngineSession::prompt` + `EngineEvent::TurnEnded` |
+| `session/update` | `EngineEvent::Update` |
+| `session/permission` | `EngineEvent::Permission`、`event::ToolAction`、`event::PermissionDecision` |
+| `session/question` | `EngineEvent::Question` |
+| `session/tool_call` | `EngineEvent::ToolCall`、`event::ToolCallResult` |
+| `session_id` | `EngineEvent::EngineSessionId` |
+| `session/cancel`、`set_model`、`set_mode`、`set_thinking`、`set_tools`、`shutdown` | `EngineSession` 的同名方法 |
+| 进程退出 | `EngineEvent::Exited` |
+| 两个方向的每一行 | `EngineEvent::Raw` |
+
+## 11. 实现状态和试用
+
+| 部分 | 状态 | 位置 |
+|---|---|---|
+| banzi 一侧:通用的外置适配器 | 已实现 | `src/engine/external.rs` |
+| 参考程序 `banzi fake-agent` | 已实现 | `src/cli/fake_agent.rs` |
+| 集成测试(握手、普通一轮、权限请求、工具调用、提问、配置、取消、一轮失败、崩溃、续接、原始记录) | 12 个,通过 | `tests/external_adapter.rs` |
+| 一致性检查 `banzi adapter-check -- <命令>` | 已实现 | 握手/启动/文本/关闭;提供触发提示词后验证权限允许与拒绝、工具结果读回、提问回填、取消。未提供场景或未声明能力标 skipped,触发失败标 failed |
+| 自研 agent、各引擎的边车 | 未做 | 各自实现本协议 |
+
+`banzi fake-agent` 不调用模型,按 prompt 开头的指令做事(`/permission <命令>`、`/tool <工具名> <JSON>`、`/question <问题>`、`/config`、`/tools`、`/slow`、`/fail <原因>`、`/crash`,其余原样回声)。写 agent 程序时可以对照它看协议的另一半;也可以把它配置成一个引擎:
+
+```toml
+[engines.fake-agent]
+adapter = "external"
+command = "banzi"
+args = ["fake-agent"]
+```
+
+手动试一下:
+
+```sh
+printf '%s\n' \
+  '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":1,"host":{"name":"sh","version":"0"}}}' \
+  '{"jsonrpc":"2.0","id":2,"method":"session/start","params":{"tools":[]}}' \
+  '{"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"source":"me","content":[{"type":"text","text":"你好"}]}}' \
+  | banzi fake-agent
+```
+
+## 12. 已确认的选择
+
+| # | 问题 | 结论 |
+|---|---|---|
+| 1 | 一轮的结束怎么表示 | `session/prompt` 的应答就是本轮结束(和 ACP 相同) |
+| 2 | 能力从哪里来 | 握手时由 agent 程序声明;banzi 第一次用到这个引擎时探测一次并缓存,每次启动会话时以当次握手为准 |
+| 3 | 用量 | 应答里只有 `cost_usd`;token 用量需要时走 `session/update` 的用量事件 |
+| 4 | 权限模式名、模型名、思考深度的取值、工具名 | 协议不规定,agent 定义里写什么就传什么 |
+| 5 | 排期 | banzi 一侧和参考程序已经先做了;自研 agent 的接入时间另定 |
+| 6 | 思考深度等配置(2026-11-13 补充) | `thinking` 和模型、权限模式同等对待:启动时给初值,有 `set_thinking` 能力时会话中途可改;其余 agent 特有的配置走 `options`,只在启动时给 |
+| 7 | 技能和按位置的限制(2026-11-13 补充) | 技能怎么送达由 agent 程序按自己的能力选:`skill_dirs`(原生目录)或 `mcp_servers.skills`(技能中心 MCP),banzi 两种都准备;两种都不支持时只有首条 prompt 里预加载的正文。superagent 位置的禁写用 `deny_actions` 表达,同一个 agent 程序放在哪个位置都行 |
+
+
+## 13. 一致性检查命令
+
+```sh
+banzi adapter-check \
+  --permission-prompt '/permission printf probe' \
+  --tool-prompt '/tool probe {}' \
+  --question-prompt '/question 请选择颜色' \
+  --cancel-prompt '/slow' \
+  -- /绝对路径/banzi fake-agent
+```
+
+上例八项检查已在本机通过。检查任意程序时换成该程序能触发相应协议的提示词,不要把 fake-agent 的斜杠指令当成通用协议。检查器登记 `probe` 工具,返回42;问题回答 Blue;权限场景分别允许和拒绝。未触发不能记通过。`--timeout` 默认60秒(1–600),报告和 stderr 放工作目录下 `tmp/adapter-check-*`。默认在独立 scratch 目录启动;`--spec` 可指定 JSON 字段 `cwd/home/model/thinking/permission_mode/env/options`,未知字段报错。没有提供的场景为 skipped,协议或场景失败时退出码非零。模型切换、resume、外部 MCP、原生技能等仍需对应适配器的专项测试。

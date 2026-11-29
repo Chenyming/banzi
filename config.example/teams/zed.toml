@@ -1,0 +1,184 @@
+name = "zed"
+aliases = ["编辑器"]
+rules_file = "rules/zed.md"
+
+# ---- 路径 ----
+[roots.server]
+path = "/home/me/src/zed-editor"
+max_access = "write"
+direct_write = "exclusive"       # off | exclusive
+require_clean = false
+commands = { check = "./script/clippy", checkpoint = "git add -A && git commit -m 'banzi: 工作提交' && git rev-parse HEAD" }
+
+[roots.server-build-src]
+path = "/home/me/src/zed-build" # 预先准备的构建源码目录
+max_access = "write"
+direct_write = "exclusive"
+commands = { build = "cargo build -p acp_mux", checkout = "git switch --detach" }
+
+[roots.app]
+path = "/home/me/src/zed-acpmux-app"
+max_access = "write"
+direct_write = "off"
+commands = { test = "./gradlew :app:testDebugUnitTest" }
+
+[roots.notes]
+path = "/home/me/notes"          # 不是 Git 仓库,只能直接写
+max_access = "write"
+direct_write = "exclusive"
+
+[roots.acp-spec]
+path = "/home/me/src/agent-client-protocol"
+max_access = "read"
+
+[workspace]
+cache_disk_limit_gb = 200
+
+# ---- superagent:每个项目组有且只有一个 ----
+[superagent]
+# agent = "orchestrator"         # 不写用全局 [superagent] agent
+plan_approval = true
+max_concurrent_tasks = 3
+max_workers = 4
+extra_rules = "改动超过 3 个 crate 时拆成多个子任务"
+skills = ["zed-team-conventions"]   # 在 agent 定义的技能之外追加
+
+# ---- 成员:引用一个 agent 定义,加上只属于本项目的绑定 ----
+[[members]]
+id = "server-dev"
+agent = "coder"
+description = "acp-mux 服务端的 Rust 开发"   # 不写用 agent 定义的
+skill_scope = { tags = ["rust", "acp"] }     # 技能只能追加,不能减少
+workdir = "server"
+mode = "worktree"
+read = ["acp-spec"]
+tools = ["checkpoint"]
+max_instances = 2
+cache_env = { CARGO_TARGET_DIR = "{cache}/target" }
+
+[[members]]
+id = "server-build"
+agent = "coder"
+description = "编译已配置的源码目录并上报结果"
+workdir = "server-build-src"
+mode = "direct"
+capabilities = ["build"]
+tools = ["build"]
+cache_env = { CARGO_TARGET_DIR = "{cache}/target" }
+
+[[members]]
+id = "server-checkout"
+agent = "coder"
+description = "执行获准的检出并上报实际提交"
+workdir = "server-build-src"
+mode = "direct"
+capabilities = ["checkout"]
+tools = ["checkout"]
+
+[[members]]
+id = "android-dev"
+agent = "coder"                  # 同一个 agent 定义,绑到另一个目录
+description = "Android 客户端开发"
+skill_scope = { tags = ["android"] }
+workdir = "app"
+mode = "worktree"
+read = ["server", "acp-spec"]
+tools = ["test"]
+cache_env = { GRADLE_USER_HOME = "{cache}/gradle" }
+
+[[members]]
+id = "hotfix"
+agent = "coder"
+description = "在服务端主目录中直接做小修复"
+workdir = "server"
+mode = "direct"
+tools = ["check"]
+
+[[members]]
+id = "doc-writer"
+agent = "assistant"
+description = "整理笔记和文档"
+workdir = "notes"
+mode = "direct"
+
+[[members]]
+id = "reviewer"
+agent = "reviewer"               # 职责说明用 agent 定义的
+workdirs = ["server", "app"]     # 通用成员:分派时由驱动方指定
+mode = "read"
+
+[[members]]
+id = "curator"
+agent = "assistant"
+skills = ["memory-curation"]
+description = "整理记忆,只能写记忆提议"
+role = "memory_curator"
+
+# ---- 项目组能力目录(第 4.3 节)----
+[[capabilities]]
+id = "build"                      # 生成 request_build
+description = "请求构建执行成员配置的服务端源码。可引用已完成的检出请求。返回请求 ID，结果由 banzi 回送"
+requesters = ["server-dev", "reviewer"]
+input_schema = { type = "object", required = ["target"], additionalProperties = false, properties = { target = { enum = ["acp_mux"] }, checkout_request = { type = "string" } } }
+history_match_fields = ["target"] # 代分派时比较构建目标，检出结果仍从当前请求取
+result_schema = { type = "object", required = ["workdir", "exit_code", "log_path", "summary"], properties = { workdir = { type = "string" }, revision = { type = "string" }, dirty = { type = "boolean" }, exit_code = { type = "integer" }, log_path = { type = "string" }, summary = { type = "string" } } }
+timeout_minutes = 20              # 从受理起算，包含排队
+max_calls_per_task = 20
+
+[[capabilities]]
+id = "checkout"                   # 生成 request_checkout
+description = "请求在配置好的构建源码目录检出授权的 Git 提交。返回请求 ID，成功后可交给编译请求引用"
+requesters = ["server-dev"]
+input_schema = { type = "object", required = ["revision"], additionalProperties = false, properties = { revision = { type = "string" } } }
+result_schema = { type = "object", required = ["workdir", "revision"], properties = { workdir = { type = "string" }, revision = { type = "string" } } }
+timeout_minutes = 10
+max_calls_per_task = 20
+
+# ---- 命令工具(第 4.3 节)----
+[[tools]]
+name = "build"
+description = "编译当前配置目录中的源码，返回退出码和日志"
+command = "build"
+input_schema = { type = "object", properties = {}, additionalProperties = false }
+tail_lines = 200
+max_calls_per_task = 20
+
+[[tools]]
+name = "checkout"
+description = "在当前配置目录检出执行分派指定的提交"
+command = "checkout"
+input_schema = { type = "object", required = ["revision"], additionalProperties = false, properties = { revision = { type = "string" } } }
+args_template = "{revision}"
+max_calls_per_task = 20
+
+[[tools]]
+name = "checkpoint"
+description = "提交当前 worktree 的改动并返回完整 SHA"
+command = "checkpoint"
+
+
+[[tools]]
+name = "check"
+description = "在当前 worktree 运行静态检查,返回退出码和错误摘要"
+command = "check"                # 引用 roots.<workdir>.commands 中的键;按调用方的工作目录解析
+input_schema = { type = "object", properties = {} }
+tail_lines = 200                 # 交回给调用方的输出尾部行数
+max_calls_per_task = 20
+# timeout_minutes = 120          # 可选,默认不限时
+
+[[tools]]
+name = "test"
+description = "在当前 worktree 运行测试;filter 为测试名过滤"
+command = "test"
+input_schema = { type = "object", properties = { filter = { type = "string" } } }
+args_template = "{filter}"       # 校验后的参数拼接到命令末尾
+tail_lines = 300
+max_calls_per_task = 20
+
+# ---- 模板 ----
+[[templates]]
+id = "release-check"
+title = "发版前检查"
+driver = "superagent"            # 流程固定,一开始就交给 superagent;不写则由我驱动
+members = ["reviewer", "server-build"]
+prompt = "审查 {版本} 的改动，按需请求编译并列出风险"

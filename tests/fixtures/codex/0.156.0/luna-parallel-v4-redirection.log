@@ -1,0 +1,21 @@
+   Compiling banzi v0.1.0 (<WORKSPACE>/banzi)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.49s
+     Running tests/task_flow.rs (banzi/target/debug/deps/task_flow-dbef4c663c1c784d)
+
+running 1 test
+
+thread 'luna_parallel_review_continue_and_check' (14348535) panicked at tests/task_flow.rs:951:21:
+assertion `left != right` failed: 出现未预期的手工审批:AttentionItem { id: AttentionId("n_1"), kind: Permission, team: Some(TeamId("demo")), task: Some(TaskId("t_1")), assignment: Some(AssignmentId("a_1")), session: Some(SessionId("s_1")), title: "允许 item/commandExecution/requestApproval?", payload: Object {"action": Object {"kind": String("execute"), "command": String("ls -la && sed -n '1,200p' ../PLAN.md 2>/dev/null || sed -n '1,200p' <WORKSPACE>/docs/tmp/.tmpK9yVuK/data/teams/demo/tasks/t_1/PLAN.md")}, "tool_name": String("item/commandExecution/requestApproval"), "input": Object {"request": Object {"kind": String("command"), "threadId": String("01a1d64d-651f-7922-a0c0-01611263a285"), "turnId": String("01a1d64d-6553-7d93-83fc-e29b0d5c9b53"), "itemId": String("exec-c18207d9-cf26-4166-be49-64736da8fb7f"), "startedAtMs": Number(1794596770155), "environmentId": String("local"), "command": String("/bin/zsh -lc \"ls -la && sed -n '1,200p' ../PLAN.md 2>/dev/null || sed -n '1,200p' <WORKSPACE>/docs/tmp/.tmpK9yVuK/data/teams/demo/tasks/t_1/PLAN.md\""), "cwd": String("<WORKSPACE>/docs/tmp/.tmpK9yVuK/data/teams/demo/tasks/t_1/worktrees/dev-1"), "commandActions": Array [Object {"type": String("unknown"), "command": String("ls -la && sed -n '1,200p' ../PLAN.md 2>/dev/null || sed -n '1,200p' <WORKSPACE>/docs/tmp/.tmpK9yVuK/data/teams/demo/tasks/t_1/PLAN.md")}], "proposedExecpolicyAmendment": Array [String("/bin/zsh"), String("-lc"), String("ls -la && sed -n '1,200p' ../PLAN.md 2>/dev/null || sed -n '1,200p' <WORKSPACE>/docs/tmp/.tmpK9yVuK/data/teams/demo/tasks/t_1/PLAN.md")], "availableDecisions": Array [String("accept"), Object {"acceptWithExecpolicyAmendment": Object {"execpolicy_amendment": Array [String("/bin/zsh"), String("-lc"), String("ls -la && sed -n '1,200p' ../PLAN.md 2>/dev/null || sed -n '1,200p' <WORKSPACE>/docs/tmp/.tmpK9yVuK/data/teams/demo/tasks/t_1/PLAN.md")]}}, String("cancel")]}, "item": Object {"type": String("commandExecution"), "id": String("exec-c18207d9-cf26-4166-be49-64736da8fb7f"), "pluginId": Null, "scriptPath": Null, "command": String("/bin/zsh -lc \"ls -la && sed -n '1,200p' ../PLAN.md 2>/dev/null || sed -n '1,200p' <WORKSPACE>/docs/tmp/.tmpK9yVuK/data/teams/demo/tasks/t_1/PLAN.md\""), "cwd": String("<WORKSPACE>/docs/tmp/.tmpK9yVuK/data/teams/demo/tasks/t_1/worktrees/dev-1"), "processId": Null, "source": String("agent"), "status": String("inProgress"), "commandActions": Array [Object {"type": String("unknown"), "command": String("ls -la && sed -n '1,200p' ../PLAN.md 2>/dev/null || sed -n '1,200p' <WORKSPACE>/docs/tmp/.tmpK9yVuK/data/teams/demo/tasks/t_1/PLAN.md")}], "aggregatedOutput": Null, "exitCode": Null, "durationMs": Null}}, "tool_call_id": String("exec-c18207d9-cf26-4166-be49-64736da8fb7f")}, options: [AttentionOption { id: "allow", label: "允许" }, AttentionOption { id: "deny", label: "拒绝" }], created_at: "2026-11-13T19:06:10.158974+00:00", resolution: None }
+  left: Permission
+ right: Permission
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test luna_parallel_review_continue_and_check ... FAILED
+
+failures:
+
+failures:
+    luna_parallel_review_continue_and_check
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 14 filtered out; finished in 13.43s
+
+error: test failed, to rerun pass `--test task_flow`

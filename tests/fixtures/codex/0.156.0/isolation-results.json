@@ -1,0 +1,147 @@
+{
+  "visible_skills": [
+    {
+      "name": "lark-approval",
+      "scope": "user",
+      "enabled": true
+    },
+    {
+      "name": "lark-apps",
+      "scope": "user",
+      "enabled": true
+    },
+    {
+      "name": "lark-attendance",
+      "scope": "user",
+      "enabled": true
+    },
+    {
+      "name": "lark-base",
+      "scope": "user",
+      "enabled": true
+    },
+    {
+      "name": "lark-calendar",
+      "scope": "user",
+      "enabled": true
+    },
+    {
+      "name": "lark-contact",
+      "scope": "user",
+      "enabled": true
+    },
+    {
+      "name": "lark-doc",
+      "scope": "user",
+      "enabled": true
+    },
+    {
+      "name": "lark-drive",
+      "scope": "user",
+      "enabled": true
+    },
+    {
+      "name": "lark-event",
+      "scope": "user",
+      "enabled": true
+    },
+    {
+      "name": "lark-im",
+      "scope": "user",
+      "enabled": true
+    },
+    {
+      "name": "lark-mail",
+      "scope": "user",
+      "enabled": true
+    },
+    {
+      "name": "lark-markdown",
+      "scope": "user",
+      "enabled": true
+    },
+    {
+      "name": "lark-meeting",
+      "scope": "user",
+      "enabled": true
+    },
+    {
+      "name": "lark-minutes",
+      "scope": "user",
+      "enabled": true
+    },
+    {
+      "name": "lark-note",
+      "scope": "user",
+      "enabled": true
+    },
+    {
+      "name": "lark-okr",
+      "scope": "user",
+      "enabled": true
+    },
+    {
+      "name": "lark-openapi-explorer",
+      "scope": "user",
+      "enabled": true
+    },
+    {
+      "name": "lark-shared",
+      "scope": "user",
+      "enabled": true
+    },
+    {
+      "name": "lark-sheets",
+      "scope": "user",
+      "enabled": true
+    },
+    {
+      "name": "lark-skill-maker",
+      "scope": "user",
+      "enabled": true
+    },
+    {
+      "name": "lark-slides",
+      "scope": "user",
+      "enabled": true
+    },
+    {
+      "name": "lark-task",
+      "scope": "user",
+      "enabled": true
+    },
+    {
+      "name": "lark-vc",
+      "scope": "user",
+      "enabled": true
+    },
+    {
+      "name": "lark-vc-agent",
+      "scope": "user",
+      "enabled": true
+    },
+    {
+      "name": "lark-whiteboard",
+      "scope": "user",
+      "enabled": true
+    },
+    {
+      "name": "lark-wiki",
+      "scope": "user",
+      "enabled": true
+    },
+    {
+      "name": "lark-workflow-meeting-summary",
+      "scope": "user",
+      "enabled": true
+    },
+    {
+      "name": "lark-workflow-standup-report",
+      "scope": "user",
+      "enabled": true
+    }
+  ],
+  "answer": [
+    "YES"
+  ]
+}

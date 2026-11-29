@@ -1,0 +1,708 @@
+//! 命令行(需求设计 3.1;迁移来源:acp-mux `control.rs`)。
+//!
+//! CLI 是开发期间的主要操作方式:App 能做的审批和查看、superagent 能做的编排操作,
+//! 都有 CLI 等价物。除 `serve`、`acp`、`mcp` 和离线的 `teams check` 外,每个子命令就是
+//! 一次 banzi 协议调用(本机 socket),参数类型直接用 `api::types`。
+//!
+//! 常用查看命令默认输出可读文本;全局 `--json` 保留完整协议结果供脚本使用。
+
+mod adapter_check;
+pub mod client;
+pub mod fake_agent;
+mod output;
+pub mod relay;
+
+use crate::acp_bridge::AcpArgs;
+use crate::api::methods as m;
+use crate::api::types::*;
+use crate::config::{Config, TeamEntry};
+use crate::error::{Error, Result};
+use crate::paths::{Dirs, expand_tilde};
+use clap::{Parser, Subcommand};
+use client::Client;
+use serde_json::{Value, json};
+use std::path::PathBuf;
+
+#[derive(Parser, Debug)]
+#[command(name = "banzi", version, about = "自托管的智能体管理系统")]
+pub struct Cli {
+    /// 配置目录,默认 ~/.config/banzi(或环境变量 BANZI_CONFIG_DIR)。
+    #[arg(long, global = true)]
+    pub config_dir: Option<PathBuf>,
+    /// 数据目录,默认 ~/.local/share/banzi(或环境变量 BANZI_DATA_DIR)。
+    #[arg(long, global = true)]
+    pub data_dir: Option<PathBuf>,
+    /// 输出完整 JSON,供脚本处理;不改变 ACP/MCP/raw 日志格式。
+    #[arg(long, global = true)]
+    pub json: bool,
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum Command {
+    /// 运行 daemon(由 systemd / launchd 拉起)。
+    Serve,
+    /// stdio 桥接:把 banzi 作为 ACP agent 提供给编辑器。
+    Acp(AcpArgs),
+    /// MCP 转接程序,由 agent 进程启动,不手动运行。
+    #[command(hide = true)]
+    Mcp(relay::McpArgs),
+    /// 说适配器协议的示例 agent 程序(不调用模型):参考实现,也可配置成 external 引擎来测试。
+    FakeAgent,
+    /// 外置适配器协议一致性检查,未提供触发提示词的能力标为 skipped。
+    AdapterCheck(adapter_check::Args),
+    /// 重启 daemon。
+    Restart {
+        /// 等所有 agent 空闲后再退出。
+        #[arg(long)]
+        drain: bool,
+    },
+    /// 让 daemon 重新读取配置。
+    Reload,
+    /// 恢复一个被中断的任务。
+    Recover { task: String },
+    /// 总览:运行中的任务、排队、待处理项。
+    Status {
+        #[arg(long)]
+        watch: bool,
+    },
+    /// 设备令牌。
+    #[command(subcommand)]
+    Devices(DevicesCommand),
+    /// 项目组。
+    #[command(subcommand)]
+    Teams(TeamsCommand),
+    /// 任务管理与编排。
+    #[command(subcommand)]
+    Tasks(TasksCommand),
+    /// 待处理项(需要我处理)。
+    #[command(subcommand)]
+    Attention(AttentionCommand),
+    /// 会话。
+    #[command(subcommand)]
+    Sessions(SessionsCommand),
+    /// 记忆审阅。
+    #[command(subcommand)]
+    Memory(MemoryCommand),
+    /// 熔断。
+    #[command(subcommand)]
+    Breakers(BreakersCommand),
+}
+
+#[derive(Subcommand, Debug)]
+pub enum DevicesCommand {
+    /// 生成设备令牌和完整 banzi:// 连接链接。
+    Add {
+        name: String,
+        /// App 可访问的地址;省略时使用 gateway.public_url。
+        #[arg(long)]
+        url: Option<String>,
+    },
+    /// 列出设备。
+    List,
+    /// 吊销设备令牌。
+    Revoke { name: String },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum TeamsCommand {
+    /// 校验配置;daemon 在运行时同时显示引擎自检结果。
+    Check,
+    /// 列出项目组和成员。
+    List,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum TasksCommand {
+    // ---- 任务管理 ----
+    /// 发起任务。
+    Create {
+        #[arg(long)]
+        team: String,
+        /// me | collab | superagent。不写:用模板时按模板的,否则由我驱动。
+        #[arg(long)]
+        driver: Option<String>,
+        #[arg(long)]
+        template: Option<String>,
+        /// 模板参数,可重复:--arg 版本=v0.2
+        #[arg(long = "arg", value_parser = parse_key_value)]
+        args: Vec<(String, String)>,
+        /// 关闭计划审批。
+        #[arg(long)]
+        no_plan_approval: bool,
+        /// 任务说明;用模板时可省略。
+        prompt: Option<String>,
+    },
+    /// 列出任务。
+    List {
+        #[arg(long)]
+        team: Option<String>,
+        /// 包含已结束的任务。
+        #[arg(long)]
+        all: bool,
+    },
+    /// 时间线和统计。
+    Trace { task: String },
+    /// 取消任务。
+    Cancel { task: String },
+    /// 归档任务目录。
+    Archive { task: String },
+    /// 导出任务的记录。
+    Export { task: String },
+    /// 批准(或退回)计划。
+    ApprovePlan {
+        task: String,
+        /// 退回,并附意见。
+        #[arg(long)]
+        reject: Option<String>,
+    },
+    /// 我来驱动:superagent 暂停编排。
+    TakeOver { task: String },
+    /// 让 superagent 接入:它之前没参与这个任务就启动它,参与过就把这段时间的摘要发给它。
+    HandOver {
+        task: String,
+        /// collab(它驱动,我随时介入)| superagent(完全交给它)
+        #[arg(long, default_value = "collab")]
+        driver: String,
+    },
+    /// 即时切换任务的历史代分派。
+    AssignmentReplay {
+        task: String,
+        #[arg(value_parser = ["on", "off"])]
+        setting: String,
+    },
+    /// 从任务生成模板草案。
+    SaveTemplate {
+        task: String,
+        #[arg(long)]
+        id: String,
+    },
+
+    // ---- 编排(与 superagent 的 MCP 工具一一对应)----
+    /// 分派给成员。
+    Assign {
+        task: String,
+        /// 成员 ID(项目组配置里 `[[members]]` 的 id)。
+        member: String,
+        #[arg(long)]
+        brief: String,
+        #[arg(long)]
+        done: Option<String>,
+        #[arg(long)]
+        result_format: Option<String>,
+        #[arg(long)]
+        workdir: Option<String>,
+        /// 要承接的能力请求。
+        #[arg(long)]
+        request: Option<String>,
+        /// 续接上一次分派。
+        #[arg(long)]
+        continue_of: Option<String>,
+        /// 审查哪些分派,可重复。
+        #[arg(long = "review")]
+        review_of: Vec<String>,
+        #[arg(long)]
+        max_turns: Option<u32>,
+        #[arg(long)]
+        max_minutes: Option<u32>,
+    },
+    /// 给分派发消息。
+    Msg { assignment: String, content: String },
+    /// 取消分派。
+    CancelAssignment { assignment: String },
+    /// 取消单个命令工具请求。
+    CancelTool { request: String },
+    /// 任务树。
+    Status { task: String },
+    /// 分派上报的结构化结果。
+    Result { assignment: String },
+    /// 成员会话记录的一段。
+    Transcript {
+        assignment: String,
+        #[arg(long)]
+        tail: Option<u32>,
+    },
+    /// 分派的代码改动。
+    Diff { assignment: String },
+    /// 写任务的 PLAN.md(内容来自文件,`-` 表示标准输入)。
+    PlanWrite { task: String, file: PathBuf },
+    /// 按给定顺序合并(直接执行)。
+    Merge {
+        task: String,
+        #[arg(required = true)]
+        assignments: Vec<String>,
+    },
+    /// 结束任务(完成)。
+    Finish {
+        task: String,
+        #[arg(long)]
+        summary: String,
+    },
+    /// 结束任务(失败)。
+    Fail {
+        task: String,
+        #[arg(long)]
+        reason: String,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum AttentionCommand {
+    /// 列出未处理的项。
+    List,
+    /// 统一应答:权限请求、提问、计划审批、合并确认、追加目录、记忆提议。
+    Answer {
+        id: String,
+        /// 选项标识,如 allow / deny / approve / reject。
+        #[arg(long)]
+        option: Option<String>,
+        /// 自由文本:问题的回答、退回的意见。
+        #[arg(long)]
+        text: Option<String>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum SessionsCommand {
+    /// 列出会话。
+    List {
+        #[arg(long)]
+        team: Option<String>,
+        #[arg(long)]
+        task: Option<String>,
+    },
+    /// 会话记录;--raw 输出原始引擎消息。
+    Log {
+        session: String,
+        #[arg(long)]
+        raw: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum MemoryCommand {
+    /// 待审阅的提议。
+    List,
+    /// 接受提议并提交到记忆仓库。
+    Accept { proposal: String },
+    /// 拒绝提议。
+    Reject { proposal: String },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum BreakersCommand {
+    /// 列出熔断中的对象。
+    List,
+    /// 手动重置:member:<项目组>/<成员> 或 tool:<项目组>/<工具>。
+    Reset { target: String },
+}
+
+fn parse_driver(text: &str) -> Result<Driver> {
+    serde_json::from_value(json!(text))
+        .map_err(|_| Error::InvalidParams(format!("driver 应为 me / collab / superagent:{text}")))
+}
+
+fn parse_key_value(text: &str) -> std::result::Result<(String, String), String> {
+    text.split_once('=')
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        .ok_or_else(|| format!("应为 键=值:{text}"))
+}
+
+pub fn run(cli: Cli) -> Result<()> {
+    let dirs = Dirs::resolve(cli.config_dir, cli.data_dir);
+    // 日志写标准错误:`acp` 和 `mcp` 的标准输出是协议通道,不能混入别的内容。级别由 BANZI_LOG 控制。
+    let level = std::env::var("BANZI_LOG")
+        .ok()
+        .and_then(|level| level.parse().ok())
+        .unwrap_or(tracing::Level::INFO);
+    tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_max_level(level)
+        .init();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(run_command(dirs, cli.command, cli.json))
+}
+
+async fn run_command(dirs: Dirs, command: Command, json: bool) -> Result<()> {
+    match command {
+        Command::Serve => crate::daemon::serve(dirs).await,
+        Command::Acp(args) => crate::acp_bridge::run(&dirs, args).await,
+        Command::Mcp(args) => relay::run(args).await,
+        Command::FakeAgent => fake_agent::run().await,
+        Command::AdapterCheck(args) => adapter_check::run(args).await,
+        Command::Teams(TeamsCommand::Check) => teams_check(&dirs, json).await,
+        Command::Status { watch: true } => {
+            let mut client = connect(&dirs).await?;
+            let _: Value = client
+                .call(m::SUBSCRIBE, &json!({"resource":"board"}))
+                .await?;
+            loop {
+                let board: Value = client.call(m::BOARD_GET, &json!({})).await?;
+                println!("{}", output::render(m::BOARD_GET, &board, json)?);
+                loop {
+                    let frame = client.next_frame().await?;
+                    if frame["method"] == m::N_BOARD_UPDATED {
+                        break;
+                    }
+                }
+            }
+        }
+        Command::Sessions(SessionsCommand::Log { raw: true, session }) => {
+            let mut client = connect(&dirs).await?;
+            let info: SessionInfo = client
+                .call(m::SESSIONS_GET, &json!({"session":session}))
+                .await?;
+            let path = match &info.task {
+                Some(task) => dirs.raw_session_log(&info.team, task, &info.id),
+                None => dirs.direct_session(&info.id).join("raw.ndjson"),
+            };
+            let mut source: Box<dyn std::io::Read> = if path.exists() {
+                Box::new(std::fs::File::open(path)?)
+            } else {
+                Box::new(zstd::stream::read::Decoder::new(std::fs::File::open(
+                    path.with_extension("ndjson.zst"),
+                )?)?)
+            };
+            std::io::copy(&mut source, &mut std::io::stdout())?;
+            Ok(())
+        }
+        command => {
+            let (method, params) = request_for(command)?;
+            let mut client = connect(&dirs).await?;
+            let result: Value = client.call(method, &params).await?;
+            println!("{}", output::render(method, &result, json)?);
+            Ok(())
+        }
+    }
+}
+
+async fn connect(dirs: &Dirs) -> Result<Client> {
+    // socket 路径在全局配置里;配置读不了时用默认值,保证 daemon 起不来时 CLI 仍能给出清楚的报错。
+    let socket = Config::load(dirs, false)
+        .map(|config| config.global.gateway.socket)
+        .unwrap_or_else(|_| crate::config::GatewayConfig::default().socket);
+    Client::connect(&expand_tilde(&socket), "banzi-cli", None).await
+}
+
+/// 子命令 → (方法名, 参数)。参数用 `api::types` 里的类型构造,保证和服务端一致。
+fn request_for(command: Command) -> Result<(&'static str, Value)> {
+    Ok(match command {
+        Command::Serve
+        | Command::Acp(_)
+        | Command::Mcp(_)
+        | Command::FakeAgent
+        | Command::AdapterCheck(_) => {
+            unreachable!("在 run_command 里处理")
+        }
+        Command::Restart { drain } => {
+            (m::DAEMON_RESTART, to_value(&DaemonRestartParams { drain })?)
+        }
+        Command::Reload => (m::DAEMON_RELOAD, json!({})),
+        Command::Recover { task } => (m::TASKS_RECOVER, json!({ "task": task })),
+        Command::Status { .. } => (m::BOARD_GET, json!({})),
+        Command::Devices(command) => match command {
+            DevicesCommand::Add { name, url } => {
+                (m::DEVICES_ADD, json!({ "name": name, "url": url }))
+            }
+            DevicesCommand::List => (m::DEVICES_LIST, json!({})),
+            DevicesCommand::Revoke { name } => (m::DEVICES_REVOKE, json!({ "name": name })),
+        },
+        Command::Teams(command) => match command {
+            TeamsCommand::Check => (m::TEAMS_CHECK, json!({})),
+            TeamsCommand::List => (m::TEAMS_LIST, json!({})),
+        },
+        Command::Tasks(command) => tasks_request(command)?,
+        Command::Attention(command) => match command {
+            AttentionCommand::List => (m::ATTENTION_LIST, json!({})),
+            AttentionCommand::Answer { id, option, text } => (
+                m::ATTENTION_ANSWER,
+                to_value(&AttentionAnswerParams {
+                    id: id.as_str().into(),
+                    answer: Answer {
+                        option,
+                        text,
+                        updated_input: None,
+                    },
+                })?,
+            ),
+        },
+        Command::Sessions(command) => match command {
+            SessionsCommand::List { team, task } => (
+                m::SESSIONS_LIST,
+                to_value(&SessionsListParams {
+                    team: team.map(Into::into),
+                    task: task.map(Into::into),
+                })?,
+            ),
+            SessionsCommand::Log { session, .. } => (
+                m::SESSIONS_HISTORY,
+                json!({ "session": session, "limit": 200 }),
+            ),
+        },
+        Command::Memory(command) => match command {
+            MemoryCommand::List => (m::MEMORY_PROPOSALS, json!({})),
+            MemoryCommand::Accept { proposal } => (
+                m::MEMORY_DECIDE,
+                json!({ "proposal": proposal, "accept": true }),
+            ),
+            MemoryCommand::Reject { proposal } => (
+                m::MEMORY_DECIDE,
+                json!({ "proposal": proposal, "accept": false }),
+            ),
+        },
+        Command::Breakers(command) => match command {
+            BreakersCommand::List => (m::BREAKERS_LIST, json!({})),
+            BreakersCommand::Reset { target } => (m::BREAKERS_RESET, json!({ "target": target })),
+        },
+    })
+}
+
+fn tasks_request(command: TasksCommand) -> Result<(&'static str, Value)> {
+    let task_ref = |task: String| json!({ "task": task });
+    let assignment_ref = |assignment: String| json!({ "assignment": assignment });
+    Ok(match command {
+        TasksCommand::Create {
+            team,
+            driver,
+            template,
+            args,
+            no_plan_approval,
+            prompt,
+        } => {
+            let driver = driver.as_deref().map(parse_driver).transpose()?;
+            (
+                m::TASKS_CREATE,
+                to_value(&CreateTaskParams {
+                    team: team.as_str().into(),
+                    prompt,
+                    driver,
+                    template,
+                    args: args.into_iter().collect(),
+                    plan_approval: no_plan_approval.then_some(false),
+                    title: None,
+                })?,
+            )
+        }
+        TasksCommand::List { team, all } => (
+            m::TASKS_LIST,
+            to_value(&TasksListParams {
+                team: team.map(Into::into),
+                all,
+            })?,
+        ),
+        TasksCommand::Trace { task } => (m::TASKS_TRACE, task_ref(task)),
+        TasksCommand::Cancel { task } => (m::TASKS_CANCEL, task_ref(task)),
+        TasksCommand::Archive { task } => (m::TASKS_ARCHIVE, task_ref(task)),
+        TasksCommand::Export { task } => (m::TASKS_EXPORT, task_ref(task)),
+        TasksCommand::ApprovePlan { task, reject } => (
+            m::TASKS_APPROVE_PLAN,
+            to_value(&ApprovePlanParams {
+                task: task.as_str().into(),
+                approve: reject.is_none(),
+                comment: reject,
+            })?,
+        ),
+        TasksCommand::TakeOver { task } => (m::TASKS_TAKE_OVER, task_ref(task)),
+        TasksCommand::HandOver { task, driver } => (
+            m::TASKS_HAND_OVER,
+            to_value(&HandOverParams {
+                task: task.as_str().into(),
+                driver: parse_driver(&driver)?,
+            })?,
+        ),
+        TasksCommand::AssignmentReplay { task, setting } => (
+            m::TASKS_SET_ASSIGNMENT_REPLAY,
+            to_value(&AssignmentReplayParams {
+                task: task.into(),
+                enabled: setting == "on",
+            })?,
+        ),
+        TasksCommand::SaveTemplate { task, id } => (
+            m::TASKS_SAVE_TEMPLATE,
+            to_value(&SaveTemplateParams {
+                task: task.as_str().into(),
+                id,
+            })?,
+        ),
+        TasksCommand::Assign {
+            task,
+            member,
+            brief,
+            done,
+            result_format,
+            workdir,
+            request,
+            continue_of,
+            review_of,
+            max_turns,
+            max_minutes,
+        } => (
+            m::TASKS_ASSIGN,
+            to_value(&AssignParams {
+                request: request.map(Into::into),
+                task: Some(task.as_str().into()),
+                member: member.as_str().into(),
+                brief,
+                done_criteria: done,
+                result_format,
+                workdir,
+                tools: None,
+                skills: None,
+                continue_of: continue_of.map(Into::into),
+                review_of: (!review_of.is_empty())
+                    .then(|| review_of.into_iter().map(Into::into).collect()),
+                max_turns,
+                max_minutes,
+            })?,
+        ),
+        TasksCommand::Msg {
+            assignment,
+            content,
+        } => (
+            m::TASKS_SEND_MESSAGE,
+            to_value(&SendMessageParams {
+                assignment: assignment.as_str().into(),
+                content,
+            })?,
+        ),
+        TasksCommand::CancelAssignment { assignment } => {
+            (m::TASKS_CANCEL_ASSIGNMENT, assignment_ref(assignment))
+        }
+        TasksCommand::CancelTool { request } => (
+            m::TASKS_CANCEL_TOOL,
+            to_value(&ToolRequestRef {
+                request: request.as_str().into(),
+            })?,
+        ),
+        TasksCommand::Status { task } => (m::TASKS_STATUS, task_ref(task)),
+        TasksCommand::Result { assignment } => (
+            m::TASKS_GET_RESULT,
+            if assignment.starts_with("c_") {
+                json!({"request":assignment})
+            } else {
+                assignment_ref(assignment)
+            },
+        ),
+        TasksCommand::Transcript { assignment, tail } => (
+            m::TASKS_READ_TRANSCRIPT,
+            to_value(&ReadTranscriptParams {
+                assignment: assignment.as_str().into(),
+                tail,
+                after: None,
+                limit: None,
+            })?,
+        ),
+        TasksCommand::Diff { assignment } => (m::TASKS_DIFF, assignment_ref(assignment)),
+        TasksCommand::PlanWrite { task, file } => {
+            let content = if file.as_os_str() == "-" {
+                std::io::read_to_string(std::io::stdin())?
+            } else {
+                std::fs::read_to_string(&file)?
+            };
+            (
+                m::TASKS_SHARED_WRITE,
+                to_value(&SharedWriteParams {
+                    task: Some(task.as_str().into()),
+                    content,
+                })?,
+            )
+        }
+        TasksCommand::Merge { task, assignments } => (
+            m::TASKS_MERGE,
+            to_value(&MergeParams {
+                task: Some(task.as_str().into()),
+                assignments: assignments.into_iter().map(Into::into).collect(),
+            })?,
+        ),
+        TasksCommand::Finish { task, summary } => (
+            m::TASKS_FINISH,
+            to_value(&FinishParams {
+                task: Some(task.as_str().into()),
+                summary,
+            })?,
+        ),
+        TasksCommand::Fail { task, reason } => (
+            m::TASKS_FAIL,
+            to_value(&FailParams {
+                task: Some(task.as_str().into()),
+                reason,
+            })?,
+        ),
+    })
+}
+
+/// `banzi teams check`(R-TEAM-3、4):先做本地校验(daemon 没运行也能用),
+/// daemon 在运行时再补上引擎自检结果(R-ENG-5)。有错误时以非零状态退出。
+async fn teams_check(dirs: &Dirs, json_output: bool) -> Result<()> {
+    let config = Config::load(dirs, true)?;
+    if json_output {
+        let teams: Vec<_> = config.teams.iter().map(|(name, entry)| match entry {
+            TeamEntry::Ok(team) => json!({"name":name,"ok":true,"members":team.members.len(),"tools":team.tools.len(),"templates":team.templates.len()}),
+            TeamEntry::Broken { errors } => json!({"name":name,"ok":false,"errors":errors}),
+        }).collect();
+        let mut ok = teams.iter().all(|team| team["ok"] == true);
+        let engines = match connect(dirs).await {
+            Ok(mut client) => {
+                let result: TeamsCheckResult = client.call(m::TEAMS_CHECK, &json!({})).await?;
+                ok &= result.engines.values().all(|health| health.ok);
+                serde_json::to_value(result.engines)?
+            }
+            Err(_) => Value::Null,
+        };
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&json!({"teams":teams,"engines":engines,"ok":ok}))?
+        );
+        return if ok {
+            Ok(())
+        } else {
+            Err(Error::Config("配置或引擎检查失败".into()))
+        };
+    }
+    let mut broken = 0;
+    for (name, entry) in &config.teams {
+        match entry {
+            TeamEntry::Ok(team) => println!(
+                "✓ {name}:{} 个成员,{} 个工具,{} 个模板",
+                team.members.len(),
+                team.tools.len(),
+                team.templates.len()
+            ),
+            TeamEntry::Broken { errors } => {
+                broken += 1;
+                println!("✕ {name}");
+                for error in errors {
+                    println!("    {error}");
+                }
+            }
+        }
+    }
+    if config.teams.is_empty() {
+        println!("没有项目组配置({})", dirs.teams_config_dir().display());
+    }
+    match connect(dirs).await {
+        Ok(mut client) => {
+            let result: TeamsCheckResult = client.call(m::TEAMS_CHECK, &json!({})).await?;
+            for (engine, health) in result.engines {
+                if health.ok {
+                    println!("✓ 引擎 {engine}:{}", health.version.unwrap_or_default());
+                } else {
+                    broken += 1;
+                    println!("✕ 引擎 {engine}:{}", health.problems.join(";"));
+                }
+            }
+        }
+        Err(_) => println!("(daemon 未运行,跳过引擎自检)"),
+    }
+    if broken > 0 {
+        return Err(Error::Config(format!("{broken} 处配置或引擎有问题")));
+    }
+    Ok(())
+}
+
+fn to_value<T: serde::Serialize>(params: &T) -> Result<Value> {
+    Ok(serde_json::to_value(params)?)
+}

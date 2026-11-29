@@ -1,0 +1,21 @@
+EOF EXIT 0
+Traceback (most recent call last):
+  File "<WORKSPACE>/tmp/banzi-codex-probe/p0_rules_nested.py", line 56, in <module>
+    asyncio.run(main())
+    ~~~~~~~~~~~^^^^^^^^
+  File "<USER_HOME>/.pyenv/versions/3.14.5/lib/python3.14/asyncio/runners.py", line 204, in run
+    return runner.run(main)
+           ~~~~~~~~~~^^^^^^
+  File "<USER_HOME>/.pyenv/versions/3.14.5/lib/python3.14/asyncio/runners.py", line 127, in run
+    return self._loop.run_until_complete(task)
+           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^
+  File "<USER_HOME>/.pyenv/versions/3.14.5/lib/python3.14/asyncio/base_events.py", line 719, in run_until_complete
+    return future.result()
+           ~~~~~~~~~~~~~^^
+  File "<WORKSPACE>/tmp/banzi-codex-probe/p0_rules_nested.py", line 49, in main
+    result=await c.rpc('command/exec',{'command':['sh','-c',cmd],'cwd':str(probe.WORK),'permissionProfile':'banzi-rules'})
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<WORKSPACE>/tmp/banzi-codex-probe/probe.py", line 31, in rpc
+    if 'error'in f:raise RuntimeError(f)
+                   ^^^^^^^^^^^^^^^^^^^^^
+RuntimeError: {'error': {'code': -32600, 'message': 'invalid permission profile: filesystem glob path `**/AGENTS.md` only supports `deny` access; use an exact path or trailing `/**` for `read` subtree access'}, 'id': 2}

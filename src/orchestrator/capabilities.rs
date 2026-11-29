@@ -1,0 +1,670 @@
+//! 项目组能力请求：驱动方分派、历史代分派和结构化回送。
+
+use super::assignment::{AssignmentEvent as AE, AssignmentState as AS};
+use super::db::{decode, id, name};
+use super::*;
+use crate::config::{FlowRequest, TeamConfig};
+use crate::error::Error;
+use crate::ids::CapabilityRequestId;
+use crate::router::TurnState;
+use crate::router::attention::AttentionKind::CapabilityRequest;
+use crate::store::events::EventKind as EK;
+use rusqlite::{Connection, OptionalExtension, Row, params};
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+
+use CapabilityRequestState as State;
+
+pub(super) const WAITING_FOR_CAPABILITY: &str = "等待能力请求";
+
+fn read_request(row: &Row<'_>) -> rusqlite::Result<CapabilityRequestInfo> {
+    Ok(CapabilityRequestInfo {
+        id: CapabilityRequestId::from_seq(row.get("id")?),
+        task: TaskId::from_seq(row.get("task_id")?),
+        requester: AssignmentId::from_seq(row.get("requester_id")?),
+        assignment: row
+            .get::<_, Option<i64>>("assignment_id")?
+            .map(AssignmentId::from_seq),
+        capability: row.get("capability")?,
+        args: decode(row.get("args")?)?,
+        state: decode(format!("\"{}\"", row.get::<_, String>("status")?))?,
+        report: row
+            .get::<_, Option<String>>("report")?
+            .map(decode)
+            .transpose()?,
+        reason: row
+            .get::<_, Option<String>>("reason")?
+            .or(row.get("wait_reason")?),
+        created_at: row.get("created_at")?,
+    })
+}
+
+pub(super) fn request_on(
+    conn: &Connection,
+    request: &CapabilityRequestId,
+) -> Result<CapabilityRequestInfo> {
+    conn.query_row(
+        "SELECT * FROM capability_status WHERE id=?",
+        [id(request.as_str(), "c_")?],
+        read_request,
+    )
+    .optional()?
+    .ok_or_else(|| Error::NotFound(format!("能力请求 {request}")))
+}
+
+fn validate(schema: &Value, value: &Value) -> Result<()> {
+    jsonschema::validator_for(schema)
+        .map_err(|error| Error::Config(error.to_string()))?
+        .validate(value)
+        .map_err(|error| Error::InvalidParams(format!("能力请求的 schema 校验失败：{error}")))
+}
+
+fn args_match(fields: Option<&[String]>, previous: &Value, current: &Value) -> bool {
+    match fields {
+        Some(fields) => fields
+            .iter()
+            .all(|field| previous.get(field) == current.get(field)),
+        None => previous == current,
+    }
+}
+
+fn unique_choice(
+    candidates: impl IntoIterator<Item = (String, Option<String>, Value)>,
+) -> Option<(String, Option<String>, Value)> {
+    let mut candidates = candidates.into_iter();
+    let first = candidates.next()?;
+    candidates
+        .all(|candidate| candidate.0 == first.0 && candidate.1 == first.1)
+        .then_some(first)
+}
+
+pub(super) fn uses_worker(a: &AssignmentInfo) -> bool {
+    !a.state.is_terminal()
+        && a.state != AS::Queued
+        && !(a.state == AS::Waiting && a.wait_reason.as_deref() == Some(WAITING_FOR_CAPABILITY))
+}
+
+impl Orchestrator {
+    pub(super) fn capability_requests(&self, task: &TaskId) -> Result<Vec<CapabilityRequestInfo>> {
+        let conn = self.store.conn();
+        Ok(conn
+            .prepare("SELECT * FROM capability_status WHERE task_id=? ORDER BY id")?
+            .query_map([id(task.as_str(), "t_")?], read_request)?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub(super) fn has_open_capability(&self, assignment: &AssignmentId) -> Result<bool> {
+        Ok(self.store.conn().query_row(
+            "SELECT EXISTS(SELECT 1 FROM capability_status WHERE requester_id=? AND status IN ('pending','assigned'))",
+            [id(assignment.as_str(), "a_")?], |row| row.get(0),
+        )?)
+    }
+
+    pub async fn request_capability(
+        &self,
+        caller: Caller,
+        capability: &str,
+        args: Value,
+    ) -> Result<CapabilityRequestInfo> {
+        let Caller::Member {
+            task,
+            assignment,
+            session,
+        } = &caller
+        else {
+            return Err(Error::Denied("只有成员能请求项目组能力".into()));
+        };
+        let task = self.task_info(task)?;
+        let requester = self.assignment_info(assignment)?;
+        if requester.task != task.id
+            || requester.session.as_ref() != Some(session)
+            || requester.state != AS::Running
+            || requester.request.is_some()
+            || !task.state.accepts_assignments()
+        {
+            return Err(Error::InvalidState("当前分派不能发起能力请求".into()));
+        }
+        let config = self.config.current();
+        let team = config.team(&task.team)?;
+        let capability = team
+            .capability(capability)
+            .filter(|capability| capability.requesters.contains(&requester.member.0))
+            .ok_or_else(|| Error::Denied("该能力不在成员的请求范围内".into()))?;
+        if self
+            .assignment_params(assignment)?
+            .tools
+            .as_ref()
+            .is_some_and(|tools| !tools.contains(&capability.tool_name()))
+        {
+            return Err(Error::Denied("该能力不在分派的请求范围内".into()));
+        }
+        validate(&capability.input_schema, &args)?;
+        self.checkout_source(&task.id, assignment, &args)?;
+        if capability.id == "checkout"
+            && let Some(revision) = args["revision"].as_str()
+            && (!(revision.len() == 40 || revision.len() == 64)
+                || !revision.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        {
+            return Err(Error::InvalidParams(
+                "检出请求需要完整的 Git 提交 SHA".into(),
+            ));
+        }
+        let task_seq = id(task.id.as_str(), "t_")?;
+        let requester_seq = id(assignment.as_str(), "a_")?;
+        let request = self.mutate_event(
+            self.event(&caller, &task, Some(assignment.clone()), EK::CapabilityRequested, json!({
+                "capability": capability.id, "args": args
+            })),
+            |tx, event| {
+                let running: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM assignments a JOIN tasks t ON t.id=a.task_id
+                    WHERE a.id=? AND a.state='running' AND t.state='running')",
+                    [requester_seq], |row| row.get(0),
+                )?;
+                if !running {
+                    return Err(Error::InvalidState("分派已停止接受能力请求".into()));
+                }
+                let count: u32 = tx.query_row(
+                    "SELECT count(*) FROM capability_requests WHERE task_id=? AND capability=?",
+                    params![task_seq, capability.id], |row| row.get(0),
+                )?;
+                if count >= capability.max_calls_per_task {
+                    return Err(Error::LimitExceeded("能力已达到任务请求上限".into()));
+                }
+                let now = chrono::Utc::now();
+                let deadline = capability.timeout_minutes.map(|minutes| now.timestamp() + i64::from(minutes) * 60);
+                tx.execute(
+                    "INSERT INTO capability_requests(task_id,requester_id,capability,args,result_schema,deadline,created_at) VALUES(?,?,?,?,?,?,?)",
+                    params![task_seq, requester_seq, capability.id, args.to_string(), capability.result_schema.to_string(), deadline, now.to_rfc3339()],
+                )?;
+                let request = CapabilityRequestId::from_seq(tx.last_insert_rowid());
+                event.data["request"] = json!(request);
+                Ok(request)
+            },
+        )?;
+        let info = request_on(&self.store.conn(), &request)?;
+        // 受理成功即可应答，分派和唤醒交给调度器。
+        if let Some(orchestrator) = self.self_ref.get().and_then(std::sync::Weak::upgrade) {
+            tokio::spawn(async move {
+                if let Err(error) = orchestrator.schedule().await {
+                    tracing::error!(%error, "能力请求调度失败");
+                }
+            });
+        }
+        Ok(info)
+    }
+
+    pub async fn lookup_result(
+        &self,
+        caller: Caller,
+        reference: ResultRef,
+    ) -> Result<LookupResult> {
+        match (reference.assignment, reference.request) {
+            (Some(assignment), None) => Ok(LookupResult::Assignment(Box::new(
+                self.get_result(caller, AssignmentRef { assignment })
+                    .await?,
+            ))),
+            (None, Some(request)) => {
+                let info = request_on(&self.store.conn(), &request)?;
+                Self::authorize_task(&caller, &self.task_info(&info.task)?)?;
+                Ok(LookupResult::Capability(Box::new(info)))
+            }
+            _ => Err(Error::InvalidParams("请指定一个分派或能力请求".into())),
+        }
+    }
+
+    pub async fn cancel_request(
+        &self,
+        caller: Caller,
+        reference: ToolRequestRef,
+    ) -> Result<RequestResult> {
+        if !reference.request.as_str().starts_with("c_") {
+            return Ok(RequestResult::Command(
+                self.cancel_tool(caller, reference).await?,
+            ));
+        }
+        let request = CapabilityRequestId::from(reference.request.to_string());
+        let info = request_on(&self.store.conn(), &request)?;
+        let task = self.task_info(&info.task)?;
+        Self::authorize_task(&caller, &task)?;
+        if info.state.is_terminal() {
+            return Err(Error::InvalidState("能力请求已经结束".into()));
+        }
+        if let Some(assignment) = &info.assignment {
+            self.require_assignment_control(&caller, &self.assignment_info(assignment)?)?;
+        }
+        self.abort_capability(&caller, &task, &info, State::Cancelled, "已取消")
+            .await?;
+        self.schedule().await?;
+        Ok(RequestResult::Capability(request_on(
+            &self.store.conn(),
+            &request,
+        )?))
+    }
+
+    pub async fn set_assignment_replay(
+        &self,
+        caller: Caller,
+        p: AssignmentReplayParams,
+    ) -> Result<TaskInfo> {
+        Self::require_me(&caller)?;
+        let task = self.task_info(&p.task)?;
+        if task.state.is_terminal() {
+            return Err(Error::InvalidState("任务已经结束".into()));
+        }
+        if task.assignment_replay != p.enabled {
+            self.mutate(
+                self.event(
+                    &caller,
+                    &task,
+                    None,
+                    EK::AssignmentReplayChanged,
+                    json!({"enabled":p.enabled}),
+                ),
+                |tx| {
+                    tx.execute(
+                        "UPDATE tasks SET assignment_replay=?,updated_at=? WHERE id=?",
+                        params![
+                            p.enabled,
+                            chrono::Utc::now().to_rfc3339(),
+                            id(task.id.as_str(), "t_")?
+                        ],
+                    )?;
+                    Ok(())
+                },
+            )?;
+            self.schedule().await?;
+        }
+        self.task_info(&task.id)
+    }
+
+    fn replay_choice(
+        &self,
+        team: &TeamConfig,
+        request: &CapabilityRequestInfo,
+    ) -> Result<Option<(AssignParams, Value)>> {
+        let Some(capability) = team.capability(&request.capability) else {
+            return Ok(None);
+        };
+        let requester = self.assignment_info(&request.requester)?.member.0;
+        let conn = self.store.conn();
+        let mut history = conn.prepare(
+            "SELECT c.args, sender.member, a.member, a.workdir, e.seq
+             FROM capability_status c
+             JOIN assignments sender ON sender.id=c.requester_id
+             JOIN assignments a ON a.id=c.assignment_id
+             JOIN events e ON e.assignment_id=a.id AND e.kind='assignment_created'
+             WHERE c.task_id=? AND c.capability=? AND c.status='done' AND a.created_by IN ('me','superagent')
+             ORDER BY e.seq DESC",
+        )?;
+        let mut choices = Vec::new();
+        let fields = capability.history_match_fields.as_deref();
+        for row in history.query_map(
+            params![id(request.task.as_str(), "t_")?, request.capability],
+            |row| {
+                Ok((
+                    decode::<Value>(row.get(0)?)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                    row.get::<_, i64>(4)?,
+                ))
+            },
+        )? {
+            let (args, sender, member, workdir, event) = row?;
+            if sender == requester && args_match(fields, &args, &request.args) {
+                choices.push((member, workdir, json!({"event":event})));
+            }
+        }
+        let template: Option<String> = conn.query_row(
+            "SELECT replay_template FROM tasks WHERE id=?",
+            [id(request.task.as_str(), "t_")?],
+            |row| row.get(0),
+        )?;
+        if let Some(template) = template {
+            let template: template::ReplayTemplate = serde_json::from_str(&template)?;
+            for (index, step) in template.steps.into_iter().enumerate() {
+                if let Some(FlowRequest {
+                    capability,
+                    requester: sender,
+                    args,
+                    workdir,
+                }) = step.request
+                    && capability == request.capability
+                    && sender == requester
+                    && args_match(fields, &serde_json::from_str(&args)?, &request.args)
+                {
+                    choices.push((
+                        step.member,
+                        workdir,
+                        json!({"template":template.id,"version":template.version,"step":index}),
+                    ));
+                }
+            }
+        }
+        let Some((member, workdir, source)) = unique_choice(choices) else {
+            return Ok(None);
+        };
+        Ok(Some((
+            AssignParams {
+                task: Some(request.task.clone()),
+                request: Some(request.id.clone()),
+                member: member.into(),
+                workdir,
+                brief: format!("执行能力请求 {}", request.id),
+                done_criteria: None,
+                result_format: None,
+                tools: None,
+                skills: None,
+                continue_of: None,
+                review_of: None,
+                max_turns: None,
+                max_minutes: None,
+            },
+            source,
+        )))
+    }
+
+    pub(super) async fn reconcile_capabilities(&self, task: &TaskInfo) -> Result<()> {
+        let task_seq = id(task.id.as_str(), "t_")?;
+        let requests = {
+            let conn = self.store.conn();
+            conn.prepare("SELECT * FROM capability_status WHERE task_id=? AND (status IN ('pending','assigned') OR delivered=0) ORDER BY id")?
+                .query_map([task_seq], |row| Ok((read_request(row)?, row.get::<_, Option<i64>>("deadline")?, row.get::<_, Option<String>>("notified_driver")?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        let mut active = if requests.is_empty() {
+            0
+        } else {
+            self.task_assignments(&task.id)?
+                .iter()
+                .filter(|a| uses_worker(a))
+                .count()
+        };
+        let config = self.config.current();
+        let now = chrono::Utc::now().timestamp();
+        for (mut request, deadline, notified) in requests {
+            let requester = self.assignment_info(&request.requester)?;
+            let seq = id(request.id.as_str(), "c_")?;
+            if !request.state.is_terminal() {
+                let abort = if requester.state.is_terminal() {
+                    Some((State::Cancelled, "请求方分派已结束"))
+                } else if deadline.is_some_and(|deadline| deadline <= now) {
+                    Some((State::TimedOut, "能力请求超时"))
+                } else {
+                    None
+                };
+                if let Some((state, reason)) = abort {
+                    self.abort_capability(&Caller::System, task, &request, state, reason)
+                        .await?;
+                    request = request_on(&self.store.conn(), &request.id)?;
+                }
+            }
+            if !task.state.accepts_assignments() {
+                continue;
+            }
+            if request.state == State::Pending {
+                if task.assignment_replay
+                    && let Ok(team) = config.team(&task.team)
+                    && let Some((assignment, basis)) = self.replay_choice(team, &request)?
+                {
+                    match self.queue_assignment(&Caller::System, assignment, Some(basis)) {
+                        Ok(_) => {
+                            self.close_capability_notice(&Caller::System, &request.id, "assigned")?;
+                            continue;
+                        }
+                        Err(
+                            Error::Denied(_)
+                            | Error::InvalidState(_)
+                            | Error::InvalidParams(_)
+                            | Error::NotFound(_)
+                            | Error::LimitExceeded(_),
+                        ) => {}
+                        Err(error) => return Err(error),
+                    }
+                }
+                self.notify_request(task, &request, notified.as_deref())
+                    .await?;
+            } else if request.state.is_terminal() {
+                if let Some(session) = requester
+                    .session
+                    .as_ref()
+                    .filter(|_| !requester.state.is_terminal())
+                {
+                    if requester.state == AS::Waiting
+                        && requester.wait_reason.as_deref() == Some(WAITING_FOR_CAPABILITY)
+                    {
+                        if self.router.turn_state(session) != TurnState::Idle
+                            || active >= config.team(&task.team)?.superagent.max_workers as usize
+                        {
+                            continue;
+                        }
+                        self.change_assignment(&Caller::System, &requester, AE::Woken, None)?;
+                        active += 1;
+                    }
+                    let wake = wake::Wake::Notice {
+                        text: format!(
+                            "能力请求 {} 的结果：{}",
+                            request.id,
+                            serde_json::to_string(&request)?
+                        ),
+                    };
+                    self.runtime
+                        .lock()
+                        .expect("编排锁损坏")
+                        .wake_queues
+                        .entry(session.clone())
+                        .or_default()
+                        .push(wake);
+                    self.store.conn().execute(
+                        "UPDATE capability_requests SET delivered=1 WHERE id=?",
+                        [seq],
+                    )?;
+                    self.flush_wakes(session).await?;
+                } else {
+                    self.store.conn().execute(
+                        "UPDATE capability_requests SET delivered=1 WHERE id=?",
+                        [seq],
+                    )?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn notify_request(
+        &self,
+        task: &TaskInfo,
+        request: &CapabilityRequestInfo,
+        notified: Option<&str>,
+    ) -> Result<()> {
+        let driver = if task.driver.has_superagent() {
+            "superagent"
+        } else {
+            "me"
+        };
+        if notified == Some(driver) {
+            return Ok(());
+        }
+        let title = format!("能力请求 {}（{}）等待分派", request.id, request.capability);
+        if driver == "me" {
+            self.task_attention(task, CapabilityRequest, &title,
+                json!({"request":request.id,"assignment":request.requester,"capability":request.capability,"args":request.args}), &[])?;
+        } else {
+            self.close_capability_notice(&Caller::System, &request.id, "hand_over")?;
+            self.wake_driver(
+                task,
+                wake::Wake::Notice {
+                    text: format!(
+                        "{title}。来源分派 {}，参数 {}。请用带 request 的 assign 指定执行成员。",
+                        request.requester, request.args
+                    ),
+                },
+            )
+            .await?;
+        }
+        self.store.conn().execute(
+            "UPDATE capability_requests SET notified_driver=? WHERE id=?",
+            params![driver, id(request.id.as_str(), "c_")?],
+        )?;
+        Ok(())
+    }
+
+    pub(super) fn close_capability_notice(
+        &self,
+        caller: &Caller,
+        request: &CapabilityRequestId,
+        reason: &str,
+    ) -> Result<()> {
+        let items = self
+            .router
+            .attention
+            .open_items()?
+            .into_iter()
+            .filter(|item| {
+                item.kind == CapabilityRequest && item.payload["request"] == request.as_str()
+            })
+            .collect::<Vec<_>>();
+        self.resolve_notices(caller, &items, reason)
+    }
+
+    async fn abort_capability(
+        &self,
+        caller: &Caller,
+        task: &TaskInfo,
+        request: &CapabilityRequestInfo,
+        state: State,
+        reason: &str,
+    ) -> Result<()> {
+        let changed = self.mutate(
+            self.event(
+                caller,
+                task,
+                request.assignment.clone(),
+                EK::CapabilityStateChanged,
+                json!({"request":request.id,"state":state,"reason":reason}),
+            ),
+            |tx| {
+                if tx.execute(
+                    "UPDATE capability_requests SET state=?,reason=? WHERE id=? AND id IN
+                 (SELECT id FROM capability_status WHERE status IN ('pending','assigned'))",
+                    params![name(&state), reason, id(request.id.as_str(), "c_")?],
+                )? != 1
+                {
+                    return Err(Error::InvalidState("能力请求已经结束".into()));
+                }
+                Ok(())
+            },
+        );
+        match changed {
+            Ok(()) => {}
+            Err(Error::InvalidState(_)) if matches!(caller, Caller::System) => return Ok(()),
+            Err(error) => return Err(error),
+        }
+        if let Some(id) = &request.assignment {
+            let a = self.assignment_info(id)?;
+            if !a.state.is_terminal() {
+                self.stop_assignment(caller, &a).await?;
+            }
+        }
+        self.close_capability_notice(caller, &request.id, &name(&state))
+    }
+
+    pub(super) fn capability_result_schema(&self, request: &CapabilityRequestId) -> Result<String> {
+        Ok(self.store.conn().query_row(
+            "SELECT result_schema FROM capability_requests WHERE id=?",
+            [id(request.as_str(), "c_")?],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub(super) async fn verify_capability_result(
+        &self,
+        assignment: &AssignmentInfo,
+        request: &CapabilityRequestInfo,
+        result: &Value,
+    ) -> Result<()> {
+        let schema = self.capability_result_schema(&request.id)?;
+        validate(&serde_json::from_str(&schema)?, result)?;
+        if let Some(command) = result["command_request"].as_str()
+            && !assignment
+                .tool_requests
+                .iter()
+                .any(|record| record.id.as_str() == command && record.state.is_terminal())
+        {
+            return Err(Error::InvalidParams(
+                "结果引用的命令不属于本次执行分派".into(),
+            ));
+        }
+        if request.capability == "checkout"
+            && let Some(revision) = request.args["revision"].as_str()
+        {
+            if result["revision"] != revision
+                || result["workdir"].as_str() != assignment.workdir.as_deref()
+            {
+                return Err(Error::InvalidParams(
+                    "检出结果与请求的提交或登记目录不一致".into(),
+                ));
+            }
+            verify_revision(&self.assignment_cwd(assignment)?, revision).await?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn checkout_source(
+        &self,
+        task: &TaskId,
+        requester: &AssignmentId,
+        args: &Value,
+    ) -> Result<Option<(AssignmentInfo, String)>> {
+        let Some(checkout) = args.get("checkout_request").and_then(Value::as_str) else {
+            return Ok(None);
+        };
+        let checkout = request_on(&self.store.conn(), &CapabilityRequestId::from(checkout))?;
+        if checkout.task != *task
+            || checkout.requester != *requester
+            || checkout.capability != "checkout"
+            || checkout.state != State::Done
+        {
+            return Err(Error::Denied("需要本次分派已完成的检出请求".into()));
+        }
+        let source = checkout
+            .assignment
+            .ok_or_else(|| Error::InvalidState("检出缺少执行分派".into()))?;
+        let source = self.assignment_info(&source)?;
+        let revision = checkout
+            .report
+            .as_ref()
+            .and_then(|r| r.result["revision"].as_str())
+            .ok_or_else(|| Error::InvalidState("检出结果缺少实际版本".into()))?;
+        Ok(Some((source, revision.into())))
+    }
+
+    pub(super) async fn verify_checkout_dependency(
+        &self,
+        request: &CapabilityRequestInfo,
+        cwd: &Path,
+    ) -> Result<()> {
+        if let Some((source, revision)) =
+            self.checkout_source(&request.task, &request.requester, &request.args)?
+        {
+            let prepared: PathBuf = self.assignment_cwd(&source)?;
+            if std::fs::canonicalize(prepared)? != std::fs::canonicalize(cwd)? {
+                return Err(Error::InvalidState("构建目录与已检出目录不一致".into()));
+            }
+            verify_revision(cwd, &revision).await?;
+        }
+        Ok(())
+    }
+}
+
+pub(super) async fn verify_revision(cwd: &Path, revision: &str) -> Result<()> {
+    use crate::workspace::git;
+    let actual = git::run_ok(cwd, &["rev-parse", "HEAD"]).await?;
+    if actual.trim() != revision || !git::is_clean(cwd).await? {
+        return Err(Error::InvalidState(
+            "源码提交或工作区状态已变化，请重新请求检出".into(),
+        ));
+    }
+    Ok(())
+}

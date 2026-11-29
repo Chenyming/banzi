@@ -1,0 +1,446 @@
+//! 会话路由(方案第 1 节 `router`;迁移来源:acp-mux `router.rs`、`session.rs`、`snapshot.rs`)。
+//!
+//! 负责:
+//! - 会话登记表(SQLite `sessions`)和会话信息(R-API-6);
+//! - 会话流:给每个事件编 seq、写快照、推给订阅者;重放和历史分页(R-REC-1、R-API-4);
+//! - **所有 prompt 的唯一入口** [`Router::prompt`]:记录用户消息及来源(R-AUTH-7)、
+//!   会话忙时排队(排队发送),再交给 `host`;
+//! - 轮次状态;
+//! - 待处理项登记表([`attention`]):先到者生效、推送“已处理(由谁)”(R-API-5、R-AUTH-8);
+//! - 推送总线 [`Push`]:网关的每个连接订阅它,按自己的订阅集过滤。
+//!
+//! 不负责:任何编排判断。待处理项被应答后该发生什么(放行工具、批准计划、执行合并)
+//! 由 `orchestrator` 处理,这里只管登记、去重和广播。
+//!
+//! 与 acp-mux 的差异:那里一个 3.9k 行的单线程事件循环同时管 agent 的 RPC、客户端和会话;
+//! 这里 agent 侧的 RPC 已经被引擎适配器吸收,router 只剩会话和订阅,迁移时按上面的职责
+//! 拆成 `mod.rs`(登记、prompt 队列)、`snapshot.rs`、`attention.rs` 三个文件即可。
+
+pub mod attention;
+pub mod snapshot;
+
+use crate::error::{Error, Result};
+use crate::event::{Prompt, SessionEvent, SessionUpdate, Source};
+use crate::host::{Host, SessionRole};
+use crate::ids::{AssignmentId, InstanceId, MemberId, SessionId, TaskId, TeamId};
+use crate::store::Store;
+use crate::store::seq_of;
+use attention::AttentionItem;
+use rusqlite::{OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::Mutex;
+use tokio::sync::broadcast;
+
+/// 会话信息(R-API-6)。`sessions/list`、`sessions/get`、`sessions/changed` 都用它。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionInfo {
+    pub id: SessionId,
+    pub team: TeamId,
+    pub member: MemberId,
+    pub instance: Option<u32>,
+    pub task: Option<TaskId>,
+    /// 当前(或最近一次)服务的分派。
+    pub assignment: Option<AssignmentId>,
+    pub role: SessionRole,
+    /// 所属任务的驱动方;直接对话为 None。字符串取值见 `orchestrator::task::Driver`。
+    pub driver: Option<String>,
+    /// 会话级接管(R-AUTH-6)。
+    pub taken_over: bool,
+    pub title: String,
+    pub cwd: std::path::PathBuf,
+    pub created_at: String,
+    pub updated_at: String,
+    /// 当前活动:最近工具调用标题,或“思考中”“输出中”。
+    pub activity: Option<String>,
+    pub turn: TurnState,
+    /// 最新 seq,即 `session:<id>` 资源的当前游标。
+    pub last_seq: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnState {
+    Idle,
+    Running,
+    /// 运行中且有权限请求或提问在等回答。
+    WaitingForInput,
+}
+
+/// 新建会话登记所需的字段。进程由调用方另行通过 `host` 启动。
+#[derive(Debug, Clone)]
+pub struct NewSession {
+    pub team: TeamId,
+    pub instance: InstanceId,
+    pub role: SessionRole,
+    pub task: Option<TaskId>,
+    pub engine: String,
+    pub cwd: std::path::PathBuf,
+    pub title: Option<String>,
+}
+
+/// 服务端推给客户端的通知。网关把它映射成 banzi 协议的通知方法(`api::methods`)。
+#[derive(Debug, Clone)]
+pub enum Push {
+    /// `sessions/event`,资源 `session:<id>`。
+    SessionEvent(Arc<SessionEvent>),
+    /// `sessions/changed`:新建、关闭、改名、接管状态变化。
+    SessionsChanged(Arc<SessionInfo>),
+    /// `sessions/turn_state`。
+    TurnState {
+        session: SessionId,
+        state: TurnState,
+        stop_reason: Option<crate::event::StopReason>,
+        error: Option<String>,
+    },
+    /// `attention/added`,资源 `attention`。
+    AttentionAdded(Arc<AttentionItem>),
+    /// `attention/resolved`(含由谁、何时、选了什么)。
+    AttentionResolved(Arc<AttentionItem>),
+    /// `tasks/updated`,资源 `task:<id>`;`seq` 是业务事件表的游标。
+    TaskUpdated { task: TaskId, seq: i64 },
+    /// `board/updated`,资源 `board`;发送方负责限速到最多每秒一次。
+    BoardUpdated { seq: i64 },
+}
+
+/// 一页历史(`sessions/history`)。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HistoryPage {
+    pub entries: Vec<SessionEvent>,
+    /// 还有更早的条目时,下一页从这个 seq 之前取。
+    pub before: Option<u64>,
+}
+
+pub struct Router {
+    #[allow(dead_code)]
+    store: Store,
+    #[allow(dead_code)]
+    host: Arc<Host>,
+    pushes: broadcast::Sender<Push>,
+    pub attention: attention::Attention,
+    operations: Mutex<HashMap<SessionId, Arc<tokio::sync::Mutex<()>>>>,
+    stopping: std::sync::atomic::AtomicBool,
+}
+
+impl Router {
+    pub fn new(store: Store, host: Arc<Host>) -> Self {
+        let (pushes, _) = broadcast::channel(1024);
+        Self {
+            attention: attention::Attention::new(store.clone(), pushes.clone()),
+            store,
+            host,
+            pushes,
+            operations: Mutex::new(HashMap::new()),
+            stopping: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+    pub fn begin_shutdown(&self) {
+        self.stopping
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+    pub fn is_stopping(&self) -> bool {
+        self.stopping.load(std::sync::atomic::Ordering::Acquire)
+    }
+    pub fn subscribe(&self) -> broadcast::Receiver<Push> {
+        self.pushes.subscribe()
+    }
+    pub fn push(&self, push: Push) {
+        let _ = self.pushes.send(push);
+    }
+    fn operation(&self, id: &SessionId) -> Arc<tokio::sync::Mutex<()>> {
+        self.operations
+            .lock()
+            .expect("会话操作锁损坏")
+            .entry(id.clone())
+            .or_default()
+            .clone()
+    }
+    pub fn create_session(&self, new: NewSession) -> Result<SessionInfo> {
+        let id = {
+            let conn = self.store.conn();
+            let now = chrono::Utc::now().to_rfc3339();
+            conn.execute("INSERT INTO sessions(team,member,instance,role,task_id,engine,cwd,title,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?9)",params![new.team.as_str(),new.instance.member.as_str(),new.instance.index,serde_json::to_value(new.role)?.as_str(),new.task.as_ref().and_then(|t|seq_of(t.as_str())),new.engine,new.cwd.to_string_lossy(),new.title.unwrap_or_else(||new.instance.member.to_string()),now])?;
+            SessionId::from_seq(conn.last_insert_rowid())
+        };
+        let info = self.get_session(&id)?;
+        self.push(Push::SessionsChanged(Arc::new(info.clone())));
+        Ok(info)
+    }
+    pub fn get_session(&self, id: &SessionId) -> Result<SessionInfo> {
+        if !id.as_str().starts_with("s_") || seq_of(id.as_str()).is_none_or(|n| n <= 0) {
+            return Err(Error::InvalidParams("无效的会话 ID".into()));
+        }
+        self.query_sessions(None, None, Some(id))?
+            .into_iter()
+            .next()
+            .ok_or_else(|| Error::NotFound(format!("会话 {id}")))
+    }
+    fn query_sessions(
+        &self,
+        team: Option<&TeamId>,
+        task: Option<&TaskId>,
+        id: Option<&SessionId>,
+    ) -> Result<Vec<SessionInfo>> {
+        let conn = self.store.conn();
+        let mut stmt=conn.prepare("SELECT s.id,s.team,s.member,s.instance,s.task_id,s.role,s.taken_over,s.title,s.created_at,s.updated_at,s.activity,s.turn,s.last_seq,t.driver,(SELECT id FROM assignments WHERE session_id=s.id ORDER BY id DESC LIMIT 1),s.cwd FROM sessions s LEFT JOIN tasks t ON t.id=s.task_id WHERE (?1 IS NULL OR s.team=?1) AND (?2 IS NULL OR s.task_id=?2) AND (?3 IS NULL OR s.id=?3) ORDER BY s.id")?;
+        let rows=stmt.query_map(params![team.map(|v|v.as_str()),task.and_then(|v|seq_of(v.as_str())),id.and_then(|v|seq_of(v.as_str()))],|r|{
+            Ok(serde_json::json!({"id":SessionId::from_seq(r.get(0)?),"team":r.get::<_,String>(1)?,"member":r.get::<_,String>(2)?,"instance":r.get::<_,Option<u32>>(3)?,"task":r.get::<_,Option<i64>>(4)?.map(TaskId::from_seq),"role":r.get::<_,String>(5)?,"taken_over":r.get::<_,bool>(6)?,"title":r.get::<_,Option<String>>(7)?.unwrap_or_default(),"created_at":r.get::<_,String>(8)?,"updated_at":r.get::<_,String>(9)?,"activity":r.get::<_,Option<String>>(10)?,"turn":r.get::<_,String>(11)?,"last_seq":r.get::<_,i64>(12)?,"driver":r.get::<_,Option<String>>(13)?,"assignment":r.get::<_,Option<i64>>(14)?.map(AssignmentId::from_seq),"cwd":r.get::<_,String>(15)?}))
+        })?;
+        rows.map(|v| Ok(serde_json::from_value(v?)?)).collect()
+    }
+    pub fn list_sessions(
+        &self,
+        team: Option<&TeamId>,
+        task: Option<&TaskId>,
+    ) -> Result<Vec<SessionInfo>> {
+        self.query_sessions(team, task, None)
+    }
+    pub fn rename_session(&self, id: &SessionId, title: &str) -> Result<SessionInfo> {
+        self.get_session(id)?;
+        self.store.conn().execute(
+            "UPDATE sessions SET title=?1,updated_at=?2 WHERE id=?3",
+            params![title, chrono::Utc::now().to_rfc3339(), seq_of(id.as_str())],
+        )?;
+        let info = self.get_session(id)?;
+        self.push(Push::SessionsChanged(Arc::new(info.clone())));
+        Ok(info)
+    }
+    pub fn set_engine_session_id(&self, id: &SessionId, engine_id: &str) -> Result<()> {
+        if self.store.conn().execute(
+            "UPDATE sessions SET engine_session_id=?1 WHERE id=?2",
+            params![engine_id, seq_of(id.as_str())],
+        )? == 0
+        {
+            return Err(Error::NotFound(id.to_string()));
+        }
+        Ok(())
+    }
+    pub fn publish(
+        &self,
+        session: &SessionId,
+        source: Source,
+        assignment: Option<&AssignmentId>,
+        update: SessionUpdate,
+    ) -> Result<()> {
+        let event = {
+            let conn = self.store.conn();
+            let tx = conn.unchecked_transaction()?;
+            let (seq, boundary): (i64, bool) = tx.query_row(
+                "SELECT last_seq,merge_boundary FROM sessions WHERE id=?1",
+                [seq_of(session.as_str())],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            let event = SessionEvent {
+                session: session.clone(),
+                seq: (seq + 1) as u64,
+                ts: chrono::Utc::now(),
+                source,
+                assignment: assignment.cloned(),
+                update,
+            };
+            tx.execute(
+                "INSERT INTO session_events(session_id,seq,event) VALUES(?1,?2,?3)",
+                params![
+                    seq_of(session.as_str()),
+                    event.seq as i64,
+                    serde_json::to_string(&event)?
+                ],
+            )?;
+            snapshot::persist(&tx, &event, boundary)?;
+            let value = serde_json::to_value(&event.update)?;
+            let activity = match value["sessionUpdate"].as_str() {
+                Some("agent_message_chunk") => Some("输出中".to_string()),
+                Some("agent_thought_chunk") => Some("思考中".to_string()),
+                Some("tool_call") => value["title"].as_str().map(str::to_owned),
+                _ => None,
+            };
+            tx.execute("UPDATE sessions SET last_seq=?1,updated_at=?2,merge_boundary=0,activity=COALESCE(?3,activity) WHERE id=?4",params![event.seq as i64,event.ts.to_rfc3339(),activity,seq_of(session.as_str())])?;
+            tx.commit()?;
+            event
+        };
+        self.push(Push::SessionEvent(Arc::new(event)));
+        Ok(())
+    }
+    pub fn history(
+        &self,
+        session: &SessionId,
+        before: Option<u64>,
+        limit: usize,
+    ) -> Result<HistoryPage> {
+        self.get_session(session)?;
+        let limit = limit.clamp(1, 500);
+        let mut entries = snapshot::read_entries(&self.store, session, before, limit + 1)?;
+        let more = entries.len() > limit;
+        if more {
+            entries.remove(0);
+        }
+        let before = if more {
+            entries.first().map(|e| e.seq)
+        } else {
+            None
+        };
+        Ok(HistoryPage { entries, before })
+    }
+    pub fn events_after(&self, session: &SessionId, cursor: u64) -> Result<Vec<SessionEvent>> {
+        let info = self.get_session(session)?;
+        if cursor > info.last_seq {
+            return Err(Error::InvalidParams("游标超过会话末尾".into()));
+        }
+        let conn = self.store.conn();
+        let mut stmt = conn.prepare(
+            "SELECT event FROM session_events WHERE session_id=?1 AND seq>?2 ORDER BY seq",
+        )?;
+        stmt.query_map(params![seq_of(session.as_str()), cursor as i64], |r| {
+            r.get::<_, String>(0)
+        })?
+        .map(|v| Ok(serde_json::from_str(&v?)?))
+        .collect()
+    }
+    pub async fn prompt(&self, session: &SessionId, prompt: Prompt) -> Result<()> {
+        let op = self.operation(session);
+        let _guard = op.lock().await;
+        self.get_session(session)?;
+        if !self.host.is_running(session) {
+            return Err(Error::NotFound(format!("会话 {session} 的实例未运行")));
+        }
+        self.store.conn().execute(
+            "INSERT INTO session_prompts(session_id,prompt) VALUES(?1,?2)",
+            params![
+                seq_of(session.as_str()),
+                serde_json::json!({"source":prompt.source,"content":prompt.content}).to_string()
+            ],
+        )?;
+        self.deliver_next(session).await
+    }
+    async fn deliver_next(&self, session: &SessionId) -> Result<()> {
+        if self.is_stopping() {
+            return Ok(());
+        }
+        let next = {
+            let conn = self.store.conn();
+            let tx = conn.unchecked_transaction()?;
+            let state: String = tx.query_row(
+                "SELECT turn FROM sessions WHERE id=?1",
+                [seq_of(session.as_str())],
+                |r| r.get(0),
+            )?;
+            if state != "idle" {
+                return Ok(());
+            }
+            let next: Option<(i64, String)> = tx
+                .query_row(
+                    "SELECT id,prompt FROM session_prompts WHERE session_id=?1 ORDER BY id LIMIT 1",
+                    [seq_of(session.as_str())],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            if let Some((id, _)) = &next {
+                tx.execute("DELETE FROM session_prompts WHERE id=?1", [id])?;
+                tx.execute(
+                    "UPDATE sessions SET turn='running',merge_boundary=1 WHERE id=?1",
+                    [seq_of(session.as_str())],
+                )?;
+            }
+            tx.commit()?;
+            next
+        };
+        if let Some((_, text)) = next {
+            let value: serde_json::Value = serde_json::from_str(&text)?;
+            let prompt = Prompt {
+                source: serde_json::from_value(value["source"].clone())?,
+                content: serde_json::from_value(value["content"].clone())?,
+            };
+            self.push(Push::TurnState {
+                session: session.clone(),
+                state: TurnState::Running,
+                stop_reason: None,
+                error: None,
+            });
+            for content in &prompt.content {
+                self.publish(
+                    session,
+                    prompt.source,
+                    None,
+                    SessionUpdate::UserMessageChunk(crate::event::acp::ContentChunk::new(
+                        content.clone(),
+                    )),
+                )?;
+            }
+            if let Err(error) = self.host.prompt(session, prompt).await {
+                self.set_turn(session, TurnState::Idle)?;
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+    pub async fn cancel(&self, session: &SessionId) -> Result<()> {
+        let op = self.operation(session);
+        let _guard = op.lock().await;
+        self.get_session(session)?;
+        self.store.conn().execute(
+            "DELETE FROM session_prompts WHERE session_id=?1",
+            [seq_of(session.as_str())],
+        )?;
+        if self.turn_state(session) != TurnState::Idle {
+            self.host.cancel(session).await?;
+        }
+        Ok(())
+    }
+    pub async fn on_turn_ended(
+        &self,
+        session: &SessionId,
+        reason: crate::event::StopReason,
+        error: Option<String>,
+    ) -> Result<()> {
+        let op = self.operation(session);
+        let _guard = op.lock().await;
+        self.store.conn().execute("UPDATE sessions SET turn='idle',merge_boundary=1,activity=NULL,stop_reason=?,turn_error=? WHERE id=?",params![serde_json::to_value(reason)?.as_str(),error,seq_of(session.as_str())])?;
+        self.push(Push::TurnState {
+            session: session.clone(),
+            state: TurnState::Idle,
+            stop_reason: Some(reason),
+            error,
+        });
+        self.deliver_next(session).await
+    }
+    pub fn set_turn(&self, session: &SessionId, state: TurnState) -> Result<()> {
+        self.store.conn().execute("UPDATE sessions SET turn=?1,merge_boundary=CASE WHEN ?1='idle' THEN 1 ELSE merge_boundary END,activity=CASE WHEN ?1='idle' THEN NULL ELSE activity END WHERE id=?2",params![serde_json::to_value(state)?.as_str(),seq_of(session.as_str())])?;
+        self.push(Push::TurnState {
+            session: session.clone(),
+            state,
+            stop_reason: None,
+            error: None,
+        });
+        Ok(())
+    }
+    pub fn turn_state(&self, session: &SessionId) -> TurnState {
+        self.get_session(session)
+            .map(|s| s.turn)
+            .unwrap_or(TurnState::Idle)
+    }
+    pub fn close_session(&self, session: &SessionId) -> Result<()> {
+        let conn = self.store.conn();
+        let tx = conn.unchecked_transaction()?;
+        tx.execute("UPDATE sessions SET closed_at=?1,turn='idle',merge_boundary=1,activity=NULL WHERE id=?2",params![chrono::Utc::now().to_rfc3339(),seq_of(session.as_str())])?;
+        tx.execute(
+            "DELETE FROM session_prompts WHERE session_id=?1",
+            [seq_of(session.as_str())],
+        )?;
+        tx.commit()?;
+        drop(conn);
+        let info = self.get_session(session)?;
+        self.push(Push::SessionsChanged(Arc::new(info)));
+        Ok(())
+    }
+    pub fn set_taken_over(&self, session: &SessionId, taken_over: bool) -> Result<SessionInfo> {
+        self.get_session(session)?;
+        self.store.conn().execute(
+            "UPDATE sessions SET taken_over=?1 WHERE id=?2",
+            params![taken_over, seq_of(session.as_str())],
+        )?;
+        let info = self.get_session(session)?;
+        self.push(Push::SessionsChanged(Arc::new(info.clone())));
+        Ok(info)
+    }
+}

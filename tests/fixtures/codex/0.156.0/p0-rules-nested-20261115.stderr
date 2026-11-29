@@ -1,0 +1,1 @@
+2026-11-14T16:19:40.905455Z ERROR codex_app_server: Invalid configuration; using defaults. filesystem glob path `**/AGENTS.md` only supports `deny` access; use an exact path or trailing `/**` for `read` subtree access
