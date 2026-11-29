@@ -1,6 +1,6 @@
 # banzi:方案设计与实现
 
-> 版本:v0.4.15(2026-11-23)。上层文档:[方向讨论](banzi-01-方向讨论.md)、[需求设计](banzi-02-需求设计.md);排期见[开发计划](banzi-04-开发计划.md)
+> 版本:v0.5.0(2026-11-29)。上层文档:[方向讨论](banzi-01-方向讨论.md)、[需求设计](banzi-02-需求设计.md);事件规范见[会话事件模型](banzi-05-会话事件模型.md);排期见[开发计划](banzi-04-开发计划.md)
 > 本文随实现调整;与上层文档冲突时以上层为准。需求编号(如 R-TASK-5)指向需求设计
 > 项目组能力目录和委派请求为阶段 2a 设计。第 13 节保留已完成的历史实测。
 
@@ -8,53 +8,53 @@
 
 ```mermaid
 flowchart TB
-    subgraph clients["客户端"]
-        editor["ACP 编辑器(stdio 桥接)"]
-        app["Android App"]
-        cli["CLI"]
-    end
+ subgraph clients["客户端"]
+ editor["ACP 编辑器(stdio 桥接)"]
+ app["Android App"]
+ cli["CLI"]
+ end
 
-    subgraph daemon["banzi daemon"]
-        gw["网关<br/>设备令牌认证、版本握手"]
-        router["会话路由<br/>多端观察、先到者生效<br/>重放、分页"]
-        orch["编排<br/>任务、能力请求、分派、命令执行<br/>唤醒、限额、控制权、熔断"]
-        host["agent 托管<br/>每个实例一个进程<br/>引擎适配器、运行目录"]
-        ws["工作区与记忆<br/>worktree、提交与合并、检查点<br/>记忆和提议"]
-        rec["记录<br/>消息流、事件、快照"]
-        store[("SQLite")]
-        notify["通知(ntfy)"]
-        mcp["banzi 工具<br/>给 superagent:编排工具<br/>给成员:上报、能力请求、命令工具、项目组信息、记忆"]
-    end
+ subgraph daemon["banzi daemon"]
+ gw["网关<br/>设备令牌认证、版本握手"]
+ router["会话路由<br/>多端观察、先到者生效<br/>重放、分页"]
+ orch["编排<br/>任务、能力请求、分派、命令执行<br/>唤醒、限额、控制权、熔断"]
+ host["agent 托管<br/>每个实例一个进程<br/>引擎适配器、运行目录"]
+ ws["工作区与记忆<br/>worktree、提交与合并、检查点<br/>记忆和提议"]
+ rec["记录<br/>消息流、事件、快照"]
+ store[("SQLite")]
+ notify["通知(ntfy)"]
+ mcp["banzi 工具<br/>给 superagent:编排工具<br/>给成员:上报、能力请求、命令工具、项目组信息、记忆"]
+ end
 
-    subgraph external["技能中心(独立项目)"]
-        skillmcp["技能中心本地 MCP<br/>每个会话一个,由 banzi 注入"]
-        center["技能中心服务"]
-    end
+ subgraph external["技能中心(独立项目)"]
+ skillmcp["技能中心本地 MCP<br/>每个会话一个,由 banzi 注入"]
+ center["技能中心服务"]
+ end
 
-    subgraph agents["agent 进程"]
-        sa["superagent 会话<br/>每个任务一个"]
-        members["成员实例<br/>Claude Code / Codex / 以后的其他引擎"]
-    end
+ subgraph agents["agent 进程"]
+ sa["superagent 会话<br/>每个任务一个"]
+ members["成员实例<br/>Claude Code / Codex / 以后的其他引擎"]
+ end
 
-    editor -- "ACP 投影(banzi acp 桥接)" --> gw
-    app -- "banzi 协议(JSON-RPC over WebSocket)" --> gw
-    cli -- "banzi 协议(本机 socket)" --> gw
-    gw --> router
-    router <--> orch
-    orch <--> host
-    orch <--> ws
-    orch --> rec --> store
-    orch --> store
-    orch --> notify
-    host <-- "Claude Code 适配器:headless stream-json + 控制消息<br/>prompt、取消、权限请求、提问、banzi 工具" --> sa
-    host <-- "适配器:各引擎的官方通道(同上)" --> members
-    host -- "agent 对 banzi 工具的调用" --> mcp
-    members -. "仅接收不了内带工具的引擎:MCP 转接程序" .-> mcp
-    mcp --> orch
-    sa -. "MCP(按范围)" .-> skillmcp
-    members -. "MCP(按范围)" .-> skillmcp
-    skillmcp -- "HTTP" --> center
-    orch -- "skit:分派前预加载" --> center
+ editor -- "ACP 投影(banzi acp 桥接)" --> gw
+ app -- "banzi 协议(JSON-RPC over WebSocket)" --> gw
+ cli -- "banzi 协议(本机 socket)" --> gw
+ gw --> router
+ router <--> orch
+ orch <--> host
+ orch <--> ws
+ orch --> rec --> store
+ orch --> store
+ orch --> notify
+ host <-- "Claude Code 适配器:headless stream-json + 控制消息<br/>prompt、取消、权限请求、提问、banzi 工具" --> sa
+ host <-- "适配器:各引擎的官方通道(同上)" --> members
+ host -- "agent 对 banzi 工具的调用" --> mcp
+ members -. "仅接收不了内带工具的引擎:MCP 转接程序" .-> mcp
+ mcp --> orch
+ sa -. "MCP(按范围)" .-> skillmcp
+ members -. "MCP(按范围)" .-> skillmcp
+ skillmcp -- "HTTP" --> center
+ orch -- "skit:分派前预加载" --> center
 ```
 
 **模块与 crate 划分(从 acp-mux 迁出):**
@@ -63,9 +63,9 @@ flowchart TB
 |---|---|---|
 | `gateway` | WebSocket / 本机 socket、设备令牌、协议版本握手、失败限流 | acp-mux `gateway.rs`,去掉 Zed `paths` 依赖 |
 | `router` | 会话的多端观察、待处理项先到者生效、重放与分页、轮次状态、排队发送 | acp-mux `router.rs`、`snapshot.rs` |
-| `api` | banzi 协议(第 11.2 节):方法、订阅与游标、待处理项、会话流;会话流事件复用 ACP `SessionUpdate` 类型 | 新,部分来自 acp-mux 的扩展方法 |
-| `acp_bridge` | `banzi acp`:编辑器侧的标准 ACP v1 agent,把 banzi 协议投影为会话子集(第 11.3 节) | acp-mux `attach.rs` 改造 |
-| `engine` | 引擎适配器 trait、统一事件模型(复用 ACP schema 类型)、Claude Code headless 适配器、Codex app-server 适配器、fake 适配器 | 新 |
+| `api` | 完全自研的 banzi 协议(第 11.2 节):方法、订阅与游标、待处理项、会话流;会话流采用自研[会话事件模型](banzi-05-会话事件模型.md),不依赖 ACP schema | 新,部分来自 acp-mux 的扩展方法 |
+| `acp_bridge` | `banzi acp`:编辑器侧的标准 ACP v1 agent,把 banzi 协议与自研会话事件单向投影为会话子集(第 11.3 节);整个仓库唯一依赖 ACP schema 的模块 | acp-mux `attach.rs` 改造 |
+| `engine` | 引擎适配器 trait、banzi 自研统一事件模型(零 ACP 依赖)、Codex app-server 适配器、agy 适配器、Claude Code headless 适配器、fake 适配器 | 新 |
 | `config` | TOML 加载、校验、热加载 | 新 |
 | `host` | 实例进程生命周期、运行目录生成、凭据链接;通过 `engine` 启动会话 | acp-mux `agent.rs` 扩展 |
 | `orchestrator` | 任务 / 分派 / 请求状态机、请求转交驱动方、唤醒、限额、熔断、控制权 | 新 |
@@ -86,7 +86,7 @@ flowchart TB
 
 ### 2.1 引擎适配器
 
-**边界:** 适配器是 banzi 与 agent 之间唯一的接口。编排、记录、客户端代码只看到统一的会话操作和事件模型,不出现引擎特有的类型。
+**边界:** 适配器是 banzi 与 agent 之间唯一的接口。编排、记录、客户端代码只看到统一的会话操作和 banzi 自研事件模型,不出现引擎特有的类型,也不引入 ACP 依赖。
 
 **会话操作(trait):**
 
@@ -101,7 +101,7 @@ flowchart TB
 | banzi 工具的调用 | 工具名、参数;结果 | 内带:banzi 登记为 `type: "sdk"` 的 MCP 服务,帧走控制请求 `mcp_message` | 待实测:客户端登记工具(内带),否则 MCP 配置挂转接程序 |
 | 更新 banzi 工具表 | 工具表 | 经 `mcp_message` 发 `tools/list_changed` | 待实测 |
 
-**事件模型:** 复用 `agent-client-protocol-schema` 的类型作为数据结构(不用它的 RPC):消息块、思考块、工具调用及更新(含 diff、终端输出)、计划、用量、权限请求、模式变化、轮次结束及原因。适配器把 headless 的 stream-json 事件和 app-server 的通知翻译成这套类型;客户端侧因此零翻译。
+**事件模型:** 使用完全自研的[会话事件模型](banzi-05-会话事件模型.md)(不依赖 `agent-client-protocol-schema`):流式文本、思考摘要、工具调用及更新(含 diff、终端输出)、计划、设置变更、用量、轮次起止;编排原生事件(`assignment_brief`、`member_report`、`capability_request_updated`)与待处理引用(`attention_ref`)由 daemon 补充写入。适配器把各引擎的原生输出翻译成这套自研类型;banzi 协议客户端零翻译,编辑器侧由 `acp_bridge` 做单向投影。
 
 **控制全部直连(R-ENG-9):** 上表的每一行都发生在适配器与引擎之间的那一条通道上,不经 MCP 转发。引擎发来的权限请求、提问、banzi 工具调用由适配器的读循环接住,变成统一事件交给上游,事件里带一个一次性的回答通道;上游回答后,适配器按引擎的格式写回。因此在适配器之上,所有引擎的权限请求是同一条路:适配器事件 → 编排的授权判定(第 4.7 节)→ 需要时生成待处理项推给客户端 → 回答 → 适配器。
 
@@ -124,13 +124,14 @@ flowchart TB
 - **Claude Code（后续接入）:** 实测 headless 模式,Rust 直接解析 NDJSON,进程模型与现在一致。stdin / stdout 上除了普通的 stream-json 消息,还有 Agent SDK 使用的控制消息(`control_request` / `control_response`):`--permission-prompt-tool stdio` 让权限请求以 `can_use_tool` 控制请求发出,请求里带完整的工具输入;取消、换模型、换权限模式也是控制请求;banzi 工具登记为内带的 MCP 服务,帧走 `mcp_message`。这些名字在 claude 2.1.309 的可执行文件里核对过存在,但控制消息没有作为线上格式单独成文,将在 Claude 接入前实测;走不通时改为 Node 边车调 Agent SDK(R-ENG-8),对 banzi 说同一套适配器协议。hooks 通过成员运行目录的 settings 配置。
 - **Codex:** app-server 是 Codex IDE 扩展和 SDK 使用的官方协议;用 `codex app-server generate-json-schema` 从固定版本生成类型并入库,升级版本时重新生成并跑契约测试。
 - **fake:** 已实现本地 JSON v1 脚本，按会话内轮次顺序回放事件，经 responder 等待权限、提问和内带工具结果，支持取消、延时、挂起、故障。脚本相对配置目录解析，无脚本时回声。Host 和 daemon 主链路已有集成测试，格式与可运行样例见 [fake 文档](../api/06-fake.md)。恢复、分叉和原生技能的能力声明为 `false`。
-- **通用 ACP 适配器:** 可加回功能;内部模型沿用 ACP 词汇,成本低。
-- **以后的引擎(R-ENG-11…13):** 接入前各自实测,在第 13 节加一列。
-  - 三条原则:优先适配器直连,用不了的回退 MCP;每种引擎按实际情况定,没有的能力在能力声明里填否,不补做;差异由适配器覆盖,上游不变。
-  - pi:RPC 模式(stdin / stdout 上的 JSON 行)。pi 本身没有权限控制,也不支持 MCP;权限请求这项能力为否,不做权限相关的开发;banzi 工具的送达方式待实测(pi 的扩展可以注册工具)。
-  - opencode:`opencode serve` 的 HTTP 接口和事件流;权限请求是服务端事件,用 HTTP 回应;支持 MCP 配置,banzi 工具内带不了时走转接。
-  - 自研 agent:直接实现适配器协议,权限请求、提问、banzi 工具都在协议里,全部内带。
-- **外置适配器与适配器协议(R-ENG-8):** 适配器有两种写法。内置适配器是 banzi 里的模块(Claude Code、Codex);外置适配器是一个独立程序,在 stdin / stdout 上说 banzi 适配器协议,banzi 里只有一个通用的 `external` 适配器负责启动和转发(`[engines.<名>] adapter = "external"`,`command`、`args`)。协议就是本节的会话操作、事件模型和能力声明的 JSON 形式(JSON-RPC,一行一帧,一个进程一个会话),定义在 banzi 仓库的 `docs/adapter-protocol.md`(版本 1,已确认;banzi 一侧和参考程序 `banzi fake-agent` 已实现)。自研 agent 直接实现它;其他引擎走内置还是写边车,接入时定。
+- **通用 ACP 适配器:** 可加回功能;如需接入原生 ACP agent,在适配器内部做 ACP → banzi 自研事件翻译。
+- **以后的引擎(R-ENG-11…13、15):** 接入前各自实测,在第 13 节加一列。
+ - 三条原则:优先适配器直连,用不了的回退 MCP;每种引擎按实际情况定,没有的能力在能力声明里填否,不补做;差异由适配器覆盖,上游不变。
+ - agy(Antigravity CLI,优先接入):先实测 `--input-format stream-json --output-format stream-json`,按实测结果定案取消、权限、工具投递和恢复能力,再选内置模块或外置适配器,直接输出 banzi 自研事件模型(不涉及 ACP)。
+ - pi:RPC 模式(stdin / stdout 上的 JSON 行)。pi 本身没有权限控制,也不支持 MCP;权限请求这项能力为否,不做权限相关的开发;banzi 工具的送达方式待实测(pi 的扩展可以注册工具)。
+ - opencode:`opencode serve` 的 HTTP 接口和事件流;权限请求是服务端事件,用 HTTP 回应;支持 MCP 配置,banzi 工具内带不了时走转接。
+ - 自研 agent:直接实现适配器协议,权限请求、提问、banzi 工具都在协议里,全部内带。
+- **外置适配器与适配器协议(R-ENG-8):** 适配器有两种写法。内置适配器是 banzi 里的模块(Claude Code、Codex);外置适配器是一个独立程序,在 stdin / stdout 上说 banzi 适配器协议,banzi 里只有一个通用的 `external` 适配器负责启动和转发(`[engines.<名>] adapter = "external"`,`command`、`args`)。协议就是本节的会话操作、自研[会话事件模型](banzi-05-会话事件模型.md)和能力声明的 JSON 形式(JSON-RPC,一行一帧,一个进程一个会话),定义在 banzi 仓库的 `docs/adapter-protocol.md`(随自研事件模型同步更新;banzi 一侧和参考程序 `banzi fake-agent` 已实现)。自研 agent 直接实现它;其他引擎走内置还是写边车,接入时定。
 - **新增一种引擎的工作范围:** 一个适配器模块(翻译规则写成纯函数,用录制的真实输出做契约测试)、如实填写能力声明、配置里加一个适配器类型、第 13 节加一列。适配器以外的模块不改;需要改时说明统一模型缺东西,先补模型。
 
 **版本与自检:** 引擎版本写在配置中;适配器启动时检查版本和关键参数是否被接受,不满足时该引擎标红,不影响其他引擎。原始消息按适配器原生格式记录(第 8 节),不做二次翻译。
@@ -141,23 +142,23 @@ flowchart TB
 
 ```toml
 [gateway]
-listen = "127.0.0.1:8765"            # App(WebSocket);经 VPN 或 frp 访问
-socket = "~/.local/state/banzi/control.sock"   # CLI 和 banzi acp 桥接
+listen = "127.0.0.1:8765" # App(WebSocket);经 VPN 或 frp 访问
+socket = "~/.local/state/banzi/control.sock" # CLI 和 banzi acp 桥接
 
 [engines.claude]
-adapter = "claude-headless"       # 官方 headless 模式,见第 2.1 节
+adapter = "claude-headless" # 官方 headless 模式,见第 2.1 节
 command = "claude"
-version = "2.1.x"                 # 固定版本,启动时自检
+version = "2.1.x" # 固定版本,启动时自检
 
 [engines.codex]
-adapter = "codex-app-server"      # 官方 app-server(JSON-RPC over stdio)
+adapter = "codex-app-server" # 官方 app-server(JSON-RPC over stdio)
 command = "codex"
 version = "0.129.x"
 
 [engines.fake]
-adapter = "fake"                  # 测试和 App fake 环境
+adapter = "fake" # 测试和 App fake 环境
 
-# [engines.myagent]               # 外置适配器:一个说 banzi 适配器协议的独立程序(自研 agent、边车)
+# [engines.myagent] # 外置适配器:一个说 banzi 适配器协议的独立程序(自研 agent、边车)
 # adapter = "external"
 # command = "/usr/local/bin/myagent"
 # args = ["--banzi"]
@@ -179,11 +180,11 @@ skills = ["orchestration"]
 engine = "claude"
 description = "写代码,跑检查和测试"
 mode = "acceptEdits"
-thinking = "high"                 # 思考深度;取值由引擎决定,原样传给适配器
+thinking = "high" # 思考深度;取值由引擎决定,原样传给适配器
 mcp = ["context7"]
-skill_scope = { tags = ["git"] }  # 能检索到的技能范围
-skills = ["git-commit"]           # 每次启动都预加载的技能
-# options = { … }                 # 其余引擎特有的配置,键值原样传给适配器
+skill_scope = { tags = ["git"] } # 能检索到的技能范围
+skills = ["git-commit"] # 每次启动都预加载的技能
+# options = { … } # 其余引擎特有的配置,键值原样传给适配器
 
 [agents.reviewer]
 engine = "codex"
@@ -203,9 +204,9 @@ description = "整理文档、笔记之类的轻量工作"
 agent = "orchestrator"
 
 [skills]
-mode = "native"                          # native | center
+mode = "native" # native | center
 local_library = "~/.config/banzi/skills"
-skit = "skit"                        # 技能中心工具;同一个可执行文件:`skit mcp` 作为本地 MCP 注入,`skit load` 用于预加载
+skit = "skit" # 技能中心工具;同一个可执行文件:`skit mcp` 作为本地 MCP 注入,`skit load` 用于预加载
 cache = "~/.cache/skit"
 
 [auth]
@@ -213,8 +214,8 @@ claude_home = "~/.claude"
 codex_home = "~/.codex"
 
 [limits]
-max_agents_total = 8             # 实例进程上限,按内存定
-idle_timeout_minutes = 30        # 空闲实例回收
+max_agents_total = 8 # 实例进程上限,按内存定
+idle_timeout_minutes = 30 # 空闲实例回收
 default_assignment_max_turns = 50
 default_assignment_max_minutes = 120
 default_task_max_wakeups = 30
@@ -260,12 +261,12 @@ rules_file = "rules/zed.md"
 [roots.server]
 path = "/home/me/src/zed-editor"
 max_access = "write"
-direct_write = "exclusive"       # off | exclusive
+direct_write = "exclusive" # off | exclusive
 require_clean = false
 commands = { check = "./script/clippy", checkpoint = "git add -A && git commit -m 'banzi: 工作提交' && git rev-parse HEAD" }
 
 [roots.server-build-src]
-path = "/home/me/src/zed-build"  # 预先登记的构建源码目录
+path = "/home/me/src/zed-build" # 预先登记的构建源码目录
 max_access = "write"
 direct_write = "exclusive"
 commands = { build = "cargo build -p acp_mux", checkout = "git switch --detach" }
@@ -277,7 +278,7 @@ direct_write = "off"
 commands = { test = "./gradlew :app:testDebugUnitTest" }
 
 [roots.notes]
-path = "/home/me/notes"          # 不是 Git 仓库,只能直接写
+path = "/home/me/notes" # 不是 Git 仓库,只能直接写
 max_access = "write"
 direct_write = "exclusive"
 
@@ -290,19 +291,19 @@ cache_disk_limit_gb = 200
 
 # ---- superagent:每个项目组有且只有一个 ----
 [superagent]
-# agent = "orchestrator"         # 不写用全局 [superagent] agent
+# agent = "orchestrator" # 不写用全局 [superagent] agent
 plan_approval = true
 max_concurrent_tasks = 3
 max_workers = 4
 extra_rules = "改动超过 3 个 crate 时拆成多个子任务"
-skills = ["zed-team-conventions"]   # 在 agent 定义的技能之外追加
+skills = ["zed-team-conventions"] # 在 agent 定义的技能之外追加
 
 # ---- 成员:引用一个 agent 定义,加上只属于本项目的绑定 ----
 [[members]]
 id = "server-dev"
 agent = "coder"
-description = "acp-mux 服务端的 Rust 开发"   # 不写用 agent 定义的
-skill_scope = { tags = ["rust", "acp"] }     # 技能只能追加,不能减少
+description = "acp-mux 服务端的 Rust 开发" # 不写用 agent 定义的
+skill_scope = { tags = ["rust", "acp"] } # 技能只能追加,不能减少
 workdir = "server"
 mode = "worktree"
 read = ["acp-spec"]
@@ -315,7 +316,7 @@ agent = "coder"
 description = "在配置好的源码目录执行编译，定位构建错误并上报结果"
 workdir = "server-build-src"
 mode = "direct"
-capabilities = ["build"]          # 本成员具备的能力，供驱动方选择
+capabilities = ["build"] # 本成员具备的能力，供驱动方选择
 tools = ["build"]
 max_instances = 1
 cache_env = { CARGO_TARGET_DIR = "{cache}/target" }
@@ -332,7 +333,7 @@ max_instances = 1
 
 [[members]]
 id = "android-dev"
-agent = "coder"                  # 同一个 agent 定义,绑到另一个目录
+agent = "coder" # 同一个 agent 定义,绑到另一个目录
 description = "Android 客户端开发"
 skill_scope = { tags = ["android"] }
 workdir = "app"
@@ -358,8 +359,8 @@ mode = "direct"
 
 [[members]]
 id = "reviewer"
-agent = "reviewer"               # 职责说明用 agent 定义的
-workdirs = ["server", "app"]     # 通用成员:分派时由驱动方指定
+agent = "reviewer" # 职责说明用 agent 定义的
+workdirs = ["server", "app"] # 通用成员:分派时由驱动方指定
 mode = "read"
 
 [[members]]
@@ -371,17 +372,17 @@ role = "memory_curator"
 
 # ---- 项目组能力目录(第 4.3 节)----
 [[capabilities]]
-id = "build"                      # 生成 request_build
+id = "build" # 生成 request_build
 description = "请求构建执行成员配置的服务端源码。可引用已完成的检出请求。返回请求 ID，结果由 banzi 回送"
 requesters = ["server-dev", "reviewer"]
 input_schema = { type = "object", required = ["target"], additionalProperties = false, properties = { target = { enum = ["acp_mux"] }, checkout_request = { type = "string" } } }
 history_match_fields = ["target"] # 代分派时比较构建目标，检出结果仍从当前请求取
 result_schema = { type = "object", required = ["workdir", "exit_code", "log_path", "summary"], properties = { workdir = { type = "string" }, revision = { type = "string" }, dirty = { type = "boolean" }, exit_code = { type = "integer" }, log_path = { type = "string" }, summary = { type = "string" } } }
-timeout_minutes = 20              # 从受理起算，包含排队
+timeout_minutes = 20 # 从受理起算，包含排队
 max_calls_per_task = 20
 
 [[capabilities]]
-id = "checkout"                   # 生成 request_checkout
+id = "checkout" # 生成 request_checkout
 description = "请求在配置好的构建源码目录检出授权的 Git 提交。返回请求 ID，成功后可交给编译请求引用"
 requesters = ["server-dev"]
 input_schema = { type = "object", required = ["revision"], additionalProperties = false, properties = { revision = { type = "string" } } }
@@ -414,18 +415,18 @@ command = "checkpoint"
 [[tools]]
 name = "check"
 description = "在当前 worktree 运行静态检查,返回退出码和错误摘要"
-command = "check"                # 引用 roots.<workdir>.commands 中的键;按调用方的工作目录解析
+command = "check" # 引用 roots.<workdir>.commands 中的键;按调用方的工作目录解析
 input_schema = { type = "object", properties = {} }
-tail_lines = 200                 # 交回给调用方的输出尾部行数
+tail_lines = 200 # 交回给调用方的输出尾部行数
 max_calls_per_task = 20
-# timeout_minutes = 120          # 可选,默认不限时
+# timeout_minutes = 120 # 可选,默认不限时
 
 [[tools]]
 name = "test"
 description = "在当前 worktree 运行测试;filter 为测试名过滤"
 command = "test"
 input_schema = { type = "object", properties = { filter = { type = "string" } } }
-args_template = "{filter}"       # 校验后的参数拼接到命令末尾
+args_template = "{filter}" # 校验后的参数拼接到命令末尾
 tail_lines = 300
 max_calls_per_task = 20
 
@@ -433,7 +434,7 @@ max_calls_per_task = 20
 [[templates]]
 id = "release-check"
 title = "发版前检查"
-driver = "superagent"            # 流程固定,一开始就交给 superagent;不写则由我驱动
+driver = "superagent" # 流程固定,一开始就交给 superagent;不写则由我驱动
 members = ["reviewer", "server-build"]
 prompt = "审查 {版本} 相对上一个 tag 的改动，按需请求构建已配置的源码目录，列出风险"
 ```
@@ -534,35 +535,35 @@ prompt = "审查 {版本} 相对上一个 tag 的改动，按需请求构建已�
 
 ```mermaid
 sequenceDiagram
-    participant A as server-dev（请求方）
-    participant S as banzi
-    participant D as 我或 superagent（驱动方）
-    participant C as server-checkout（检出成员）
-    participant B as server-build（执行方）
+ participant A as server-dev（请求方）
+ participant S as banzi
+ participant D as 我或 superagent（驱动方）
+ participant C as server-checkout（检出成员）
+ participant B as server-build（执行方）
 
-    opt 需要检出指定版本
-        A->>S: request_checkout(revision)
-        S-->>A: 检出请求 ID、等待分派
-        S-->>D: 有待分派的检出请求
-        D->>S: assign(server-checkout, request=检出请求 ID)
-        S->>C: 分派检出，使用成员配置的目录
-        C->>S: report（检出结果）
-        S-->>A: 检出请求完成，回送目录和实际版本
-    end
-    A->>S: request_build(target, checkout_request?)
-    S-->>A: 请求 ID、已受理
-    Note over A: 可继续当前轮次<br/>等待结果时结束本轮
-    alt 已开启且有唯一合格的历史选择
-        Note over S: 沿用历史成员，记录分派依据
-    else 由驱动方分派
-        S-->>D: 有待分派的编译请求
-        D->>S: assign(server-build, request=编译请求 ID)
-    end
-    S->>B: 启动分派，使用成员配置的源码目录
-    B->>S: build()
-    S-->>B: 命令结果（退出码、日志）
-    B->>S: report（命令请求 ID、摘要）
-    S-->>A: 回送请求 ID、实际源码信息、退出码、摘要、日志
+ opt 需要检出指定版本
+ A->>S: request_checkout(revision)
+ S-->>A: 检出请求 ID、等待分派
+ S-->>D: 有待分派的检出请求
+ D->>S: assign(server-checkout, request=检出请求 ID)
+ S->>C: 分派检出，使用成员配置的目录
+ C->>S: report（检出结果）
+ S-->>A: 检出请求完成，回送目录和实际版本
+ end
+ A->>S: request_build(target, checkout_request?)
+ S-->>A: 请求 ID、已受理
+ Note over A: 可继续当前轮次<br/>等待结果时结束本轮
+ alt 已开启且有唯一合格的历史选择
+ Note over S: 沿用历史成员，记录分派依据
+ else 由驱动方分派
+ S-->>D: 有待分派的编译请求
+ D->>S: assign(server-build, request=编译请求 ID)
+ end
+ S->>B: 启动分派，使用成员配置的源码目录
+ B->>S: build()
+ S-->>B: 命令结果（退出码、日志）
+ B->>S: report（命令请求 ID、摘要）
+ S-->>A: 回送请求 ID、实际源码信息、退出码、摘要、日志
 ```
 
 - **受理。** banzi 从会话取得项目组、任务和请求方分派，校验请求权限、参数和限额，持久化请求并返回 ID。引用检出结果时，校验它已成功、属于同一任务且调用方有权引用。
@@ -596,63 +597,63 @@ sequenceDiagram
 
 ```mermaid
 stateDiagram-v2
-    state "新建" as New
-    state "规划中" as Planning
-    state "待批准计划" as AwaitPlan
-    state "执行中" as Running
-    state "等待我" as WaitMe
-    state "已完成" as Done
-    state "失败" as Failed
-    state "已取消" as Cancelled
+ state "新建" as New
+ state "规划中" as Planning
+ state "待批准计划" as AwaitPlan
+ state "执行中" as Running
+ state "等待我" as WaitMe
+ state "已完成" as Done
+ state "失败" as Failed
+ state "已取消" as Cancelled
 
-    [*] --> New
-    New --> Planning: superagent 会话就绪(驱动方为 superagent / collab)
-    New --> Running: 驱动方为 me
-    Planning --> AwaitPlan: 提交计划(开启计划审批)
-    Planning --> Running: 未开启计划审批
-    AwaitPlan --> Running: 我批准
-    AwaitPlan --> Planning: 我退回
-    Running --> WaitMe: 限额超出、ask_me、合并待确认、中断
-    WaitMe --> Running: 我处理后继续
-    Running --> Done: finish(我或 superagent)
-    Running --> Failed: fail(我或 superagent)
-    Running --> Cancelled: 我取消
-    WaitMe --> Cancelled: 我取消
-    Done --> [*]
-    Failed --> [*]
-    Cancelled --> [*]
+ [*] --> New
+ New --> Planning: superagent 会话就绪(驱动方为 superagent / collab)
+ New --> Running: 驱动方为 me
+ Planning --> AwaitPlan: 提交计划(开启计划审批)
+ Planning --> Running: 未开启计划审批
+ AwaitPlan --> Running: 我批准
+ AwaitPlan --> Planning: 我退回
+ Running --> WaitMe: 限额超出、ask_me、合并待确认、中断
+ WaitMe --> Running: 我处理后继续
+ Running --> Done: finish(我或 superagent)
+ Running --> Failed: fail(我或 superagent)
+ Running --> Cancelled: 我取消
+ WaitMe --> Cancelled: 我取消
+ Done --> [*]
+ Failed --> [*]
+ Cancelled --> [*]
 ```
 
 **分派:**
 
 ```mermaid
 stateDiagram-v2
-    state "排队" as Queued
-    state "运行中" as Running
-    state "等待工具结果、能力结果或写入权" as Waiting
-    state "受阻" as Blocked
-    state "已完成" as Done
-    state "失败" as Failed
-    state "已取消" as Cancelled
-    state "已中断" as Interrupted
+ state "排队" as Queued
+ state "运行中" as Running
+ state "等待工具结果、能力结果或写入权" as Waiting
+ state "受阻" as Blocked
+ state "已完成" as Done
+ state "失败" as Failed
+ state "已取消" as Cancelled
+ state "已中断" as Interrupted
 
-    [*] --> Queued
-    Queued --> Running: 有空闲实例
-    Running --> Waiting: 提交请求后结束本轮,或等待写入权
-    Waiting --> Running: 被唤醒且取得运行名额
-    Waiting --> Cancelled: superagent 或我取消
-    Waiting --> Interrupted: daemon 或进程退出
-    Running --> Blocked: report blocked 或提问
-    Blocked --> Running: 得到回答
-    Running --> Done: report done（普通分派按工作区规则自动提交）
-    Running --> Failed: report failed;轮次或墙钟超限
-    Running --> Cancelled: superagent 或我取消
-    Running --> Interrupted: daemon 或进程退出
-    Done --> Running: continue_of 续接
-    Done --> [*]
-    Failed --> [*]
-    Cancelled --> [*]
-    Interrupted --> [*]
+ [*] --> Queued
+ Queued --> Running: 有空闲实例
+ Running --> Waiting: 提交请求后结束本轮,或等待写入权
+ Waiting --> Running: 被唤醒且取得运行名额
+ Waiting --> Cancelled: superagent 或我取消
+ Waiting --> Interrupted: daemon 或进程退出
+ Running --> Blocked: report blocked 或提问
+ Blocked --> Running: 得到回答
+ Running --> Done: report done（普通分派按工作区规则自动提交）
+ Running --> Failed: report failed;轮次或墙钟超限
+ Running --> Cancelled: superagent 或我取消
+ Running --> Interrupted: daemon 或进程退出
+ Done --> Running: continue_of 续接
+ Done --> [*]
+ Failed --> [*]
+ Cancelled --> [*]
+ Interrupted --> [*]
 ```
 
 **工具请求:** 排队 → 执行中 → 已完成 / 失败 / 超时 / 已取消。`tasks/cancel_tool {request}`(CLI `tasks cancel-tool`,superagent 工具 `cancel_tool`)只取消指定请求,运行中会回收其进程组,不影响其他请求;状态和终态事件同事务条件更新。失败在配置窗口内达到熔断阈值后通知 superagent 一次,等待我重置。
@@ -685,7 +686,7 @@ stateDiagram-v2
 
 请求方结束本轮后，若仅等待能力结果，则释放该任务的 `max_workers` 名额，保留会话和分派。驱动方完成分派后，系统可用该名额启动执行方。结果先入队，请求方重新取得名额后再继续。全局进程上限和成员实例上限继续生效。容量不足时由请求超时结束等待。
 
-费用只能在 agent 通过 `usage_update` 报告时统计;超出上限时暂停而不是失败。轮次和墙钟上限是费用统计不可用时的兜底。
+费用只能在 agent 通过 `usage_updated` 报告时统计;超出上限时暂停而不是失败。轮次和墙钟上限是费用统计不可用时的兜底。
 
 ### 4.7 授权与问题的路由
 
@@ -710,12 +711,12 @@ stateDiagram-v2
 - **插话:** 我给成员发的消息照常送达,系统同时唤醒 superagent 告知。
 - **会话级接管:** 会话标记"用户接管",期间 superagent 对它的 `send_message`、`cancel` 返回错误;交还后唤醒 superagent,它可以读取接管期间的记录。
 - **驱动方切换(R-TASK-14):** 我和 superagent 是同一级的编排者,驱动方是任务上一个可变的字段,默认是我。
-  - `tasks hand-over [--driver collab|superagent]` 让 superagent 接入。这个任务还没有 superagent 会话时启动它,首条 prompt 是任务说明加到目前为止的情况(`PLAN.md`、各分派的状态和结果摘要,从事件表生成);已有会话时,把我驱动期间的摘要(新建、完成、取消了哪些分派,合并了什么)作为一条"系统"消息发给它。
-  - `tasks take-over` 改回由我驱动:superagent 不再被唤醒,它的编排调用返回"任务现在由我驱动";它的会话保留。
-  - 驱动方切换时，未分派的能力请求保留原 ID 并通知新驱动方。已创建的执行分派按任务原有规则继续。
-  - 我交接给 superagent 时，从事件表生成手动分派摘要。新会话在首条消息收到，已有会话通过系统消息收到。摘要包含移交范围内按时间排序的请求、执行成员和结果状态，更早的记录可通过 `status` 和 `get_result` 查询。
-  - 用模板创建的任务按模板的 `driver`;流程固定的模板写 `superagent`,一开始就交给它。
-- **来源标注:** 会话流事件的 `source` 字段标注发送方(我、superagent、系统);ACP 投影时放进 `_meta`。
+ - `tasks hand-over [--driver collab|superagent]` 让 superagent 接入。这个任务还没有 superagent 会话时启动它,首条 prompt 是任务说明加到目前为止的情况(`PLAN.md`、各分派的状态和结果摘要,从事件表生成);已有会话时,把我驱动期间的摘要(新建、完成、取消了哪些分派,合并了什么)作为一条"系统"消息发给它。
+ - `tasks take-over` 改回由我驱动:superagent 不再被唤醒,它的编排调用返回"任务现在由我驱动";它的会话保留。
+ - 驱动方切换时，未分派的能力请求保留原 ID 并通知新驱动方。已创建的执行分派按任务原有规则继续。
+ - 我交接给 superagent 时，从事件表生成手动分派摘要。新会话在首条消息收到，已有会话通过系统消息收到。摘要包含移交范围内按时间排序的请求、执行成员和结果状态，更早的记录可通过 `status` 和 `get_result` 查询。
+ - 用模板创建的任务按模板的 `driver`;流程固定的模板写 `superagent`,一开始就交给它。
+- **来源标注:** 会话流事件信封的 `source` 字段标注发送方(我、superagent、系统、agent);`acp_bridge` 投影时放进 `_meta`。
 
 ### 4.9 从任务生成模板
 
@@ -733,26 +734,26 @@ stateDiagram-v2
 
 ```
 <数据目录>/
-├─ state.sqlite                          任务、分派、工具请求、会话、设备、事件、会话快照
-├─ memory/                               全局记忆(Git 仓库)
-├─ sessions/<会话>/                      不属于任何任务的会话记录
+├─ state.sqlite 任务、分派、工具请求、会话、设备、事件、会话快照
+├─ memory/ 全局记忆(Git 仓库)
+├─ sessions/<会话>/ 不属于任何任务的会话记录
 ├─ logs/
-│   ├─ banzi.log
-│   └─ agents/<成员>-<实例>.log          agent 进程的标准错误输出,按大小轮转
+│ ├─ banzi.log
+│ └─ agents/<成员>-<实例>.log agent 进程的标准错误输出,按大小轮转
 └─ teams/<项目组>/
-   ├─ memory/                            项目组记忆(Git 仓库)
-   ├─ homes/<成员>/                      成员运行目录:设置、凭据链接、原生模式下的技能链接
-   ├─ cache/<成员>-<实例>/               构建缓存,跨任务复用
-   └─ tasks/<任务>/
-      ├─ PLAN.md、<成员>.<名称>.*        任务共享文件,本任务的 agent 可读写
-      ├─ worktrees/<成员>-<实例>/        分支 banzi/<项目组>/<任务>/<成员>-<实例>
-      ├─ worktrees/<请求>/       配置为 worktree 的能力分派可用的临时目录
-      ├─ scratch/<成员>-<实例>/          草稿
-      └─ records/
-         ├─ sessions/<会话>.ndjson.zst   原始引擎消息(适配器原生格式)
-         ├─ tools/<请求>.log             命令工具完整输出
-         ├─ transcript.md                任务结束时生成
-         └─ manifest.json
+ ├─ memory/ 项目组记忆(Git 仓库)
+ ├─ homes/<成员>/ 成员运行目录:设置、凭据链接、原生模式下的技能链接
+ ├─ cache/<成员>-<实例>/ 构建缓存,跨任务复用
+ └─ tasks/<任务>/
+ ├─ PLAN.md、<成员>.<名称>.* 任务共享文件,本任务的 agent 可读写
+ ├─ worktrees/<成员>-<实例>/ 分支 banzi/<项目组>/<任务>/<成员>-<实例>
+ ├─ worktrees/<请求>/ 配置为 worktree 的能力分派可用的临时目录
+ ├─ scratch/<成员>-<实例>/ 草稿
+ └─ records/
+ ├─ sessions/<会话>.ndjson.zst 原始引擎消息(适配器原生格式)
+ ├─ tools/<请求>.log 命令工具完整输出
+ ├─ transcript.md 任务结束时生成
+ └─ manifest.json
 ```
 
 **对应到适配器参数:** 会话 `cwd` 在 worktree 模式下是该实例的 worktree,直接写入和只读模式下是源码路径本身;附加目录(Claude Code `--add-dir`,Codex 的沙箱可写 / 可读路径)包含任务共享目录、成员 `read` 中的路径、技能缓存目录(center 模式)、审查类分派指定的被审 worktree。记忆目录不挂载(第 7 节)。
@@ -774,8 +775,8 @@ stateDiagram-v2
 
 ```
 git -C <源码路径> worktree add \
-    <数据目录>/teams/<项目组>/tasks/<任务>/worktrees/<成员>-<实例> \
-    -b banzi/<项目组>/<任务>/<成员>-<实例>  <基准分支>
+ <数据目录>/teams/<项目组>/tasks/<任务>/worktrees/<成员>-<实例> \
+ -b banzi/<项目组>/<任务>/<成员>-<实例> <基准分支>
 ```
 
 - 基准分支:任务创建时记录路径当前检出的分支(或任务指定的分支),整个任务固定不变。
@@ -893,7 +894,7 @@ banzi 处在所有 agent 和客户端中间,引擎的每条原始消息都经过
 
 | 数据 | 存储 | 用途 |
 |---|---|---|
-| 会话快照 | SQLite `snapshot_entries`,按条目存 | App 打开会话时重放、历史分页 |
+| 会话快照 | SQLite `snapshot_entries`,按条目存(自研会话事件信封 JSON) | App 打开会话时重放、历史分页 |
 | 原始消息流 | `records/sessions/<会话>.ndjson.zst`,每行 `{"ts","dir","msg"}`,会话结束后压缩 | 排查问题、完整还原、按需统计 |
 | 业务事件 | SQLite `events`(追加式):任务和分派状态变化、审批、唤醒、工具请求、租约、合并、配置变化、熔断、技能加载 | 任务树、审计、"需要我处理" |
 
@@ -951,7 +952,7 @@ banzi 处在所有 agent 和客户端中间,引擎的每条原始消息都经过
 | App ↔ 系统 | banzi 协议:JSON-RPC 2.0 over WebSocket;HTTP 只用于健康检查 |
 | CLI ↔ 系统 | banzi 协议:同一套方法,走本机 Unix socket |
 | ACP 编辑器 ↔ 系统 | `banzi acp [--team] [--member] [--task]` 桥接:编辑器侧为标准 ACP v1(stdio),桥接内部用 banzi 协议连 daemon,只投影会话子集(第 11.3 节);忽略编辑器的 cwd;带 `--task` 时新建会话由桥接调用 `tasks/assign` |
-| 系统 ↔ superagent、成员 | 引擎适配器:Claude Code 为 headless stream-json(stdio),Codex 为 app-server JSON-RPC(stdio);不经过 ACP |
+| 系统 ↔ superagent、成员 | 引擎适配器:Claude Code 为 headless stream-json(stdio),Codex 为 app-server JSON-RPC(stdio),agy 为 headless stream-json(stdio);不经过 ACP |
 | superagent、成员 ↔ 系统 | 引擎适配器的官方通道:prompt、取消、权限请求、提问、banzi 工具调用;仅接收不了内带工具的引擎,工具调用另经 `banzi mcp` 转接程序 |
 | superagent、成员 → 技能中心本地 MCP | MCP(stdio),由 banzi 注入 |
 | 系统 → 技能中心 | `skit load --json` |
@@ -959,8 +960,8 @@ banzi 处在所有 agent 和客户端中间,引擎的每条原始消息都经过
 ### 11.2 banzi 协议
 
 **原则:**
-- 一套方法,App 和 CLI 共用;编排方法与 superagent 的 MCP 工具同名同参。
-- 会话流的事件内容复用 ACP `SessionUpdate` 类型,外层加 banzi 字段;结构层(项目组、任务、分派、待处理项、总览)是 banzi 自己的类型,不借用 ACP 会话表达。
+- 一套完全自研的方法与事件模型,App 和 CLI 共用;编排方法与 superagent 的 MCP 工具同名同参。
+- 会话流事件与结构层(项目组、任务、分派、待处理项、总览)全部使用 banzi 自己的类型(事件结构见[会话事件模型](banzi-05-会话事件模型.md)),彻底脱离 ACP schema。
 - 每种可订阅资源有单调递增的游标;订阅按游标续传。
 - 握手校验协议版本,不匹配直接报错;不做兼容,系统和 App 一起升级。
 - 不兼容旧的 ACP + `_zed.dev/acpMux/` 接口。
@@ -981,29 +982,30 @@ banzi 处在所有 agent 和客户端中间,引擎的每条原始消息都经过
 | 熔断 | `breakers/list`、`breakers/reset` |
 | 订阅 | `subscribe(资源, 游标)`、`unsubscribe`;资源:`board`、`task:<id>`、`session:<id>`、`attention` |
 
-**待处理项**(App 中显示为"需要我处理"):权限请求、提问(含 `ask_me`)、计划审批、合并确认、追加目录、记忆提议、`PLAN.md` 被改动,统一为一种对象:类型、来源会话和分派、载荷(权限请求的完整工具输入、问题文本、合并列表、diff 摘要)、可选项、创建时间。任一端应答后对其他端推送 `attention/resolved`;权限请求同时在会话流里插入一条引用事件便于定位。由我驱动的待分派能力请求也显示在这里，通过 `tasks/assign` 关联请求或通过 `tasks/cancel_tool` 取消。
+**待处理项**(App 中显示为"需要我处理"):权限请求、提问(含 `ask_me`)、计划审批、合并确认、追加目录、记忆提议、`PLAN.md` 被改动,统一为一种对象:类型、来源会话和分派、载荷(权限请求的完整工具输入、问题文本、合并列表、diff 摘要)、可选项、创建时间。任一端应答后对其他端推送 `attention/resolved`;权限请求同时在会话流里插入一条 `attention_ref` 事件便于定位。由我驱动的待分派能力请求也显示在这里，通过 `tasks/assign` 关联请求或通过 `tasks/cancel_tool` 取消。
 
 **会话流事件:**
 
 ```json
-{"session":"s_42","seq":1187,"ts":"2026-11-12T10:02:03.123Z",
- "source":"superagent",            // me | superagent | system | agent
- "assignment":"a_7",               // 可选
- "update":{"sessionUpdate":"tool_call","toolCallId":"…","title":"assign server-dev","status":"in_progress", "…":"…"}}
+{"session":"s_42","seq":1187,"ts":"2026-11-29T10:02:03.123Z",
+ "turn_id":"t_19",
+ "source":"superagent",
+ "assignment":"a_7",
+ "event":{"type":"tool_call_started","call_id":"tc_88","name":"assign","title":"分派 server-dev","kind":"banzi_tool","input":{"member":"server-dev"}}}
 ```
 
-`update` 直接使用 `agent-client-protocol-schema` 的 `SessionUpdate`(`user_message_chunk`、`agent_message_chunk`、`agent_thought_chunk`、`tool_call`、`tool_call_update`、`plan`、`usage` 等);引擎适配器输出的就是这套类型,到客户端零翻译。`source` 对用户消息必填。superagent 的编排工具调用在分派推进时持续发 `tool_call_update`(标题、状态、结果摘要),所以只看 superagent 会话也能看到分派进度。
+`event` 使用完全自研的[会话事件模型](banzi-05-会话事件模型.md)(`user_message`、`assistant_delta`、`thought_delta`、`tool_call_started`、`tool_call_updated`、`plan_updated`、`settings_changed`、`usage_updated`、`turn_started`、`turn_completed`、`attention_ref`、`assignment_brief`、`member_report`、`capability_request_updated`),不依赖 ACP schema。引擎适配器直接产出引擎侧事件,编排与路由补充编排卡片和待处理项引用,到 banzi 客户端零翻译。superagent 的编排工具调用在分派推进时持续发 `tool_call_updated`(标题、状态、结果摘要),所以只看 superagent 会话也能看到分派进度。
 
 **会话信息:** 会话 ID、项目组、成员、实例、任务、分派、角色(`superagent` / `member` / `direct`)、驱动方、接管状态、标题、创建和更新时间、当前活动(最近工具调用标题,或"思考中"、"输出中")。
 
 ### 11.3 ACP 投影(`banzi acp`)
 
 - 编辑器侧实现标准 ACP v1 agent:`initialize`、`session/new`、`session/load`、`session/prompt`、`session/cancel`、`session/set_mode`、`session/request_permission`、elicitation;`session/list` 返回该桥接参数范围内的会话。
-- 映射:`session/new` → 无 `--task` 时 `sessions/create`(直接对话),有 `--task` 时 `tasks/assign`;都忽略 cwd;`sessions/event` 的 `update` 原样转为 `session/update`,`source` 放进 `_meta`;权限类待处理项 → `session/request_permission`;提问 → elicitation(编辑器不支持时作为文本消息);编辑器声明 `unstable_subagents` 时,对每个分派发 `subagent_update`(子会话 ID、标题、角色、状态)。
+- 映射:`session/new` → 无 `--task` 时 `sessions/create`(直接对话),有 `--task` 时 `tasks/assign`;都忽略 cwd;`acp_bridge` 通过纯函数将 `sessions/event` 的自研事件单向投影为 ACP v1 `session/update`(完整映射表见[会话事件模型](banzi-05-会话事件模型.md)第 5 节),信封 `source` 放进 `_meta`;权限类待处理项 → `session/request_permission`;提问 → elicitation(编辑器不支持时作为文本消息);编辑器声明 `unstable_subagents` 时,对每个分派发 `subagent_update`(子会话 ID、标题、角色、状态)。
 - 不投影:看板、编排操作、合并确认、接管、记忆。
 - 不向编辑器请求 `fs/*`、`terminal/*`(引擎自己读写文件);`initialize` 中不声明需要这些客户端能力。
 - 断线后 60 秒内重连并用 `sessions/history` 续传;超时才退出并报错。
-- ACP v2:用到的编辑器只支持 v2 时在桥接里做,daemon 不变。
+- ACP v2:用到的编辑器只支持 v2 时在 `acp_bridge` 内新增一层投影函数即可,daemon、适配器、存储与 App 均不变。
 
 ## 12. 安全
 
@@ -1033,7 +1035,7 @@ banzi 处在所有 agent 和客户端中间,引擎的每条原始消息都经过
 | `--resume` 在进程被结束后能否保留上下文接着工作;`--fork-session` | 待测 | 正常关闭和 macOS daemon 强杀场景已验收。ACP 桥接保留同一 banzi 会话，重连后可接收新 prompt。fork 待测 |
 | 思考深度:`--effort` 的取值;会话中途能否修改(`apply_flag_settings` 或 `set_max_thinking_tokens` 控制请求) | 待测 | 已测:`model/list` 列出 low / medium / high / xhigh / max;实际运行 low、medium,`turn/start.effort` 可逐轮指定;`thread/settings/update.effort` 也会发设置通知 |
 | 用量和费用在输出事件中的位置和粒度 | 待测 | 已测:`thread/tokenUsage/updated` 含 `total`、`last` 和输入/输出/缓存/推理 token。录制事件未见每轮美元费用;账户余额不能当作本轮费用 |
-| `plan`(TodoWrite)和思考块在 stream-json 中的表现 | 待测 | 0.156.0 显式启用 `tools.update_plan.enabled` 和 `model_reasoning_summary="detailed"` 后，真实 Luna 轮次产生非空计划和推理摘要增量，banzi 分别投影为 ACP `Plan` 和 `AgentThoughtChunk` |
+| `plan`(TodoWrite)和思考块在 stream-json 中的表现 | 待测 | 0.156.0 显式启用 `tools.update_plan.enabled` 和 `model_reasoning_summary="detailed"` 后，真实 Luna 轮次产生非空计划和推理摘要增量，banzi 分别映射为统一事件模型的 `plan_updated` 和 `thought_delta`（历史实测阶段曾映射为 ACP `Plan` 和 `AgentThoughtChunk`） |
 | 提问(AskUserQuestion / elicitation)如何表现;答案怎么带回(预期:`can_use_tool` 的修改后输入) | 待测 | 已测:Plan 模式下 `item/tool/requestUserInput`,按问题 ID 返回 `answers: {protocol_color: {answers: ["Blue"]}}`,模型回复 Blue;其他模式与超时待测 |
 | daemon 退出(管道断开)后进程是否随之退出;崩溃时的退出码 | 待测 | 已测空闲和活动轮次关闭 stdin 后 10 秒内退出码 0;活动测试的子进程 PID 随后不存在。强杀、任意后台后代和 Linux 待测 |
 | `CLAUDE_CONFIG_DIR` 下:hooks、settings、凭据符号链接(Linux、macOS);多进程共享刷新令牌 | 待测 | 部分已测:独立 CODEX_HOME + 指向现有 auth.json 的符号链接可启动并对话;未复制凭据内容。刷新令牌竞争、Linux 和完整配置隔离待测 |
@@ -1140,3 +1142,20 @@ banzi 处在所有 agent 和客户端中间,引擎的每条原始消息都经过
 另一个真实反例:home 中关闭记忆,但 thread/start.config 把 features.memories/use_memories 设 true,仍能读出 canary。生产适配器已拒绝这类 options 冲突,并在 start/resume 强制写入关闭开关;Host 的运行定义与恢复签名包含 isolate_native,设置变化后不直接恢复旧线程。真实 Rust 用例 `luna_native_memory_isolation_survives_options_resume_and_mode_change` 33.15秒通过:冲突启动失败、两种存储版本 UNKNOWN、恢复同一线程/换模式仍 UNKNOWN、线程提炼标志 disabled。不开启记忆提炼任务,不额外调用提炼模型。
 
 认证测试链接均已清除;证据索引与 SHA256 位于 banzi/tests/fixtures/codex/0.156.0。这些结论不推广到其他 Codex 版本或 Linux。
+
+
+### 13.7 agy 1.5.20 协议实测记录(2026-11-30)
+
+环境:Linux x86_64，`agy 1.5.20`，使用 `--settings '{"modelProvider":"gemini"}'` + `GEMINI_API_KEY`（测试用 Free Tier 账号），固定模型 `gemini-3.6-flash-low`。脱敏录制归档于 [`tests/fixtures/agy/1.5.20/`](../../tests/fixtures/agy/1.5.20/)（不含密钥与真实路径）。
+
+**会话启动与配置隔离。** `agy --help` 实测支持 `--settings <path|json>`（仅本次会话生效、不改写全局 `~/.gemini/antigravity-cli/settings.json`），以及 `--input-format stream-json --output-format stream-json --disable-slash-commands`。Rust 适配器将成员专属权限写入 `<home>/settings.json` 经 `--settings` 传入，将 MCP 配置（`mcp_config.json`）、系统规则（`rules/banzi-system.md`）与原生技能链接放入 `<home>/runtime/.agents/` 经 `--add-dir` 挂载，不污染业务工作区仓库。
+
+**流式输出、计划与权限拒绝。** stdout 依次发 `init`（含 `conversation_id` 与工具列表）、多条 `step_update` 和每轮一条 `result`。实测发现：
+- `step_type == "agent_response"` 在流式输出时发 `ACTIVE` + `DONE` 增量 `text_delta`；短回复可能只在 `DONE` 发一条。
+- 计划列表通过 `step_type == "tool"`、`tool_name == "update_steps"` 发出，载荷在 `tool_info.parameters.steps`（含 `status` 与 `title`），翻译器将其映射为统一计划更新。
+- `--settings` 中配置的 `permissions.deny: ["write_file(*)", "command(*)"]` 生效：`run_command` 触发 `state: "ERROR"` 并返回 `Permission denied for command(...). Matches user-configured deny rule.`，文件未创建。
+- `print_timeout` 触发时 `result.status` 仍可能为 `SUCCESS`，但 `result.finished_reason == "print_timeout"`，翻译器必须同时检查 `finished_reason` 防止超时被静默吞掉。
+
+**跨进程恢复与 MCP 转接。** 新进程带 `--conversation <conversation_id>` 恢复会话后，模型分块流式输出 `BANZI_RECALL_9081`（`status: "SUCCESS"`），验证 `resume = true`。在 `.agents/mcp_config.json` 配置本地 stdio MCP 并在 `--settings` 放行 `mcp(banzi/*)` 后，实测模型通过 `call_mcp_tool`（`ServerName: "banzi"`, `ToolName: "banzi_probe_echo"`）执行工具并收到 `BANZI_MCP_TOOL_REPLY=BANZI_MCP_PASS_5566`，验证 `external_mcp = true`、`banzi_tools = ToolDelivery::Relay`。
+
+**取消边界与能力声明。** 运行中向进程发送 `SIGINT` 后，`agy` 输出 `status: "ERROR"`、`finished_reason: "interrupted"` 并以退出码 `1` 终止进程，不保持常驻。因此 `agy-headless` 能力声明为：`permission_requests = false`、`questions = false`、`cancel = false`、`set_model/set_mode/set_thinking = false`、`resume = true`、`fork = false`、`external_mcp = true`、`native_skills = true`、`banzi_tools = Relay`、`live_tool_update = false`、`reports_cost = false`。

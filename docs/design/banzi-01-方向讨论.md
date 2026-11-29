@@ -1,6 +1,6 @@
 # banzi:方向讨论
 
-> 版本:v0.4.15(2026-11-23)。方向已确认;v0.4 吸收了 v0.3.15 的评审意见并拆分为四份文档(见下);v0.4.1 明确我和 superagent 是对等的编排者;v0.4.2 对齐技能中心 v3;v0.4.3 把 agent 侧改为引擎适配器直接对接官方接口;v0.4.4 客户端侧改为 banzi 协议,ACP 只作为编辑器投影;v0.4.5 对 agent 的控制全部走适配器的通道(不经 MCP 转发),引擎范围加入 pi、opencode、自研 agent;v0.4.6 定下引擎接入的三条原则和适配器协议;v0.4.7 适配器协议确认并实现 banzi 一侧,agent 定义加思考深度;v0.4.8 agent 定义独立于项目组,superagent 与成员同型,默认由我驱动。v0.4.9 增加项目组能力目录与成员委派规则
+> 版本:v0.5.0(2026-11-30)。事件规范见[会话事件模型](banzi-05-会话事件模型.md)。方向已确认;v0.4 吸收了 v0.3.15 的评审意见并拆分为四份文档(见下);v0.4.1 明确我和 superagent 是对等的编排者;v0.4.2 对齐技能中心 v3;v0.4.3 把 agent 侧改为引擎适配器直接对接官方接口;v0.4.4 客户端侧改为 banzi 协议,ACP 只作为编辑器投影;v0.4.5 对 agent 的控制全部走适配器的通道(不经 MCP 转发),引擎范围加入 pi、opencode、自研 agent;v0.4.6 定下引擎接入的三条原则和适配器协议;v0.4.7 适配器协议确认并实现 banzi 一侧,agent 定义加思考深度;v0.4.8 agent 定义独立于项目组,superagent 与成员同型,默认由我驱动。v0.4.9 增加项目组能力目录与成员委派规则
 > 名称:banzi(班子,指一个有带头人的工作组)。命令名 `banzi`,配置目录 `~/.config/banzi/`,MCP 服务名 `banzi`
 > 来源:2026-11-08 至 11-12 的讨论;v0.3.15 之前的全文归档在 [`archive/agent-manager-direction-v0.3.15.md`](archive/agent-manager-direction-v0.3.15.md)
 
@@ -57,7 +57,7 @@
 |---|---|
 | 名称 | banzi(班子),一个由带头人带领的工作组,对应"一个 superagent 带领若干成员" |
 | 许可证 | 核心和 App 都用 `GPL-3.0-or-later`。acp_mux 原本就是这个许可证;App 内置的 sing-box 也是 |
-| 系统边界(v0.4.3 调整) | 独立 daemon。**对内通过引擎适配器直接对接各引擎的官方程序化接口**(Claude Code 的 headless / Agent SDK,Codex 的 app-server;以后的 pi、opencode、自研 agent 各用自己的接口),不经过第三方 ACP 适配器;内部事件模型沿用 ACP 的词汇。**对 agent 的控制(发 prompt、取消、换模型、权限请求、提问)全部走适配器的这条通道,不经 MCP 转发**(v0.4.5)。**对外是 banzi 协议**(v0.4.4;JSON-RPC over WebSocket,App 和 CLI 共用),会话流的事件类型复用 ACP 词汇;编辑器经 `banzi acp` 桥接得到 ACP 投影。superagent 和每个成员的会话都可以单独访问 |
+| 系统边界(v0.4.3 调整) | 独立 daemon。**对内通过引擎适配器直接对接各引擎的官方程序化接口**(Claude Code 的 headless / Agent SDK,Codex 的 app-server;以后的 pi、opencode、自研 agent 各用自己的接口),不经过第三方 ACP 适配器;内部事件模型使用完全自研的[会话事件模型](banzi-05-会话事件模型.md),彻底脱离 ACP schema(v0.5.0)。**对 agent 的控制(发 prompt、取消、换模型、权限请求、提问)全部走适配器的这条通道,不经 MCP 转发**(v0.4.5)。**对外是完全自研的 banzi 协议**(v0.4.4;v0.5.0 移除 ACP 事件复用;JSON-RPC over WebSocket,App 和 CLI 共用);ACP 仅收敛在编辑器桥接 `banzi acp` 中做单向投影。superagent 和每个成员的会话都可以单独访问 |
 | 客户端 | Android App 和 CLI 用 banzi 协议,是完整入口;任意 ACP 编辑器通过 stdio 桥接得到 ACP 投影,只有会话子集,不针对特定编辑器设计。网页首版不做 |
 | 开发划分 | **banzi 和 App 分成两条线开发。** banzi 负责 daemon、CLI、stdio 桥接、MCP 转接程序,以及给客户端的接口(banzi 协议)和接口文档;App 按接口文档单独设计、单独排期。banzi 开发期间用 CLI 和 ACP 编辑器操作 |
 | 设备访问 | CLI 为每台设备生成长随机令牌,系统只存哈希,可吊销,不过期,不分权限 |
@@ -86,7 +86,7 @@
 | 限额(v0.4 补充) | 在原有限额之外,每个分派有轮次上限和墙钟上限,作为费用统计不可用时的兜底 |
 | 熔断(v0.4 简化) | 达到阈值即停止、通知我、等我手动重置;不做冷却、试探和退避 |
 | 运行记录(v0.4 简化) | 原始引擎消息流(NDJSON,适配器原生格式)+ 业务事件表 + 会话快照;轮次、工具调用等统计从消息流按需计算 |
-| 协议版本 | banzi 协议自己编版本,握手时校验,不匹配直接报错,不做兼容。客户端侧的 ACP 用于编辑器投影与会话事件类型复用。引擎侧固定各引擎的版本，使用各自官方接口，Codex 的协议 schema 从安装的版本生成 |
+| 协议版本 | banzi 协议自己编版本,握手时校验,不匹配直接报错,不做兼容。客户端侧的 ACP 仅用于 `banzi acp` 编辑器单向投影,不再复用到内部事件或 banzi 协议。引擎侧固定各引擎的版本，使用各自官方接口，Codex 的协议 schema 从安装的版本生成 |
 | 部署方式(2026-11-15) | 用户选择启动和托管方式,不限定 systemd / launchd;现有模板仅作可选参考,无需对应服务管理器专项验收 |
 | 存储 | SQLite(任务、分派、工具请求、会话快照、设备、事件);记忆和任务工作区用文件 |
 | 实现 | 核心用 Rust,从 acp-mux 迁出;superagent 是独立进程,语言不限 |
@@ -149,7 +149,7 @@ flowchart LR
 
 ## 5. 协议策略
 
-- **客户端侧是 banzi 协议。** App 和 CLI 用同一套 JSON-RPC 方法:握手、资源读取、订阅、编排、待处理项、会话。会话流里的事件内容复用 ACP `SessionUpdate` 的类型(消息块、工具调用、diff、计划、用量),这样 banzi 内部事件模型、App 的渲染层、编辑器投影三处共用一套词汇。结构层(项目组、任务、分派、待处理项、总览)是 banzi 自己的类型。
+- **客户端侧是完全自研的 banzi 协议。** App 和 CLI 用同一套 JSON-RPC 方法:握手、资源读取、订阅、编排、待处理项、会话。会话流事件与结构层(项目组、任务、分派、待处理项、总览)全部采用 banzi 自研类型(见[会话事件模型](banzi-05-会话事件模型.md)),彻底脱离 ACP schema;分派说明、`report`、能力请求和待处理项引用均作为一等事件表达,不再借壳或堆砌 `_meta`。
 - **为什么不用"ACP + 扩展":** App 实际用到的 ACP 方法只有六七个,其余全在扩展里;ACP 的核心假设(单 agent、客户端提供 `fs/*` 和 `terminal/*`、权限一问一答、能力在 `initialize` 协商)与 banzi 不符,每条都要用 `_meta` 修补;ACP over WebSocket 本来就不是标准 ACP;版本节奏不该绑在 ACP v2 上。
 - **客户端侧的 ACP 作为编辑器投影。** `banzi acp` 桥接程序在编辑器侧实现标准 ACP v1 agent,内部用 banzi 协议连 daemon,只投影会话子集(对话、权限、提问、superagent 的编排工具调用、有能力时的 `subagent_update`)。看板、编排、合并、接管在编辑器里做不了。
 - **版本:** banzi 协议自己编版本,握手校验,不兼容旧版;系统和 App 一起升级。ACP v2(实验性草案,`unstable_protocol_v2` 开关,线上格式与 v1 不同)只在编辑器要求时在桥接里做,daemon 不变。
@@ -229,7 +229,7 @@ flowchart LR
 | 操作系统级隔离 | agent 越界造成实际问题时 |
 | pi、opencode、自研 agent | 已确定要接入(v0.4.5),排在 Codex 之后;适配器按能力声明设计,新增引擎不改适配器以外的模块 |
 | 编辑器桥接的 ACP v2 投影 | 用到的编辑器只支持 v2 时;daemon 不变 |
-| 通用 ACP 引擎适配器(接任何原生 ACP 的 agent) | 出现原生支持 ACP、又值得接入的 agent 时;内部模型沿用 ACP 词汇,因此成本低 |
+| 通用 ACP 引擎适配器(接任何原生 ACP 的 agent) | 出现原生支持 ACP、又值得接入的 agent 时;在适配器内部做 ACP → banzi 自研事件翻译 |
 
 ## 9. 参考资料
 
@@ -237,7 +237,7 @@ flowchart LR
 - OpenMausBot:https://github.com/milind-soni/OpenMausBot ,提交 `3f81576`(`docs/specs/steer-vs-queue.md`、`docs/approval-levels.md`、`docs/runtime-contract.md` 的唤醒模型、`docs/routine-schedules.md`)
 - DeepSeek dsh-superagent-prototype:https://github.com/deepseek-ai/dsh-superagent-prototype (结构化上报、并发槽位、"目录隔离不是安全边界")
 - Claude Managed Agents dreaming cookbook:https://platform.claude.com/cookbook/managed-agents-cma-dreaming-with-a-dynamic-workflow (由 agent 编排的动态工作流、记忆整理、预算暂停、记忆文件格式)
-- ACP 规范:本机 `agent-client-protocol-schema` 1.12.0(客户端侧协议;内部事件模型复用其类型)
+- ACP 规范:本机 `agent-client-protocol-schema` 1.12.0(仅用于 `banzi acp` 编辑器单向投影,内核与 banzi 协议不再依赖)
 - Claude Code 官方程序化接口:headless 模式 https://code.claude.com/docs/en/headless (`-p --input-format stream-json --output-format stream-json`、`--permission-prompt-tool stdio` 及控制消息)、CLI 参考 https://docs.anthropic.com/en/docs/claude-code/cli-usage 、Claude Agent SDK
 - Codex 官方程序化接口:app-server(JSON-RPC over stdio,`codex app-server generate-json-schema` 生成 schema),codex-rs `app-server/README.md`
 - Zed 的第三方 ACP 适配器(不再依赖,仅作参照):`zed-industries/claude-agent-acp`、`zed-industries/codex-acp`
@@ -268,3 +268,4 @@ flowchart LR
 | v0.4.13 | 2026-11-19 | 手动分派留存轨迹，superagent 在协作和接手时可参考。跨任务复用沿用任务模板 |
 | v0.4.14 | 2026-11-19 | 增加任务级历史代分派开关，由我即时控制，在我和 superagent 驱动时都生效 |
 | v0.4.15 | 2026-11-23 | 先完成核心验收。Antigravity CLI（`agy`）列入下一批适配器计划，Claude Code 降为后续优先级 |
+| v0.5.0 | 2026-11-30 | 彻底移除内核、适配器与 banzi 协议对 ACP `SessionUpdate` schema 的复用,新增独立文档[会话事件模型](banzi-05-会话事件模型.md);ACP 仅保留在 `acp_bridge` 中做编辑器单向投影;完成 `agy 1.5.20` 实测与 `agy-headless` 适配器实现 |

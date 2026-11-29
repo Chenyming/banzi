@@ -51,7 +51,7 @@ TMPDIR="$PWD/docs/tmp" TEMP="$PWD/docs/tmp" TMP="$PWD/docs/tmp" \
 |---|---|---|
 | `message` | `text` | 发 AgentMessageChunk;多个步骤表示多个文本块 |
 | `thought` | `text` | 发 AgentThoughtChunk |
-| `update` | `update` | 按现有 SessionUpdate 格式发事件;可表示工具开始/更新、计划、用量、diff、模式等 |
+| `update` | `update` | 发送会话流事件(目标格式见[会话事件模型](../design/banzi-05-会话事件模型.md);代码迁移完成前暂兼容旧格式) |
 | `delay` | `ms`(非负整数) | 可取消的延时,单位毫秒 |
 | `wait` | 无 | 一直挂起,直到取消或关闭,模拟超时/不结束本轮 |
 | `permission` | `action`、`tool_name`、`input`;可选 `tool_call_id`、`on_allow`、`on_deny` | 发 Permission 并等 responder,按允许/拒绝插入分支 |

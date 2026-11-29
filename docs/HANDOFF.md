@@ -112,7 +112,7 @@ flowchart LR
 
 ```text
  1  error  ids  paths  wire           基础类型、目录布局、有界协议输入
- 2  config  event                     配置快照;统一事件模型(复用 ACP 类型)
+ 2  config  event                     配置快照;统一事件模型(目标为自研会话事件模型,代码过渡期暂保留 ACP 类型)
  3  store                             SQLite:迁移、业务事件、设备
  4  engine                            引擎适配器(claude / codex / fake,以后的 pi / opencode / 自研)
  5  records  workspace  skills  memory  notify
@@ -532,3 +532,14 @@ fake 集成覆盖分派和代分派并发、驱动方切换、模板来源、历
 常规133项通过(58 lib、3 config_safety、14 external_adapter、13 fake_script、16 session_flow、4 storage_features、20 task_flow、5 walking_skeleton);格式、Clippy `-D warnings`、分层检查通过。真实工作流两项复测172.36秒通过,低层适配器工具/设置/取消/resume复测36.72秒通过;4项真实Luna用例及1项真实卷用例本批均显式运行通过。未更换模型,未修改 Claude 适配器,未增加固定部署方式验证。
 
 证据收尾:Codex 脱敏录制/日志77文件与故障日志2文件的 SHA256 校验通过,两处探针 auth.json 链接已删除,独立测试卷已卸载。常规回归与 Clippy 日志在工作区 tmp/banzi-p0-p1-*.log;真实复测与故障前后证据归档 tests/fixtures/codex/0.156.0 和 tests/fixtures/faults。
+
+---
+
+### v0.5.0 增量登记(2026-11-30)
+
+1. **协议与事件模型彻底脱离 ACP（设计已定稿，代码待集中迁移）**：
+   - 新增 `docs/design/banzi-05-会话事件模型.md`，并将 `banzi-01/02/03/04`、`docs/api/README.md`、`docs/api/06-fake.md`、`docs/adapter-protocol.md` 同步更新为完全自研协议与事件模型，ACP 仅保留在 `acp_bridge` 中做单向编辑器投影。
+   - **代码差异登记**：当前 Rust 代码（`src/event.rs`、`src/api/`、`src/engine/`、`src/acp_bridge.rs`）仍处于 `agent-client-protocol-schema = 1.12.0` 的过渡态，待用户审核文档后再统一迁移 `event.rs` 并提升 `PROTOCOL_VERSION` / `ADAPTER_PROTOCOL_VERSION`。
+2. **`agy-headless` 适配器已实测并实现**：
+   - 基于 `agy 1.5.20`（Linux x86_64、`gemini-3.6-flash-low`）完成真实协议录制，脱敏 fixtures 位于 `tests/fixtures/agy/1.5.20/`，实测结论见 `banzi-03-方案设计与实现.md` 第 13.7 节。
+   - 新增 `AdapterKind::AgyHeadless`、`src/engine/agy.rs`（含 `translate.rs`、`transport.rs`）与 `tests/agy_live.rs`，单测、契约测试、clippy、分层检查与真实 `agy` live 冒烟测试均已通过。

@@ -4,7 +4,7 @@
 
 ## 连接、身份和错误
 
-本机 Unix socket 每行一个 JSON-RPC 2.0 帧;WebSocket 每个文本帧一个 JSON。请求带 `id`,响应复用它;通知没有 `id`。banzi 字段用 snake_case,嵌入的 ACP `SessionUpdate`/内容块保持 camelCase。
+本机 Unix socket 每行一个 JSON-RPC 2.0 帧;WebSocket 每个文本帧一个 JSON。请求带 `id`,响应复用它;通知没有 `id`。全部字段统一采用 banzi 自研 schema(snake_case),不再嵌入 ACP `SessionUpdate` 或 `ContentBlock`(完整事件定义见[会话事件模型](../design/banzi-05-会话事件模型.md);代码侧从协议版本 6 切换到自研事件载荷的过渡状态见 HANDOFF 第 8 节)。
 
 输入单帧上限 **16MiB** UTF-8 字节(socket 不含 LF,CRLF 的 CR 计入;WebSocket 按重组后的完整消息)。超限或无效 UTF-8 关闭该连接,不继续解析尾部。客户端读取 daemon 应答、ACP/MCP stdin、引擎输出采用同一上限;大记录应分页读取。
 
@@ -46,7 +46,7 @@
 ```json
 {"jsonrpc":"2.0","id":2,"method":"subscribe","params":{"resource":"session:s_1","cursor":7}}
 {"jsonrpc":"2.0","id":2,"result":{"cursor":8}}
-{"jsonrpc":"2.0","method":"sessions/event","params":{"session":"s_1","seq":8,"ts":"2026-11-14T00:00:00Z","source":"agent","assignment":null,"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"你好"}}}}
+{"jsonrpc":"2.0","method":"sessions/event","params":{"session":"s_1","seq":8,"ts":"2026-11-30T00:00:00Z","turn_id":"t_1","source":"agent","assignment":null,"event":{"type":"assistant_delta","text":"你好"}}}
 ```
 
 `source` 为 `me/superagent/system/agent`。历史接口返回合并快照,不能当成增量再次追加。文本按消息边界合并,工具更新按 toolCallId 合并。`sessions/turn_state` 参数为 `{session,state,stop_reason,error}`,state 为 `idle/running/waiting_for_input`;error 非空表示该轮失败,会话进程未必退出。
@@ -61,7 +61,7 @@
 | `sessions/create` | `{team,member,workdir?,title?}` | SessionInfo;仅直接对话,任务成员由 assign 创建 |
 | `sessions/get` | `{session}` | SessionInfo |
 | `sessions/history` | `{session,before?,limit?}` | `{entries:[SessionEvent],before}`;默认50,上限500,before=null为没有更早页 |
-| `sessions/prompt` | `{session,content:[ACP ContentBlock]}` | `null`;接收/排队成功,不是模型完成 |
+| `sessions/prompt` | `{session,content:[PromptBlock]}`(banzi 自研文本/附件块,见[会话事件模型](../design/banzi-05-会话事件模型.md)) | `null`;接收/排队成功,不是模型完成 |
 | `sessions/cancel` | `{session}` | `null`;取消当前轮次 |
 | `sessions/set_model` | `{session,model}` | `null` |
 | `sessions/set_mode` | `{session,mode}` | `null`;系统强制的角色限制仍有效 |

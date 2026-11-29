@@ -21,7 +21,7 @@ banzi 通过引擎适配器接入 agent。适配器有两种写法:
 
 1. **一条通道。** banzi 对 agent 的全部控制(发 prompt、取消、换模型、权限请求及回答、提问及回答)和 agent 对 banzi 工具的调用,都在这一对管道上,不经 MCP 转发(R-ENG-9)。
 2. **只定义 banzi 用得到的东西。** 一个进程一个会话;没有多会话、没有客户端提供的文件系统和终端、没有认证。
-3. **内容类型复用 ACP。** 会话流的事件(消息块、思考、工具调用、计划)用 ACP v1 的 `SessionUpdate`,prompt 的内容用 ACP v1 的 `ContentBlock`。banzi 内部和客户端一侧用的是同一套类型,所以 agent 程序发出的事件不经翻译就能到 App。
+3. **完全自研内容类型,不依赖 ACP。** 会话流的事件与 prompt 输入块统一使用 banzi 自研的[会话事件模型](design/banzi-05-会话事件模型.md),banzi 内部、客户端协议与外置适配器共用同一套结构,零外部 ACP schema 依赖(协议版本 1 代码仍处于过渡态,随代码切换统一升版本)。
 4. **按能力实现。** agent 程序在握手时声明能力;没有的能力不用实现,banzi 不会调用。**没有权限控制的 agent 不需要实现权限请求**,banzi 也不为它另做权限功能。
 
 **为什么不直接用 ACP:** ACP 假设客户端是编辑器:文件读写和终端由客户端提供、一个进程多个会话、工具由 agent 自带。banzi 需要的几样东西它没有:banzi 提供的工具在同一条通道上调用、带归一动作的权限请求、能力声明、费用上报、按引擎会话 ID 恢复。把这些塞进 ACP 的扩展字段,得到的仍是私有协议。原生支持 ACP 的 agent 另由通用 ACP 适配器接入(R-ENG-7,可加回功能)。
@@ -41,7 +41,7 @@ banzi 通过引擎适配器接入 agent。适配器有两种写法:
 - **帧:** stdin 和 stdout 上一行一个 JSON 对象(UTF-8,对象内不含换行),格式是 JSON-RPC 2.0。stdout 只能出现协议帧;日志写 stderr,banzi 把它收进该实例的进程日志。
 - **双向:** 两边都会发请求,也都会收请求。请求可以并发,应答按 `id` 对应,不保证顺序。agent 程序在一轮进行中必须仍能收 `session/cancel`。
 - **进程环境**由 banzi 在启动时设好,不在协议里重复:工作目录是会话的 cwd;环境变量有 `BANZI_TEAM`、`BANZI_MEMBER`、`BANZI_INSTANCE`、`BANZI_PORT_BASE` 和成员配置的缓存变量。
-- **字段命名:** 本协议自己的字段用 snake_case;ACP 类型保持它原有的 camelCase。和 banzi 协议的约定相同。
+- **字段命名:** 协议与事件载荷统一采用 snake_case,与 banzi 协议及[会话事件模型](design/banzi-05-会话事件模型.md)一致。
 - **记录:** banzi 把两个方向的每一行原样写进该会话的原始消息记录(R-REC-2),agent 程序不需要为此做任何事。
 - **banzi 一侧的等待时间:** `initialize` 10 秒;`session/start` 120 秒;取消、换模型等控制请求 30 秒;`shutdown` 之后 5 秒。`session/prompt` 没有时限(一轮多长由 banzi 的轮次和墙钟上限管)。超时的请求按失败处理,不会结束进程。
 
@@ -194,12 +194,12 @@ agent 程序不支持 banzi 给的版本时,返回错误 `-32001`,`data` 里带�
 
 ```json
 ← {"method":"session/update","params":{
-     "update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"我先看一下现有的加载逻辑。"}}}}
+     "event":{"type":"assistant_delta","text":"我先看一下现有的加载逻辑。"}}}
 ← {"method":"session/update","params":{
-     "update":{"sessionUpdate":"tool_call","toolCallId":"c1","title":"cargo test -p config","kind":"execute","status":"in_progress"}}}
+     "event":{"type":"tool_call_started","call_id":"c1","name":"run_command","title":"cargo test -p config","kind":"command"}}}
 ```
 
-`update` 是 ACP v1 的 `SessionUpdate`,banzi 不改内容,编上序号后存快照、推给客户端。常用的几种:`agent_message_chunk`、`agent_thought_chunk`、`tool_call`、`tool_call_update`、`plan`。不要发 `user_message_chunk`:用户消息由 banzi 自己记录。
+`event` 采用 banzi 自研的[会话事件模型](design/banzi-05-会话事件模型.md)(第 4 节适配器产出边界),banzi 不改内容,补齐信封序号后存快照、推给客户端。常用的几种:`assistant_delta`、`thought_delta`、`tool_call_started`、`tool_call_updated`、`plan_updated`、`usage_updated`、`settings_changed`。不要发 `user_message`:用户消息由 banzi 自己记录。
 
 ### 5.5 `session/permission`
 

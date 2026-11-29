@@ -148,6 +148,9 @@ pub enum AdapterKind {
     /// Codex 官方 app-server(R-ENG-3,阶段 2b)。
     #[serde(rename = "codex-app-server")]
     CodexAppServer,
+    /// Antigravity CLI (`agy`) 官方 headless stream-json 模式(R-ENG-15)。
+    #[serde(rename = "agy-headless")]
+    AgyHeadless,
     /// 外置适配器:启动一个说 banzi 适配器协议的程序(R-ENG-8;`docs/adapter-protocol.md`)。
     /// 自研 agent 和各种边车用它。
     #[serde(rename = "external")]

@@ -47,6 +47,7 @@
 //!
 //! 除此之外不需要改任何上游模块;如果发现要改,说明统一模型缺东西,先补模型。
 
+mod agy;
 mod claude;
 mod codex;
 pub mod external;
@@ -308,6 +309,7 @@ pub fn build_adapters(global: &GlobalConfig) -> Adapters {
 
 pub fn build_adapter(config: &EngineConfig) -> Arc<dyn EngineAdapter> {
     match config.adapter {
+        AdapterKind::AgyHeadless => Arc::new(agy::AgyHeadless::new(config)),
         AdapterKind::ClaudeHeadless => Arc::new(claude::ClaudeHeadless::new(config)),
         AdapterKind::CodexAppServer => Arc::new(codex::CodexAppServer::new(config)),
         AdapterKind::External => Arc::new(external::External::new(config)),
