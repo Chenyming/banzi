@@ -31,3 +31,11 @@
 ```sh
 cargo test && cargo clippy --all-targets && python3 script/check-layers.py
 ```
+
+## 云端与本地协作（GitHub + Google Drive）
+
+- **通道分工**：本地 → 云端走 GitHub（`origin/main`）；云端 → 本地走 `Google Drive/banzi/` 下的**单个自包含 `.patch`**。
+- **云端拉取**：新一轮改动前从 GitHub 拉取最新 `origin/main`；若本地尚未合入、云端继续修改，保留现有改动并仍以 `origin/main` 为基准重打全量 diff（若 `origin/main` 已前进则先变基/合并再导出）。
+- **云端导出**：排除临时产物/凭据后 `git add -A`，用 `git diff --binary --cached origin/main` 导出到仓库外，文件名必须带时间戳（`banzi-<YYYYMMDD-HHMMSS>-<short_base>.patch`，写至 `/tmp/`），头部附 `# Base: <origin/main SHA>` 与摘要，确保覆盖新增/删除文件且不被二次暂存。
+- **云端上传**：`Google Drive/banzi/` 下只保留最新一份 patch——写入前先删除上次的旧 `.patch`，再上传新文件。
+- **本地合入**：同步后核对 `# Base:`，用 `git apply --check` / `git apply` 合入，跑提交前检查后英文提交并 `git push origin main`，可顺手删掉已应用的 `.patch`。
