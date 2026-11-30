@@ -160,7 +160,7 @@ pub enum AdapterKind {
     Fake,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct EngineConfig {
     pub adapter: AdapterKind,
@@ -243,7 +243,7 @@ pub enum SkillsMode {
     Center,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SkillsConfig {
     #[serde(default)]
@@ -277,7 +277,7 @@ fn default_skit_cache() -> String {
     "~/.cache/skit".into()
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct AuthConfig {
     #[serde(default = "default_claude_home")]

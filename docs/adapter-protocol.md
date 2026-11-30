@@ -1,6 +1,6 @@
 # banzi 适配器协议
 
-> 协议版本号 `1`,2026-11-13 确认。banzi 一侧已经实现(`src/engine/external.rs`),参考程序是 `banzi fake-agent`(第 11 节)。
+> 协议版本号 `2`，2026-11-30 更新。banzi 一侧已经实现(`src/engine/external.rs`),参考程序是 `banzi fake-agent`(第 11 节)。
 > 对应需求 R-ENG-8、R-ENG-9、R-ENG-10、R-ENG-13;上层设计见方案设计与实现第 2.1 节。
 
 ## 1. 定位
@@ -21,7 +21,7 @@ banzi 通过引擎适配器接入 agent。适配器有两种写法:
 
 1. **一条通道。** banzi 对 agent 的全部控制(发 prompt、取消、换模型、权限请求及回答、提问及回答)和 agent 对 banzi 工具的调用,都在这一对管道上,不经 MCP 转发(R-ENG-9)。
 2. **只定义 banzi 用得到的东西。** 一个进程一个会话;没有多会话、没有客户端提供的文件系统和终端、没有认证。
-3. **完全自研内容类型,不依赖 ACP。** 会话流的事件与 prompt 输入块统一使用 banzi 自研的[会话事件模型](design/banzi-05-会话事件模型.md),banzi 内部、客户端协议与外置适配器共用同一套结构,零外部 ACP schema 依赖(协议版本 1 代码仍处于过渡态,随代码切换统一升版本)。
+3. **完全自研内容类型,不依赖 ACP。** 会话流的事件与 prompt 输入块统一使用 banzi 自研的[会话事件模型](design/banzi-05-会话事件模型.md),banzi 内部、客户端协议与外置适配器共用同一套结构,零外部 ACP schema 依赖。
 4. **按能力实现。** agent 程序在握手时声明能力;没有的能力不用实现,banzi 不会调用。**没有权限控制的 agent 不需要实现权限请求**,banzi 也不为它另做权限功能。
 
 **为什么不直接用 ACP:** ACP 假设客户端是编辑器:文件读写和终端由客户端提供、一个进程多个会话、工具由 agent 自带。banzi 需要的几样东西它没有:banzi 提供的工具在同一条通道上调用、带归一动作的权限请求、能力声明、费用上报、按引擎会话 ID 恢复。把这些塞进 ACP 的扩展字段,得到的仍是私有协议。原生支持 ACP 的 agent 另由通用 ACP 适配器接入(R-ENG-7,可加回功能)。
@@ -108,10 +108,10 @@ sequenceDiagram
 
 ```json
 → {"id":1,"method":"initialize","params":{
-     "protocol_version":1,
+     "protocol_version":2,
      "host":{"name":"banzi","version":"0.1.0"}}}
 ← {"id":1,"result":{
-     "protocol_version":1,
+     "protocol_version":2,
      "agent":{"name":"myagent","version":"0.3.0"},
      "capabilities":{
        "permission_requests":true,"questions":false,
@@ -121,7 +121,7 @@ sequenceDiagram
        "reports_cost":true}}}
 ```
 
-agent 程序不支持 banzi 给的版本时,返回错误 `-32001`,`data` 里带它支持的版本:`{"agent_protocol_version":2}`。banzi 把这个引擎标红并说明原因,不影响其他引擎。
+agent 程序不支持 banzi 给的版本时,返回错误 `-32001`,`data` 里带它支持的版本:`{"agent_protocol_version":1}`。banzi 把这个引擎标红并说明原因,不影响其他引擎。
 
 `agent.version` 用于和配置里固定的 `version` 比对(R-ENG-5)。
 
@@ -184,8 +184,8 @@ agent 程序不支持 banzi 给的版本时,返回错误 `-32001`,`data` 里带�
 | 字段 | 含义 |
 |---|---|
 | `source` | 谁发的:`me`(我)、`superagent`、`system`(唤醒、恢复说明)。只是告知,agent 程序可以忽略 |
-| `content` | ACP v1 的 `ContentBlock` 数组(文本、图片、资源链接) |
-| `stop_reason` | ACP v1 的 `StopReason`:`end_turn`、`max_tokens`、`max_turn_requests`、`refusal`、`cancelled` |
+| `content` | banzi 的 `PromptBlock` 数组。文本为 `{"type":"text","text":"…"}`，附件为 `{"type":"attachment","kind":"image","name":"图","path":"…","mime_type":"image/png"}` |
+| `stop_reason` | banzi 的 `StopReason`，取 `end_turn`、`max_turns`、`timeout`、`error` 或 `cancelled` |
 | `cost_usd` | 这一轮的费用。没有 `reports_cost` 能力或算不出来时不带 |
 
 这一轮因为 agent 自身的故障没法完成时,返回 JSON-RPC 错误;banzi 把它当作一轮失败,会话仍然可用。进程直接退出则按中断处理。
@@ -199,7 +199,7 @@ agent 程序不支持 banzi 给的版本时,返回错误 `-32001`,`data` 里带�
      "event":{"type":"tool_call_started","call_id":"c1","name":"run_command","title":"cargo test -p config","kind":"command"}}}
 ```
 
-`event` 采用 banzi 自研的[会话事件模型](design/banzi-05-会话事件模型.md)(第 4 节适配器产出边界),banzi 不改内容,补齐信封序号后存快照、推给客户端。常用的几种:`assistant_delta`、`thought_delta`、`tool_call_started`、`tool_call_updated`、`plan_updated`、`usage_updated`、`settings_changed`。不要发 `user_message`:用户消息由 banzi 自己记录。
+`event` 采用 banzi 自研的[会话事件模型](design/banzi-05-会话事件模型.md)(第 4 节适配器产出边界),banzi 不改内容,补齐信封序号后存快照、推给客户端。常用的几种:`assistant_delta`、`thought_delta`、`tool_call_started`、`tool_call_updated`、`plan_updated`、`usage_updated`、`settings_changed`。用户消息、轮次边界和编排卡片由 daemon 生成。每轮以 `session/prompt` 的应答结束，通知与应答按 stdout 上的顺序投递。
 
 ### 5.5 `session/permission`
 
@@ -366,7 +366,7 @@ JSON-RPC 错误对象:`{"code":…,"message":"…","data":…}`。`message` 会�
 
 ## 8. 版本与兼容
 
-- `protocol_version` 是一个整数,现在是 `1`。只在不兼容的变化时增加。
+- `protocol_version` 是一个整数,现在是 `2`。只在不兼容的变化时增加。
 - 兼容的扩展:新增可选字段、新增由能力开关控制的方法。双方都要**忽略不认识的字段**。
 - 每个对象都可以带 `_meta` 字段放自定义数据,对方原样忽略。
 
@@ -375,16 +375,16 @@ JSON-RPC 错误对象:`{"code":…,"message":"…","data":…}`。`message` 会�
 一个成员会话的一轮:收到分派,跑一条命令(问了权限),上报结果。`→` 是 banzi 发出,`←` 是 agent 程序发出。
 
 ```text
-→ {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":1,"host":{"name":"banzi","version":"0.1.0"}}}
-← {"jsonrpc":"2.0","id":1,"result":{"protocol_version":1,"agent":{"name":"myagent","version":"0.3.0"},"capabilities":{"permission_requests":true,"questions":false,"cancel":true,"set_model":true,"set_mode":false,"set_thinking":true,"resume":true,"fork":false,"external_mcp":false,"banzi_tools":"in_band","live_tool_update":true,"reports_cost":true}}}
+→ {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":2,"host":{"name":"banzi","version":"0.1.0"}}}
+← {"jsonrpc":"2.0","id":1,"result":{"protocol_version":2,"agent":{"name":"myagent","version":"0.3.0"},"capabilities":{"permission_requests":true,"questions":false,"cancel":true,"set_model":true,"set_mode":false,"set_thinking":true,"resume":true,"fork":false,"external_mcp":false,"banzi_tools":"in_band","live_tool_update":true,"reports_cost":true}}}
 → {"jsonrpc":"2.0","id":2,"method":"session/start","params":{"cwd":"/w/server-dev-1","add_dirs":[],"system_prompt":"……","allow_tools":[],"deny_tools":[],"deny_actions":[],"permission_mode":null,"model":null,"thinking":"high","options":{},"max_turns":50,"home":"/h/server-dev","mcp_servers":{},"skill_dirs":[],"tools":[{"name":"report","description":"……","input_schema":{"type":"object"}}],"resume":null}}
 ← {"jsonrpc":"2.0","id":2,"result":{"session_id":"7f3c"}}
 → {"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"source":"superagent","content":[{"type":"text","text":"给 config 加热加载……"}]}}
-← {"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"先跑一遍现有测试。"}}}}
-← {"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"tool_call","toolCallId":"c1","title":"cargo test -p config","kind":"execute","status":"pending"}}}
+← {"jsonrpc":"2.0","method":"session/update","params":{"event":{"type":"assistant_delta","text":"先跑一遍现有测试。"}}}
+← {"jsonrpc":"2.0","method":"session/update","params":{"event":{"type":"tool_call_started","call_id":"c1","name":"shell","title":"cargo test -p config","kind":"command"}}}
 ← {"jsonrpc":"2.0","id":"p1","method":"session/permission","params":{"tool_call_id":"c1","tool_name":"shell","input":{"command":"cargo test -p config"},"action":{"kind":"execute","command":"cargo test -p config"}}}
 → {"jsonrpc":"2.0","id":"p1","result":{"decision":"allow"}}
-← {"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"tool_call_update","toolCallId":"c1","status":"completed"}}}
+← {"jsonrpc":"2.0","method":"session/update","params":{"event":{"type":"tool_call_updated","call_id":"c1","status":"completed"}}}
 ← {"jsonrpc":"2.0","id":"t1","method":"session/tool_call","params":{"name":"report","arguments":{"status":"done","summary":"热加载已实现,测试通过"}}}
 → {"jsonrpc":"2.0","id":"t1","result":{"text":"{\"assignment\":\"a_7\",\"state\":\"done\"}","is_error":false}}
 ← {"jsonrpc":"2.0","id":3,"result":{"stop_reason":"end_turn","cost_usd":0.42}}
@@ -402,7 +402,7 @@ JSON-RPC 错误对象:`{"code":…,"message":"…","data":…}`。`message` 会�
 | `session/start` 的参数 | `engine::SessionSpec`(`env` 不上线,在进程环境里) |
 | `tools` 的元素 | `engine::ToolSpec` |
 | `session/prompt` | `EngineSession::prompt` + `EngineEvent::TurnEnded` |
-| `session/update` | `EngineEvent::Update` |
+| `session/update` | `EngineEvent::Event` |
 | `session/permission` | `EngineEvent::Permission`、`event::ToolAction`、`event::PermissionDecision` |
 | `session/question` | `EngineEvent::Question` |
 | `session/tool_call` | `EngineEvent::ToolCall`、`event::ToolCallResult` |
@@ -434,7 +434,7 @@ args = ["fake-agent"]
 
 ```sh
 printf '%s\n' \
-  '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":1,"host":{"name":"sh","version":"0"}}}' \
+  '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":2,"host":{"name":"sh","version":"0"}}}' \
   '{"jsonrpc":"2.0","id":2,"method":"session/start","params":{"tools":[]}}' \
   '{"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"source":"me","content":[{"type":"text","text":"你好"}]}}' \
   | banzi fake-agent

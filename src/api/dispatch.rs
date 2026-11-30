@@ -214,11 +214,18 @@ pub async fn dispatch(
                 return Err(Error::InvalidState("只能归档已结束任务".into()));
             }
             let path = orch.dirs.task(&tree.task.team, &tree.task.id);
-            if method == m::TASKS_EXPORT {
-                super::files::scan_export(&path)?;
-            }
-            crate::workspace::cleanup::archive_task(&path, false)?;
-            json(serde_json::json!({"path":path.with_extension("tar.gz")}))
+            let export = method == m::TASKS_EXPORT;
+            json(
+                tokio::task::spawn_blocking(move || -> Result<_> {
+                    if export {
+                        super::files::scan_export(&path)?;
+                    }
+                    crate::workspace::cleanup::archive_task(&path, false)?;
+                    Ok(serde_json::json!({"path":path.with_extension("tar.gz")}))
+                })
+                .await
+                .map_err(anyhow::Error::from)??,
+            )
         }
 
         // ---- 编排(与 MCP 工具同名同参)----
@@ -263,7 +270,14 @@ pub async fn dispatch(
         m::SESSIONS_HISTORY => {
             let params: SessionsHistoryParams = parse(params)?;
             let limit = params.limit.unwrap_or(50).min(500) as usize;
-            json(router.history(&params.session, params.before, limit)?)
+            let router = services.router.clone();
+            json(
+                tokio::task::spawn_blocking(move || {
+                    router.history(&params.session, params.before, limit)
+                })
+                .await
+                .map_err(anyhow::Error::from)??,
+            )
         }
         m::SESSIONS_PROMPT => {
             let params: SessionsPromptParams = parse(params)?;
@@ -279,27 +293,42 @@ pub async fn dispatch(
         m::SESSIONS_SET_MODEL => {
             let params: SessionsSetModelParams = parse(params)?;
             json(
-                services
-                    .host
-                    .set_model(&params.session, &params.model)
+                router
+                    .set_config(
+                        &params.session,
+                        crate::event::Settings {
+                            model: Some(params.model),
+                            ..Default::default()
+                        },
+                    )
                     .await?,
             )
         }
         m::SESSIONS_SET_MODE => {
             let params: SessionsSetModeParams = parse(params)?;
             json(
-                services
-                    .host
-                    .set_mode(&params.session, &params.mode)
+                router
+                    .set_config(
+                        &params.session,
+                        crate::event::Settings {
+                            mode: Some(params.mode),
+                            ..Default::default()
+                        },
+                    )
                     .await?,
             )
         }
         m::SESSIONS_SET_THINKING => {
             let params: SessionsSetThinkingParams = parse(params)?;
             json(
-                services
-                    .host
-                    .set_thinking(&params.session, &params.thinking)
+                router
+                    .set_config(
+                        &params.session,
+                        crate::event::Settings {
+                            thinking: Some(params.thinking),
+                            ..Default::default()
+                        },
+                    )
                     .await?,
             )
         }

@@ -2,7 +2,7 @@
 use banzi::{
     config::EngineConfig,
     engine::{self, BanziTools, HomeSpec, Resume, SessionSpec, ToolSpec},
-    event::{EngineEvent, PermissionDecision, Prompt, SessionUpdate, Source, ToolCallResult},
+    event::{EngineEvent, EventPayload, PermissionDecision, Prompt, Source, ToolCallResult},
 };
 use serde_json::json;
 use std::{path::PathBuf, time::Duration};
@@ -39,10 +39,8 @@ async fn turn(
                     };
                     let _ = p.responder.send(decision);
                 }
-                EngineEvent::Update(SessionUpdate::AgentMessageChunk(chunk)) => {
-                    if let Some(s) = serde_json::to_value(chunk.content).unwrap()["text"].as_str() {
-                        text.push_str(s);
-                    }
+                EngineEvent::Event(EventPayload::AssistantDelta { text: delta }) => {
+                    text.push_str(&delta);
                 }
                 EngineEvent::TurnEnded { error, .. } => {
                     assert!(error.is_none(), "{error:?}");
@@ -239,14 +237,12 @@ async fn luna_projects_nonempty_plan_and_reasoning_deltas() {
         let mut thought = false;
         while let Some(event) = events.recv().await {
             match event {
-                EngineEvent::Update(SessionUpdate::Plan(update)) => {
-                    plan |= update.entries.len() == 2
-                        && update.entries.iter().all(|entry| !entry.content.is_empty());
+                EngineEvent::Event(EventPayload::PlanUpdated { entries }) => {
+                    plan |=
+                        entries.len() == 2 && entries.iter().all(|entry| !entry.title.is_empty());
                 }
-                EngineEvent::Update(SessionUpdate::AgentThoughtChunk(chunk)) => {
-                    thought |= serde_json::to_value(chunk.content).unwrap()["text"]
-                        .as_str()
-                        .is_some_and(|text| !text.is_empty());
+                EngineEvent::Event(EventPayload::ThoughtDelta { text }) => {
+                    thought |= !text.is_empty();
                 }
                 EngineEvent::TurnEnded { error, .. } => {
                     assert!(error.is_none(), "{error:?}");

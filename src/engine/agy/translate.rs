@@ -3,8 +3,11 @@
 //! 引擎特有的帧结构与工具名全部收敛在本模块内,不外泄到上游。
 
 use crate::error::Result;
-use crate::event::{EngineEvent, SessionUpdate, StopReason};
-use serde_json::{Value, json};
+use crate::event::{
+    EngineEvent, EventPayload, PlanEntry, PlanStatus, StopReason, ToolKind, ToolProgress,
+    ToolStatus, UsageStats,
+};
+use serde_json::Value;
 use std::collections::HashSet;
 
 #[derive(Default)]
@@ -16,12 +19,6 @@ pub(super) struct Translator {
     started_tools: HashSet<u64>,
 }
 
-fn update(value: Value) -> Result<EngineEvent> {
-    Ok(EngineEvent::Update(
-        serde_json::from_value::<SessionUpdate>(value)?,
-    ))
-}
-
 impl Translator {
     /// 翻译 `agy --output-format stream-json` 的单行 JSON 帧。
     pub(super) fn frame(&mut self, frame: &Value) -> Result<Vec<EngineEvent>> {
@@ -30,29 +27,20 @@ impl Translator {
 
         match kind {
             "init" => {
-                if let Some(cid) = frame["conversation_id"]
-                    .as_str()
-                    .filter(|s| !s.is_empty())
-                {
+                if let Some(cid) = frame["conversation_id"].as_str().filter(|s| !s.is_empty()) {
                     self.record_conversation_id(cid, &mut events);
                 }
             }
             "step_update" => {
                 let step = &frame["step_update"];
-                if let Some(cid) = step["conversation_id"]
-                    .as_str()
-                    .filter(|s| !s.is_empty())
-                {
+                if let Some(cid) = step["conversation_id"].as_str().filter(|s| !s.is_empty()) {
                     self.record_conversation_id(cid, &mut events);
                 }
                 self.translate_step_update(step, &mut events)?;
             }
             "result" => {
                 let result = &frame["result"];
-                if let Some(cid) = result["conversation_id"]
-                    .as_str()
-                    .filter(|s| !s.is_empty())
-                {
+                if let Some(cid) = result["conversation_id"].as_str().filter(|s| !s.is_empty()) {
                     self.record_conversation_id(cid, &mut events);
                 }
                 self.translate_result(result, &mut events)?;
@@ -70,11 +58,7 @@ impl Translator {
         }
     }
 
-    fn translate_step_update(
-        &mut self,
-        step: &Value,
-        events: &mut Vec<EngineEvent>,
-    ) -> Result<()> {
+    fn translate_step_update(&mut self, step: &Value, events: &mut Vec<EngineEvent>) -> Result<()> {
         let step_type = step["step_type"].as_str().unwrap_or_default();
         let state = step["state"].as_str().unwrap_or_default();
         let step_index = step["step_index"].as_u64().unwrap_or(0);
@@ -85,11 +69,9 @@ impl Translator {
                     && !delta.is_empty()
                 {
                     self.streamed_text_in_turn = true;
-                    events.push(update(json!({
-                        "sessionUpdate": "agent_message_chunk",
-                        "content": { "type": "text", "text": delta },
-                        "_meta": { "stepIndex": step_index }
-                    }))?);
+                    events.push(EngineEvent::Event(EventPayload::AssistantDelta {
+                        text: delta.into(),
+                    }));
                 }
             }
             "tool" => {
@@ -102,80 +84,56 @@ impl Translator {
                 // 实测 agy 通过 `update_steps` 工具表达计划列表。
                 if tool_name == "update_steps" {
                     if let Some(steps) = info["parameters"]["steps"].as_array() {
-                        let entries: Vec<Value> = steps
+                        let entries = steps
                             .iter()
-                            .map(|item| {
-                                let status = match item["status"].as_str() {
-                                    Some("in_progress" | "inProgress") => "in_progress",
-                                    Some("completed" | "done") => "completed",
-                                    _ => "pending",
-                                };
-                                json!({
-                                    "content": item["title"].as_str().unwrap_or_default(),
-                                    "priority": "medium",
-                                    "status": status
-                                })
+                            .enumerate()
+                            .map(|(i, item)| PlanEntry {
+                                id: item["id"]
+                                    .as_str()
+                                    .map(str::to_owned)
+                                    .unwrap_or_else(|| i.to_string()),
+                                title: item["title"].as_str().unwrap_or_default().into(),
+                                status: match item["status"].as_str() {
+                                    Some("in_progress" | "inProgress") => PlanStatus::InProgress,
+                                    Some("completed" | "done") => PlanStatus::Completed,
+                                    Some("blocked") => PlanStatus::Blocked,
+                                    _ => PlanStatus::Pending,
+                                },
                             })
                             .collect();
-                        events.push(update(json!({
-                            "sessionUpdate": "plan",
-                            "entries": entries
-                        }))?);
+                        events.push(EngineEvent::Event(EventPayload::PlanUpdated { entries }));
                     }
                     return Ok(());
                 }
 
                 let call_id = format!("step_{step_index}");
                 let title = tool_title(tool_name, info);
-                let tool_kind = tool_kind(tool_name);
-                let is_terminal = matches!(state, "DONE" | "ERROR");
-                let status = match state {
-                    "ACTIVE" => "in_progress",
-                    "ERROR" => "failed",
-                    "DONE" => {
-                        if info.get("error").is_some_and(|v| !v.is_null()) {
-                            "failed"
-                        } else {
-                            "completed"
-                        }
-                    }
-                    _ => "in_progress",
-                };
-
-                let mut content = Vec::new();
-                if let Some(output) = info["output"].as_str()
-                    && !output.is_empty()
-                {
-                    content.push(json!({
-                        "type": "content",
-                        "content": { "type": "text", "text": output }
+                if self.started_tools.insert(step_index) {
+                    events.push(EngineEvent::Event(EventPayload::ToolCallStarted {
+                        call_id: call_id.clone(),
+                        name: tool_name.into(),
+                        kind: tool_kind(tool_name),
+                        title: title.clone(),
+                        input: info.get("parameters").cloned(),
                     }));
                 }
-                if let Some(err_msg) = info["error"]["message"].as_str()
-                    && !err_msg.is_empty()
-                {
-                    content.push(json!({
-                        "type": "content",
-                        "content": { "type": "text", "text": err_msg }
+                if matches!(state, "DONE" | "ERROR") || !info["error"].is_null() {
+                    let status = if state == "ERROR" || !info["error"].is_null() {
+                        ToolStatus::Failed
+                    } else {
+                        ToolStatus::Completed
+                    };
+                    events.push(EngineEvent::Event(EventPayload::ToolCallUpdated {
+                        call_id,
+                        status,
+                        progress: ToolProgress {
+                            title: Some(title),
+                            output_delta: info["output"].as_str().map(str::to_owned),
+                            result_summary: info["error"]["message"].as_str().map(str::to_owned),
+                            ..Default::default()
+                        },
                     }));
                 }
-
-                let session_update = if is_terminal && self.started_tools.contains(&step_index) {
-                    "tool_call_update"
-                } else {
-                    self.started_tools.insert(step_index);
-                    "tool_call"
-                };
-
-                events.push(update(json!({
-                    "sessionUpdate": session_update,
-                    "toolCallId": call_id,
-                    "title": title,
-                    "status": status,
-                    "kind": tool_kind,
-                    "rawInput": info["parameters"],
-                    "content": content
-                }))?);
             }
             // user_input / system_message / checkpoint / error_message 不重复渲染为正文。
             _ => {}
@@ -190,26 +148,38 @@ impl Translator {
             && let Some(response) = result["response"].as_str()
             && !response.is_empty()
         {
-            events.push(update(json!({
-                "sessionUpdate": "agent_message_chunk",
-                "content": { "type": "text", "text": response }
-            }))?);
+            events.push(EngineEvent::Event(EventPayload::AssistantDelta {
+                text: response.into(),
+            }));
         }
 
         let status = result["status"].as_str().unwrap_or_default();
         let finished_reason = result["finished_reason"].as_str().unwrap_or_default();
 
+        let reported_error = result
+            .get("error")
+            .filter(|v| !v.is_null() && v.as_str() != Some(""));
         let stop_reason = if matches!(status, "INTERRUPTED" | "CANCELED")
             || matches!(finished_reason, "interrupted" | "canceled")
         {
             StopReason::Cancelled
+        } else if finished_reason == "print_timeout" {
+            StopReason::Timeout
+        } else if reported_error.is_some() || status != "SUCCESS" {
+            StopReason::Error
         } else {
             StopReason::EndTurn
         };
 
         // 实测陷阱:print_timeout 触发时 status 可能仍为 SUCCESS,但 finished_reason == "print_timeout"。
-        let error = if let Some(msg) = result["error"].as_str().filter(|s| !s.is_empty()) {
-            Some(msg.to_owned())
+        let error = if let Some(value) = reported_error {
+            Some(
+                value
+                    .as_str()
+                    .or_else(|| value["message"].as_str())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| value.to_string()),
+            )
         } else if finished_reason == "print_timeout" {
             Some("agy 本轮触发 print_timeout,输出可能不完整".to_owned())
         } else if status != "SUCCESS" && !matches!(status, "INTERRUPTED" | "CANCELED") {
@@ -218,6 +188,31 @@ impl Translator {
             None
         };
 
+        let usage = &result["usage"];
+        if let (Some(input_tokens), Some(output_tokens)) = (
+            usage["input_tokens"].as_u64(),
+            usage["output_tokens"].as_u64(),
+        ) {
+            let total = UsageStats {
+                context_window: None,
+                context_used: None,
+                input_tokens,
+                output_tokens,
+                cache_read_tokens: usage["cache_read_tokens"].as_u64(),
+                reasoning_tokens: usage["thinking_tokens"].as_u64(),
+                cost_usd: None,
+            };
+            if input_tokens > 0
+                || output_tokens > 0
+                || total.cache_read_tokens.unwrap_or(0) > 0
+                || total.reasoning_tokens.unwrap_or(0) > 0
+            {
+                events.push(EngineEvent::Event(EventPayload::UsageUpdated {
+                    turn: None,
+                    total: Some(total),
+                }));
+            }
+        }
         self.streamed_text_in_turn = false;
         self.started_tools.clear();
 
@@ -233,10 +228,8 @@ impl Translator {
 fn tool_title(tool_name: &str, info: &Value) -> String {
     let params = &info["parameters"];
     if tool_name == "call_mcp_tool"
-        && let (Some(server), Some(tool)) = (
-            params["ServerName"].as_str(),
-            params["ToolName"].as_str(),
-        )
+        && let (Some(server), Some(tool)) =
+            (params["ServerName"].as_str(), params["ToolName"].as_str())
     {
         return format!("{server}/{tool}");
     }
@@ -249,18 +242,19 @@ fn tool_title(tool_name: &str, info: &Value) -> String {
     tool_name.to_owned()
 }
 
-fn tool_kind(tool_name: &str) -> &'static str {
+fn tool_kind(tool_name: &str) -> ToolKind {
     match tool_name {
-        "run_command" | "send_command_input" | "notebook_execution" => "execute",
+        "run_command" | "send_command_input" | "notebook_execution" => ToolKind::Command,
         "write_to_file"
         | "replace_file_content"
         | "multi_replace_file_content"
         | "sed_file"
-        | "notebook_edit" => "edit",
-        "read_file" | "view_file" | "list_dir" => "read",
-        "grep_search" | "find_by_name" | "search_web" => "search",
-        "read_url_content" => "fetch",
-        _ => "other",
+        | "notebook_edit" => ToolKind::Edit,
+        "read_file" | "view_file" | "list_dir" => ToolKind::Read,
+        "grep_search" | "find_by_name" | "search_web" => ToolKind::Search,
+        "read_url_content" => ToolKind::NetworkRead,
+        "call_mcp_tool" => ToolKind::Mcp,
+        _ => ToolKind::Other,
     }
 }
 
@@ -298,21 +292,24 @@ mod tests {
                     assert_eq!(id, "2f722cbd-0697-487c-9a68-6b734ab2f199");
                     session_ids += 1;
                 }
-                EngineEvent::Update(SessionUpdate::Plan(plan)) => {
-                    assert_eq!(plan.entries.len(), 2);
+                EngineEvent::Event(EventPayload::PlanUpdated { entries }) => {
+                    assert_eq!(entries.len(), 2);
                     plans += 1;
                 }
-                EngineEvent::Update(SessionUpdate::ToolCall(_)) => tool_calls += 1,
-                EngineEvent::Update(SessionUpdate::ToolCallUpdate(u)) => {
+                EngineEvent::Event(EventPayload::ToolCallStarted { .. }) => tool_calls += 1,
+                EngineEvent::Event(u @ EventPayload::ToolCallUpdated { .. }) => {
                     let v = serde_json::to_value(u).unwrap();
                     if v["status"] == "failed" {
                         failed_tool_updates += 1;
                     }
                 }
-                EngineEvent::TurnEnded { error, .. }
-                    if error
-                        .as_deref()
-                        .is_some_and(|e| e.contains("print_timeout")) =>
+                EngineEvent::TurnEnded {
+                    error,
+                    stop_reason: StopReason::Timeout,
+                    ..
+                } if error
+                    .as_deref()
+                    .is_some_and(|e| e.contains("print_timeout")) =>
                 {
                     timeout_ends += 1;
                 }
@@ -333,13 +330,14 @@ mod tests {
         ));
         let mut chunks = String::new();
         let mut ended_ok = false;
+        let mut usage = None;
 
         for ev in events {
             match ev {
-                EngineEvent::Update(SessionUpdate::AgentMessageChunk(chunk)) => {
-                    let v = serde_json::to_value(chunk).unwrap();
-                    chunks.push_str(v["content"]["text"].as_str().unwrap_or_default());
+                EngineEvent::Event(EventPayload::AssistantDelta { text }) => {
+                    chunks.push_str(&text);
                 }
+                EngineEvent::Event(EventPayload::UsageUpdated { total, .. }) => usage = total,
                 EngineEvent::TurnEnded {
                     stop_reason, error, ..
                 } => {
@@ -351,6 +349,16 @@ mod tests {
             }
         }
         assert!(ended_ok);
+        let total = usage.unwrap();
+        assert_eq!(
+            (
+                total.input_tokens,
+                total.output_tokens,
+                total.cache_read_tokens
+            ),
+            (11808, 20, Some(7251))
+        );
+        assert!(total.cost_usd.is_none());
         assert_eq!(chunks, "BANZI_RECALL_9081\nBANZI_RECALL_9081\n");
     }
 
@@ -363,7 +371,7 @@ mod tests {
         let mut saw_quota_error = false;
         for ev in events {
             match ev {
-                EngineEvent::Update(SessionUpdate::ToolCallUpdate(u)) => {
+                EngineEvent::Event(u @ EventPayload::ToolCallUpdated { .. }) => {
                     let v = serde_json::to_value(u).unwrap();
                     if v["title"] == "banzi/banzi_probe_echo"
                         && v.to_string().contains("BANZI_MCP_PASS_5566")

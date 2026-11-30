@@ -351,14 +351,38 @@ impl EngineSession for Session {
     async fn prompt(&mut self, prompt: Prompt) -> Result<()> {
         let mut input = Vec::new();
         for block in prompt.content {
-            let block = serde_json::to_value(block)?;
-            match block["type"].as_str(){Some("text")=>input.push(json!({"type":"text","text":block["text"]})),Some("image")=>input.push(json!({"type":"image","url":format!("data:{};base64,{}",block["mimeType"].as_str().unwrap_or("image/png"),block["data"].as_str().unwrap_or_default())})),_=>return Err(Error::InvalidParams("Codex 暂只接收文本和图片 prompt 块".into()))}
+            match block {
+                crate::event::PromptBlock::Text { text } => {
+                    input.push(json!({"type":"text","text":text}))
+                }
+                crate::event::PromptBlock::Attachment(a)
+                    if a.kind == crate::event::AttachmentKind::Image =>
+                {
+                    let path = a
+                        .path
+                        .ok_or_else(|| Error::InvalidParams("图片缺少路径".into()))?;
+                    if path.starts_with("data:")
+                        || path.starts_with("https://")
+                        || path.starts_with("http://")
+                    {
+                        input.push(json!({"type":"image","url":path}));
+                    } else {
+                        input.push(json!({"type":"localImage","path":path}));
+                    }
+                }
+                _ => return Err(Error::InvalidParams("Codex 仅接收文本和图片".into())),
+            }
         }
         self.link.rpc("turn/start",json!({"threadId":self.thread,"input":input,"model":self.model,"effort":self.thinking,"sandboxPolicy":self.sandbox()})).await?;
         Ok(())
     }
     async fn cancel(&mut self) -> Result<()> {
-        let turn = self.link.turn.lock().expect("轮次锁损坏").clone();
+        let turn = self
+            .link
+            .turn
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         if let Some(turn) = turn {
             self.link
                 .rpc(

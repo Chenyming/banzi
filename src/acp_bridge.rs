@@ -17,11 +17,11 @@
 //!
 //! | banzi 协议(daemon → 桥接) | ACP |
 //! |---|---|
-//! | `sessions/event` | `session/update`:`update` 原样转发,`source`、`assignment` 放进 `_meta` |
+//! | `sessions/event` | `session/update` 投影为编辑器事件,`source`、`assignment` 放进 `_meta` |
 //! | `attention/added`(本会话的权限请求) | `session/request_permission`;编辑器的选择 → `attention/answer` |
-//! | `attention/added`(本会话的提问) | 作为文本消息,下一条 prompt 当作回答;不声明 elicitation |
+//! | `attention/added`(本会话的提问) | 支持表单时发 elicitation，否则用下一条文本回答 |
 //! | `attention/resolved`(别的端先处理了) | 丢弃本地待答映射;编辑器没有通用的撤销弹窗方法 |
-//! | 任务的分派变化(`tasks/updated`) | 目前靠 superagent 会话里编排工具的 `tool_call_update`,未声明 subagents |
+//! | 任务的分派变化(`tasks/updated`) | 支持 subagents 的编辑器接收成员会话关联、消息与轮次状态 |
 //!
 //! 不投影:看板、编排操作、合并确认、接管、记忆。成员会话标题带成员名前缀。
 //!
@@ -30,15 +30,18 @@
 //! - 握手时校验 banzi 协议版本,不匹配直接向编辑器报错。
 //! - daemon 没运行时报错退出,不代为启动(启动和托管方式由用户选择)。
 //! - 断线后 60 秒内重连并用持久事件游标续传;超时才退出并报错(R-REC0-7)。
-//! - ACP 的类型用 `agent-client-protocol-schema`(与事件模型同一个 crate);
-//!   是否引入 `agent-client-protocol` crate 的 agent 侧运行时由实现者决定,
-//!   它与 tokio 的配合方式要先确认。
+//! - 编辑器协议类型只在本模块使用。
 //! - ACP v2:用到的编辑器只支持 v2 时在本模块做,daemon 不变。
 
 use crate::api::client::Client;
 use crate::api::methods as m;
 use crate::error::{Error, Result};
+use crate::event::{
+    Attachment, AttachmentKind, EventPayload, PlanStatus, PromptBlock, SessionEvent, ToolKind,
+    ToolStatus,
+};
 use crate::paths::Dirs;
+use agent_client_protocol_schema::v1 as acp;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use tokio::io::{AsyncWriteExt, BufReader};
@@ -62,6 +65,12 @@ struct Bridge {
     questions: HashMap<String, String>,
     cursors: HashMap<String, u64>,
     next: u64,
+    subagents: bool,
+    form_questions: bool,
+    // 任务 → 已加载的驱动会话，成员会话 → 其 ACP 父会话。
+    parents: HashMap<String, String>,
+    children: HashMap<String, String>,
+    elicitations: HashMap<String, String>,
     initialized: bool,
 }
 async fn emit(frame: Value) -> Result<()> {
@@ -99,7 +108,43 @@ impl Bridge {
         Ok(info)
     }
     async fn attach(&mut self, session: &str, history: bool) -> Result<()> {
-        self.check_session(session).await?;
+        let info = self.check_session(session).await?;
+        self.attach_stream(session, history).await?;
+        if self.subagents
+            && self.args.member.is_none()
+            && info["role"] == "superagent"
+            && let Some(task) = info["task"].as_str()
+        {
+            self.parents.insert(task.into(), session.into());
+            let sessions = self
+                .call(m::SESSIONS_LIST, json!({"team":self.args.team,"task":task}))
+                .await?;
+            for child in sessions
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|c| c["role"] == "member")
+            {
+                self.announce_child(session, child).await?;
+            }
+        }
+        self.sync_attention().await
+    }
+    async fn announce_child(&mut self, parent: &str, info: &Value) -> Result<()> {
+        let child = string(info, "id")?;
+        let state = match info["turn"].as_str() {
+            Some("running") => "running",
+            Some("waiting_for_input") => "requires_action",
+            _ => "idle",
+        };
+        let update = json!({"sessionUpdate":"subagent_update","sessionId":child,"title":info["title"],"description":info["member"],"state":{"state":state}});
+        emit(json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":parent,"update":update}})).await?;
+        if self.children.insert(child.clone(), parent.into()).is_none() {
+            self.attach_stream(&child, true).await?;
+        }
+        Ok(())
+    }
+    async fn attach_stream(&mut self, session: &str, history: bool) -> Result<()> {
         if history {
             let mut before = Value::Null;
             let mut pages = vec![];
@@ -124,14 +169,13 @@ impl Bridge {
                 }
             }
         }
-        let cursor = self.cursors.get(session).copied();
+        let cursor = self.cursors.get(session).copied().unwrap_or(0);
         self.call(
             m::SUBSCRIBE,
             json!({"resource":format!("session:{session}"),"cursor":cursor}),
         )
         .await?;
         self.attached.insert(session.into());
-        self.sync_attention().await?;
         Ok(())
     }
     async fn sync_attention(&mut self) -> Result<()> {
@@ -140,6 +184,7 @@ impl Bridge {
             .as_array()
             .ok_or_else(|| Error::InvalidState("待处理项列表格式无效".into()))?;
         let open: HashSet<_> = items.iter().filter_map(|p| p["id"].as_str()).collect();
+        self.elicitations.retain(|_, id| open.contains(id.as_str()));
         self.permissions.retain(|_, id| open.contains(id.as_str()));
         self.questions.retain(|_, id| open.contains(id.as_str()));
         for item in items {
@@ -157,11 +202,26 @@ impl Bridge {
         if method != "initialize" && !self.initialized {
             return Err(Error::InvalidState("请先 initialize".into()));
         }
+        if matches!(
+            method,
+            "session/cancel" | "session/set_mode" | "session/prompt"
+        ) && p["sessionId"]
+            .as_str()
+            .is_some_and(|id| self.children.contains_key(id))
+        {
+            return Err(Error::Denied("该子会话仅供观察".into()));
+        }
         match method {
             "initialize" => {
                 if p["protocolVersion"].as_u64().is_none() {
                     return Err(Error::InvalidParams("缺少 protocolVersion".into()));
                 }
+                self.subagents = p
+                    .pointer("/clientCapabilities/subagents")
+                    .is_some_and(Value::is_object);
+                self.form_questions = p
+                    .pointer("/clientCapabilities/elicitation/form")
+                    .is_some_and(Value::is_object);
                 self.initialized = true;
                 Ok(Some(
                     json!({"protocolVersion":1,"agentInfo":{"name":"banzi","version":env!("CARGO_PKG_VERSION")},"agentCapabilities":{"loadSession":true,"promptCapabilities":{"image":true},"sessionCapabilities":{"list":{}}}}),
@@ -245,7 +305,7 @@ impl Bridge {
                 } else {
                     self.call(
                         m::SESSIONS_PROMPT,
-                        json!({"session":session,"content":p["prompt"]}),
+                        json!({"session":session,"content":acp_content_to_prompt_blocks(p["prompt"].clone())?}),
                     )
                     .await?;
                 }
@@ -282,19 +342,25 @@ impl Bridge {
         if self.cursors.get(session).is_some_and(|c| seq <= *c) {
             return Ok(());
         }
-        let mut update = event["update"].clone();
-        if !update["_meta"].is_object() {
-            update["_meta"] = json!({});
+        let envelope: SessionEvent = serde_json::from_value(event.clone())?;
+        for update in project_event_to_acp_v1(&envelope) {
+            emit(json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":session,"update":update}})).await?;
         }
-        update["_meta"]["source"] = event["source"].clone();
-        update["_meta"]["assignment"] = event["assignment"].clone();
-        emit(json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":session,"update":update}})).await?;
         self.cursors.insert(session.into(), seq);
         Ok(())
     }
     async fn notification(&mut self, frame: Value) -> Result<()> {
         let p = &frame["params"];
         match frame["method"].as_str().unwrap_or_default() {
+            m::N_SESSIONS_CHANGED if self.subagents && p["role"] == "member" => {
+                if let Some(parent) = p["task"]
+                    .as_str()
+                    .and_then(|t| self.parents.get(t))
+                    .cloned()
+                {
+                    self.announce_child(&parent, p).await?;
+                }
+            }
             m::N_SESSIONS_EVENT
                 if p["session"]
                     .as_str()
@@ -302,17 +368,36 @@ impl Bridge {
             {
                 self.session_event(p.clone()).await?
             }
-            m::N_SESSIONS_TURN_STATE if p["state"] == "idle" => {
+            m::N_SESSIONS_TURN_STATE => {
+                if let Some(parent) = p["session"].as_str().and_then(|id| self.children.get(id)) {
+                    let state = match p["state"].as_str() {
+                        Some("running") => "running",
+                        Some("waiting_for_input") => "requires_action",
+                        _ => "idle",
+                    };
+                    emit(json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":parent,"update":{"sessionUpdate":"subagent_update","sessionId":p["session"],"state":{"state":state}}}})).await?;
+                }
+                if p["state"] != "idle" {
+                    return Ok(());
+                }
                 if let Some(id) = p["session"].as_str().and_then(|s| self.prompts.remove(s)) {
-                    if let Some(error) = p["error"].as_str() {
-                        emit(failure(id, &Error::InvalidState(error.into()))).await?;
-                    } else {
-                        emit(response(
-                            id,
-                            json!({"stopReason":p["stop_reason"].as_str().unwrap_or("end_turn")}),
-                        ))
-                        .await?;
-                    }
+                    let reply = match (p["stop_reason"].as_str(), p["error"].as_str()) {
+                        (Some("cancelled"), _) => response(id, json!({"stopReason":"cancelled"})),
+                        (_, Some(error)) if !error.is_empty() => {
+                            failure(id, &Error::InvalidState(error.into()))
+                        }
+                        (Some("error"), _) => {
+                            failure(id, &Error::InvalidState("引擎报告轮次失败".into()))
+                        }
+                        (Some("timeout"), _) => {
+                            failure(id, &Error::InvalidState("引擎报告轮次超时".into()))
+                        }
+                        (Some("max_turns"), _) => {
+                            response(id, json!({"stopReason":"max_turn_requests"}))
+                        }
+                        _ => response(id, json!({"stopReason":"end_turn"})),
+                    };
+                    emit(reply).await?;
                 }
             }
             m::N_ATTENTION_ADDED => {
@@ -322,6 +407,7 @@ impl Bridge {
                 };
                 let attention = string(p, "id")?;
                 if self.permissions.values().any(|id| id == &attention)
+                    || self.elicitations.values().any(|id| id == &attention)
                     || self.questions.values().any(|id| id == &attention)
                 {
                     return Ok(());
@@ -331,6 +417,21 @@ impl Bridge {
                     let id = format!("permission:{}", self.next);
                     self.permissions.insert(id.clone(), attention);
                     emit(json!({"jsonrpc":"2.0","id":id,"method":"session/request_permission","params":{"sessionId":session,"toolCall":{"toolCallId":p["payload"]["tool_call_id"].as_str().unwrap_or("permission"),"title":p["title"],"rawInput":p["payload"]},"options":[{"optionId":"allow","name":"允许","kind":"allow_once"},{"optionId":"deny","name":"拒绝","kind":"reject_once"}]}})).await?;
+                } else if p["kind"] == "question" && self.form_questions {
+                    self.next += 1;
+                    let id = format!("question:{}", self.next);
+                    self.elicitations.insert(id.clone(), attention);
+                    let mut field = json!({"type":"string","title":"回答"});
+                    let choices: Vec<_> = p["options"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|v| v["id"].as_str())
+                        .collect();
+                    if !choices.is_empty() {
+                        field["enum"] = json!(choices);
+                    }
+                    emit(json!({"jsonrpc":"2.0","id":id,"method":"elicitation/create","params":{"mode":"form","sessionId":session,"message":p["title"],"requestedSchema":{"type":"object","properties":{"answer":field},"required":["answer"]}}})).await?;
                 } else if p["kind"] == "question" {
                     self.questions.insert(session.into(), attention);
                     if let Some(id) = self.prompts.remove(session) {
@@ -341,6 +442,7 @@ impl Bridge {
             }
             m::N_ATTENTION_RESOLVED => {
                 if let Some(id) = p["id"].as_str() {
+                    self.elicitations.retain(|_, v| v != id);
                     self.permissions.retain(|_, v| v != id);
                     self.questions.retain(|_, v| v != id);
                 }
@@ -349,6 +451,215 @@ impl Bridge {
         }
         Ok(())
     }
+}
+fn acp_content_to_prompt_blocks(value: Value) -> Result<Vec<PromptBlock>> {
+    let blocks: Vec<acp::ContentBlock> =
+        serde_json::from_value(value).map_err(|e| Error::InvalidParams(e.to_string()))?;
+    blocks
+        .into_iter()
+        .map(|b| {
+            Ok(match b {
+                acp::ContentBlock::Text(t) => PromptBlock::Text { text: t.text },
+                acp::ContentBlock::Image(i) => PromptBlock::Attachment(Attachment {
+                    kind: AttachmentKind::Image,
+                    name: i.uri.unwrap_or_else(|| "图片".into()),
+                    path: Some(format!("data:{};base64,{}", i.mime_type, i.data)),
+                    mime_type: Some(i.mime_type),
+                }),
+                acp::ContentBlock::ResourceLink(r) => PromptBlock::Attachment(Attachment {
+                    kind: AttachmentKind::File,
+                    name: r.name,
+                    path: Some(r.uri),
+                    mime_type: r.mime_type,
+                }),
+                _ => return Err(Error::InvalidParams("不支持该 ACP 输入块".into())),
+            })
+        })
+        .collect()
+}
+
+fn acp_kind(kind: ToolKind) -> &'static str {
+    match kind {
+        ToolKind::Read => "read",
+        ToolKind::Edit => "edit",
+        ToolKind::Search => "search",
+        ToolKind::Command => "execute",
+        ToolKind::NetworkRead => "fetch",
+        _ => "other",
+    }
+}
+fn message_chunk(kind: &str, text: &str) -> Value {
+    json!({"sessionUpdate":kind,"content":{"type":"text","text":text}})
+}
+
+fn attachment_content(a: &Attachment) -> Value {
+    if let Some(path) = &a.path {
+        if a.kind == AttachmentKind::Image
+            && let Some((mime, data)) = path
+                .strip_prefix("data:")
+                .and_then(|s| s.split_once(";base64,"))
+        {
+            return json!({"type":"image","mimeType":mime,"data":data});
+        }
+        return json!({"type":"resource_link","uri":path,"name":a.name,"mimeType":a.mime_type});
+    }
+    json!({"type":"text","text":a.name})
+}
+
+fn project_tool_update(
+    call_id: &str,
+    status: ToolStatus,
+    progress: &crate::event::ToolProgress,
+) -> Vec<Value> {
+    let status = match status {
+        ToolStatus::Running => "in_progress",
+        ToolStatus::Completed => "completed",
+        ToolStatus::Declined | ToolStatus::Failed | ToolStatus::Cancelled => "failed",
+    };
+    let mut out = Vec::new();
+    if let Some(origin) = &progress.origin {
+        let title = progress.title.as_ref().unwrap_or(&origin.name);
+        out.push(json!({"sessionUpdate":"tool_call","toolCallId":call_id,"title":title,"kind":acp_kind(origin.kind),"rawInput":origin.input,"status":"in_progress"}));
+    }
+    let mut update = json!({"sessionUpdate":"tool_call_update","toolCallId":call_id,"status":status,"rawOutput":progress});
+    if let Some(title) = &progress.title {
+        update["title"] = json!(title);
+    }
+    let mut content = Vec::new();
+    for text in [
+        progress.output_delta.as_ref(),
+        progress.result_summary.as_ref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        content.push(json!({"type":"content","content":{"type":"text","text":text}}));
+    }
+    // ACP 的 diff 需要完整新文件。补丁以文本展示，原路径和结构保留在 rawOutput。
+    for diff in &progress.diff {
+        let text = format!(
+            "{}\n{}",
+            diff.path,
+            diff.patch.as_deref().unwrap_or_default()
+        );
+        content.push(json!({"type":"content","content":{"type":"text","text":text}}));
+    }
+    if !content.is_empty() {
+        update["content"] = json!(content);
+    }
+    out.push(update);
+    out
+}
+
+fn project_event_to_acp_v1(envelope: &SessionEvent) -> Vec<Value> {
+    use EventPayload::*;
+    let mut out = Vec::new();
+    match &envelope.event {
+        UserMessage { text, attachments } => {
+            if !text.is_empty() || attachments.is_empty() {
+                out.push(message_chunk("user_message_chunk", text));
+            }
+            out.extend(attachments.iter().map(
+                |a| json!({"sessionUpdate":"user_message_chunk","content":attachment_content(a)}),
+            ));
+        }
+        AssistantDelta { text } => out.push(message_chunk("agent_message_chunk", text)),
+        ThoughtDelta { text } => out.push(message_chunk("agent_thought_chunk", text)),
+        ToolCallStarted {
+            call_id,
+            title,
+            kind,
+            input,
+            ..
+        } => {
+            out.push(json!({"sessionUpdate":"tool_call","toolCallId":call_id,"title":title,"kind":acp_kind(*kind),"status":"in_progress","rawInput":input}));
+        }
+        ToolCallUpdated {
+            call_id,
+            status,
+            progress,
+        } => out = project_tool_update(call_id, *status, progress),
+        PlanUpdated { entries } => {
+            let plan:Vec<_>=entries.iter().map(|entry|{
+                let status=match entry.status {
+                    PlanStatus::Completed=>"completed",
+                    PlanStatus::InProgress=>"in_progress",
+                    PlanStatus::Blocked|PlanStatus::Pending=>"pending",
+                };
+                json!({"content":entry.title,"priority":"medium","status":status,"_meta":{"id":entry.id,"banzi_status":entry.status}})
+            }).collect();
+            out.push(json!({"sessionUpdate":"plan","entries":plan}));
+        }
+        SettingsChanged(settings) => {
+            if let Some(mode) = &settings.mode {
+                out.push(json!({"sessionUpdate":"current_mode_update","currentModeId":mode}));
+            }
+        }
+        UsageUpdated { turn, total } => {
+            if let Some((used, size)) = turn
+                .as_ref()
+                .and_then(|u| u.context_used.zip(u.context_window))
+            {
+                let mut update = json!({"sessionUpdate":"usage_update","used":used,"size":size,"_meta":{"turn":turn,"total":total}});
+                if let Some(cost) = total.as_ref().and_then(|u| u.cost_usd) {
+                    update["cost"] = json!({"amount":cost,"currency":"USD"});
+                }
+                out.push(update);
+            } else if let Some(stats) = total.as_ref().or(turn.as_ref()) {
+                let label = if total.is_some() {
+                    "会话累计"
+                } else {
+                    "本轮"
+                };
+                let text = format!(
+                    "{label}用量：输入 {}，输出 {} tokens",
+                    stats.input_tokens, stats.output_tokens
+                );
+                let mut update = message_chunk("agent_message_chunk", &text);
+                update["_meta"] = json!({"turn":turn,"total":total});
+                out.push(update);
+            }
+        }
+        AssignmentBrief {
+            assignment_id,
+            brief,
+            ..
+        } => out.push(message_chunk(
+            "agent_message_chunk",
+            &format!("分派 {assignment_id} · {brief}"),
+        )),
+        MemberReport {
+            assignment_id,
+            summary,
+            ..
+        } => out.push(message_chunk(
+            "agent_message_chunk",
+            &format!("成员上报 {assignment_id} · {summary}"),
+        )),
+        CapabilityRequestUpdated {
+            request_id,
+            capability,
+            status,
+            summary,
+            ..
+        } => {
+            let text = format!(
+                "能力请求 {request_id} · {capability} · {status:?} {}",
+                summary.as_deref().unwrap_or_default()
+            );
+            out.push(message_chunk("agent_message_chunk", &text));
+        }
+        AttentionRef { .. } | TurnStarted(_) | TurnCompleted { .. } | Unknown => {}
+    }
+    for update in &mut out {
+        if !update["_meta"].is_object() {
+            update["_meta"] = json!({});
+        }
+        update["_meta"]["banzi_source"] = json!(envelope.source);
+        update["_meta"]["source"] = json!(envelope.source);
+        update["_meta"]["assignment"] = json!(envelope.assignment);
+    }
+    out
 }
 fn string(value: &Value, key: &str) -> Result<String> {
     value[key]
@@ -384,6 +695,11 @@ pub async fn run(dirs: &Dirs, args: AcpArgs) -> Result<()> {
         questions: HashMap::new(),
         cursors: HashMap::new(),
         next: 0,
+        subagents: false,
+        form_questions: false,
+        parents: HashMap::new(),
+        children: HashMap::new(),
+        elicitations: HashMap::new(),
         initialized: false,
     };
     bridge
@@ -398,6 +714,20 @@ pub async fn run(dirs: &Dirs, args: AcpArgs) -> Result<()> {
                 if let Some(method)=frame["method"].as_str(){
                     let id=frame.get("id").cloned();let result=bridge.request(method,frame["params"].clone(),id.clone()).await;
                     if let Some(id)=id {match result{Ok(Some(result))=>emit(response(id,result)).await?,Ok(None)=>{},Err(e)=>emit(failure(id,&e)).await?,}}
+                }else if let Some(id)=frame["id"].as_str().and_then(|id|bridge.elicitations.remove(id)){
+                    let answer=frame.pointer("/result/content/answer").and_then(Value::as_str);
+                    if frame.pointer("/result/action")==Some(&json!("accept")) && let Some(text)=answer.filter(|t|!t.trim().is_empty()) {
+                        if let Err(error)=bridge.call(m::ATTENTION_ANSWER,json!({"id":id,"text":text})).await{tracing::debug!(%error,"问题应答未生效");}
+                    } else {
+                        // 客户端取消表单后保留待处理项，允许通过下一条文本消息回答。
+                        let items=bridge.call(m::ATTENTION_LIST,json!({})).await?;
+                        if let Some(item)=items.as_array().into_iter().flatten().find(|i|i["id"]==id)
+                            && let Some(session)=item["session"].as_str(){
+                            bridge.questions.insert(session.into(),id);
+                            if let Some(prompt)=bridge.prompts.remove(session){emit(response(prompt,json!({"stopReason":"end_turn"}))).await?;}
+                            emit(json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":session,"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":item["title"]}}}})).await?;
+                        }
+                    }
                 }else if let Some(id)=frame["id"].as_str().and_then(|id|bridge.permissions.remove(id)) {
                     let option=if frame.pointer("/result/outcome/optionId")==Some(&json!("allow")){"allow"}else{"deny"};
                     if let Err(error)=bridge.call(m::ATTENTION_ANSWER,json!({"id":id,"option":option})).await {tracing::debug!(%error,"权限应答可能已由其他端处理");}
@@ -424,6 +754,22 @@ pub async fn run(dirs: &Dirs, args: AcpArgs) -> Result<()> {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn projected_tool_history_and_prompt_attachments_follow_acp_v1() {
+        let inputs = json!([{"type":"text","text":"检查"},{"type":"image","data":"YWJj","mimeType":"image/png"},{"type":"resource_link","name":"示例","uri":"file:///a"}]);
+        let blocks = acp_content_to_prompt_blocks(inputs).unwrap();
+        assert!(
+            matches!(&blocks[1],PromptBlock::Attachment(a) if a.path.as_deref()==Some("data:image/png;base64,YWJj"))
+        );
+        let envelope:SessionEvent=serde_json::from_value(json!({"session":"s_1","seq":3,"source":"agent","ts":"2026-11-30T00:00:00Z","event":{"type":"tool_call_updated","call_id":"x","status":"completed","output_delta":"ok","origin":{"kind":"command","name":"shell"}}})).unwrap();
+        let updates = project_event_to_acp_v1(&envelope);
+        assert_eq!(updates.len(), 2);
+        for update in updates {
+            assert_eq!(update["_meta"]["banzi_source"], "agent");
+            serde_json::from_value::<acp::SessionUpdate>(update).unwrap();
+        }
+    }
 
     #[tokio::test]
     async fn reconnect_deadline_includes_silent_hello() {

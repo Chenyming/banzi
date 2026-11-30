@@ -127,6 +127,8 @@
 | `attention_ref`（`question`） | elicitation（不支持时降级为文本消息） | — |
 | `assignment_brief` / `member_report` / `capability_request_updated` | 降级为带结构化摘要的文本消息块或 `tool_call_update` | 编辑器声明 `unstable_subagents` 时额外发 `subagent_update` |
 
+实现中，`UsageStats` 可携带引擎报告的 `context_used` 和 `context_window`。缺少窗口时，ACP 编辑器接收可读的 token 统计及结构化元数据。合并后的工具更新可含 `origin: { name, kind, input? }`，供历史回放重建工具卡。已有的 `task_waiting`、`assignment_ended`、`breaker_opened` 待处理项也可在会话流中引用。
+
 ## 6. 存储与版本演进
 
 - **快照持久化**：SQLite `snapshot_entries` 按 `(session, seq)` 直接存储完整信封 JSON，历史分页和断线续传直接按 `seq` 切片返回，零二次拼装。

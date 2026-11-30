@@ -14,7 +14,10 @@ impl Orchestrator {
     /// 退出阶段停止新命令并回收现有工作者;保持分派记录供下次明确恢复。
     pub async fn shutdown_commands(&self) -> Result<()> {
         {
-            self.runtime.lock().expect("编排锁损坏").commands_stopping = true;
+            self.runtime
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .commands_stopping = true;
         }
         for session in self.router.list_sessions(None, None)? {
             self.cancel_commands(&session.id).await?;
@@ -29,7 +32,10 @@ impl Orchestrator {
         params: ToolRequestRef,
     ) -> Result<ToolRequestInfo> {
         let (assignment, task, info, stopped) = {
-            let mut runtime = self.runtime.lock().expect("编排锁损坏");
+            let mut runtime = self
+                .runtime
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let aid: Option<i64> = self
                 .store
                 .conn()
@@ -122,7 +128,7 @@ impl Orchestrator {
         let changed = self.mutate(self.event(caller, task, Some(assignment.clone()),
             EK::ToolStateChanged, json!({"request":request,"tool":tool,"state":state,"exit_code":code})), |tx| {
             let count = tx.execute("UPDATE tool_requests SET state=?,exit_code=?,started_at=CASE WHEN ?='running' THEN ? ELSE started_at END,ended_at=CASE WHEN ? THEN ? ELSE ended_at END WHERE id=? AND state=?",
-                params![name(&state),code,name(&state),chrono::Utc::now().to_rfc3339(),state.is_terminal(),chrono::Utc::now().to_rfc3339(),id(request.as_str(),"r_")?,name(&from)])?;
+                params![name(&state)?,code,name(&state)?,chrono::Utc::now().to_rfc3339(),state.is_terminal(),chrono::Utc::now().to_rfc3339(),id(request.as_str(),"r_")?,name(&from)?])?;
             if count != 1 { return Err(Error::InvalidState("工具请求状态已变化".into())); }
             Ok(())
         });
@@ -146,7 +152,7 @@ impl Orchestrator {
             }
             self.runtime
                 .lock()
-                .expect("编排锁损坏")
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .wake_queues
                 .entry(session.clone())
                 .or_default()
@@ -254,7 +260,10 @@ impl Orchestrator {
         })
     }
     fn start_command_worker(&self, session: &SessionId) -> Result<()> {
-        let mut runtime = self.runtime.lock().expect("编排锁损坏");
+        let mut runtime = self
+            .runtime
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if runtime.commands_stopping {
             self.cancel_session_requests(session)?;
             return Err(Error::InvalidState("服务正在关闭,不能启动命令".into()));
@@ -274,7 +283,7 @@ impl Orchestrator {
                 tracing::error!(%session,%error,"命令队列执行失败");
                 this.runtime
                     .lock()
-                    .expect("编排锁损坏")
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .tool_workers
                     .remove(&session);
             }
@@ -286,7 +295,10 @@ impl Orchestrator {
         loop {
             let next = {
                 // 与入队/退出登记使用同一把锁,不漏掉工作者退出同时入队的请求。
-                let mut runtime = self.runtime.lock().expect("编排锁损坏");
+                let mut runtime = self
+                    .runtime
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let value:Option<(i64,i64,String,String)>=self.store.conn().query_row("SELECT r.id,r.assignment_id,r.tool,r.execution FROM tool_requests r JOIN assignments a ON a.id=r.assignment_id WHERE a.session_id=? AND r.state='queued' ORDER BY r.id LIMIT 1",[id(session.as_str(),"s_")?],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional()?;
                 if value.is_none() {
                     runtime.tool_workers.remove(session);
@@ -314,7 +326,10 @@ impl Orchestrator {
             }
             let spec: CommandSpec = serde_json::from_str(&execution)?;
             let cancel = {
-                let mut runtime = self.runtime.lock().expect("编排锁损坏");
+                let mut runtime = self
+                    .runtime
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if !self.change_command(
                     &Caller::System,
                     &task,
@@ -372,7 +387,10 @@ impl Orchestrator {
                 ),
             };
             let changed = {
-                let mut runtime = self.runtime.lock().expect("编排锁损坏");
+                let mut runtime = self
+                    .runtime
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 runtime.command_cancellations.remove(&request);
                 self.change_command(
                     &Caller::System,
@@ -421,7 +439,7 @@ impl Orchestrator {
         let worker = self
             .runtime
             .lock()
-            .expect("编排锁损坏")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .tool_workers
             .remove(session);
         if let Some(worker) = worker {
@@ -432,7 +450,7 @@ impl Orchestrator {
         }
         self.runtime
             .lock()
-            .expect("编排锁损坏")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .command_cancellations
             .retain(|_, sender| !sender.is_closed());
         self.cancel_session_requests(session)

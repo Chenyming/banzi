@@ -13,18 +13,24 @@ pub(super) fn id(value: &str, prefix: &str) -> Result<i64> {
         .filter(|n| *n > 0 && value == format!("{prefix}{n}"))
         .ok_or_else(|| Error::InvalidParams(format!("无效 ID: {value}")))
 }
-pub(super) fn name(value: &impl Serialize) -> String {
+pub(super) fn name(value: &impl Serialize) -> rusqlite::Result<String> {
     serde_json::to_value(value)
-        .expect("枚举可序列化")
-        .as_str()
-        .expect("枚举是字符串")
-        .to_owned()
+        .and_then(serde_json::from_value)
+        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))
 }
+
+fn from_sql_text_error(e: serde_json::Error) -> rusqlite::Error {
+    rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e))
+}
+
+pub(super) fn decode_name<T: DeserializeOwned>(value: String) -> rusqlite::Result<T> {
+    serde_json::from_value(Value::String(value)).map_err(from_sql_text_error)
+}
+
 pub(super) fn decode<T: DeserializeOwned>(value: String) -> rusqlite::Result<T> {
-    serde_json::from_str(&value).map_err(|e| {
-        rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e))
-    })
+    serde_json::from_str(&value).map_err(from_sql_text_error)
 }
+
 pub(super) fn actor(caller: &Caller) -> Actor {
     match caller {
         Caller::Me { .. } => Actor::Me,
@@ -36,7 +42,7 @@ pub(super) fn actor(caller: &Caller) -> Actor {
 pub(super) fn task_on(conn: &Connection, task: &TaskId) -> Result<TaskInfo> {
     let seq = id(task.as_str(), "t_")?;
     conn.query_row("SELECT t.*, (SELECT s.id FROM sessions s WHERE s.task_id=t.id AND s.role='superagent' ORDER BY s.id DESC LIMIT 1) AS lead FROM tasks t WHERE t.id=?",[seq], |r| Ok(TaskInfo {
-        id:task.clone(),team:r.get::<_,String>("team")?.into(),title:r.get("title")?,driver:decode(serde_json::to_string(&r.get::<_,String>("driver")?).expect("字符串"))?,state:decode(serde_json::to_string(&r.get::<_,String>("state")?).expect("字符串"))?,wait_reason:r.get("wait_reason")?,plan_approval:r.get("plan_approval")?,plan_approved:r.get("plan_approved")?,assignment_replay:r.get("assignment_replay")?,superagent_session:r.get::<_,Option<i64>>("lead")?.map(SessionId::from_seq),cost_usd:r.get("cost_usd")?,wakeups:r.get("wakeups")?,created_at:r.get("created_at")?,updated_at:r.get("updated_at")?,ended_at:r.get("ended_at")?,summary:r.get("summary")?
+        id:task.clone(),team:r.get::<_,String>("team")?.into(),title:r.get("title")?,driver:decode_name(r.get("driver")?)?,state:decode_name(r.get("state")?)?,wait_reason:r.get("wait_reason")?,plan_approval:r.get("plan_approval")?,plan_approved:r.get("plan_approved")?,assignment_replay:r.get("assignment_replay")?,superagent_session:r.get::<_,Option<i64>>("lead")?.map(SessionId::from_seq),cost_usd:r.get("cost_usd")?,wakeups:r.get("wakeups")?,created_at:r.get("created_at")?,updated_at:r.get("updated_at")?,ended_at:r.get("ended_at")?,summary:r.get("summary")?
     })).optional()?.ok_or_else(||Error::NotFound(format!("任务 {task}")))
 }
 pub(super) fn assignment_on(
@@ -47,7 +53,7 @@ pub(super) fn assignment_on(
     let mut info=conn.query_row("SELECT a.*, s.activity, c.id AS capability_request, c.replay_basis FROM assignments a LEFT JOIN sessions s ON a.session_id=s.id LEFT JOIN capability_requests c ON c.assignment_id=a.id WHERE a.id=?",[seq],|r| {
         let p:AssignParams=decode(r.get("params")?)?;
         let member:String=r.get("member")?;
-        Ok(AssignmentInfo {id:assignment.clone(),task:TaskId::from_seq(r.get("task_id")?),member:member.clone().into(),instance:r.get::<_,Option<u32>>("instance")?.map(|i|format!("{member}-{i}")),session:r.get::<_,Option<i64>>("session_id")?.map(SessionId::from_seq),continue_of:r.get::<_,Option<i64>>("continue_of")?.map(AssignmentId::from_seq),created_by:r.get("created_by")?,created_at:r.get("created_at")?,request:p.request,replay_basis:r.get::<_,Option<String>>("replay_basis")?.map(decode).transpose()?,done_criteria:p.done_criteria,state:decode(serde_json::to_string(&r.get::<_,String>("state")?).expect("字符串"))?,wait_reason:r.get("wait_reason")?,brief:p.brief,workdir:r.get("workdir")?,mode:r.get::<_,Option<String>>("mode")?.map(|s|decode(serde_json::to_string(&s).expect("字符串"))).transpose()?,branch:r.get("branch")?,turns:r.get("turns")?,report:r.get::<_,Option<String>>("report")?.map(decode).transpose()?,merged:r.get::<_,Option<String>>("merged_at")?.is_some(),activity:r.get("activity")?,started_at:r.get("started_at")?,ended_at:r.get("ended_at")?,tool_requests:vec![]})
+        Ok(AssignmentInfo {id:assignment.clone(),task:TaskId::from_seq(r.get("task_id")?),member:member.clone().into(),instance:r.get::<_,Option<u32>>("instance")?.map(|i|format!("{member}-{i}")),session:r.get::<_,Option<i64>>("session_id")?.map(SessionId::from_seq),continue_of:r.get::<_,Option<i64>>("continue_of")?.map(AssignmentId::from_seq),created_by:r.get("created_by")?,created_at:r.get("created_at")?,request:p.request,replay_basis:r.get::<_,Option<String>>("replay_basis")?.map(decode).transpose()?,done_criteria:p.done_criteria,state:decode_name(r.get("state")?)?,wait_reason:r.get("wait_reason")?,brief:p.brief,workdir:r.get("workdir")?,mode:r.get::<_,Option<String>>("mode")?.map(decode_name).transpose()?,branch:r.get("branch")?,turns:r.get("turns")?,report:r.get::<_,Option<String>>("report")?.map(decode).transpose()?,merged:r.get::<_,Option<String>>("merged_at")?.is_some(),activity:r.get("activity")?,started_at:r.get("started_at")?,ended_at:r.get("ended_at")?,tool_requests:vec![]})
     }).optional()?.ok_or_else(||Error::NotFound(format!("分派 {assignment}")))?;
     info.tool_requests = conn
         .prepare("SELECT * FROM tool_requests WHERE assignment_id=? ORDER BY id")?
@@ -56,9 +62,7 @@ pub(super) fn assignment_on(
                 id: crate::ids::ToolRequestId::from_seq(r.get("id")?),
                 tool: r.get("tool")?,
                 args: decode(r.get("args")?)?,
-                state: decode(
-                    serde_json::to_string(&r.get::<_, String>("state")?).expect("字符串"),
-                )?,
+                state: decode_name(r.get("state")?)?,
                 exit_code: r.get("exit_code")?,
                 log_path: r.get("log_path")?,
                 started_at: r.get("started_at")?,
@@ -148,7 +152,12 @@ impl Orchestrator {
             let tx = conn.unchecked_transaction()?;
             let value = write(&tx, &mut event)?;
             let seq = Store::append_event_on(&tx, &event)?;
+            let cards = super::capabilities::session_cards(&tx, &event)?;
             tx.commit()?;
+            for card in cards {
+                self.router
+                    .push(crate::router::Push::SessionEvent(std::sync::Arc::new(card)));
+            }
             (value, seq)
         };
         if let Some(task) = event.task {
@@ -167,7 +176,7 @@ impl Orchestrator {
     ) -> Result<TaskInfo> {
         let state = task::transition(task.state, change)?;
         self.mutate(self.event(caller,task,None,EventKind::TaskStateChanged,json!({"from":task.state,"state":state,"reason":reason})),|tx|{
-            let changed=tx.execute("UPDATE tasks SET state=?,wait_reason=?,updated_at=?,ended_at=CASE WHEN ? THEN ? ELSE ended_at END WHERE id=? AND state=?",params![name(&state),reason,chrono::Utc::now().to_rfc3339(),state.is_terminal(),chrono::Utc::now().to_rfc3339(),id(task.id.as_str(),"t_")?,name(&task.state)])?;
+            let changed=tx.execute("UPDATE tasks SET state=?,wait_reason=?,updated_at=?,ended_at=CASE WHEN ? THEN ? ELSE ended_at END WHERE id=? AND state=?",params![name(&state)?,reason,chrono::Utc::now().to_rfc3339(),state.is_terminal(),chrono::Utc::now().to_rfc3339(),id(task.id.as_str(),"t_")?,name(&task.state)?])?;
             if changed!=1{return Err(Error::InvalidState("任务状态已变化,请重新读取".into()));} Ok(())
         })?;
         self.task_info(&task.id)
@@ -182,7 +191,7 @@ impl Orchestrator {
         let state = assignment::transition(assignment.state, change)?;
         let task = self.task_info(&assignment.task)?;
         self.mutate(self.event(caller,&task,Some(assignment.id.clone()),EventKind::AssignmentStateChanged,json!({"from":assignment.state,"state":state,"reason":reason})),|tx|{
-            let changed=tx.execute("UPDATE assignments SET state=?,wait_reason=?,ended_at=CASE WHEN ? THEN ? ELSE ended_at END WHERE id=? AND state=?",params![name(&state),reason,state.is_terminal(),chrono::Utc::now().to_rfc3339(),id(assignment.id.as_str(),"a_")?,name(&assignment.state)])?;
+            let changed=tx.execute("UPDATE assignments SET state=?,wait_reason=?,ended_at=CASE WHEN ? THEN ? ELSE ended_at END WHERE id=? AND state=?",params![name(&state)?,reason,state.is_terminal(),chrono::Utc::now().to_rfc3339(),id(assignment.id.as_str(),"a_")?,name(&assignment.state)?])?;
             if changed!=1{return Err(Error::InvalidState("分派状态已变化,请重新读取".into()));} Ok(())
         })?;
         self.assignment_info(&assignment.id)
@@ -200,5 +209,22 @@ impl Orchestrator {
             .conn()
             .execute("DELETE FROM intents WHERE id=?", [intent])?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invalid_enum_names_return_conversion_errors() {
+        assert!(matches!(
+            name(&json!({"unexpected": true})),
+            Err(rusqlite::Error::ToSqlConversionFailure(_))
+        ));
+        assert!(matches!(
+            decode_name::<task::TaskState>("unknown".into()),
+            Err(rusqlite::Error::FromSqlConversionFailure(..))
+        ));
     }
 }

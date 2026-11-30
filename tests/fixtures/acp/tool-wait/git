@@ -1,0 +1,12 @@
+#!/bin/sh
+if [ "$3" != init ]; then
+    PATH="${PATH#*:}"
+    exec git "$@"
+fi
+printf 'entered\n' >> "$BANZI_TEST_TOOL_ENTERED"
+attempt=0
+while [ ! -e "$BANZI_TEST_TOOL_RELEASE" ] && [ "$attempt" -lt 100 ]; do
+    sleep 0.1
+    attempt=$((attempt + 1))
+done
+exit 1

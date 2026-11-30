@@ -31,13 +31,16 @@ unknown = set()
 for path in sorted(glob.glob(os.path.join(root, "**", "*.rs"), recursive=True)):
     rel = os.path.relpath(path, root)
     module = rel.split(os.sep)[0].removesuffix(".rs")
+    with open(path, encoding="utf-8") as file:
+        full_source = file.read()
+    if rel != "acp_bridge.rs" and re.search(r"\bagent_client_protocol_schema\b", full_source):
+        violations.append(f"{rel}: ACP schema 只能由 acp_bridge 导入")
     if module in ("lib", "main"):
         continue
     if module not in RANK:
         unknown.add(module)
         continue
-    with open(path, encoding="utf-8") as file:
-        source = file.read().split("#[cfg(test)]")[0]
+    source = full_source.split("#[cfg(test)]")[0]
     code = "\n".join(
         line for line in source.splitlines() if not line.lstrip().startswith("//")
     )

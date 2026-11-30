@@ -1,6 +1,6 @@
 //! 合并快照用于历史浏览,原始事件表用于精确游标续传。写入由 router 的发布事务提交。
 use crate::error::Result;
-use crate::event::SessionEvent;
+use crate::event::{EventPayload, SessionEvent, ToolOrigin};
 use crate::ids::SessionId;
 use crate::store::{Store, seq_of};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -12,33 +12,21 @@ pub struct OpenEntry {
 
 /// 纯函数:只合并同来源、同分派、同消息 ID 的相邻文本块。
 pub fn merge(old: &SessionEvent, new: &SessionEvent) -> Option<SessionEvent> {
-    if old.source != new.source || old.assignment != new.assignment {
-        return None;
-    }
-    let mut a = serde_json::to_value(&old.update).ok()?;
-    let b = serde_json::to_value(&new.update).ok()?;
-    let kind = b["sessionUpdate"].as_str()?;
-    if a["sessionUpdate"] != b["sessionUpdate"]
-        || !matches!(
-            kind,
-            "user_message_chunk" | "agent_message_chunk" | "agent_thought_chunk"
-        )
-        || a["messageId"] != b["messageId"]
-        || a["_meta"] != b["_meta"]
+    if old.session != new.session
+        || old.source != new.source
+        || old.assignment != new.assignment
+        || old.turn_id != new.turn_id
     {
         return None;
     }
-    if a["content"]["type"] != "text" || b["content"]["type"] != "text" {
-        return None;
-    }
-    a["content"]["text"] = format!(
-        "{}{}",
-        a["content"]["text"].as_str()?,
-        b["content"]["text"].as_str()?
-    )
-    .into();
     let mut result = new.clone();
-    result.update = serde_json::from_value(a).ok()?;
+    match (&old.event, &mut result.event) {
+        (EventPayload::AssistantDelta { text: a }, EventPayload::AssistantDelta { text: b })
+        | (EventPayload::ThoughtDelta { text: a }, EventPayload::ThoughtDelta { text: b }) => {
+            b.insert_str(0, a)
+        }
+        _ => return None,
+    }
     Some(result)
 }
 
@@ -59,62 +47,112 @@ pub fn apply(open: &mut OpenEntry, event: SessionEvent) -> Vec<SessionEvent> {
 
 pub(crate) fn persist(conn: &Connection, event: &SessionEvent, boundary: bool) -> Result<()> {
     let id = seq_of(event.session.as_str());
-    let update = serde_json::to_value(&event.update)?;
-    let kind = update["sessionUpdate"].as_str().unwrap_or("");
-    let previous: Option<String> = if kind == "tool_call_update" {
-        conn.query_row("SELECT event FROM snapshot_entries WHERE session_id=?1 AND json_extract(event,'$.update.toolCallId')=?2 ORDER BY seq DESC LIMIT 1",params![id,update["toolCallId"].as_str()],|r|r.get(0)).optional()?
-    } else if matches!(
-        kind,
-        "plan"
-            | "usage_update"
-            | "current_mode_update"
-            | "config_option_update"
-            | "available_commands_update"
-    ) {
-        conn.query_row("SELECT event FROM snapshot_entries WHERE session_id=?1 AND json_extract(event,'$.update.sessionUpdate')=?2 ORDER BY seq DESC LIMIT 1",params![id,kind],|r|r.get(0)).optional()?
-    } else if !boundary {
+    use EventPayload::*;
+    let mut next = event.clone();
+    let key = match &event.event {
+        AttentionRef { attention_id, .. } => Some(("attention_ref", Some(attention_id))),
+        CapabilityRequestUpdated { request_id, .. } => {
+            Some(("capability_request_updated", Some(request_id)))
+        }
+        PlanUpdated { .. } => Some(("plan_updated", None)),
+        UsageUpdated { .. } => Some(("usage_updated", None)),
+        SettingsChanged(_) => Some(("settings_changed", None)),
+        _ => None,
+    };
+    let previous: Option<String> = if let ToolCallUpdated { call_id, .. } = &event.event {
+        conn.query_row("SELECT event FROM snapshot_entries WHERE session_id=? AND turn_id IS ? AND call_id=? ORDER BY seq DESC LIMIT 1",params![id,event.turn_id,call_id],|r|r.get(0)).optional()?
+    } else if let Some((kind, card)) = key {
+        conn.query_row("SELECT event FROM snapshot_entries WHERE session_id=? AND event_type=? AND card_id IS ? ORDER BY seq DESC LIMIT 1",params![id,kind,card],|r|r.get(0)).optional()?
+    } else if !boundary && matches!(event.event, AssistantDelta { .. } | ThoughtDelta { .. }) {
         conn.query_row(
-            "SELECT event FROM snapshot_entries WHERE session_id=?1 ORDER BY seq DESC LIMIT 1",
-            [id],
+            "SELECT event FROM snapshot_entries WHERE session_id=? AND seq=?",
+            params![id, event.seq.saturating_sub(1) as i64],
             |r| r.get(0),
         )
         .optional()?
     } else {
         None
     };
-    let mut next = event.clone();
     if let Some(previous) = previous {
         let old: SessionEvent = serde_json::from_str(&previous)?;
-        let merged = if kind == "tool_call_update" {
-            let mut a = serde_json::to_value(&old.update)?;
-            if let Some(fields) = update.as_object() {
-                for (key, value) in fields {
-                    if key != "sessionUpdate" && !value.is_null() {
-                        a[key] = value.clone();
-                    }
+        let replace = match (&old.event, &mut next.event) {
+            (
+                ToolCallStarted {
+                    name,
+                    title,
+                    kind,
+                    input,
+                    ..
+                },
+                ToolCallUpdated { progress, .. },
+            ) => {
+                progress.origin = Some(ToolOrigin {
+                    name: name.clone(),
+                    kind: *kind,
+                    input: input.clone(),
+                });
+                progress.title.get_or_insert_with(|| title.clone());
+                true
+            }
+            (
+                ToolCallUpdated {
+                    progress: prior, ..
+                },
+                ToolCallUpdated { progress, .. },
+            ) => {
+                progress.origin = prior.origin.clone();
+                if let Some(text) = &prior.output_delta {
+                    progress
+                        .output_delta
+                        .get_or_insert_with(String::new)
+                        .insert_str(0, text);
+                }
+                progress.diff.splice(0..0, prior.diff.clone());
+                if progress.title.is_none() {
+                    progress.title = prior.title.clone();
+                }
+                if progress.result_summary.is_none() {
+                    progress.result_summary = prior.result_summary.clone();
+                }
+                if progress.log_path.is_none() {
+                    progress.log_path = prior.log_path.clone();
+                }
+                progress.exit_code = progress.exit_code.or(prior.exit_code);
+                true
+            }
+            (SettingsChanged(a), SettingsChanged(b)) => {
+                if b.mode.is_none() {
+                    b.mode = a.mode.clone();
+                }
+                if b.model.is_none() {
+                    b.model = a.model.clone();
+                }
+                if b.thinking.is_none() {
+                    b.thinking = a.thinking.clone();
+                }
+                true
+            }
+            (UsageUpdated { total: a, .. }, UsageUpdated { total: b, .. }) => {
+                if b.is_none() {
+                    *b = a.clone();
+                }
+                true
+            }
+            _ if key.is_some() => true,
+            _ => {
+                if let Some(merged) = merge(&old, event) {
+                    next = merged;
+                    true
+                } else {
+                    false
                 }
             }
-            let mut merged = event.clone();
-            merged.update = serde_json::from_value(a)?;
-            Some(merged)
-        } else if matches!(
-            kind,
-            "plan"
-                | "usage_update"
-                | "current_mode_update"
-                | "config_option_update"
-                | "available_commands_update"
-        ) {
-            Some(event.clone())
-        } else {
-            merge(&old, event)
         };
-        if let Some(merged) = merged {
+        if replace {
             conn.execute(
-                "DELETE FROM snapshot_entries WHERE session_id=?1 AND seq=?2",
+                "DELETE FROM snapshot_entries WHERE session_id=? AND seq=?",
                 params![id, old.seq as i64],
             )?;
-            next = merged;
         }
     }
     conn.execute(
@@ -157,4 +195,48 @@ pub fn read_entries(
     }
     events.reverse();
     Ok(events)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+    #[test]
+    fn same_call_id_in_two_turns_and_partial_updates_keep_distinct_snapshots() {
+        let store = Store::open_in_memory().unwrap();
+        let conn = store.conn();
+        conn.execute_batch("INSERT INTO sessions(team,member,role,engine,cwd,created_at,updated_at) VALUES('dev','member','direct','fake','.','now','now')").unwrap();
+        let persist_frame = |seq, turn: &str, event: Value| {
+            let envelope:SessionEvent=serde_json::from_value(json!({"session":"s_1","seq":seq,"ts":"2026-11-30T00:00:00Z","source":"agent","turn_id":turn,"event":event})).unwrap();
+            persist(&conn, &envelope, false).unwrap();
+        };
+        let start = json!({"type":"tool_call_started","call_id":"x","name":"read","title":"读文件","kind":"read","input":{"path":"a"}});
+        persist_frame(1, "t_1", start.clone());
+        persist_frame(
+            2,
+            "t_1",
+            json!({"type":"tool_call_updated","call_id":"x","status":"running","output_delta":"甲"}),
+        );
+        persist_frame(
+            3,
+            "t_1",
+            json!({"type":"tool_call_updated","call_id":"x","status":"completed","output_delta":"乙","exit_code":0}),
+        );
+        persist_frame(4, "t_2", start);
+        persist_frame(
+            5,
+            "t_2",
+            json!({"type":"tool_call_updated","call_id":"x","status":"failed","result_summary":"读失败"}),
+        );
+        drop(conn);
+        let entries = read_entries(&store, &SessionId::from_seq(1), None, 10).unwrap();
+        assert_eq!(entries.len(), 2);
+        let first = serde_json::to_value(&entries[0].event).unwrap();
+        assert_eq!(first["origin"]["input"]["path"], "a");
+        assert_eq!(first["output_delta"], "甲乙");
+        assert_eq!(first["exit_code"], 0);
+        let second = serde_json::to_value(&entries[1].event).unwrap();
+        assert_eq!(second["status"], "failed");
+        assert!(second.get("output_delta").is_none());
+    }
 }

@@ -1,20 +1,20 @@
 # banzi 开发交接文档
 
-> 2026-11-24 更新，对应设计文档 v0.4.15。供后续开发和验收使用。
+> 2026-11-30 更新，对应设计文档 v0.5.0。供后续开发和验收使用。
 > 本文记录实现、验证、剩余工作和设计偏离。它不重复设计文档的内容,只给指向。
 
 ## 1. 现状
 
-`banzi/` 已实现 Codex/fake/external 的会话、编排、工作区、权限、记录和记忆主链路。用户要求开发全部已定功能;**整体尚未全部验收,持续开发中**。不能用已接线或没有 nyi 代替需求验收。
+`banzi/` 已接入 Codex、agy-headless、fake 和外置适配器，并实现会话、编排、工作区、权限、记录和记忆主链路。用户要求开发全部已定功能;**整体尚未全部验收,持续开发中**。不能用已接线或没有 nyi 代替需求验收。
 
 | 项 | 当前验证状态 |
 |---|---|
-| 常规测试 | 2026-11-24 本地回归通过 142 项。11 项真实 Luna 和 1 项独立测试卷用例默认跳过，显式验收记录见第 10 节 |
+| 常规测试 | 2026-11-30，macOS 与 Linux arm64 常规回归各通过 155 项。11 项真实 Codex、1 项真实 agy 与 1 项独立测试卷用例默认跳过。历次显式验收见第 10 节 |
 | 真实 Codex | 0.156.0 + `gpt-5.6-luna`:有效配置基线通过;原生记忆 v1/v2 正负 canary、options 冲突拒绝、resume/换模式通过。旧 workspace requirements 失败是探针配置错误,不是已证实的上游阻塞 |
 | 真实任务 | 用户驱动和 superagent 驱动的并行、审查、续接与合并均通过。会话及任务接管、插话、分派轮次上限和构建请求往返已实测 |
 | ACP | macOS 上 fake 与真实 Codex 均通过空闲重启和活动输出、审批等待、工具等待期间的强杀，以及持续离线的验收。重连期限覆盖握手和恢复，旧 prompt 不重发，迟到审批失效 |
-| 数据库 | 追加迁移 v2–v7，覆盖事件与队列、检查点、attention 通知流、整理队列、resume 签名和能力请求 |
-| 协议 | banzi v6，外置适配器 v1。接口目录见 [协议文档](api/README.md) |
+| 数据库 | 追加迁移 v2–v8，覆盖事件与队列、检查点、attention 通知流、整理队列、resume 签名、能力请求和自研会话快照 |
+| 协议 | banzi v7，外置适配器 v2。接口目录见 [协议文档](api/README.md) |
 | 能力请求 | 已实现手动分派、superagent 分派、默认关闭的任务级历史代分派、检出与构建交接，由 fake 集成测试覆盖。Android 客户端仍使用 acp-mux |
 | 运行辅助 | stderr 轮转、周期清理、配置重载事件、drain、adapter-check 已实现;systemd/launchd/CI 模板已提供,未安装或远端运行 |
 
@@ -22,7 +22,7 @@
 
 **真实验收边界:** 完整工作流测试已验证两个独立 Python 实现并行、异步 check 唤醒、只读审查、continue_of 修改、两分支合并与独立断言,一次全程通过为 61.04 秒。后续复测的只读命令形式发生变化,严格测试在权限处停下;保留失败证据,不手工批准来制造成功。系统提示词补“每次读取一项、使用准确路径”的操作说明,授权仍由代码决定。补操作说明后两项任务测试均通过(116.40秒)。方案 A 继续验证,不能由这些成功推出复杂任务可靠。
 
-**仍需完成或验证。** P0 是仓库规则文件完整禁写。P1 还包括 Linux 后台进程回收、跨介质崩溃窗口、真实编排的插话和接管等行为，以及 Codex 专项。先完成核心验收，随后优先接入 Antigravity CLI（`agy`），Claude 适配器降为后续优先级。详见第 6、9、10 节。
+**仍需完成或验证。** P0 是仓库规则文件完整禁写。P1 还包括 Linux 后台进程回收、跨介质崩溃窗口、真实构建成员和长任务稳定性。核心验收继续优先，agy-headless 已接入，Claude 适配器顺延。详见第 6、9、10 节。
 
 **现在就能跑的:**
 
@@ -40,7 +40,7 @@ banzi fake-agent                              # 说适配器协议的参考程�
 
 **已经实现、可作为样板的模块**(可以当作写法的样板):配置(`config/`:agent 定义、项目组、校验)和外置适配器(`engine/external.rs` 加 `cli/fake_agent.rs`,有 14 个集成测试),以及 fake 脚本适配器(`engine/fake.rs`、`engine/fake/script.rs`,13 个测试)。其他主链路也已实现,逐项验证状态见本节与第 10 节。
 
-**开工前请先读:** 本文第 3 节(尤其 3.3 的八条设计)、第 5 节、第 6 节里当前阶段的小节;`CLAUDE.md` 是同一批约定的短版。阶段 1 的第一步改为实测 Codex app-server(`gpt-5.6-luna`),先使用官方程序验证协议,再写适配器。首批结论见方案第 13 节。
+**开工前请先读:** 本文第 3 节(尤其 3.3 的八条设计)、第 5 节、第 6 节里当前阶段的小节;仓库工作约定见 [AGENTS.md](../AGENTS.md)。阶段 1 的第一步改为实测 Codex app-server(`gpt-5.6-luna`),先使用官方程序验证协议,再写适配器。首批结论见方案第 13 节。
 
 **还没做、需要我决定的:** 见第 9 节。
 
@@ -53,8 +53,8 @@ banzi fake-agent                              # 说适配器协议的参考程�
 | 方案设计与实现 | [design/banzi-03-方案设计与实现.md](design/banzi-03-方案设计与实现.md) | 配置、机制、协议、实测清单 |
 | 开发计划 | [design/banzi-04-开发计划.md](design/banzi-04-开发计划.md) | 阶段划分和每阶段的验收 |
 | 本文 | `HANDOFF.md` | 设计要点、目录、分阶段指南和验证记录 |
-| 接口文档 | [api/README.md](api/README.md) | banzi 协议 v6，含方法目录与游标规则 |
-| 适配器协议 | [adapter-protocol.md](adapter-protocol.md) | 外置适配器（自研 agent、边车）与 banzi 之间的协议 v1，banzi 一侧已实现 |
+| 接口文档 | [api/README.md](api/README.md) | banzi 协议 v7，含方法目录与游标规则 |
+| 适配器协议 | [adapter-protocol.md](adapter-protocol.md) | 外置适配器（自研 agent、边车）与 banzi 之间的协议 v2，banzi 一侧已实现 |
 
 规则(来自方向讨论):下层文档与上层冲突时以上层为准。代码注释里的 `R-TASK-5` 指需求编号,"方案 4.3"指方案文档的章节。
 
@@ -112,7 +112,7 @@ flowchart LR
 
 ```text
  1  error  ids  paths  wire           基础类型、目录布局、有界协议输入
- 2  config  event                     配置快照;统一事件模型(目标为自研会话事件模型,代码过渡期暂保留 ACP 类型)
+ 2  config  event                     配置快照;自研会话事件与引擎控制类型
  3  store                             SQLite:迁移、业务事件、设备
  4  engine                            引擎适配器(claude / codex / fake,以后的 pi / opencode / 自研)
  5  records  workspace  skills  memory  notify
@@ -139,7 +139,7 @@ flowchart LR
 
 **(2) 并发模型:锁内决定,锁外执行。** 权威状态在 SQLite;`Orchestrator::runtime` 只放可丢弃的运行时数据(待回答的 oneshot、唤醒队列、定时器)。每个操作三步:锁内(同步锁 + SQLite 事务)校验、状态机迁移、写状态和事件和意图、收集副作用;锁外执行副作用(起进程、git、发 prompt);结果经 `on_*` 方法重新进锁。同步锁的守卫不是 `Send`,持锁 `await` 编译不过。意图表 `intents` 里剩下的条目就是崩溃恢复时要核对的东西。详见 `orchestrator/mod.rs` 开头。
 
-**(3) 统一事件模型(R-ENG-1)。** `event.rs` 复用 `agent-client-protocol-schema` 的 `SessionUpdate` 等类型(只用数据结构)。适配器产出 `EngineEvent`;router 把其中的 `SessionUpdate` 包上 `session / seq / ts / source / assignment` 成为 `SessionEvent`,这就是快照条目的存储格式,也是 `sessions/event` 的线上格式。引擎特有的类型只在 `engine/` 的各个私有子模块内部。引擎的工具名也不出适配器:权限请求里的工具调用由适配器归一成 `event::ToolAction`(命令全文、路径),`orchestrator/policy.rs` 只看它。
+**(3) 统一事件模型(R-ENG-1)。** `event.rs` 定义输入块、事件载荷与会话信封。内置及外置适配器用同一套引擎事件，router 为增量与历史快照分配序号，ACP v1 的投影只在编辑器桥接中执行。
 
 **(4) prompt 只有一个入口,唤醒在编排层合并。** 任何人发给 agent 的消息都走 `Router::prompt`:记录用户消息及来源、会话忙时排队。唤醒(方案 4.5)由 `Orchestrator` 自己按会话攒着,目标会话空闲时用 `wake::merge` 合成一条再交给 `Router::prompt`。所以 router 不需要认识消息内容,"两个成员同时完成时 superagent 只收到一条"由 `wake` 保证。
 
@@ -185,7 +185,7 @@ superagent 和成员用同一种定义,**差别全部由位置决定、由系统
 | `src/engine/claude.rs` | 顺延的 Claude 接口草案;仍有 2 个 nyi,不可使用 |
 | `src/host/` | 实例进程、home/cache/端口、resume 签名、事件泵、孤儿进程回收 |
 | `src/router/` | 会话快照/事件流/提示队列、attention 独立持久通知流 |
-| `src/orchestrator/flow.rs`、`db.rs` | 任务/分派/报告/计划/合并、数据库操作 |
+| `src/orchestrator/{task_flow,assign_flow,merge_flow,wake_flow,db}.rs` | 任务/分派/报告/计划/合并、数据库操作 |
 | `src/orchestrator/sessions.rs`、`commands.rs` | 对话/控制/权限、命令队列/回收/结果唤醒 |
 | `src/orchestrator/recovery.rs`、`curation.rs` | 中断恢复、意图核对、周期维护、记忆整理队列 |
 | `src/orchestrator/{task,assignment,policy,wake,limits,prompts,breaker,template}.rs` | 状态机、策略、限额、提示和模板 |
@@ -225,7 +225,7 @@ superagent 和成员用同一种定义,**差别全部由位置决定、由系统
 
 每个阶段的范围和验收以开发计划第 2 节为准。这里给的是顺序、落点和容易踩的地方。每完成一个阶段,按开发计划第 6 节更新方案文档、接口文档版本和估算。
 
-### 当前验收矩阵（2026-11-24）
+### 当前验收矩阵（2026-11-30）
 
 | 阶段 | 已实现/已验收 | 尚未完成的验收或功能 |
 |---|---|---|
@@ -233,7 +233,7 @@ superagent 和成员用同一种定义,**差别全部由位置决定、由系统
 | 2a | 真实 Luna 覆盖完整并行编排、会话和任务接管与交还、用户插话、分派轮次限额、命令熔断与失败唤醒，以及构建能力请求往返。历史代分派有 fake 集成覆盖 | 更长任务的免审批稳定性和真实构建成员 |
 | 2b | 记录/清理/恢复/熔断/检查点/端口/费用能力降级/通知/总览/adapter-check、单请求取消与失败升级、协议输入限制 | 任意崩溃点、磁盘写满全矩阵、Linux 后代进程;未知外部效果必须人工核对 |
 | 3 | 两层 Markdown+Git、提议/审阅/整理、原生记忆 v1/v2 canary、恢复和换模式隔离、规则文件审批拒绝 | 仓库规则文件禁写的完整约束(尤其无审批 shell/新目录) |
-| 更多引擎 | 通用外置适配器和一致性检查已实现 | 核心验收后优先实测 agy 官方 headless `stream-json`，Claude 降为后续优先级。pi、opencode、自研 agent 的接入顺序待定 |
+| 更多引擎 | agy-headless 已接入，使用 agy 1.5.20 的四组录制做契约测试 | Claude、pi、opencode 仍待接入 |
 
 以下保留原分阶段指南和验收口径,按上表确定剩余工作,不要重新从空骨架实现。
 
@@ -244,7 +244,7 @@ superagent 和成员用同一种定义,**差别全部由位置决定、由系统
 **建议顺序:**
 
 1. **实测 Codex app-server**(方案第 13 节,先做,模型固定 `gpt-5.6-luna`)。先跑 `initialize`、`thread/start` / `turn/start`、审批请求和应答、`turn/interrupt`、`dynamicTools` / `item/tool/call`,记录真实双向消息到 `tests/fixtures/codex/<版本>/`。2026-11-13 首批实测已完成,剩余项仍以方案第 13 节为准。Claude Code 实测顺延到接入该引擎前。
-2. **fake 适配器脚本化:已完成**(`engine/fake.rs`、`engine/fake/script.rs`)。覆盖消息块、思考、工具调用及更新、权限请求、提问、计划、用量、延时、崩溃、不结束本轮。格式为独立版本 1 的 JSON,见 `docs/api/06-fake.md`;13 个测试包含配置目录相对路径、Host 等待态取消、迟到回答失效和多线程终态竞争。App 链路仍需完成后续会话模块。
+2. **fake 适配器脚本化:已完成**(`engine/fake.rs`、`engine/fake/script.rs`)。覆盖消息块、思考、工具调用及更新、权限请求、提问、计划、用量、延时、崩溃、不结束本轮。格式为独立版本 2 的 JSON,见 `docs/api/06-fake.md`;13 个测试包含配置目录相对路径、Host 等待态取消、迟到回答失效和多线程终态竞争。App 链路仍需完成后续会话模块。
 3. **router(已实现并有会话集成测试)**:会话登记、`publish`、快照(`snapshot.rs`,合并规则从 acp-mux `snapshot.rs` 迁移)、历史分页、`prompt` 队列、轮次状态。
 4. **待处理项(权限请求部分,已验证)**:`router/attention.rs` + `Orchestrator::authorize` / `answer_attention`。除系统禁止的规则文件编辑外,直接对话的权限请求交给我。
 5. **工具服务的会话部分**:`ToolService::caller / tools`。此阶段只有直接对话,工具表是空的;权限请求不是工具,走第 4 步。
@@ -338,7 +338,7 @@ acp-mux 用 smol,banzi 用 tokio;迁移的是逻辑,不是照搬代码。
 
 1. **优先适配器直连,用不了的回退 MCP。** 控制一律直连;banzi 工具能内带就内带,引擎接收不了时才用 `banzi mcp` 转接。
 2. **每种引擎按实际情况定,差异由适配器盖住。** 引擎没有的能力就在 `Capabilities` 里填否,不补做。例如 pi 本身没有权限控制:不为它开发任何权限相关的功能(不写拦截扩展,不加提示),授权策略对它不起作用就是了。
-3. **适配器协议先出文档再开发。** `docs/adapter-protocol.md` 已确认(协议版本 1)。banzi 一侧的通用外置适配器(`engine/external.rs`)和参考程序 `banzi fake-agent`(`cli/fake_agent.rs`)已经实现,13 个集成测试在 `tests/external_adapter.rs`。`banzi adapter-check` 已实现并有正反例测试;自研 agent 和各引擎边车尚未接入。工具服务、router 和 daemon 接线已实现。
+3. **适配器协议先出文档再开发。** `docs/adapter-protocol.md` 已实现(协议版本 2)。banzi 一侧的通用外置适配器(`engine/external.rs`)和参考程序 `banzi fake-agent`(`cli/fake_agent.rs`)已经实现,13 个集成测试在 `tests/external_adapter.rs`。`banzi adapter-check` 已实现并有正反例测试;自研 agent 和各引擎边车尚未接入。工具服务、router 和 daemon 接线已实现。
 
 接入方式有两种:内置适配器(`engine/` 下的一个私有子模块,步骤在 `engine/mod.rs` 开头)和外置适配器(独立程序说适配器协议;自研 agent 直接实现,其他引擎可以写边车)。两种方式的工作都限于适配器;如果发现要改 host 或 orchestrator,说明统一模型缺东西,先补模型(并在第 8 节登记)。
 
@@ -428,6 +428,13 @@ acp-mux 用 smol,banzi 用 tokio;迁移的是逻辑,不是照搬代码。
 | 65 | 原始日志 flush 失败 | flush/sync 失败后保持失败状态,丢弃后续输入;close 即使失败也等待工作线程退出,不隐式重试缓冲数据、不压缩/删除原文 | 独立卷 ENOSPC 复现原 flush 失败后释放容量会静默恢复,违反“落盘失败停止记录”的契约;避免关闭失败后后台写入与恢复截尾竞争 | 已复现失败并修复,真实卷回归通过 |
 | 66 | 规则文件审批兜底 | 归一 Edit 路径包含 AGENTS.md/CLAUDE.md(含嵌套、大小写变体与能解析的符号链接)时系统拒绝并记录,优先于成员自动批准;Codex 移动文件同时提供源、目的路径 | 仅覆盖实际进入 banzi 的文件审批,不宣称拦住无审批写入、任意 shell/外部工具。0.156.0 实测拒绝 read 文件名 glob,精确清单漏掉新目录,批准提权可绕过 profile;完整 R-MEM-5 禁写仍未完成 | 审批兜底已实现并回归;完整约束未完成 |
 
+### v0.5.0 事件模型的落地约定
+
+- daemon 根据成功入队的 prompt 和引擎的终态应答生成轮次边界。队列 ID 用作持久的 `turn_id`。输入、设置快照和开始记录随出队事务一起提交。
+- 合并的工具历史用 `tool_call_updated.origin` 保存启动信息。客户端可以从单条历史记录重建工具卡，原始会话增量仍逐条保留。会话中的待处理项另外支持已有的任务等待、分派结束和熔断三种类型。
+- ACP v1 的用量更新要求同时提供上下文占用量与容量。引擎提供这两个数时投影为 `usage_update`，仅提供 token 统计时投影为文本并保留结构化元数据。文件补丁在工具输出中显示，结构化 diff 保存在 `rawOutput`。
+- Linux 上用启动 UUID 和内核启动 tick 核验 PID。配置签名改为进程配置的 SHA-256，首次跨版本启动会使旧的 resume 签名失效。
+
 ## 9. 没做、需要我决定的事
 
 2026-11-23 调整顺序。先完成核心验收，随后接入 Antigravity CLI（`agy`）。Claude 适配器排在 agy 之后。
@@ -444,7 +451,7 @@ acp-mux 用 smol,banzi 用 tokio;迁移的是逻辑,不是照搬代码。
 
 App 是独立开发线;pi/opencode/自研 agent 和定期记忆整理仍属于后续阶段,不混入本轮核心收尾。
 
-- **版本控制。** `banzi/` 已是独立 Git 仓库，目前尚无初始提交，也未配置远端。
+- **版本控制。** `banzi/` 是独立 Git 仓库，主分支为 `main`，远端为 [Chenyming/banzi](https://github.com/Chenyming/banzi)。
 - **部署方式(2026-11-15 用户决定)。** 不限定 systemd、launchd 或其他方式,无需验证这两种服务管理器的启停、重启或集成生命周期。现有模板仅作可选示例,未安装不算未完成任务。banzi 自身的退出、恢复、进程回收和通知逻辑仍按功能要求验证;外部通知与远端 CI 尚未实际执行。
 - **未决事项**(方向讨论第 8 节):费用上限默认值(骨架里默认不设)、分派的轮次和墙钟上限默认值(骨架按建议的 50 轮、120 分钟)。
 - **适配器能力验收。** adapter-check 已实现 8 类握手/控制检查;resume、技能隔离、费用等仍需引擎专项实测。
@@ -452,6 +459,13 @@ App 是独立开发线;pi/opencode/自研 agent 和定期记忆整理仍属于�
 - **第 8 节里标"待确认"的各条。**
 
 ## 10. 验证记录
+
+### 2026-11-30 自研会话事件迁移与审查修复
+
+- macOS 和 Linux arm64（Alpine 虚拟机）分别运行全量常规测试，各通过 155 项。两端各跳过 13 项需要真实引擎或独立测试卷的用例。macOS 通过 Clippy、格式与模块分层检查。
+- Codex 0.156.0 和 agy 1.5.20 使用原始脱敏录制回放。回归覆盖重命名路径、缺少上下文窗口时的用量、agy 超时与取消、编排卡片、合并快照及精确游标续传。
+- SQLite v7 测试库升级后，旧格式快照和回放事件已清空，业务记录及会话序号保留。新快照能区分不同轮次复用的工具 ID。
+- 外置适配器检查以 8 路并发运行 48 次，全部通过，每次覆盖 8 个场景。
 
 ### 2026-11-23 至 11-24 核心验收增量
 
@@ -537,9 +551,9 @@ fake 集成覆盖分派和代分派并发、驱动方切换、模板来源、历
 
 ### v0.5.0 增量登记(2026-11-30)
 
-1. **协议与事件模型彻底脱离 ACP（设计已定稿，代码待集中迁移）**：
+1. **自研会话事件模型已落地**：
    - 新增 `docs/design/banzi-05-会话事件模型.md`，并将 `banzi-01/02/03/04`、`docs/api/README.md`、`docs/api/06-fake.md`、`docs/adapter-protocol.md` 同步更新为完全自研协议与事件模型，ACP 仅保留在 `acp_bridge` 中做单向编辑器投影。
-   - **代码差异登记**：当前 Rust 代码（`src/event.rs`、`src/api/`、`src/engine/`、`src/acp_bridge.rs`）仍处于 `agent-client-protocol-schema = 1.12.0` 的过渡态，待用户审核文档后再统一迁移 `event.rs` 并提升 `PROTOCOL_VERSION` / `ADAPTER_PROTOCOL_VERSION`。
+   - v0.5.0 的代码迁移已落地。SQLite v8 迁移和会话协议 v7 的升级行为见接口文档。
 2. **`agy-headless` 适配器已实测并实现**：
    - 基于 `agy 1.5.20`（Linux x86_64、`gemini-3.6-flash-low`）完成真实协议录制，脱敏 fixtures 位于 `tests/fixtures/agy/1.5.20/`，实测结论见 `banzi-03-方案设计与实现.md` 第 13.7 节。
    - 新增 `AdapterKind::AgyHeadless`、`src/engine/agy.rs`（含 `translate.rs`、`transport.rs`）与 `tests/agy_live.rs`，单测、契约测试、clippy、分层检查与真实 `agy` live 冒烟测试均已通过。

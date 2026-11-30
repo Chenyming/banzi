@@ -16,7 +16,7 @@ path = "src/main.rs"
 
 # 只列骨架已经用到的依赖。后续阶段建议加入的依赖见 docs/HANDOFF.md 第 7 节。
 [dependencies]
-# 统一事件模型复用 ACP 的类型(只用数据结构,不用它的 RPC);版本固定,升级时跑契约测试
+# 编辑器桥接的 ACP v1 类型。会话内核使用 src/event.rs。
 agent-client-protocol-schema = "=1.12.0"
 anyhow = "1"
 async-trait = "0.1"

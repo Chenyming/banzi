@@ -48,7 +48,7 @@ async fn setup_in(turns: Value, mode: &str, dir: tempfile::TempDir) -> Harness {
     std::fs::write(dirs.global_config(),"[engines.fake]\nadapter='fake'\nscript='scenario.json'\n[agents.dev]\nengine='fake'\ndescription='测试'\n[superagent]\nagent='dev'\n").unwrap();
     std::fs::write(
         dirs.config.join("scenario.json"),
-        json!({"version":1,"turns":turns}).to_string(),
+        json!({"version":2,"turns":turns}).to_string(),
     )
     .unwrap();
     std::fs::write(dirs.teams_config_dir().join("demo.toml"),format!("name='demo'\n[roots.src]\npath='{}'\nmax_access='write'\n[superagent]\nmax_workers=1\n[[members]]\nid='dev'\nagent='dev'\nworkdir='src'\nmode='{mode}'\n",repo.display())).unwrap();
@@ -1562,7 +1562,7 @@ B：module_b.py 实现 square(n)，对正负数返回 n*n。test_b.py 用 unitte
 #[tokio::test]
 #[ignore = "真实 Luna 会话控制和轮次限额验收，需要登录 Codex，显式运行"]
 async fn luna_user_can_interject_during_takeover_and_limit_wakes_superagent() {
-    use banzi::event::{Source, acp::ContentBlock};
+    use banzi::event::{PromptBlock as ContentBlock, Source};
 
     let h = luna_parallel_harness().await;
     let orch = &h.s.orchestrator;
@@ -1640,7 +1640,7 @@ async fn luna_user_can_interject_during_takeover_and_limit_wakes_superagent() {
                 let wake = h.s.router.history(&lead, None, 100).unwrap().entries;
                 if wake.iter().any(|event| {
                     event.source == Source::System
-                        && serde_json::to_string(&event.update)
+                        && serde_json::to_string(&event.event)
                             .unwrap()
                             .contains("轮次达到上限 2")
                 }) {
@@ -1655,7 +1655,7 @@ async fn luna_user_can_interject_during_takeover_and_limit_wakes_superagent() {
     let transcript = h.s.router.history(&member, None, 100).unwrap().entries;
     assert!(transcript.iter().any(|event| {
         event.source == Source::Me
-            && serde_json::to_string(&event.update)
+            && serde_json::to_string(&event.event)
                 .unwrap()
                 .contains("USER_INTERJECTION")
     }));
@@ -1663,7 +1663,7 @@ async fn luna_user_can_interject_during_takeover_and_limit_wakes_superagent() {
         .iter()
         .filter(|event| event.source == Source::Agent)
         .filter_map(|event| {
-            serde_json::to_value(&event.update).unwrap()["content"]["text"]
+            serde_json::to_value(&event.event).unwrap()["text"]
                 .as_str()
                 .map(str::to_owned)
         })
@@ -1742,7 +1742,7 @@ async fn luna_command_failure_opens_breaker_and_notifies_superagent() {
                 .iter()
                 .filter(|event| {
                     event.source == Source::System
-                        && serde_json::to_string(&event.update)
+                        && serde_json::to_string(&event.event)
                             .unwrap()
                             .contains(notice)
                 })
@@ -2041,7 +2041,7 @@ description = "superagent"
     std::fs::write(
         dirs.config.join("builder.json"),
         json!({
-            "version":1,"turns":[{"steps":[{
+            "version":2,"turns":[{"steps":[{
                 "type":"tool","name":"report","arguments":{
                     "status":"done","summary":"构建结束","result":{"ok":true}
                 }
@@ -2195,6 +2195,36 @@ async fn capability_requests_yield_workers_and_replay_with_both_drivers() {
             .all(|item| item.payload["request"] != first.as_str())
     );
 
+    use banzi::event::{CapabilityStatus, EventPayload};
+    let session = initial.assignments[0].session.as_ref().unwrap();
+    let events = h.s.router.events_after(session, 0).unwrap();
+    let updates: Vec<_> = events
+        .iter()
+        .filter_map(|e| match &e.event {
+            EventPayload::CapabilityRequestUpdated {
+                request_id, status, ..
+            } if request_id == first.as_str() => Some(*status),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        updates,
+        [
+            CapabilityStatus::Accepted,
+            CapabilityStatus::AwaitingDispatch,
+            CapabilityStatus::Dispatched,
+            CapabilityStatus::Completed
+        ]
+    );
+    let worker = &second.assignments[1];
+    let events =
+        h.s.router
+            .events_after(worker.session.as_ref().unwrap(), 0)
+            .unwrap();
+    assert!(
+        matches!(&events[0].event,EventPayload::AssignmentBrief{assignment_id,..} if assignment_id==worker.id.as_str())
+    );
+    assert!(events.iter().any(|e|matches!(&e.event,EventPayload::MemberReport{assignment_id,status:ReportStatus::Done,..} if assignment_id==worker.id.as_str())));
     let handed_over = orch
         .hand_over_task(
             me(),
@@ -2416,12 +2446,12 @@ async fn independent_checkout_is_verified_before_starting_build_in_shared_source
         .trim()
         .to_owned();
     let dirs = h.s.orchestrator.dirs.clone();
-    std::fs::write(dirs.config.join("scenario.json"), json!({"version":1,"turns":[
+    std::fs::write(dirs.config.join("scenario.json"), json!({"version":2,"turns":[
         {"steps":[{"type":"tool","name":"request_checkout","arguments":{"revision":revision}}]},
         {"contains":"能力请求 c_1 的结果","steps":[{"type":"tool","name":"request_build","arguments":{"target":"app","checkout_request":"c_1"}}]},
         {"contains":"能力请求 c_2 的结果","steps":[]}
     ]}).to_string()).unwrap();
-    std::fs::write(dirs.config.join("builder.json"), json!({"version":1,"turns":[
+    std::fs::write(dirs.config.join("builder.json"), json!({"version":2,"turns":[
         {"steps":[{"type":"tool","name":"checkout","arguments":{"revision":revision}}]},
         {"steps":[{"type":"tool","name":"report","arguments":{"status":"done","summary":"检出完成","result":{"workdir":"src","revision":revision}}}]}
     ]}).to_string()).unwrap();

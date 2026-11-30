@@ -20,7 +20,9 @@ pub mod attention;
 pub mod snapshot;
 
 use crate::error::{Error, Result};
-use crate::event::{Prompt, SessionEvent, SessionUpdate, Source};
+use crate::event::{
+    CompletionReason, EventPayload, Prompt, PromptBlock, SessionEvent, Source, StopReason,
+};
 use crate::host::{Host, SessionRole};
 use crate::ids::{AssignmentId, InstanceId, MemberId, SessionId, TaskId, TeamId};
 use crate::store::Store;
@@ -151,7 +153,7 @@ impl Router {
     fn operation(&self, id: &SessionId) -> Arc<tokio::sync::Mutex<()>> {
         self.operations
             .lock()
-            .expect("会话操作锁损坏")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .entry(id.clone())
             .or_default()
             .clone()
@@ -221,46 +223,64 @@ impl Router {
         session: &SessionId,
         source: Source,
         assignment: Option<&AssignmentId>,
-        update: SessionUpdate,
+        payload: EventPayload,
     ) -> Result<()> {
-        let event = {
-            let conn = self.store.conn();
-            let tx = conn.unchecked_transaction()?;
-            let (seq, boundary): (i64, bool) = tx.query_row(
-                "SELECT last_seq,merge_boundary FROM sessions WHERE id=?1",
-                [seq_of(session.as_str())],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )?;
-            let event = SessionEvent {
-                session: session.clone(),
-                seq: (seq + 1) as u64,
-                ts: chrono::Utc::now(),
-                source,
-                assignment: assignment.cloned(),
-                update,
-            };
-            tx.execute(
-                "INSERT INTO session_events(session_id,seq,event) VALUES(?1,?2,?3)",
-                params![
-                    seq_of(session.as_str()),
-                    event.seq as i64,
-                    serde_json::to_string(&event)?
-                ],
-            )?;
-            snapshot::persist(&tx, &event, boundary)?;
-            let value = serde_json::to_value(&event.update)?;
-            let activity = match value["sessionUpdate"].as_str() {
-                Some("agent_message_chunk") => Some("输出中".to_string()),
-                Some("agent_thought_chunk") => Some("思考中".to_string()),
-                Some("tool_call") => value["title"].as_str().map(str::to_owned),
-                _ => None,
-            };
-            tx.execute("UPDATE sessions SET last_seq=?1,updated_at=?2,merge_boundary=0,activity=COALESCE(?3,activity) WHERE id=?4",params![event.seq as i64,event.ts.to_rfc3339(),activity,seq_of(session.as_str())])?;
-            tx.commit()?;
-            event
-        };
+        let conn = self.store.conn();
+        let tx = conn.unchecked_transaction()?;
+        let event = Self::append_event(&tx, session, source, assignment, payload)?;
+        tx.commit()?;
         self.push(Push::SessionEvent(Arc::new(event)));
         Ok(())
+    }
+    pub(crate) fn append_event(
+        tx: &rusqlite::Connection,
+        session: &SessionId,
+        source: Source,
+        assignment: Option<&AssignmentId>,
+        payload: EventPayload,
+    ) -> Result<SessionEvent> {
+        let (seq,boundary,turn_id,member_assignment):(i64,bool,Option<String>,Option<i64>)=tx.query_row(
+            "SELECT last_seq,merge_boundary,turn_id,(SELECT id FROM assignments WHERE session_id=s.id ORDER BY id DESC LIMIT 1) FROM sessions s WHERE s.id=?",
+            [seq_of(session.as_str())],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
+        let event = SessionEvent {
+            session: session.clone(),
+            seq: (seq + 1) as u64,
+            ts: chrono::Utc::now(),
+            source,
+            assignment: assignment
+                .cloned()
+                .or_else(|| member_assignment.map(AssignmentId::from_seq)),
+            turn_id,
+            event: payload,
+        };
+        tx.execute(
+            "INSERT INTO session_events(session_id,seq,event) VALUES(?1,?2,?3)",
+            params![
+                seq_of(session.as_str()),
+                event.seq as i64,
+                serde_json::to_string(&event)?
+            ],
+        )?;
+        snapshot::persist(tx, &event, boundary)?;
+        let activity = match &event.event {
+            EventPayload::AssistantDelta { .. } => Some("输出中".into()),
+            EventPayload::ThoughtDelta { .. } => Some("思考中".into()),
+            EventPayload::ToolCallStarted { title, .. } => Some(title.clone()),
+            EventPayload::CapabilityRequestUpdated {
+                capability,
+                status: crate::event::CapabilityStatus::AwaitingDispatch,
+                ..
+            } => Some(format!("等待能力 {capability}")),
+            _ => None,
+        };
+        if let EventPayload::SettingsChanged(changes) = &event.event {
+            tx.execute(
+                "UPDATE sessions SET settings=json_patch(settings,?) WHERE id=?",
+                params![serde_json::to_string(changes)?, seq_of(session.as_str())],
+            )?;
+        }
+        tx.execute("UPDATE sessions SET last_seq=?1,updated_at=?2,merge_boundary=0,activity=COALESCE(?3,activity) WHERE id=?4",params![event.seq as i64,event.ts.to_rfc3339(),activity,seq_of(session.as_str())])?;
+        Ok(event)
     }
     pub fn history(
         &self,
@@ -306,10 +326,7 @@ impl Router {
         }
         self.store.conn().execute(
             "INSERT INTO session_prompts(session_id,prompt) VALUES(?1,?2)",
-            params![
-                seq_of(session.as_str()),
-                serde_json::json!({"source":prompt.source,"content":prompt.content}).to_string()
-            ],
+            params![seq_of(session.as_str()), serde_json::to_string(&prompt)?],
         )?;
         self.deliver_next(session).await
     }
@@ -317,7 +334,7 @@ impl Router {
         if self.is_stopping() {
             return Ok(());
         }
-        let next = {
+        let prompt = {
             let conn = self.store.conn();
             let tx = conn.unchecked_transaction()?;
             let state: String = tx.query_row(
@@ -335,44 +352,78 @@ impl Router {
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .optional()?;
-            if let Some((id, _)) = &next {
-                tx.execute("DELETE FROM session_prompts WHERE id=?1", [id])?;
-                tx.execute(
-                    "UPDATE sessions SET turn='running',merge_boundary=1 WHERE id=?1",
-                    [seq_of(session.as_str())],
-                )?;
-            }
-            tx.commit()?;
-            next
-        };
-        if let Some((_, text)) = next {
-            let value: serde_json::Value = serde_json::from_str(&text)?;
-            let prompt = Prompt {
-                source: serde_json::from_value(value["source"].clone())?,
-                content: serde_json::from_value(value["content"].clone())?,
+            let Some((id, json)) = next else {
+                return Ok(());
             };
+            let prompt: Prompt = serde_json::from_str(&json)?;
+            let settings: String = tx.query_row(
+                "SELECT settings FROM sessions WHERE id=?",
+                [seq_of(session.as_str())],
+                |row| row.get(0),
+            )?;
+            tx.execute("DELETE FROM session_prompts WHERE id=?", [id])?;
+            tx.execute(
+                "UPDATE sessions SET turn='running',merge_boundary=1,turn_id=? WHERE id=?",
+                params![format!("t_{id}"), seq_of(session.as_str())],
+            )?;
+            let mut text = String::new();
+            let mut attachments = Vec::new();
+            for block in &prompt.content {
+                match block {
+                    PromptBlock::Text { text: part } => text.push_str(part),
+                    PromptBlock::Attachment(attachment) => attachments.push(attachment.clone()),
+                }
+            }
+            let input = Self::append_event(
+                &tx,
+                session,
+                prompt.source,
+                None,
+                EventPayload::UserMessage { text, attachments },
+            )?;
+            let start = Self::append_event(
+                &tx,
+                session,
+                Source::System,
+                None,
+                EventPayload::TurnStarted(serde_json::from_str(&settings)?),
+            )?;
+            tx.commit()?;
             self.push(Push::TurnState {
                 session: session.clone(),
                 state: TurnState::Running,
                 stop_reason: None,
                 error: None,
             });
-            for content in &prompt.content {
-                self.publish(
-                    session,
-                    prompt.source,
-                    None,
-                    SessionUpdate::UserMessageChunk(crate::event::acp::ContentChunk::new(
-                        content.clone(),
-                    )),
-                )?;
-            }
-            if let Err(error) = self.host.prompt(session, prompt).await {
-                self.set_turn(session, TurnState::Idle)?;
-                return Err(error);
-            }
+            self.push(Push::SessionEvent(Arc::new(input)));
+            self.push(Push::SessionEvent(Arc::new(start)));
+            prompt
+        };
+        if let Err(error) = self.host.prompt(session, prompt).await {
+            self.finish_turn(session, StopReason::Error, Some(error.to_string()))?;
+            return Err(error);
         }
         Ok(())
+    }
+    pub async fn set_config(
+        &self,
+        session: &SessionId,
+        changes: crate::event::Settings,
+    ) -> Result<()> {
+        let operation = self.operation(session);
+        let _guard = operation.lock().await;
+        match (&changes.model, &changes.mode, &changes.thinking) {
+            (Some(model), None, None) => self.host.set_model(session, model).await?,
+            (None, Some(mode), None) => self.host.set_mode(session, mode).await?,
+            (None, None, Some(thinking)) => self.host.set_thinking(session, thinking).await?,
+            _ => return Err(Error::InvalidParams("每次设置一个会话选项".into())),
+        }
+        self.publish(
+            session,
+            Source::System,
+            None,
+            EventPayload::SettingsChanged(changes),
+        )
     }
     pub async fn cancel(&self, session: &SessionId) -> Result<()> {
         let op = self.operation(session);
@@ -395,14 +446,45 @@ impl Router {
     ) -> Result<()> {
         let op = self.operation(session);
         let _guard = op.lock().await;
-        self.store.conn().execute("UPDATE sessions SET turn='idle',merge_boundary=1,activity=NULL,stop_reason=?,turn_error=? WHERE id=?",params![serde_json::to_value(reason)?.as_str(),error,seq_of(session.as_str())])?;
+        self.finish_turn(session, reason, error)?;
+        self.deliver_next(session).await
+    }
+    fn finish_turn(
+        &self,
+        session: &SessionId,
+        reason: StopReason,
+        error: Option<String>,
+    ) -> Result<()> {
+        let completion = match reason {
+            StopReason::EndTurn if error.is_some() => CompletionReason::Error,
+            StopReason::EndTurn => CompletionReason::Completed,
+            StopReason::Cancelled => CompletionReason::Interrupted,
+            StopReason::Timeout => CompletionReason::Timeout,
+            StopReason::MaxTurns => CompletionReason::MaxTurns,
+            StopReason::Error => CompletionReason::Error,
+        };
+        let conn = self.store.conn();
+        let tx = conn.unchecked_transaction()?;
+        let event = Self::append_event(
+            &tx,
+            session,
+            Source::System,
+            None,
+            EventPayload::TurnCompleted {
+                reason: completion,
+                error: error.clone(),
+            },
+        )?;
+        tx.execute("UPDATE sessions SET turn='idle',turn_id=NULL,merge_boundary=1,activity=NULL,stop_reason=?,turn_error=? WHERE id=?",params![serde_json::to_value(reason)?.as_str(),error,seq_of(session.as_str())])?;
+        tx.commit()?;
+        self.push(Push::SessionEvent(Arc::new(event)));
         self.push(Push::TurnState {
             session: session.clone(),
             state: TurnState::Idle,
             stop_reason: Some(reason),
             error,
         });
-        self.deliver_next(session).await
+        Ok(())
     }
     pub fn set_turn(&self, session: &SessionId, state: TurnState) -> Result<()> {
         self.store.conn().execute("UPDATE sessions SET turn=?1,merge_boundary=CASE WHEN ?1='idle' THEN 1 ELSE merge_boundary END,activity=CASE WHEN ?1='idle' THEN NULL ELSE activity END WHERE id=?2",params![serde_json::to_value(state)?.as_str(),seq_of(session.as_str())])?;
@@ -420,6 +502,9 @@ impl Router {
             .unwrap_or(TurnState::Idle)
     }
     pub fn close_session(&self, session: &SessionId) -> Result<()> {
+        if self.turn_state(session) != TurnState::Idle {
+            self.finish_turn(session, StopReason::Error, Some("引擎进程已退出".into()))?;
+        }
         let conn = self.store.conn();
         let tx = conn.unchecked_transaction()?;
         tx.execute("UPDATE sessions SET closed_at=?1,turn='idle',merge_boundary=1,activity=NULL WHERE id=?2",params![chrono::Utc::now().to_rfc3339(),seq_of(session.as_str())])?;

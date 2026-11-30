@@ -1,23 +1,294 @@
-//! 统一事件模型(方案 2.1;R-ENG-1、R-API-3)。
-//!
-//! 这是 banzi 内部唯一的事件词汇,三处共用:
-//! - 引擎适配器把各引擎原生的输出(Claude Code 的 stream-json 和控制消息、Codex app-server 的
-//!   通知和请求,以及以后的 pi、opencode、自研 agent)翻译成 [`EngineEvent`];
-//! - 会话路由把其中的 [`SessionUpdate`] 包成 [`SessionEvent`] 存快照、推给客户端(到客户端零翻译);
-//! - `banzi acp` 把 [`SessionEvent::update`] 原样转成 ACP `session/update`。
-//!
-//! 内容层复用 `agent-client-protocol-schema` 的类型(只用数据结构,不用它的 RPC);
-//! 结构层(项目组、任务、分派、待处理项)是 banzi 自己的类型,见 `api::types`。
-
+//! banzi 会话流、适配器控制和输入的公共类型。
 use crate::ids::{AssignmentId, SessionId};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use tokio::sync::oneshot;
 
-pub use acp::{SessionUpdate, StopReason};
-/// ACP v1 的类型,统一从这里引用,升级 schema 版本时只改 Cargo.toml。
-pub use agent_client_protocol_schema::v1 as acp;
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StopReason {
+    EndTurn,
+    Cancelled,
+    MaxTurns,
+    Timeout,
+    Error,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CompletionReason {
+    Completed,
+    Interrupted,
+    MaxTurns,
+    Timeout,
+    Error,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolKind {
+    Read,
+    Search,
+    Edit,
+    Command,
+    NetworkRead,
+    BanziTool,
+    Mcp,
+    Other,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolStatus {
+    Running,
+    Completed,
+    Failed,
+    Declined,
+    Cancelled,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AttachmentKind {
+    File,
+    Image,
+    Text,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanStatus {
+    Pending,
+    InProgress,
+    Completed,
+    Blocked,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CardStatus {
+    Pending,
+    Resolved,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CapabilityStatus {
+    Accepted,
+    AwaitingDispatch,
+    Dispatched,
+    Completed,
+    Failed,
+    Timeout,
+    Cancelled,
+    Interrupted,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CardKind {
+    Permission,
+    Question,
+    PlanApproval,
+    MergeProposal,
+    CapabilityDispatch,
+    AccessRequest,
+    MemoryProposal,
+    PlanModified,
+    TaskWaiting,
+    AssignmentEnded,
+    BreakerOpened,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Attachment {
+    pub kind: AttachmentKind,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mime_type: Option<String>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FileDiff {
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patch: Option<String>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlanEntry {
+    pub id: String,
+    pub title: String,
+    pub status: PlanStatus,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UsageStats {
+    /// 可选上下文窗口及占用量，供支持窗口展示的客户端使用。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_used: Option<u64>,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_read_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_usd: Option<f64>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CardResolution {
+    pub by: String,
+    pub at: String,
+    pub choice: String,
+}
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ToolProgress {
+    /// 合并历史条目时携带的启动信息。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<ToolOrigin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_delta: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub diff: Vec<FileDiff>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolOrigin {
+    pub name: String,
+    pub kind: ToolKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<serde_json::Value>,
+}
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Settings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<String>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum PromptBlock {
+    Text { text: String },
+    Attachment(Attachment),
+}
+impl From<String> for PromptBlock {
+    fn from(text: String) -> Self {
+        Self::Text { text }
+    }
+}
+impl From<&str> for PromptBlock {
+    fn from(text: &str) -> Self {
+        Self::Text {
+            text: text.to_owned(),
+        }
+    }
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ReportStatus {
+    /// 阶段性进展,不改变分派状态。
+    Progress,
+    /// 受阻,需要回答才能继续;`result.question` 写明问题。
+    Blocked,
+    Done,
+    Failed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum EventPayload {
+    UserMessage {
+        text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<Attachment>,
+    },
+    AssistantDelta {
+        text: String,
+    },
+    ThoughtDelta {
+        text: String,
+    },
+    TurnStarted(Settings),
+    TurnCompleted {
+        reason: CompletionReason,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    ToolCallStarted {
+        call_id: String,
+        name: String,
+        title: String,
+        kind: ToolKind,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        input: Option<serde_json::Value>,
+    },
+    ToolCallUpdated {
+        call_id: String,
+        status: ToolStatus,
+        #[serde(flatten)]
+        progress: ToolProgress,
+    },
+    PlanUpdated {
+        entries: Vec<PlanEntry>,
+    },
+    SettingsChanged(Settings),
+    UsageUpdated {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn: Option<UsageStats>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        total: Option<UsageStats>,
+    },
+    AttentionRef {
+        attention_id: String,
+        kind: CardKind,
+        summary: String,
+        status: CardStatus,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resolution: Option<CardResolution>,
+    },
+    AssignmentBrief {
+        assignment_id: String,
+        brief: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        criteria: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        result_format: Option<String>,
+        workdir: String,
+        plan_path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        continue_of: Option<String>,
+    },
+    MemberReport {
+        assignment_id: String,
+        status: ReportStatus,
+        summary: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        result: Option<serde_json::Value>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        artifacts: Vec<String>,
+    },
+    CapabilityRequestUpdated {
+        request_id: String,
+        capability: String,
+        status: CapabilityStatus,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        executor_member: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        executor_assignment: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        summary: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        log_path: Option<String>,
+    },
+    #[serde(other)]
+    Unknown,
+}
 
 /// 消息的发送方(R-AUTH-7)。对用户消息必填;ACP 投影时放进 `_meta`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -34,46 +305,66 @@ pub enum Source {
 }
 
 /// 会话流事件:banzi 协议 `sessions/event` 通知的载荷,也是快照条目的存储格式(方案 11.2)。
-///
-/// ```json
-/// {"session":"s_42","seq":1187,"ts":"2026-11-12T10:02:03.123Z","source":"superagent",
-///  "assignment":"a_7","update":{"sessionUpdate":"tool_call","toolCallId":"…"}}
-/// ```
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionEvent {
     pub session: SessionId,
     /// 会话内单调递增,同时是 `session:<id>` 资源的订阅游标。
     pub seq: u64,
+    #[serde(serialize_with = "timestamp_millis")]
     pub ts: DateTime<Utc>,
     pub source: Source,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assignment: Option<AssignmentId>,
-    pub update: SessionUpdate,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<String>,
+    pub event: EventPayload,
 }
 
+fn timestamp_millis<S: serde::Serializer>(
+    ts: &DateTime<Utc>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(&ts.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+}
+
+impl EventPayload {
+    /// 轮次边界由路由根据 prompt 和终态应答写入，编排卡片只接受 daemon 写入。
+    pub(crate) fn is_engine_update(&self) -> bool {
+        matches!(
+            self,
+            Self::AssistantDelta { .. }
+                | Self::ThoughtDelta { .. }
+                | Self::ToolCallStarted { .. }
+                | Self::ToolCallUpdated { .. }
+                | Self::PlanUpdated { .. }
+                | Self::SettingsChanged(_)
+                | Self::UsageUpdated { .. }
+        )
+    }
+}
 /// 发给引擎的一条 prompt。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Prompt {
     pub source: Source,
-    pub content: Vec<acp::ContentBlock>,
+    pub content: Vec<PromptBlock>,
 }
 
 impl Prompt {
     pub fn text(source: Source, text: impl Into<String>) -> Self {
         Self {
             source,
-            content: vec![acp::ContentBlock::from(text.into())],
+            content: vec![PromptBlock::Text { text: text.into() }],
         }
     }
 }
 
 /// 适配器向上游报告的事件。编排、记录、客户端代码只看到这个类型。
-// `Update` 占绝大多数,装箱只会给热路径多一次分配。
+// `Event` 占绝大多数,装箱只会给热路径多一次分配。
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug)]
 pub enum EngineEvent {
     /// 消息块、思考块、工具调用及更新(含 diff、终端输出)、计划、用量、模式变化。
-    Update(SessionUpdate),
+    Event(EventPayload),
     /// 权限请求。所有引擎都从适配器自己的通道到达(Claude Code:stdout 上的
     /// `can_use_tool` 控制请求;Codex:app-server 的审批请求),不经 MCP。
     Permission(PermissionRequest),
@@ -221,7 +512,7 @@ pub struct QuestionRequest {
 mod tests {
     use super::*;
 
-    /// 线上格式与方案 11.2 的示例一致:外层是 banzi 字段,`update` 是 ACP 的 `SessionUpdate`。
+    /// 线上格式与方案 11.2 的示例一致:序列化与回读保留原始内容。
     #[test]
     fn session_event_wire_format() {
         let event = SessionEvent {
@@ -232,13 +523,17 @@ mod tests {
                 .to_utc(),
             source: Source::Me,
             assignment: None,
-            update: SessionUpdate::UserMessageChunk(acp::ContentChunk::new("改名同步".into())),
+            turn_id: Some("t_1".into()),
+            event: EventPayload::UserMessage {
+                text: "改名同步".into(),
+                attachments: vec![],
+            },
         };
         let json = serde_json::to_value(&event).unwrap();
         assert_eq!(json["session"], "s_42");
         assert_eq!(json["source"], "me");
-        assert_eq!(json["update"]["sessionUpdate"], "user_message_chunk");
-        assert_eq!(json["update"]["content"]["text"], "改名同步");
+        assert_eq!(json["event"]["type"], "user_message");
+        assert_eq!(json["event"]["text"], "改名同步");
         assert!(json.get("assignment").is_none());
         let back: SessionEvent = serde_json::from_value(json).unwrap();
         assert_eq!(back.seq, 1187);

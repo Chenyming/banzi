@@ -90,8 +90,7 @@ async fn agy_live_single_turn_smoke() {
         ..Default::default()
     };
     if std::env::var("GEMINI_API_KEY").is_ok() {
-        spec.options
-            .insert("modelProvider".into(), json!("gemini"));
+        spec.options.insert("modelProvider".into(), json!("gemini"));
     }
 
     let (tx, mut rx) = mpsc::unbounded_channel();

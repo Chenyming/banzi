@@ -65,14 +65,14 @@ pub async fn run(_spec: CommandSpec) -> Result<CommandResult> {
             Err(_) => {
                 drop(group);
                 let _ = child.wait().await;
-                return command_result(&_spec, started, None, true);
+                return command_result(&_spec, started, None, true).await;
             }
         }
     } else {
         Some(child.wait().await?)
     };
     drop(group);
-    command_result(&_spec, started, status.and_then(|s| s.code()), false)
+    command_result(&_spec, started, status.and_then(|s| s.code()), false).await
 }
 
 /// 把校验过的参数按 `args_template` 拼到登记命令末尾,每个值做 shell 转义(方案 4.3)。
@@ -126,26 +126,32 @@ struct ProcessGroup(Option<u32>);
 impl Drop for ProcessGroup {
     fn drop(&mut self) {
         if let Some(pid) = self.0 {
-            unsafe {
-                libc::kill(-(pid as i32), libc::SIGKILL);
-            }
+            crate::engine::process::kill_process_group(pid);
         }
     }
 }
-fn command_result(
+async fn command_result(
     spec: &CommandSpec,
     started: std::time::Instant,
     exit_code: Option<i32>,
     timed_out: bool,
 ) -> Result<CommandResult> {
-    use std::io::{Read, Seek, SeekFrom};
-    let mut file = std::fs::File::open(&spec.log_path)?;
-    let length = file.metadata()?.len();
+    use tokio::io::{AsyncReadExt, AsyncSeekExt, SeekFrom};
+    let mut file = tokio::fs::File::open(&spec.log_path).await?;
+    let length = file.metadata().await?.len();
     let offset = length.saturating_sub(256 * 1024);
-    file.seek(SeekFrom::Start(offset))?;
+    file.seek(SeekFrom::Start(offset.saturating_sub(1))).await?;
     let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)?;
-    let text = String::from_utf8_lossy(&bytes);
+    file.take(256 * 1024 + 1).read_to_end(&mut bytes).await?;
+    let start = if offset == 0 {
+        0
+    } else {
+        bytes
+            .iter()
+            .position(|b| *b == b'\n')
+            .map_or(bytes.len(), |i| i + 1)
+    };
+    let text = String::from_utf8_lossy(&bytes[start..]);
     let lines: Vec<_> = text.lines().collect();
     let tail = lines[lines
         .len()
@@ -163,6 +169,26 @@ fn command_result(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn tail_skips_split_utf8_and_preserves_full_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let spec = CommandSpec {
+            command_line: String::new(),
+            cwd: dir.path().into(),
+            env: Default::default(),
+            log_path: dir.path().join("cmd.log"),
+            tail_lines: 10,
+            timeout: None,
+        };
+        let mut bytes = "界".repeat(90_000);
+        bytes.push_str("\n完整一行\n末行");
+        std::fs::write(&spec.log_path, bytes).unwrap();
+        let result = command_result(&spec, std::time::Instant::now(), Some(0), false)
+            .await
+            .unwrap();
+        assert_eq!(result.tail, "完整一行\n末行");
+    }
 
     #[test]
     fn arguments_are_shell_quoted() {

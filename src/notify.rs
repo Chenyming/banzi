@@ -47,12 +47,20 @@ impl Notifier {
     }
 
     pub fn reload(&self, config: &NotifyConfig) {
-        *self.ntfy_url.write().expect("通知配置锁损坏") = config.ntfy_url.clone();
+        *self
+            .ntfy_url
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = config.ntfy_url.clone();
     }
 
     /// 每个通知仅尝试一次;失败只记日志,不阻塞业务。
     pub fn send(&self, notice: Notice) {
-        let Some(url) = self.ntfy_url.read().expect("通知配置锁损坏").clone() else {
+        let Some(url) = self
+            .ntfy_url
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+        else {
             return;
         };
         let (title, body, click) = match notice {

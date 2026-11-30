@@ -2,9 +2,7 @@
 //! 方法完全相同。本模块只做**协议解析和分发**,不含业务判断:每个方法解出参数后调
 //! `orchestrator` / `router` / `config` 的对应函数。
 //!
-//! - 会话流事件的内容层复用 ACP `SessionUpdate`(`event::SessionEvent`);
-//!   结构层(项目组、任务树、待处理项、总览)是 banzi 自己的类型。
-//! - banzi 自己的字段一律 snake_case;ACP 类型内部保持它原有的 camelCase,不改写。
+//! - 会话信封与内容采用 banzi 的 `event::SessionEvent`，字段使用 snake_case。
 //! - 握手校验协议版本,不匹配直接报错并返回双方版本;不做兼容(R-API-2)。
 //! - **接口文档在 `docs/api/`,与本模块同步维护;任何线上格式的变化都要提升 [`PROTOCOL_VERSION`]。**
 //!
@@ -19,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// banzi 协议版本。系统和 App 一起升级,握手时必须相等。
-pub const PROTOCOL_VERSION: u32 = 6;
+pub const PROTOCOL_VERSION: u32 = 7;
 
 /// 收到的一帧:请求(有 id)或通知(无 id)。
 #[derive(Debug, Clone, Deserialize)]

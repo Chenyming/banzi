@@ -1,0 +1,1009 @@
+//! 任务创建、计划与控制权。
+use super::assignment::{AssignmentEvent as AE, AssignmentState as AS};
+use super::db::{id, name};
+use super::task::{Driver, TaskEvent as TE, TaskState as TS};
+use super::*;
+use crate::engine::AddDir;
+use crate::error::Error;
+use crate::event::{Prompt, Source};
+use crate::host::{LaunchRequest, SessionRole};
+use crate::ids::{InstanceId, MemberId};
+use crate::router::attention::{AttentionKind as AK, AttentionOption, NewAttention};
+use crate::router::{NewSession, TurnState};
+use crate::store::events::{BusinessEvent, EventKind as EK};
+use crate::workspace::{git, shared};
+use rusqlite::params;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+pub(super) fn task_required(task: Option<TaskId>) -> Result<TaskId> {
+    task.ok_or_else(|| Error::InvalidParams("缺少 task".into()))
+}
+pub(super) fn prompt(text: String, source: Source) -> Prompt {
+    Prompt::text(source, text)
+}
+
+impl Orchestrator {
+    pub(super) fn list_task_rows(
+        &self,
+        team: Option<TeamId>,
+        include_ended: bool,
+    ) -> Result<Vec<TaskInfo>> {
+        let conn = self.store.conn();
+        let ids=conn.prepare("SELECT id FROM tasks WHERE (?1 IS NULL OR team=?1) AND (?2 OR ended_at IS NULL) ORDER BY id DESC")?.query_map(params![team.as_ref().map(|t|t.as_str()),include_ended],|r|r.get::<_,i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        ids.into_iter()
+            .map(|n| db::task_on(&conn, &TaskId::from_seq(n)))
+            .collect()
+    }
+    pub(super) fn task_tree(&self, caller: Caller, task: TaskId) -> Result<TaskTree> {
+        let info = self.task_info(&task)?;
+        Self::authorize_task(&caller, &info)?;
+        let attention = if matches!(caller, Caller::Superagent { .. }) {
+            vec![]
+        } else {
+            self.router
+                .attention
+                .open_items()?
+                .into_iter()
+                .filter(|i| i.task.as_ref() == Some(&task))
+                .collect()
+        };
+        Ok(TaskTree {
+            task: info,
+            assignments: self.task_assignments(&task)?,
+            capability_requests: self.capability_requests(&task)?,
+            attention,
+            cursor: self.store.last_event_seq()?,
+        })
+    }
+    pub(super) async fn create_task_flow(
+        &self,
+        caller: Caller,
+        params: CreateTaskParams,
+    ) -> Result<TaskInfo> {
+        Self::require_me(&caller)?;
+        let config = self.config.current();
+        let team = config.team(&params.team)?;
+        let template = params
+            .template
+            .as_deref()
+            .map(|n| {
+                team.template(n)
+                    .ok_or_else(|| Error::NotFound(format!("模板 {n}")))
+            })
+            .transpose()?;
+        let replay_template = template
+            .map(|template| template::replay_snapshot(template, &params.args))
+            .transpose()?;
+        let text = match params.prompt {
+            Some(s) if !s.trim().is_empty() => s,
+            Some(_) => return Err(Error::InvalidParams("任务说明不能为空".into())),
+            None => template
+                .map(|t| template::render_prompt(t, &params.args))
+                .transpose()?
+                .ok_or_else(|| Error::InvalidParams("需要 prompt 或 template".into()))?,
+        };
+        let driver = params
+            .driver
+            .or(template
+                .and_then(|t| t.driver.as_ref())
+                .map(|s| serde_json::from_value(json!(s)))
+                .transpose()?)
+            .unwrap_or_default();
+        let approval = params
+            .plan_approval
+            .unwrap_or(team.superagent.plan_approval);
+        let mut bases = BTreeMap::new();
+        for (name, root) in &team.roots {
+            let path = crate::paths::expand_tilde(&root.path);
+            if git::run(&path, &["rev-parse", "--is-inside-work-tree"])
+                .await?
+                .success
+            {
+                bases.insert(name.clone(),json!({"branch":git::current_branch(&path).await?,"commit":git::run_ok(&path,&["rev-parse","HEAD"]).await?.trim()}));
+            }
+        }
+        let title = params
+            .title
+            .unwrap_or_else(|| text.chars().take(80).collect());
+        let now = chrono::Utc::now().to_rfc3339();
+        let task = {
+            let conn = self.store.conn();
+            let tx = conn.unchecked_transaction()?;
+            tx.execute("INSERT INTO tasks(team,title,prompt,template,driver,state,wait_reason,plan_approval,base_branches,created_at,updated_at,replay_template) VALUES(?,?,?,?,?,'new','queued',?,?,?,?,?)",params![params.team.as_str(),title,text,params.template,name(&driver)?,approval,serde_json::to_string(&bases)?,now,now,replay_template])?;
+            let task = TaskId::from_seq(tx.last_insert_rowid());
+            let mut event = BusinessEvent::new(EK::TaskCreated, db::actor(&caller));
+            event.task = Some(task.clone());
+            event.team = Some(params.team.clone());
+            event.data = json!({"title":title,"prompt":text,"driver":driver});
+            Store::append_event_on(&tx, &event)?;
+            tx.execute(
+                "INSERT INTO intents(kind,data,created_at) VALUES('task_dir',?,?)",
+                params![json!({"task":task,"team":params.team}).to_string(), now],
+            )?;
+            tx.commit()?;
+            task
+        };
+        shared::create_task_dir(&self.dirs.task(&params.team, &task))?;
+        self.store.conn().execute(
+            "DELETE FROM intents WHERE kind='task_dir' AND json_extract(data,'$.task')=?",
+            [task.as_str()],
+        )?;
+        self.schedule().await?;
+        self.task_info(&task)
+    }
+    pub(super) async fn start_superagent(&self, task: &TaskInfo) -> Result<SessionId> {
+        if let Some(session) = task
+            .superagent_session
+            .as_ref()
+            .filter(|s| self.host.is_running(s))
+        {
+            return Ok(session.clone());
+        }
+        let config = self.config.current();
+        let team = config.team(&task.team)?;
+        let (_, agent) = config.global.superagent_agent(team)?;
+        let instances = self.host.instances();
+        let index = (1..)
+            .find(|i| {
+                !instances.iter().any(|x| {
+                    x.team == task.team
+                        && x.instance.member == MemberId::superagent()
+                        && x.instance.index == *i
+                })
+            })
+            .ok_or_else(|| Error::LimitExceeded("实例编号耗尽".into()))?;
+        let instance = InstanceId {
+            member: MemberId::superagent(),
+            index,
+        };
+        let cwd = self.dirs.task(&task.team, &task.id);
+        let session = self.router.create_session(NewSession {
+            team: task.team.clone(),
+            instance: instance.clone(),
+            role: SessionRole::Superagent,
+            task: Some(task.id.clone()),
+            engine: agent.engine.clone(),
+            cwd: cwd.clone(),
+            title: Some(task.title.clone()),
+        })?;
+        let intent = self.intent("launch", json!({"task":task.id,"session":session.id}))?;
+        let rules = self.team_rules(team)?;
+        let resume = self
+            .host
+            .resume_candidate(
+                &task.team,
+                MemberId::superagent().as_str(),
+                task.superagent_session.as_ref(),
+                &session.id,
+            )
+            .await?;
+        let result = self
+            .host
+            .launch(LaunchRequest {
+                session: session.id.clone(),
+                team: task.team.clone(),
+                instance,
+                role: SessionRole::Superagent,
+                task: Some(task.id.clone()),
+                cwd,
+                add_dirs: team
+                    .roots
+                    .values()
+                    .map(|root| AddDir {
+                        path: crate::paths::expand_tilde(&root.path),
+                        writable: false,
+                    })
+                    .collect(),
+                system_prompt: prompts::superagent_system_prompt(team, &rules),
+                extra_deny_tools: vec![],
+                mcp_servers: Default::default(),
+                skills: crate::skills::session_skills(
+                    &config.global.skills,
+                    &crate::skills::superagent_scope(&config.global, team),
+                )?,
+                max_turns: None,
+                resume,
+            })
+            .await;
+        if result.is_err() {
+            self.router.close_session(&session.id)?;
+        }
+        result?;
+        self.intent_done(intent)?;
+        Ok(session.id)
+    }
+    pub(super) async fn prompt_superagent(&self, task: &TaskId) -> Result<()> {
+        let task = self.task_info(task)?;
+        let session = task
+            .superagent_session
+            .as_ref()
+            .ok_or_else(|| Error::InvalidState("superagent 尚未启动".into()))?;
+        let (text, template): (String, Option<String>) = self.store.conn().query_row(
+            "SELECT prompt,template FROM tasks WHERE id=?",
+            [id(task.id.as_str(), "t_")?],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let config = self.config.current();
+        let team = config.team(&task.team)?;
+        let mut text = prompts::superagent_first_prompt(
+            &text,
+            &self.dirs.task(&task.team, &task.id).to_string_lossy(),
+            template.as_deref().and_then(|n| team.template(n)),
+            &self.memory.injection(&task.team).await?,
+        );
+        let loaded = self
+            .load_skills(
+                &task.team,
+                Some(&task.id),
+                None,
+                crate::skills::superagent_preload(&config.global, team),
+            )
+            .await?;
+        for skill in loaded {
+            text.push_str(&format!(
+                "\n# 技能:{} ({})\n{}\n",
+                skill.name,
+                skill.path.display(),
+                skill.content
+            ));
+        }
+        text.push_str(&format!(
+            "\n状态:{:?};计划是否需我审批:{};已批准:{}。未批准时不可分派。",
+            task.state, task.plan_approval, task.plan_approved
+        ));
+        let assignments = self.task_assignments(&task.id)?.into_iter().map(|assignment| {
+            json!({
+                "id":assignment.id, "member":assignment.member, "state":assignment.state,
+                "created_by":assignment.created_by, "request":assignment.request,
+                "brief":assignment.brief, "summary":assignment.report.map(|report| report.summary),
+            })
+        }).collect::<Vec<_>>();
+        let pending = self
+            .capability_requests(&task.id)?
+            .into_iter()
+            .filter(|request| request.state == CapabilityRequestState::Pending)
+            .collect::<Vec<_>>();
+        text.push_str(&format!(
+            "\n分派轨迹：{}\n待分派请求：{}\n历史代分派：{}\nPLAN.md:\n{}",
+            serde_json::to_string(&assignments)?,
+            serde_json::to_string(&pending)?,
+            task.assignment_replay,
+            std::fs::read_to_string(self.dirs.task_plan(&task.team, &task.id))?
+        ));
+        self.router
+            .prompt(session, prompt(text, Source::System))
+            .await
+    }
+    pub(super) async fn load_skills(
+        &self,
+        team: &TeamId,
+        task: Option<&TaskId>,
+        assignment: Option<&AssignmentId>,
+        names: Vec<String>,
+    ) -> Result<Vec<crate::skills::LoadedSkill>> {
+        let loaded = crate::skills::preload(&self.config.current().global.skills, &names).await?;
+        for skill in &loaded {
+            let mut event =
+                BusinessEvent::new(EK::SkillLoaded, crate::store::events::Actor::System);
+            event.team = Some(team.clone());
+            event.task = task.cloned();
+            event.assignment = assignment.cloned();
+            event.data = json!({"name":skill.name,"path":skill.path,"digest":skill.digest,"commit":skill.commit});
+            self.store.append_event(&event)?;
+        }
+        Ok(loaded)
+    }
+    pub(super) fn team_rules(&self, team: &crate::config::TeamConfig) -> Result<String> {
+        team.rules_file
+            .as_ref()
+            .map(|path| {
+                std::fs::read_to_string(self.dirs.config.join(crate::paths::expand_tilde(path)))
+                    .map_err(Error::from)
+            })
+            .transpose()
+            .map(Option::unwrap_or_default)
+    }
+    pub(super) fn task_attention(
+        &self,
+        task: &TaskInfo,
+        kind: AK,
+        title: &str,
+        payload: Value,
+        options: &[(&str, &str)],
+    ) -> Result<AttentionItem> {
+        self.add_attention(NewAttention {
+            kind,
+            team: Some(task.team.clone()),
+            task: Some(task.id.clone()),
+            assignment: payload
+                .get("assignment")
+                .and_then(Value::as_str)
+                .map(AssignmentId::from),
+            session: None,
+            title: title.into(),
+            payload,
+            options: options
+                .iter()
+                .map(|(id, label)| AttentionOption {
+                    id: (*id).into(),
+                    label: (*label).into(),
+                })
+                .collect(),
+        })
+    }
+    pub(super) async fn end_task_flow(
+        &self,
+        caller: Caller,
+        task: TaskId,
+        action: TE,
+        summary: String,
+    ) -> Result<TaskInfo> {
+        let task = self.task_info(&task)?;
+        Self::authorize_task(&caller, &task)?;
+        if action == TE::Cancelled {
+            Self::require_me(&caller)?;
+        }
+        let assignments = self.task_assignments(&task.id)?;
+        if action != TE::Cancelled
+            && (assignments.iter().any(|a| !a.state.is_terminal())
+                || self
+                    .capability_requests(&task.id)?
+                    .iter()
+                    .any(|request| !request.state.is_terminal()))
+        {
+            return Err(Error::InvalidState("仍有未结束的分派".into()));
+        }
+        let next = task::transition(task.state, action)?;
+        let config = self.config.current();
+        let curators = config
+            .team(&task.team)?
+            .members
+            .iter()
+            .filter(|m| m.role == Some(crate::config::MemberRole::MemoryCurator))
+            .map(|m| m.id.clone())
+            .collect::<Vec<_>>();
+        self.mutate(self.event(&caller,&task,None,EK::TaskStateChanged,json!({"state":next,"summary":summary})),|tx|{
+            if tx.execute("UPDATE tasks SET state=?,summary=?,ended_at=?,updated_at=? WHERE id=? AND state=?",params![name(&next)?,summary,chrono::Utc::now().to_rfc3339(),chrono::Utc::now().to_rfc3339(),id(task.id.as_str(),"t_")?,name(&task.state)?])?!=1 {return Err(Error::InvalidState("任务状态已变化".into()));}
+            for a in &assignments { if !a.state.is_terminal() {
+                tx.execute("UPDATE assignments SET state='cancelled',ended_at=? WHERE id=?",params![chrono::Utc::now().to_rfc3339(),id(a.id.as_str(),"a_")?])?;
+                tx.execute("DELETE FROM leases WHERE assignment_id=?",[id(a.id.as_str(),"a_")?])?;
+                Store::append_event_on(tx,&self.event(&caller,&task,Some(a.id.clone()),EK::AssignmentStateChanged,json!({"state":"cancelled"})))?;
+            }}
+            if action == TE::Cancelled {
+                tx.execute("UPDATE capability_requests SET state='cancelled',reason='任务已取消' WHERE task_id=? AND state='pending'",[id(task.id.as_str(),"t_")?])?;
+            }
+            for member in &curators {tx.execute("INSERT OR IGNORE INTO curator_runs(task_id,member) VALUES(?,?)",params![id(task.id.as_str(),"t_")?,member])?;}
+            Ok(())
+        })?;
+        for request in self.capability_requests(&task.id)? {
+            self.close_capability_notice(&caller, &request.id, "task_closed")?;
+        }
+        for session in self.router.list_sessions(None, Some(&task.id))? {
+            self.cancel_commands(&session.id).await?;
+            if self.host.is_running(&session.id) {
+                self.host.stop(&session.id).await?;
+            }
+            self.router.close_session(&session.id)?;
+        }
+        crate::records::trace::write_transcript(
+            &self.store,
+            &task.id,
+            &self.dirs.transcript(&task.team, &task.id),
+        )?;
+        let intent = self.intent("worktree_remove", json!({"task":task.id,"team":task.team}))?;
+        match crate::workspace::cleanup::finish_task(&self.dirs.task(&task.team, &task.id)).await {
+            Ok(()) => self.intent_done(intent)?,
+            Err(error) => {
+                self.task_attention(
+                    &task,
+                    AK::AssignmentEnded,
+                    "工作区保留了待处理文件",
+                    json!({"reason":error.to_string()}),
+                    &[("ack", "已读")],
+                )?;
+            }
+        }
+        self.schedule().await?;
+        self.task_info(&task.id)
+    }
+    pub(super) async fn send_message_flow(
+        &self,
+        caller: Caller,
+        p: SendMessageParams,
+    ) -> Result<()> {
+        let a = self.assignment_info(&p.assignment)?;
+        let task = self.task_info(&a.task)?;
+        Self::authorize_task(&caller, &task)?;
+        if a.state.is_terminal() || a.state == AS::Queued {
+            return Err(Error::InvalidState("分派当前不接受消息".into()));
+        }
+        let session = a
+            .session
+            .as_ref()
+            .ok_or_else(|| Error::InvalidState("分派尚未启动".into()))?;
+        if matches!(caller, Caller::Superagent { .. })
+            && self.router.get_session(session)?.taken_over
+        {
+            return Err(Error::Denied("会话已由我接管".into()));
+        }
+        // 引擎内提问必须应答 responder,不能用另一个 prompt 替代。
+        let pending = self
+            .router
+            .attention
+            .open_items()?
+            .into_iter()
+            .find(|i| i.kind == AK::Question && i.session.as_ref() == Some(session));
+        if let Some(item) = pending {
+            let by = if matches!(caller, Caller::Superagent { .. }) {
+                "superagent"
+            } else {
+                "local"
+            };
+            let mut runtime = self
+                .runtime
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.router.attention.resolve(
+                &item.id,
+                by,
+                Answer {
+                    option: None,
+                    text: Some(p.content.clone()),
+                    updated_input: None,
+                },
+            )?;
+            if let Some((_, responder)) = runtime.pending_questions.remove(&item.id) {
+                let _ = responder.send(p.content.clone());
+                self.router.set_turn(session, TurnState::Running)?;
+            }
+        } else {
+            let source = if matches!(caller, Caller::Superagent { .. }) {
+                Source::Superagent
+            } else {
+                Source::Me
+            };
+            self.router
+                .prompt(session, prompt(p.content.clone(), source))
+                .await?;
+        }
+        if a.state == AS::Blocked {
+            self.change_assignment(&caller, &a, AE::Answered, None)?;
+        }
+        self.mutate(
+            self.event(
+                &caller,
+                &task,
+                Some(a.id),
+                EK::MessageSent,
+                json!({"content":p.content}),
+            ),
+            |_| Ok(()),
+        )?;
+        self.collab_notice(
+            &caller,
+            &task,
+            format!("向 {} 发送消息:{}", a.member, p.content),
+        )
+        .await
+    }
+    pub(super) async fn write_plan_flow(&self, caller: Caller, p: SharedWriteParams) -> Result<()> {
+        let task = self.task_info(&task_required(p.task)?)?;
+        Self::authorize_task(&caller, &task)?;
+        if !matches!(task.state, TS::Running | TS::Planning) {
+            return Err(Error::InvalidState("任务当前不能修改计划".into()));
+        }
+        let intent = self.intent("plan_write", json!({"task":task.id,"content":p.content}))?;
+        shared::write_plan(&self.dirs.task(&task.team, &task.id), &p.content)?;
+        self.intent_done(intent)?;
+        self.mutate(
+            self.event(
+                &caller,
+                &task,
+                None,
+                EK::PlanSubmitted,
+                json!({"content":p.content}),
+            ),
+            |_| Ok(()),
+        )?;
+        if task.state == TS::Planning && task.plan_approval {
+            self.change_task(&caller, &task, TE::PlanSubmitted, None)?;
+            self.task_attention(
+                &task,
+                AK::PlanApproval,
+                "审批任务计划",
+                json!({"content":p.content}),
+                &[("approve", "批准"), ("reject", "退回")],
+            )?;
+        }
+        self.collab_notice(&caller, &task, "更新了 PLAN.md".into())
+            .await
+    }
+    pub(super) async fn approve_plan_flow(
+        &self,
+        caller: Caller,
+        p: ApprovePlanParams,
+    ) -> Result<TaskInfo> {
+        Self::require_me(&caller)?;
+        let item = self
+            .router
+            .attention
+            .open_items()?
+            .into_iter()
+            .find(|i| i.kind == AK::PlanApproval && i.task.as_ref() == Some(&p.task))
+            .ok_or_else(|| Error::NotFound("待审批计划".into()))?;
+        self.answer_attention(
+            caller,
+            item.id,
+            Answer {
+                option: Some(if p.approve { "approve" } else { "reject" }.into()),
+                text: p.comment,
+                updated_input: None,
+            },
+        )
+        .await?;
+        self.task_info(&p.task)
+    }
+    pub(super) async fn switch_driver(
+        &self,
+        caller: Caller,
+        task: TaskId,
+        driver: Driver,
+    ) -> Result<TaskInfo> {
+        Self::require_me(&caller)?;
+        let task = self.task_info(&task)?;
+        if task.state.is_terminal() {
+            return Err(Error::InvalidState("任务已结束".into()));
+        }
+        self.mutate(
+            self.event(
+                &caller,
+                &task,
+                None,
+                if driver == Driver::Me {
+                    EK::TaskTakenOver
+                } else {
+                    EK::TaskHandedOver
+                },
+                json!({"driver":driver}),
+            ),
+            |tx| {
+                tx.execute(
+                    "UPDATE tasks SET driver=?,updated_at=? WHERE id=?",
+                    params![
+                        name(&driver)?,
+                        chrono::Utc::now().to_rfc3339(),
+                        id(task.id.as_str(), "t_")?
+                    ],
+                )?;
+                Ok(())
+            },
+        )?;
+        if driver.has_superagent() && task.state != TS::New {
+            let _launch = self.launching.lock().await;
+            if task
+                .superagent_session
+                .as_ref()
+                .is_none_or(|s| !self.host.is_running(s))
+                && self.host.running_count()
+                    >= self.config.current().global.limits.max_agents_total as usize
+            {
+                return Err(Error::LimitExceeded("没有 superagent 进程名额".into()));
+            }
+            self.start_superagent(&task).await?;
+            self.prompt_superagent(&task.id).await?;
+        }
+        self.schedule().await?;
+        self.task_info(&task.id)
+    }
+    pub(super) async fn ask_me_flow(&self, caller: Caller, p: AskMeParams) -> Result<AttentionId> {
+        let task = self.task_info(&task_required(p.task)?)?;
+        Self::authorize_task(&caller, &task)?;
+        if !matches!(caller, Caller::Superagent { .. }) {
+            return Err(Error::Denied("只有 superagent 可以 ask_me".into()));
+        }
+        let item = self.task_attention(
+            &task,
+            AK::Question,
+            &p.question,
+            json!({"question":p.question,"context":p.context}),
+            &[],
+        )?;
+        if task.state == TS::Running {
+            self.change_task(&caller, &task, TE::Suspended, Some("等待回答"))?;
+        }
+        Ok(item.id)
+    }
+    pub(super) fn request_access_flow(
+        &self,
+        caller: Caller,
+        p: RequestAccessParams,
+    ) -> Result<String> {
+        let task = self.task_info(&task_required(p.task.clone())?)?;
+        Self::authorize_task(&caller, &task)?;
+        if !matches!(caller, Caller::Superagent { .. }) {
+            return Err(Error::Denied("只有 superagent 可请求目录访问".into()));
+        }
+        self.mutate(
+            self.event(&caller, &task, None, EK::AccessRequested, json!(p)),
+            |_| Ok(()),
+        )?;
+        self.task_attention(
+            &task,
+            AK::AccessRequest,
+            "申请登记访问路径",
+            json!(p),
+            &[("ack", "已读")],
+        )?;
+        Ok("需要我在配置中登记并热加载".into())
+    }
+    pub(super) fn board_view(&self) -> Result<Board> {
+        let config = self.config.current();
+        let tasks = self.list_task_rows(None, true)?;
+        let mut board = Board {
+            agents_running: self.host.running_count() as u32,
+            agents_max: config.global.limits.max_agents_total,
+            running: vec![],
+            queued: vec![],
+            recent: vec![],
+            teams: config.teams.keys().cloned().collect(),
+            direct_sessions: self
+                .router
+                .list_sessions(None, None)?
+                .iter()
+                .filter(|s| s.task.is_none() && self.host.is_running(&s.id))
+                .count() as u32,
+            cursor: self.store.last_event_seq()?,
+        };
+        for task in tasks {
+            if task.state.is_terminal() {
+                if board.recent.len() < 20 {
+                    board.recent.push(task);
+                }
+            } else if task.state == TS::New {
+                board.queued.push(task);
+            } else {
+                board.running.push(self.task_tree(Caller::System, task.id)?);
+            }
+        }
+        Ok(board)
+    }
+}
+
+impl Orchestrator {
+    pub(super) fn add_attention(&self, new: NewAttention) -> Result<AttentionItem> {
+        self.router.attention.add_with(new, |tx, item| {
+            let mut event =
+                BusinessEvent::new(EK::AttentionAdded, crate::store::events::Actor::System);
+            event.team = item.team.clone();
+            event.task = item.task.clone();
+            event.assignment = item.assignment.clone();
+            event.session = item.session.clone();
+            event.data = json!({"item":item});
+            Store::append_event_on(tx, &event)?;
+            Ok(())
+        })
+    }
+    pub(super) async fn answer_task_item(
+        &self,
+        caller: Caller,
+        item: AttentionItem,
+        answer: Answer,
+    ) -> Result<AttentionItem> {
+        Self::require_me(&caller)?;
+        if item.kind == AK::CapabilityRequest {
+            return Err(Error::InvalidParams("请通过分派或取消处理能力请求".into()));
+        }
+        if item.kind == AK::MemoryProposal {
+            let accept = answer.option.as_deref() == Some("accept");
+            if !matches!(answer.option.as_deref(), Some("accept" | "reject")) {
+                return Err(Error::InvalidParams("无效的记忆审阅选项".into()));
+            }
+            let proposal = item.payload["id"]
+                .as_str()
+                .ok_or_else(|| Error::InvalidParams("缺少提议 ID".into()))?;
+            self.decide_memory(caller.clone(), proposal, accept).await?;
+            return self.router.attention.get(&item.id);
+        }
+        let task = item.task.as_ref().map(|t| self.task_info(t)).transpose()?;
+        let option = answer.option.as_deref().unwrap_or_default();
+        let state = match item.kind {
+            AK::PlanApproval => Some(task::transition(
+                task.as_ref()
+                    .ok_or_else(|| Error::InvalidState("待处理项缺少任务".into()))?
+                    .state,
+                if option == "approve" {
+                    TE::PlanApproved
+                } else {
+                    TE::PlanRejected
+                },
+            )?),
+            AK::MergeConfirm | AK::Question
+                if task.as_ref().is_some_and(|t| t.state == TS::WaitingForMe) =>
+            {
+                Some(TS::Running)
+            }
+            _ => None,
+        };
+        if item.kind == AK::MergeConfirm && option == "merge" {
+            let ids: Vec<AssignmentId> =
+                serde_json::from_value(item.payload["assignments"].clone())?;
+            self.validate_merge(
+                task.as_ref()
+                    .ok_or_else(|| Error::InvalidState("缺少任务".into()))?,
+                &ids,
+            )?;
+        }
+        if let Some(t) = &task
+            && t.state.is_terminal()
+            && !matches!(item.kind, AK::AssignmentEnded | AK::AccessRequest)
+        {
+            return Err(Error::InvalidState("任务已经结束".into()));
+        }
+        let by = match &caller {
+            Caller::Me { device } => device.as_str(),
+            _ => "system",
+        };
+        let resolved=self.router.attention.resolve_with(&item.id,by,answer.clone(),|tx,item|{
+            let mut event=BusinessEvent::new(EK::AttentionResolved,db::actor(&caller));event.team=item.team.clone();event.task=item.task.clone();event.assignment=item.assignment.clone();event.data=json!({"id":item.id,"by":by,"answer":answer});Store::append_event_on(tx,&event)?;
+            if let (Some(state),Some(task))=(state,task.as_ref()){
+                if tx.execute("UPDATE tasks SET state=?,wait_reason=NULL,plan_approved=CASE WHEN ? THEN 1 ELSE plan_approved END,updated_at=? WHERE id=? AND state=?",params![name(&state)?,item.kind==AK::PlanApproval&&option=="approve",chrono::Utc::now().to_rfc3339(),id(task.id.as_str(),"t_")?,name(&task.state)?])?!=1{return Err(Error::InvalidState("任务状态已变化".into()));}
+                Store::append_event_on(tx,&self.event(&caller,task,None,if item.kind==AK::PlanApproval{EK::PlanDecided}else{EK::TaskStateChanged},json!({"state":state,"answer":answer})))?;
+            }Ok(())
+        })?;
+        if let Some(task) = task {
+            match item.kind {
+                AK::PlanApproval => {
+                    self.wake_driver(
+                        &task,
+                        wake::Wake::Notice {
+                            text: format!(
+                                "计划{}。{}",
+                                if option == "approve" {
+                                    "已批准"
+                                } else {
+                                    "已退回"
+                                },
+                                answer.text.unwrap_or_default()
+                            ),
+                        },
+                    )
+                    .await?
+                }
+                AK::MergeConfirm if option == "merge" => {
+                    self.run_merge(
+                        &task.id,
+                        &serde_json::from_value::<Vec<AssignmentId>>(
+                            item.payload["assignments"].clone(),
+                        )?,
+                    )
+                    .await?
+                }
+                AK::MergeConfirm => {
+                    self.wake_driver(
+                        &task,
+                        wake::Wake::Notice {
+                            text: "合并提议已拒绝".into(),
+                        },
+                    )
+                    .await?
+                }
+                AK::Question => {
+                    let text = answer.text.or(answer.option).unwrap_or_default();
+                    if let Some(a) = item.assignment {
+                        self.send_message_flow(
+                            caller,
+                            SendMessageParams {
+                                assignment: a,
+                                content: text,
+                            },
+                        )
+                        .await?;
+                    } else {
+                        self.wake_driver(
+                            &task,
+                            wake::Wake::Answer {
+                                question: item.title,
+                                answer: text,
+                            },
+                        )
+                        .await?;
+                    }
+                }
+                AK::BreakerOpened if option == "reset" => {
+                    self.reset_breaker(
+                        caller,
+                        item.payload["target"]
+                            .as_str()
+                            .ok_or_else(|| Error::InvalidParams("缺少熔断对象".into()))?
+                            .to_owned(),
+                    )
+                    .await?;
+                }
+                AK::PlanTampered => {
+                    let dir = self.dirs.task(&task.team, &task.id);
+                    let content = if option == "restore" {
+                        match std::fs::read_to_string(dir.join("records/PLAN.md.saved")) {
+                            Ok(content) => content,
+                            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                                String::new()
+                            }
+                            Err(error) => return Err(error.into()),
+                        }
+                    } else {
+                        std::fs::read_to_string(dir.join("PLAN.md"))?
+                    };
+                    shared::write_plan(&dir, &content)?;
+                    self.wake_driver(
+                        &task,
+                        wake::Wake::Notice {
+                            text: format!(
+                                "PLAN.md 外部改动已{}",
+                                if option == "restore" {
+                                    "恢复副本"
+                                } else {
+                                    "保留"
+                                }
+                            ),
+                        },
+                    )
+                    .await?;
+                }
+                AK::TaskWaiting if option == "cancel" => {
+                    self.end_task_flow(caller, task.id, TE::Cancelled, "已取消".into())
+                        .await?;
+                }
+                AK::TaskWaiting if option == "recover" => {
+                    self.recover_task(caller, task.id).await?;
+                }
+                _ => {}
+            }
+        }
+        Ok(resolved)
+    }
+}
+
+impl Orchestrator {
+    pub async fn propose_memory(
+        &self,
+        session: &SessionId,
+        params: crate::memory::ProposeParams,
+    ) -> Result<crate::memory::Proposal> {
+        let info = self.router.get_session(session)?;
+        let proposal = self
+            .memory
+            .propose(
+                &info.team,
+                info.task.as_ref(),
+                info.assignment.as_ref(),
+                params,
+            )
+            .await?;
+        let mut event = BusinessEvent::new(
+            EK::MemoryProposed,
+            if info.role == SessionRole::Superagent {
+                crate::store::events::Actor::Superagent
+            } else {
+                crate::store::events::Actor::Member
+            },
+        );
+        event.team = Some(info.team.clone());
+        event.task = info.task.clone();
+        event.assignment = info.assignment.clone();
+        event.session = Some(session.clone());
+        event.data = json!(proposal);
+        self.store.append_event(&event)?;
+        self.add_attention(NewAttention {
+            kind: AK::MemoryProposal,
+            team: Some(info.team),
+            task: info.task,
+            assignment: info.assignment,
+            session: Some(session.clone()),
+            title: format!("审阅记忆提议 {}", proposal.id),
+            payload: json!(proposal),
+            options: vec![
+                AttentionOption {
+                    id: "accept".into(),
+                    label: "接受".into(),
+                },
+                AttentionOption {
+                    id: "reject".into(),
+                    label: "拒绝".into(),
+                },
+            ],
+        })?;
+        Ok(proposal)
+    }
+    pub async fn decide_memory(&self, caller: Caller, proposal: &str, accept: bool) -> Result<()> {
+        Self::require_me(&caller)?;
+        let _decision = self.memory_decisions.lock().await;
+        let intent = self.intent(
+            "memory_decide",
+            json!({"proposal":proposal,"accept":accept}),
+        )?;
+        if let Err(error) = self.memory.decide(proposal, accept).await {
+            // 校验失败尚未改动记忆,不要把已拒绝的尝试留作重启后待执行动作。
+            if matches!(
+                error,
+                Error::InvalidParams(_)
+                    | Error::InvalidState(_)
+                    | Error::Denied(_)
+                    | Error::NotFound(_)
+            ) {
+                self.intent_done(intent)?;
+            }
+            return Err(error);
+        }
+        self.finish_memory_decision(&caller, proposal, accept, intent)
+    }
+    pub(super) fn finish_memory_decision(
+        &self,
+        caller: &Caller,
+        proposal: &str,
+        accept: bool,
+        intent: i64,
+    ) -> Result<()> {
+        let pending = self
+            .router
+            .attention
+            .open_items()?
+            .into_iter()
+            .find(|i| i.kind == AK::MemoryProposal && i.payload["id"] == proposal);
+        let recorded: bool = self.store.conn().query_row("SELECT EXISTS(SELECT 1 FROM events WHERE kind='memory_decided' AND json_extract(data,'$.proposal')=?)", [proposal], |r|r.get(0))?;
+        if recorded {
+            return self.intent_done(intent);
+        }
+        let mut event = BusinessEvent::new(EK::MemoryDecided, db::actor(caller));
+        event.data = json!({"proposal":proposal,"accept":accept});
+        if let Some(item) = pending {
+            event.team = item.team.clone();
+            event.task = item.task.clone();
+            event.assignment = item.assignment.clone();
+            let by = match &caller {
+                Caller::Me { device } => device.as_str(),
+                _ => "system",
+            };
+            self.router.attention.resolve_with(
+                &item.id,
+                by,
+                Answer {
+                    option: Some(if accept { "accept" } else { "reject" }.into()),
+                    text: None,
+                    updated_input: None,
+                },
+                |tx, item| {
+                    Store::append_event_on(tx, &event)?;
+                    let mut resolved = BusinessEvent::new(EK::AttentionResolved, db::actor(caller));
+                    resolved.team = item.team.clone();
+                    resolved.task = item.task.clone();
+                    resolved.data = json!({"item":item});
+                    Store::append_event_on(tx, &resolved)?;
+                    tx.execute("DELETE FROM intents WHERE id=?", [intent])?;
+                    Ok(())
+                },
+            )?;
+        } else {
+            self.mutate(event, |tx| {
+                tx.execute("DELETE FROM intents WHERE id=?", [intent])?;
+                Ok(())
+            })?;
+        }
+        self.intent_done(intent)?;
+        Ok(())
+    }
+    pub async fn get_team(&self, caller: Caller) -> Result<Value> {
+        let task = match &caller {
+            Caller::Superagent { task, .. } | Caller::Member { task, .. } => {
+                self.task_info(task)?
+            }
+            _ => return Err(Error::Denied("此工具需要任务身份".into())),
+        };
+        let config = self.config.current();
+        let team = config.team(&task.team)?;
+        let roots:serde_json::Map<String,Value>=team.roots.iter().map(|(name,root)|(name.clone(),json!({"path":root.path,"max_access":root.max_access,"direct_write":root.direct_write}))).collect();
+        let members:Vec<Value>=team.members.iter().map(|m|json!({"member":m.id,"description":config.global.description_of(m),"mode":m.mode,"tools":m.tools,"capabilities":m.capabilities,"max_instances":m.max_instances,"skills":config.global.agents.get(&m.agent).map(|a|crate::skills::member_scope(a,m)),"instances":self.host.instances().into_iter().filter(|i|i.team==task.team&&i.instance.member.as_str()==m.id).collect::<Vec<_>>()})).collect();
+        Ok(
+            json!({"team":task.team,"task":task.id,"driver":task.driver,"rules":self.team_rules(team)?,"task_dir":self.dirs.task(&task.team,&task.id),"roots":roots,"members":members}),
+        )
+    }
+}

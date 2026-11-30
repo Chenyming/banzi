@@ -9,8 +9,8 @@ use super::{
 use crate::config::{AdapterKind, EngineConfig};
 use crate::error::{Error, Result};
 use crate::event::{
-    EngineEvent, PermissionDecision, PermissionRequest, Prompt, QuestionRequest, SessionUpdate,
-    StopReason, ToolCallRequest, acp,
+    EngineEvent, EventPayload, PermissionDecision, PermissionRequest, Prompt, PromptBlock,
+    QuestionRequest, StopReason, ToolCallRequest,
 };
 use async_trait::async_trait;
 use script::{Script, Step};
@@ -161,7 +161,7 @@ impl EngineSession for FakeSession {
             .content
             .iter()
             .filter_map(|b| match b {
-                acp::ContentBlock::Text(t) => Some(t.text.as_str()),
+                PromptBlock::Text { text } => Some(text.as_str()),
                 _ => None,
             })
             .collect();
@@ -190,7 +190,7 @@ impl EngineSession for FakeSession {
                 Err(error) => {
                     *state = State::Idle;
                     EngineEvent::TurnEnded {
-                        stop_reason: StopReason::EndTurn,
+                        stop_reason: StopReason::Error,
                         cost_usd: None,
                         error: Some(error.to_string()),
                     }
@@ -250,9 +250,7 @@ fn emit(events: &mpsc::UnboundedSender<EngineEvent>, event: EngineEvent) -> Resu
         .map_err(|_| Error::InvalidState("fake 事件接收端已关闭".into()))
 }
 fn message(text: String) -> EngineEvent {
-    EngineEvent::Update(SessionUpdate::AgentMessageChunk(acp::ContentChunk::new(
-        text.into(),
-    )))
+    EngineEvent::Event(EventPayload::AssistantDelta { text })
 }
 fn prepend(queue: &mut VecDeque<Step>, steps: Vec<Step>) {
     for step in steps.into_iter().rev() {
@@ -273,11 +271,9 @@ async fn run(
             Step::Message { text } => emit(events, message(text))?,
             Step::Thought { text } => emit(
                 events,
-                EngineEvent::Update(SessionUpdate::AgentThoughtChunk(acp::ContentChunk::new(
-                    text.into(),
-                ))),
+                EngineEvent::Event(EventPayload::ThoughtDelta { text }),
             )?,
-            Step::Update { update } => emit(events, EngineEvent::Update(update))?,
+            Step::Update { event } => emit(events, EngineEvent::Event(event))?,
             Step::Delay { ms } => tokio::time::sleep(std::time::Duration::from_millis(ms)).await,
             Step::Wait => std::future::pending::<()>().await,
             Step::Exit { code } => return Ok(EngineEvent::Exited { code }),

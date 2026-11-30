@@ -51,7 +51,10 @@ impl ConfigHandle {
     }
 
     pub fn current(&self) -> Arc<Config> {
-        self.current.read().expect("config lock poisoned").clone()
+        self.current
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     /// 配置代数;每次成功重载加一。
@@ -75,7 +78,10 @@ impl ConfigHandle {
                 return Err(error);
             }
         };
-        *self.current.write().expect("config lock poisoned") = Arc::new(config);
+        *self
+            .current
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::new(config);
         self.changed.send_modify(|generation| *generation += 1);
         let _ = self.outcomes.send(ReloadOutcome {
             generation: *self.changed.borrow(),

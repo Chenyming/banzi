@@ -9,7 +9,7 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
 };
 use std::time::Duration;
-use tokio::io::{AsyncWriteExt, BufReader};
+use tokio::io::BufReader;
 use tokio::sync::{Notify, oneshot};
 
 pub(super) struct Link {
@@ -27,13 +27,22 @@ impl Link {
     pub async fn rpc(&self, method: &str, params: Value) -> Result<Value> {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let (sender, receiver) = oneshot::channel();
-        self.pending.lock().expect("RPC 锁损坏").insert(id, sender);
+        self.pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(id, sender);
         if let Err(error) = self.send(json!({"id":id,"method":method,"params":params})) {
-            self.pending.lock().expect("RPC 锁损坏").remove(&id);
+            self.pending
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&id);
             return Err(error);
         }
         let result = tokio::time::timeout(Duration::from_secs(30), receiver).await;
-        self.pending.lock().expect("RPC 锁损坏").remove(&id);
+        self.pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&id);
         match result {
             Ok(Ok(value)) => value,
             Ok(Err(_)) => Err(Error::InvalidState("Codex 连接已关闭".into())),
@@ -43,18 +52,26 @@ impl Link {
     pub fn send(&self, value: Value) -> Result<()> {
         self.sender
             .lock()
-            .expect("写队列锁损坏")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .as_ref()
             .ok_or_else(|| Error::InvalidState("Codex 已关闭".into()))?
             .send(value)
             .map_err(|_| Error::InvalidState("Codex 写队列已关闭".into()))
     }
     pub fn close(&self) {
-        self.sender.lock().expect("写队列锁损坏").take();
+        self.sender
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
         self.abort_requests();
     }
     fn abort_requests(&self) {
-        for handle in self.requests.lock().expect("控制请求锁损坏").drain(..) {
+        for handle in self
+            .requests
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .drain(..)
+        {
             handle.abort();
         }
     }
@@ -66,7 +83,7 @@ impl Link {
                     let item = link
                         .items
                         .lock()
-                        .expect("工具状态锁损坏")
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .get(p["itemId"].as_str().unwrap_or_default())
                         .cloned();
                     let action = translate::action(&method, &p, item.as_ref());
@@ -175,7 +192,10 @@ impl Link {
             };
             let _ = link.send(json!({"id":id,"result":result}));
         });
-        let mut tasks = self.requests.lock().expect("控制请求锁损坏");
+        let mut tasks = self
+            .requests
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         tasks.retain(|h| !h.is_finished());
         tasks.push(handle.abort_handle());
     }
@@ -190,45 +210,14 @@ pub(super) async fn spawn(
         .args(["app-server", "--stdio"])
         .current_dir(&spec.cwd)
         .env("CODEX_HOME", &spec.home)
-        .envs(&spec.env)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .kill_on_drop(true)
-        .process_group(0);
-    let stderr_log = spec
-        .stderr_log
-        .as_deref()
-        .map(super::super::log::RotatingLog::open)
-        .transpose()?;
-    process.stderr(if stderr_log.is_some() {
-        std::process::Stdio::piped()
-    } else {
-        std::process::Stdio::null()
-    });
-    #[cfg(target_os = "linux")]
-    unsafe {
-        process.pre_exec(|| {
-            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) < 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-    let mut child = process.spawn()?;
-    let stderr = stderr_log
-        .zip(child.stderr.take())
-        .map(|(log, reader)| log.collect(reader));
-    let pid = child
-        .id()
-        .ok_or_else(|| Error::InvalidState("Codex 未提供 PID".into()))?;
-    let mut stdin = child
-        .stdin
-        .take()
-        .ok_or_else(|| Error::InvalidState("缺少 Codex stdin".into()))?;
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| Error::InvalidState("缺少 Codex stdout".into()))?;
+        .envs(&spec.env);
+    let crate::engine::process::ManagedProcess {
+        child,
+        pid,
+        mut stdin,
+        stdout,
+        stderr,
+    } = crate::engine::process::ManagedProcess::spawn(process, spec.stderr_log.as_deref())?;
     let (sender, mut receiver) = mpsc::unbounded_channel::<Value>();
     let link = Arc::new(Link {
         sender: Mutex::new(Some(sender)),
@@ -244,13 +233,10 @@ pub(super) async fn spawn(
     let out_events = events.clone();
     let writer = tokio::spawn(async move {
         while let Some(value) = receiver.recv().await {
-            let mut text = value.to_string();
-            let _ = out_events.send(EngineEvent::Raw {
-                dir: RawDir::Out,
-                message: text.clone(),
-            });
-            text.push('\n');
-            if stdin.write_all(text.as_bytes()).await.is_err() {
+            if crate::engine::process::write_frame(&mut stdin, value, Some(&out_events))
+                .await
+                .is_err()
+            {
                 break;
             }
         }
@@ -265,9 +251,7 @@ pub(super) async fn spawn(
                 Ok(None) => break,
                 Err(error) => {
                     tracing::warn!(%error, "引擎协议输入失败,结束进程组");
-                    unsafe {
-                        libc::kill(-(pid as i32), libc::SIGKILL);
-                    }
+                    crate::engine::process::kill_process_group(pid);
                     break;
                 }
             };
@@ -286,7 +270,10 @@ pub(super) async fn spawn(
                     continue;
                 }
                 if method == "turn/started" {
-                    *reader_link.turn.lock().expect("轮次锁损坏") =
+                    *reader_link
+                        .turn
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) =
                         p["turn"]["id"].as_str().map(str::to_owned);
                 }
                 if method == "item/started"
@@ -295,13 +282,21 @@ pub(super) async fn spawn(
                     reader_link
                         .items
                         .lock()
-                        .expect("工具状态锁损坏")
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .insert(id.into(), p["item"].clone());
                 }
                 if method == "turn/completed" {
-                    reader_link.turn.lock().expect("轮次锁损坏").take();
+                    reader_link
+                        .turn
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .take();
                     reader_link.abort_requests();
-                    reader_link.items.lock().expect("工具状态锁损坏").clear();
+                    reader_link
+                        .items
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .clear();
                 }
                 match translator.notification(method, p) {
                     Ok(events) => {
@@ -312,7 +307,11 @@ pub(super) async fn spawn(
                     Err(error) => tracing::error!(%error,%method,"Codex 事件翻译失败"),
                 }
             } else if let Some(id) = frame["id"].as_u64()
-                && let Some(sender) = reader_link.pending.lock().expect("RPC 锁损坏").remove(&id)
+                && let Some(sender) = reader_link
+                    .pending
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .remove(&id)
             {
                 let result = if let Some(error) = frame.get("error") {
                     Err(Error::Other(anyhow::anyhow!("Codex RPC:{error}")))
@@ -322,26 +321,37 @@ pub(super) async fn spawn(
                 let _ = sender.send(result);
             }
         }
-        reader_link.pending.lock().expect("RPC 锁损坏").clear();
+        reader_link
+            .pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
         reader_link.close();
     });
     let (stop, stopped) = oneshot::channel();
     let supervisor = link.clone();
     tokio::spawn(async move {
-        let status = tokio::select! {status=child.wait()=>status,_=stopped=>{
-            supervisor.close();writer.abort();
-            match tokio::time::timeout(Duration::from_secs(3),child.wait()).await{Ok(status)=>status,Err(_)=>{unsafe{libc::kill(-(pid as i32),libc::SIGKILL);};child.wait().await}}
-        }};
-        unsafe {
-            libc::kill(-(pid as i32), libc::SIGKILL);
-        }
+        let status = crate::engine::process::supervise(
+            child,
+            pid,
+            async {
+                let _ = stopped.await;
+                supervisor.close();
+            },
+            Duration::from_secs(3),
+        )
+        .await;
         let _ = reader.await;
         if let Some(stderr) = stderr {
             let _ = stderr.await;
         }
         writer.abort();
         supervisor.abort_requests();
-        supervisor.pending.lock().expect("RPC 锁损坏").clear();
+        supervisor
+            .pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
         let _ = supervisor.events.send(EngineEvent::Exited {
             code: status.ok().and_then(|s| s.code()),
         });

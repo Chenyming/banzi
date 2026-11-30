@@ -4,7 +4,7 @@ use crate::{
     config::EngineConfig,
     engine::{self, EngineSession, SessionSpec, ToolDelivery, ToolSpec},
     event::{
-        EngineEvent, PermissionDecision, Prompt, SessionUpdate, Source, StopReason, ToolCallResult,
+        EngineEvent, EventPayload, PermissionDecision, Prompt, Source, StopReason, ToolCallResult,
     },
 };
 use serde_json::json;
@@ -62,10 +62,8 @@ async fn collect(
     let mut observed = Observed::default();
     while let Some(event) = events.recv().await {
         match event {
-            EngineEvent::Update(SessionUpdate::AgentMessageChunk(chunk)) => {
-                if let Some(text) = serde_json::to_value(chunk.content)?["text"].as_str() {
-                    observed.text.push_str(text);
-                }
+            EngineEvent::Event(EventPayload::AssistantDelta { text }) => {
+                observed.text.push_str(&text)
             }
             EngineEvent::Permission(request) => {
                 observed.permissions += 1;
@@ -247,7 +245,12 @@ pub async fn run(args: Args) -> Result<()> {
     )?;
     println!("{}", serde_json::to_string_pretty(&report)?);
     if failed {
-        Err(Error::InvalidState("适配器检查失败,见逐项报告".into()))
+        let problems = checks
+            .iter()
+            .filter(|c| c["status"] == "failed")
+            .map(|c| format!("{}: {}", c["name"], c["error"]))
+            .collect::<Vec<_>>();
+        Err(Error::InvalidState(problems.join("；")))
     } else {
         Ok(())
     }

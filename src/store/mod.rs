@@ -26,6 +26,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("curation-v5.sql"),
     include_str!("resume-v6.sql"),
     include_str!("requests-v7.sql"),
+    include_str!("session-model-v8.sql"),
 ];
 
 #[derive(Clone)]
@@ -51,17 +52,18 @@ impl Store {
         Self::init(Connection::open_in_memory()?)
     }
 
-    fn init(conn: Connection) -> Result<Self> {
+    fn init(mut conn: Connection) -> Result<Self> {
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
-        let version: u32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let version: u32 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         for (index, sql) in MIGRATIONS.iter().enumerate().skip(version as usize) {
-            conn.execute_batch(&format!(
-                "BEGIN;\n{sql}\nPRAGMA user_version = {};\nCOMMIT;",
-                index + 1
-            ))?;
+            tx.execute_batch(sql)?;
+            tx.pragma_update(None, "user_version", (index + 1) as u32)?;
         }
+        tx.commit()?;
 
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
@@ -70,7 +72,9 @@ impl Store {
 
     /// 各领域子模块通过它拿连接。需要多条语句原子生效时用 `conn.unchecked_transaction()`。
     pub fn conn(&self) -> MutexGuard<'_, Connection> {
-        self.conn.lock().expect("sqlite lock poisoned")
+        self.conn
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     // ---- 业务事件(R-REC-3)----
@@ -129,6 +133,30 @@ mod tests {
         event.data = serde_json::json!({ "title": "改名同步" });
         assert_eq!(store.append_event(&event).unwrap(), 1);
         assert_eq!(store.last_event_seq().unwrap(), 1);
+    }
+
+    #[test]
+    fn v8_replaces_legacy_streams_preserving_business_events_and_cursor() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v7.sqlite");
+        let conn = Connection::open(&path).unwrap();
+        for sql in &MIGRATIONS[..7] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 7).unwrap();
+        conn.execute_batch("INSERT INTO sessions(team,member,role,engine,cwd,created_at,updated_at,last_seq) VALUES('dev','agent','direct','fake','.','then','then',5);
+            INSERT INTO snapshot_entries VALUES(1,5,'{}'); INSERT INTO session_events VALUES(1,5,'{}');").unwrap();
+        Store::append_event_on(
+            &conn,
+            &BusinessEvent::new(EventKind::TaskCreated, Actor::Me),
+        )
+        .unwrap();
+        drop(conn);
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.last_event_seq().unwrap(), 1);
+        let conn = store.conn();
+        let rows:(i64,i64,i64)=conn.query_row("SELECT (SELECT count(*) FROM session_events),(SELECT count(*) FROM snapshot_entries),last_seq FROM sessions",[],|r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
+        assert_eq!(rows, (0, 0, 5));
     }
 
     #[test]

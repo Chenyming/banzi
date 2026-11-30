@@ -193,7 +193,7 @@ impl Orchestrator {
                         crate::workspace::worktree::auto_commit(&cwd,&report.summary).await?;
                         let commit = crate::workspace::git::run_ok(&cwd,&["rev-parse","HEAD"]).await?.trim().to_owned();
                         self.mutate(self.event(&Caller::System,&task,Some(aid.clone()),EK::AssignmentReported,json!({"report":report,"state":state,"commit":commit,"recovered":true})), |tx| {
-                            tx.execute("UPDATE assignments SET report=?,state=?,commit_sha=?,ended_at=? WHERE id=?",params![serde_json::to_string(&report)?,name(&state),commit,chrono::Utc::now().to_rfc3339(),id(aid.as_str(),"a_")?])?;
+                            tx.execute("UPDATE assignments SET report=?,state=?,commit_sha=?,ended_at=? WHERE id=?",params![serde_json::to_string(&report)?,name(&state)?,commit,chrono::Utc::now().to_rfc3339(),id(aid.as_str(),"a_")?])?;
                             tx.execute("DELETE FROM intents WHERE id=?",[intent])?;
                             Ok(())
                         })?;
@@ -246,7 +246,7 @@ impl Orchestrator {
         };
         let assignments = self.task_assignments(&task.id)?;
         self.mutate(self.event(&caller,&task,None,EK::TaskStateChanged,json!({"state":target,"recovered":true})),|tx|{
-            if tx.execute("UPDATE tasks SET state=?,wait_reason=NULL,updated_at=? WHERE id=? AND state='waiting_for_me'",params![name(&target),chrono::Utc::now().to_rfc3339(),id(task.id.as_str(),"t_")?])?!=1{return Err(Error::InvalidState("任务已被另一请求恢复".into()));}
+            if tx.execute("UPDATE tasks SET state=?,wait_reason=NULL,updated_at=? WHERE id=? AND state='waiting_for_me'",params![name(&target)?,chrono::Utc::now().to_rfc3339(),id(task.id.as_str(),"t_")?])?!=1{return Err(Error::InvalidState("任务已被另一请求恢复".into()));}
             for a in &assignments {if a.state==AS::Interrupted {
                 tx.execute("UPDATE assignments SET state='queued',ended_at=NULL,started_at=NULL WHERE id=?",[id(a.id.as_str(),"a_")?])?;
                 Store::append_event_on(tx,&self.event(&caller,&task,Some(a.id.clone()),EK::AssignmentStateChanged,json!({"state":"queued","recovered":true})))?;
@@ -327,7 +327,7 @@ impl Orchestrator {
                         wake::Wake::AssignmentEnded {
                             assignment: a.id,
                             member: a.member.0,
-                            state: name(&AS::Failed),
+                            state: name(&AS::Failed)?,
                             summary: "墙钟时间达到上限".into(),
                         },
                     )

@@ -373,13 +373,9 @@ impl EngineSession for Session {
     async fn prompt(&mut self, prompt: Prompt) -> Result<()> {
         let mut blocks = Vec::new();
         for block in prompt.content {
-            let block = serde_json::to_value(block)?;
-            match block["type"].as_str() {
-                Some("text") => {
-                    blocks.push(json!({
-                        "type": "text",
-                        "text": block["text"].as_str().unwrap_or_default()
-                    }));
+            match block {
+                crate::event::PromptBlock::Text { text } => {
+                    blocks.push(json!({"type":"text","text":text}))
                 }
                 _ => {
                     return Err(Error::InvalidParams(
@@ -471,8 +467,7 @@ mod tests {
             deny_actions: vec![ActionKind::Edit, ActionKind::Execute],
             ..Default::default()
         };
-        spec.options
-            .insert("modelProvider".into(), json!("gemini"));
+        spec.options.insert("modelProvider".into(), json!("gemini"));
         let settings = build_settings(&spec, &["banzi".into(), "skills".into()]).unwrap();
         assert_eq!(settings["modelProvider"], "gemini");
         let allow = settings["permissions"]["allow"].as_array().unwrap();
@@ -505,13 +500,25 @@ mod tests {
             Path::new("/home/runtime"),
         )
         .unwrap();
-        assert!(args.windows(2).any(|w| w == ["--input-format", "stream-json"]));
-        assert!(args.windows(2).any(|w| w == ["--output-format", "stream-json"]));
+        assert!(
+            args.windows(2)
+                .any(|w| w == ["--input-format", "stream-json"])
+        );
+        assert!(
+            args.windows(2)
+                .any(|w| w == ["--output-format", "stream-json"])
+        );
         assert!(args.contains(&"--disable-slash-commands".to_owned()));
-        assert!(args.windows(2).any(|w| w == ["--settings", "/home/settings.json"]));
+        assert!(
+            args.windows(2)
+                .any(|w| w == ["--settings", "/home/settings.json"])
+        );
         assert!(args.windows(2).any(|w| w == ["--add-dir", "/home/runtime"]));
         assert!(args.windows(2).any(|w| w == ["--add-dir", "/extra"]));
-        assert!(args.windows(2).any(|w| w == ["--model", "gemini-3.6-flash-low"]));
+        assert!(
+            args.windows(2)
+                .any(|w| w == ["--model", "gemini-3.6-flash-low"])
+        );
         assert!(args.windows(2).any(|w| w == ["--effort", "low"]));
         assert!(args.windows(2).any(|w| w == ["--mode", "plan"]));
         assert!(args.windows(2).any(|w| w == ["--conversation", "conv-123"]));

@@ -42,52 +42,14 @@ pub(super) async fn spawn(
     events: mpsc::UnboundedSender<EngineEvent>,
 ) -> Result<(Arc<Link>, u32, oneshot::Sender<()>)> {
     let mut process = tokio::process::Command::new(command);
-    process
-        .args(args)
-        .current_dir(&spec.cwd)
-        .envs(&spec.env)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .kill_on_drop(true)
-        .process_group(0);
-
-    let stderr_log = spec
-        .stderr_log
-        .as_deref()
-        .map(super::super::log::RotatingLog::open)
-        .transpose()?;
-    process.stderr(if stderr_log.is_some() {
-        std::process::Stdio::piped()
-    } else {
-        std::process::Stdio::null()
-    });
-
-    #[cfg(target_os = "linux")]
-    unsafe {
-        process.pre_exec(|| {
-            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) < 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-
-    let mut child = process.spawn()?;
-    let stderr = stderr_log
-        .zip(child.stderr.take())
-        .map(|(log, reader)| log.collect(reader));
-    let pid = child
-        .id()
-        .ok_or_else(|| Error::InvalidState("agy 未提供 PID".into()))?;
-    let mut stdin = child
-        .stdin
-        .take()
-        .ok_or_else(|| Error::InvalidState("缺少 agy stdin".into()))?;
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| Error::InvalidState("缺少 agy stdout".into()))?;
-
+    process.args(args).current_dir(&spec.cwd).envs(&spec.env);
+    let crate::engine::process::ManagedProcess {
+        child,
+        pid,
+        mut stdin,
+        stdout,
+        stderr,
+    } = crate::engine::process::ManagedProcess::spawn(process, spec.stderr_log.as_deref())?;
     let (sender, mut receiver) = mpsc::unbounded_channel::<Value>();
     let link = Arc::new(Link {
         sender: Mutex::new(Some(sender)),
@@ -99,16 +61,10 @@ pub(super) async fn spawn(
     let out_events = events.clone();
     let writer = tokio::spawn(async move {
         while let Some(value) = receiver.recv().await {
-            let mut text = value.to_string();
-            let _ = out_events.send(EngineEvent::Raw {
-                dir: RawDir::Out,
-                message: text.clone(),
-            });
-            text.push('\n');
-            if stdin.write_all(text.as_bytes()).await.is_err() {
-                break;
-            }
-            if stdin.flush().await.is_err() {
+            if crate::engine::process::write_frame(&mut stdin, value, Some(&out_events))
+                .await
+                .is_err()
+            {
                 break;
             }
         }
@@ -125,9 +81,7 @@ pub(super) async fn spawn(
                 Ok(None) => break,
                 Err(error) => {
                     tracing::warn!(%error, "agy 协议输入读取失败,结束进程组");
-                    unsafe {
-                        libc::kill(-(pid as i32), libc::SIGKILL);
-                    }
+                    crate::engine::process::kill_process_group(pid);
                     break;
                 }
             };
@@ -154,25 +108,16 @@ pub(super) async fn spawn(
     let (stop, stopped) = oneshot::channel();
     let supervisor = link.clone();
     tokio::spawn(async move {
-        let status = tokio::select! {
-            status = child.wait() => status,
-            _ = stopped => {
+        let status = crate::engine::process::supervise(
+            child,
+            pid,
+            async {
+                let _ = stopped.await;
                 supervisor.close();
-                // 给 agy 优雅关闭 stdin 并退出的机会,超时后结束整个进程组。
-                match tokio::time::timeout(Duration::from_secs(3), child.wait()).await {
-                    Ok(status) => status,
-                    Err(_) => {
-                        unsafe {
-                            libc::kill(-(pid as i32), libc::SIGKILL);
-                        }
-                        child.wait().await
-                    }
-                }
-            }
-        };
-        unsafe {
-            libc::kill(-(pid as i32), libc::SIGKILL);
-        }
+            },
+            Duration::from_secs(3),
+        )
+        .await;
         let _ = reader.await;
         if let Some(stderr) = stderr {
             let _ = stderr.await;

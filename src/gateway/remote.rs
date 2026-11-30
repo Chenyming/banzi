@@ -16,102 +16,119 @@ pub(super) async fn serve(services: Arc<Services>, listen: &str) -> Result<()> {
             "WebSocket 只允许监听回环地址(N-SEC-1),请经 VPN/frp 转发".into(),
         ));
     }
+    let slots = Arc::new(tokio::sync::Semaphore::new(32));
     let failures: Failures = Arc::new(Mutex::new(VecDeque::new()));
     loop {
         let (stream, _) = listener.accept().await?;
         {
-            let mut failures = failures.lock().expect("认证限流锁损坏");
+            let mut failures = failures
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             failures.retain(|t| t.elapsed() < Duration::from_secs(60));
             if failures.len() >= 10 {
                 continue;
             }
         }
+        let Ok(permit) = slots.clone().try_acquire_owned() else {
+            continue;
+        };
         let (services, failures) = (services.clone(), failures.clone());
         tokio::spawn(async move {
-            if let Err(error) = connection(services, stream, failures).await {
+            let handshake =
+                tokio::time::timeout(Duration::from_secs(10), authenticate(&services, stream))
+                    .await;
+            let connection = match handshake {
+                Ok(Ok(connection)) => connection,
+                _ => {
+                    failures
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .push_back(Instant::now());
+                    return;
+                }
+            };
+            drop(permit);
+            if let Some((socket, conn)) = connection
+                && let Err(error) = serve_authenticated(services, socket, conn).await
+            {
                 tracing::debug!(%error,"远程连接结束");
             }
         });
     }
 }
-async fn connection(
-    services: Arc<Services>,
-    stream: tokio::net::TcpStream,
-    failures: Failures,
-) -> Result<()> {
-    let mut stream = stream;
-    let mut header = [0u8; 4096];
-    let size = tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            let count = stream.peek(&mut header).await?;
-            if count == 0 || header[..count].contains(&b'\n') {
-                return Ok::<_, std::io::Error>(count);
-            }
-            if count == header.len() {
-                return Err(std::io::Error::other("HTTP 请求行过长"));
-            }
-            tokio::time::sleep(Duration::from_millis(5)).await;
+type Transport = tokio::io::Join<
+    tokio::io::Chain<std::io::Cursor<Vec<u8>>, tokio::net::tcp::OwnedReadHalf>,
+    tokio::net::tcp::OwnedWriteHalf,
+>;
+type Socket = tokio_tungstenite::WebSocketStream<Transport>;
+
+async fn authenticate(
+    services: &Services,
+    mut stream: tokio::net::TcpStream,
+) -> Result<Option<(Socket, Conn)>> {
+    use tokio::io::AsyncReadExt;
+    let mut header = [0u8; 8192];
+    let mut size = 0;
+    loop {
+        if size == header.len() {
+            return Err(Error::InvalidParams("HTTP 请求头过长".into()));
         }
-    })
-    .await
-    .map_err(|_| Error::InvalidState("HTTP 请求超时".into()))??;
-    if header[..size].starts_with(b"GET /health ") {
-        use tokio::io::AsyncReadExt;
-        tokio::time::timeout(Duration::from_secs(5), async {
-            let mut request = Vec::new();
-            while !request.ends_with(b"\r\n\r\n") {
-                if request.len() >= 8192 {
-                    return Err(std::io::Error::other("HTTP 请求头过长"));
-                }
-                request.push(stream.read_u8().await?);
-            }
-            Ok::<(), std::io::Error>(())
-        })
-        .await
-        .map_err(|_| Error::InvalidState("健康检查请求超时".into()))??;
-        stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").await?;
-        return Ok(());
+        let n = stream.read(&mut header[size..]).await?;
+        if n == 0 {
+            return Err(Error::InvalidParams("HTTP 请求头不完整".into()));
+        }
+        let from = size.saturating_sub(3);
+        size += n;
+        if header[from..size].windows(4).any(|w| w == b"\r\n\r\n") {
+            break;
+        }
     }
-    let socket = tokio::time::timeout(
-        Duration::from_secs(5),
-        tokio_tungstenite::accept_async_with_config(
-            stream,
-            Some(
-                tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
-                    .max_message_size(Some(crate::wire::MAX_FRAME_BYTES))
-                    .max_frame_size(Some(crate::wire::MAX_FRAME_BYTES)),
-            ),
+    if header[..size].starts_with(b"GET /health ") {
+        stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").await?;
+        return Ok(None);
+    }
+    let (read, write) = stream.into_split();
+    let transport = tokio::io::join(
+        std::io::Cursor::new(header[..size].to_vec()).chain(read),
+        write,
+    );
+    let mut socket = tokio_tungstenite::accept_async_with_config(
+        transport,
+        Some(
+            tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
+                .max_message_size(Some(crate::wire::MAX_FRAME_BYTES))
+                .max_frame_size(Some(crate::wire::MAX_FRAME_BYTES)),
         ),
     )
     .await
-    .map_err(|_| Error::InvalidState("WebSocket 握手超时".into()))?
     .map_err(|e| Error::Other(e.into()))?;
-    let (mut writer, mut reader) = socket.split();
-    let mut conn = Conn::new(Origin::Remote);
-    let mut pushes = services.router.subscribe();
-    let first = tokio::time::timeout(Duration::from_secs(5), reader.next())
-        .await
-        .map_err(|_| Error::Unauthorized)?;
-    let Some(Ok(Message::Text(frame))) = first else {
+    let Some(Ok(Message::Text(frame))) = socket.next().await else {
         return Err(Error::Unauthorized);
     };
     let hello: Incoming = serde_json::from_str(&frame)?;
     if hello.method != crate::api::methods::HELLO {
         return Err(Error::Unauthorized);
     }
-    if let Some(outgoing) = handle_frame(&services, &mut conn, &frame).await {
-        writer
-            .send(Message::Text(serde_json::to_string(&outgoing)?.into()))
+    let mut conn = Conn::new(Origin::Remote);
+    if let Some(response) = handle_frame(services, &mut conn, &frame).await {
+        socket
+            .send(Message::Text(serde_json::to_string(&response)?.into()))
             .await
             .map_err(|e| Error::Other(e.into()))?;
     }
     if conn.identity.is_none() {
-        failures
-            .lock()
-            .expect("认证限流锁损坏")
-            .push_back(Instant::now());
         return Err(Error::Unauthorized);
     }
+    Ok(Some((socket, conn)))
+}
+
+async fn serve_authenticated(
+    services: Arc<Services>,
+    socket: Socket,
+    mut conn: Conn,
+) -> Result<()> {
+    let (mut writer, mut reader) = socket.split();
+    let mut pushes = services.router.subscribe();
     let mut heartbeat = tokio::time::interval(Duration::from_secs(15));
     let mut seen = Instant::now();
     let mut tick = tokio::time::interval(Duration::from_secs(1));

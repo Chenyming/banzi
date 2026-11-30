@@ -42,7 +42,7 @@
 //! 3. stdin 上多轮 user 消息的格式;AskUserQuestion 的答案怎么带回(`updatedInput`?)。
 //! 4. `--disallowedTools` 对 Bash、Edit、Write、Task 是否生效(superagent 用)。
 //! 5. `--add-dir` 的读写语义;`--resume` 在进程被结束后能否接着工作;用量和费用的位置;
-//!    TodoWrite → `SessionUpdate::Plan`;管道断开后进程是否退出。
+//!    TodoWrite → `EventPayload::PlanUpdated`;管道断开后进程是否退出。
 //!
 //! 翻译规则(一行输出 → `EngineEvent`)写成纯函数 `translate(line) -> Vec<EngineEvent>`,
 //! 用录制的真实输出做契约测试(`tests/fixtures/claude/<版本>/*.ndjson`),升级引擎前跑一遍。

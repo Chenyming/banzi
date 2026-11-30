@@ -55,6 +55,7 @@ pub use external::ADAPTER_PROTOCOL_VERSION;
 pub mod fake;
 mod log;
 pub mod mcp_frame;
+pub(crate) mod process;
 
 use crate::config::{AdapterKind, EngineConfig, GlobalConfig};
 use crate::error::Result;

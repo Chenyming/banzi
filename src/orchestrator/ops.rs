@@ -285,16 +285,7 @@ pub struct RequestAccessParams {
 // 成员
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum ReportStatus {
-    /// 阶段性进展,不改变分派状态。
-    Progress,
-    /// 受阻,需要回答才能继续;`result.question` 写明问题。
-    Blocked,
-    Done,
-    Failed,
-}
+pub use crate::event::ReportStatus;
 
 /// 唯一的上报途径;系统不解析回复文本(R-TASK-7)。
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

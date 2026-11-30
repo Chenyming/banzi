@@ -1,7 +1,7 @@
 //! 项目组能力请求：驱动方分派、历史代分派和结构化回送。
 
 use super::assignment::{AssignmentEvent as AE, AssignmentState as AS};
-use super::db::{decode, id, name};
+use super::db::{decode, decode_name, id, name};
 use super::*;
 use crate::config::{FlowRequest, TeamConfig};
 use crate::error::Error;
@@ -27,7 +27,7 @@ fn read_request(row: &Row<'_>) -> rusqlite::Result<CapabilityRequestInfo> {
             .map(AssignmentId::from_seq),
         capability: row.get("capability")?,
         args: decode(row.get("args")?)?,
-        state: decode(format!("\"{}\"", row.get::<_, String>("status")?))?,
+        state: decode_name(row.get("status")?)?,
         report: row
             .get::<_, Option<String>>("report")?
             .map(decode)
@@ -52,6 +52,116 @@ pub(super) fn request_on(
     .ok_or_else(|| Error::NotFound(format!("能力请求 {request}")))
 }
 
+/// 与业务变更同事务更新会话卡片，重启、取消任务及执行方终态也经过此处。
+pub(super) fn session_cards(
+    conn: &Connection,
+    event: &crate::store::events::BusinessEvent,
+) -> Result<Vec<crate::event::SessionEvent>> {
+    use crate::event::{CapabilityStatus as C, EventPayload, Source};
+    use crate::router::Router;
+    let mut out = Vec::new();
+    let Some(task) = &event.task else {
+        return Ok(out);
+    };
+    if event.kind == EK::AssignmentReported
+        && let Some(a) = &event.assignment
+    {
+        let session: Option<i64> = conn.query_row(
+            "SELECT session_id FROM assignments WHERE id=?",
+            [id(a.as_str(), "a_")?],
+            |r| r.get(0),
+        )?;
+        if let Some(session) = session {
+            let report: ReportParams = serde_json::from_value(event.data["report"].clone())?;
+            let payload = EventPayload::MemberReport {
+                assignment_id: a.to_string(),
+                status: report.status,
+                summary: report.summary,
+                result: (!report.result.is_null()).then_some(report.result),
+                artifacts: report.artifacts,
+            };
+            out.push(Router::append_event(
+                conn,
+                &SessionId::from_seq(session),
+                Source::Agent,
+                Some(a),
+                payload,
+            )?);
+        }
+    }
+    if !matches!(
+        event.kind,
+        EK::CapabilityRequested
+            | EK::CapabilityStateChanged
+            | EK::AssignmentCreated
+            | EK::AssignmentStateChanged
+            | EK::AssignmentReported
+            | EK::TaskStateChanged
+            | EK::DaemonRecovered
+            | EK::TaskHandedOver
+            | EK::SessionCreated
+    ) {
+        return Ok(out);
+    }
+    let mut stmt=conn.prepare("SELECT c.*, a.session_id AS requester_session, e.member AS executor, (SELECT max(s.id) FROM sessions s WHERE s.task_id=c.task_id AND s.role='superagent' AND t.driver<>'me') AS lead FROM capability_status c JOIN assignments a ON a.id=c.requester_id JOIN tasks t ON t.id=c.task_id LEFT JOIN assignments e ON e.id=c.assignment_id WHERE c.task_id=?")?;
+    let rows = stmt.query_map([id(task.as_str(), "t_")?], |r| {
+        Ok((
+            read_request(r)?,
+            r.get::<_, Option<i64>>("requester_session")?,
+            r.get::<_, Option<i64>>("lead")?,
+            r.get::<_, Option<String>>("executor")?,
+        ))
+    })?;
+    for row in rows {
+        let (request, member, lead, executor) = row?;
+        let status = match request.state {
+            State::Pending => C::AwaitingDispatch,
+            State::Assigned => C::Dispatched,
+            State::Done => C::Completed,
+            State::Failed => C::Failed,
+            State::TimedOut => C::Timeout,
+            State::Interrupted => C::Interrupted,
+            State::Cancelled => C::Cancelled,
+        };
+        for session in [member, lead].into_iter().flatten() {
+            let current:Option<String>=conn.query_row("SELECT json_extract(event,'$.event.status') FROM snapshot_entries WHERE session_id=? AND event_type='capability_request_updated' AND card_id=? ORDER BY seq DESC LIMIT 1",params![session,request.id.as_str()],|r|r.get(0)).optional()?;
+            if current.as_deref() == Some(&name(&status)?) {
+                continue;
+            }
+            let session = SessionId::from_seq(session);
+            let payload = |status| EventPayload::CapabilityRequestUpdated {
+                request_id: request.id.to_string(),
+                capability: request.capability.clone(),
+                status,
+                executor_member: executor.clone(),
+                executor_assignment: request.assignment.as_ref().map(ToString::to_string),
+                summary: request
+                    .report
+                    .as_ref()
+                    .map(|r| r.summary.clone())
+                    .or_else(|| request.reason.clone()),
+                log_path: None,
+            };
+            if current.is_none() && status == C::AwaitingDispatch {
+                out.push(Router::append_event(
+                    conn,
+                    &session,
+                    Source::System,
+                    Some(&request.requester),
+                    payload(C::Accepted),
+                )?);
+            }
+            out.push(Router::append_event(
+                conn,
+                &session,
+                Source::System,
+                Some(&request.requester),
+                payload(status),
+            )?);
+        }
+    }
+    Ok(out)
+}
 fn validate(schema: &Value, value: &Value) -> Result<()> {
     jsonschema::validator_for(schema)
         .map_err(|error| Error::Config(error.to_string()))?
@@ -451,7 +561,7 @@ impl Orchestrator {
                     };
                     self.runtime
                         .lock()
-                        .expect("编排锁损坏")
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .wake_queues
                         .entry(session.clone())
                         .or_default()
@@ -548,7 +658,7 @@ impl Orchestrator {
                 if tx.execute(
                     "UPDATE capability_requests SET state=?,reason=? WHERE id=? AND id IN
                  (SELECT id FROM capability_status WHERE status IN ('pending','assigned'))",
-                    params![name(&state), reason, id(request.id.as_str(), "c_")?],
+                    params![name(&state)?, reason, id(request.id.as_str(), "c_")?],
                 )? != 1
                 {
                     return Err(Error::InvalidState("能力请求已经结束".into()));
@@ -567,7 +677,7 @@ impl Orchestrator {
                 self.stop_assignment(caller, &a).await?;
             }
         }
-        self.close_capability_notice(caller, &request.id, &name(&state))
+        self.close_capability_notice(caller, &request.id, &name(&state)?)
     }
 
     pub(super) fn capability_result_schema(&self, request: &CapabilityRequestId) -> Result<String> {

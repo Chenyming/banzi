@@ -26,23 +26,23 @@ use super::{
 use crate::config::{AdapterKind, EngineConfig};
 use crate::error::{Error, Result};
 use crate::event::{
-    EngineEvent, PermissionDecision, PermissionRequest, Prompt, QuestionRequest, RawDir,
-    SessionUpdate, StopReason, ToolAction, ToolCallRequest,
+    EngineEvent, EventPayload, PermissionDecision, PermissionRequest, Prompt, QuestionRequest,
+    RawDir, StopReason, ToolAction, ToolCallRequest,
 };
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
-use std::process::Stdio;
+
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::io::{AsyncWriteExt as _, BufReader};
+use tokio::io::BufReader;
 use tokio::sync::{mpsc, oneshot, watch};
 
 /// 本适配器说的协议版本,对应 `docs/adapter-protocol.md`。
-pub const ADAPTER_PROTOCOL_VERSION: u32 = 1;
+pub const ADAPTER_PROTOCOL_VERSION: u32 = 2;
 
 /// 握手要快:协议要求 `initialize` 里不做昂贵的事。
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -197,7 +197,11 @@ enum Out {
     Close,
 }
 
-type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<std::result::Result<Value, RpcFailure>>>>>;
+enum Reply {
+    Rpc(oneshot::Sender<std::result::Result<Value, RpcFailure>>),
+    Turn,
+}
+type Pending = Arc<Mutex<HashMap<u64, Reply>>>;
 
 /// 与一个 agent 程序的连接:发请求、发应答。
 struct Link {
@@ -215,12 +219,16 @@ impl Link {
         method: &str,
         params: Value,
     ) -> Result<oneshot::Receiver<std::result::Result<Value, RpcFailure>>> {
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (sender, receiver) = oneshot::channel();
+        self.enqueue(method, params, Reply::Rpc(sender))?;
+        Ok(receiver)
+    }
+    fn enqueue(&self, method: &str, params: Value, reply: Reply) -> Result<()> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         self.pending
             .lock()
-            .expect("pending lock poisoned")
-            .insert(id, sender);
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(id, reply);
         // 先登记再看是否已退出:监护任务是先置标志再清等待表,两种先后顺序都不会漏。
         if self.closed.load(Ordering::SeqCst)
             || self
@@ -230,11 +238,11 @@ impl Link {
         {
             self.pending
                 .lock()
-                .expect("pending lock poisoned")
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .remove(&id);
             return Err(gone());
         }
-        Ok(receiver)
+        Ok(())
     }
 
     /// 发请求并等应答。
@@ -307,46 +315,21 @@ struct Launch<'a> {
 
 fn spawn(launch: Launch<'_>) -> Result<Process> {
     let mut command = tokio::process::Command::new(launch.command);
-    command
-        .args(launch.args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .kill_on_drop(true)
-        .process_group(0);
+    command.args(launch.args);
     if let Some(cwd) = launch.cwd.filter(|cwd| !cwd.as_os_str().is_empty()) {
         command.current_dir(cwd);
     }
     if let Some(env) = launch.env {
         command.envs(env);
     }
-    let stderr_log = launch
-        .stderr_log
-        .map(super::log::RotatingLog::open)
-        .transpose()?;
-    command.stderr(if stderr_log.is_some() {
-        Stdio::piped()
-    } else {
-        Stdio::null()
-    });
-    #[cfg(target_os = "linux")]
-    unsafe {
-        command.pre_exec(|| {
-            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) < 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-    let mut child = command.spawn().map_err(|error| {
-        Error::Config(format!("启动 agent 程序 {} 失败:{error}", launch.command))
-    })?;
-    let stderr = stderr_log
-        .zip(child.stderr.take())
-        .map(|(log, reader)| log.collect(reader));
-    let pid = child.id();
-    let mut stdin = child.stdin.take().ok_or_else(gone)?;
-    let stdout = child.stdout.take().ok_or_else(gone)?;
-
+    let super::process::ManagedProcess {
+        child,
+        pid,
+        mut stdin,
+        stdout,
+        stderr,
+    } = super::process::ManagedProcess::spawn(command, launch.stderr_log)
+        .map_err(|e| Error::Config(format!("启动适配器 {} 失败: {e}", launch.command)))?;
     let pending: Pending = Arc::default();
     let (out, mut out_queue) = mpsc::unbounded_channel::<Out>();
     let (incoming_sender, incoming) = mpsc::unbounded_channel();
@@ -358,15 +341,10 @@ fn spawn(launch: Launch<'_>) -> Result<Process> {
     let raw = launch.raw.clone();
     tokio::spawn(async move {
         while let Some(Out::Frame(frame)) = out_queue.recv().await {
-            let mut line = frame.to_string();
-            if let Some(raw) = &raw {
-                let _ = raw.send(EngineEvent::Raw {
-                    dir: RawDir::Out,
-                    message: line.clone(),
-                });
-            }
-            line.push('\n');
-            if stdin.write_all(line.as_bytes()).await.is_err() || stdin.flush().await.is_err() {
+            if super::process::write_frame(&mut stdin, frame, raw.as_ref())
+                .await
+                .is_err()
+            {
                 break;
             }
         }
@@ -384,11 +362,7 @@ fn spawn(launch: Launch<'_>) -> Result<Process> {
                 Ok(None) => break,
                 Err(error) => {
                     tracing::warn!(%error, "引擎协议输入失败,结束进程组");
-                    if let Some(pid) = pid {
-                        unsafe {
-                            libc::kill(-(pid as i32), libc::SIGKILL);
-                        }
-                    }
+                    super::process::kill_process_group(pid);
                     break;
                 }
             };
@@ -406,11 +380,14 @@ fn spawn(launch: Launch<'_>) -> Result<Process> {
                     let waiter = id.as_u64().and_then(|id| {
                         reader_pending
                             .lock()
-                            .expect("pending lock poisoned")
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
                             .remove(&id)
                     });
                     match waiter {
-                        Some(waiter) => {
+                        Some(Reply::Turn) => {
+                            let _ = incoming_sender.send(Incoming::Response { id, result });
+                        }
+                        Some(Reply::Rpc(waiter)) => {
                             let _ = waiter.send(result);
                         }
                         None => tracing::debug!(%id, "agent 程序应答了一个没人在等的请求"),
@@ -431,20 +408,15 @@ fn spawn(launch: Launch<'_>) -> Result<Process> {
     let supervisor_pending = pending.clone();
     let supervisor_closed = closed.clone();
     tokio::spawn(async move {
-        let status = tokio::select! {
-            status = child.wait() => status,
-            // 收到结束请求,或者持有 `kill` 的一方已经不在了。
-            _ = kill_requests.recv() => {
-                if let Some(pid) = pid { unsafe { libc::kill(-(pid as i32), libc::SIGKILL); } }
-                let _ = child.start_kill();
-                child.wait().await
-            }
-        };
-        if let Some(pid) = pid {
-            unsafe {
-                libc::kill(-(pid as i32), libc::SIGKILL);
-            }
-        }
+        let status = super::process::supervise(
+            child,
+            pid,
+            async {
+                kill_requests.recv().await;
+            },
+            Duration::ZERO,
+        )
+        .await;
         // 等读任务把剩下的输出读完,事件顺序才对。
         let _ = reader.await;
         if let Some(stderr) = stderr {
@@ -454,7 +426,7 @@ fn spawn(launch: Launch<'_>) -> Result<Process> {
         supervisor_closed.store(true, Ordering::SeqCst);
         supervisor_pending
             .lock()
-            .expect("pending lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clear();
         let _ = exit_sender.send(Some(status.ok().and_then(|status| status.code())));
     });
@@ -467,7 +439,7 @@ fn spawn(launch: Launch<'_>) -> Result<Process> {
             closed,
         }),
         incoming,
-        pid,
+        pid: Some(pid),
         kill,
         exit,
     })
@@ -554,7 +526,7 @@ impl External {
     fn cached(&self) -> Option<Handshake> {
         self.handshake
             .lock()
-            .expect("handshake lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
     }
 
@@ -584,7 +556,10 @@ impl External {
             capabilities: result.capabilities,
             agent_version: result.agent.version,
         };
-        *self.handshake.lock().expect("handshake lock poisoned") = Some(handshake.clone());
+        *self
+            .handshake
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(handshake.clone());
         Ok(handshake)
     }
 
@@ -694,7 +669,6 @@ impl EngineAdapter for External {
             link,
             pid,
             capabilities: handshake.capabilities,
-            events,
             cancel,
             kill,
             exit,
@@ -717,14 +691,15 @@ async fn dispatch(
     while let Some(frame) = incoming.recv().await {
         match frame {
             Incoming::Notification { method, params } if method == "session/update" => {
-                match serde_json::from_value::<SessionUpdate>(
-                    params.get("update").cloned().unwrap_or(Value::Null),
+                match serde_json::from_value::<EventPayload>(
+                    params.get("event").cloned().unwrap_or(Value::Null),
                 ) {
-                    Ok(update) => {
-                        let _ = events.send(EngineEvent::Update(update));
+                    Ok(event) if event.is_engine_update() => {
+                        let _ = events.send(EngineEvent::Event(event));
                     }
+                    Ok(_) => tracing::debug!("忽略未知或 daemon 专属的会话事件"),
                     Err(error) => {
-                        tracing::warn!(%error, "session/update 的内容不是合法的 SessionUpdate")
+                        tracing::warn!(%error, "session/update 的内容不是合法的 EventPayload")
                     }
                 }
             }
@@ -751,7 +726,9 @@ async fn dispatch(
                 }
             }
             // 应答在读任务里已经处理了。
-            Incoming::Response { .. } => {}
+            Incoming::Response { result, .. } => {
+                let _ = events.send(turn_ended(result));
+            }
         }
     }
     let code = wait_exit(&mut exit).await;
@@ -865,7 +842,6 @@ struct ExternalSession {
     link: Arc<Link>,
     pid: Option<u32>,
     capabilities: Capabilities,
-    events: mpsc::UnboundedSender<EngineEvent>,
     /// 取消计数。每取消一次加一,在等回答的请求据此作废。
     cancel: watch::Sender<u64>,
     kill: mpsc::UnboundedSender<()>,
@@ -899,13 +875,13 @@ fn turn_ended(result: std::result::Result<Value, RpcFailure>) -> EngineEvent {
                 error: stop_reason
                     .is_none()
                     .then(|| "session/prompt 的应答里没有合法的 stop_reason".to_owned()),
-                stop_reason: stop_reason.unwrap_or(StopReason::EndTurn),
+                stop_reason: stop_reason.unwrap_or(StopReason::Error),
                 cost_usd: result.get("cost_usd").and_then(Value::as_f64),
             }
         }
         // 这一轮因为 agent 自身的故障没法完成;会话仍然可用。
         Err(failure) => EngineEvent::TurnEnded {
-            stop_reason: StopReason::EndTurn,
+            stop_reason: StopReason::Error,
             cost_usd: None,
             error: Some(failure.message),
         },
@@ -919,18 +895,11 @@ impl EngineSession for ExternalSession {
     }
 
     async fn prompt(&mut self, prompt: Prompt) -> Result<()> {
-        let turn = self.link.send_request(
+        self.link.enqueue(
             "session/prompt",
-            json!({ "source": prompt.source, "content": prompt.content }),
-        )?;
-        let events = self.events.clone();
-        tokio::spawn(async move {
-            // 进程中途退出时没有应答:不发 TurnEnded,由 Exited 表示中断。
-            if let Ok(result) = turn.await {
-                let _ = events.send(turn_ended(result));
-            }
-        });
-        Ok(())
+            json!({"source":prompt.source,"content":prompt.content}),
+            Reply::Turn,
+        )
     }
 
     async fn cancel(&mut self) -> Result<()> {

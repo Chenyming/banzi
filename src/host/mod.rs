@@ -167,7 +167,7 @@ impl Host {
     pub fn capabilities(&self, session: &SessionId) -> Result<Capabilities> {
         self.running
             .lock()
-            .expect("host lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(session)
             .map(|entry| entry.capabilities)
             .ok_or_else(|| Error::NotFound(format!("会话 {session} 没有运行中的实例")))
@@ -184,11 +184,17 @@ impl Host {
 
     /// 当前实例进程数,`max_agents_total` 按它计(方案 4.6)。
     pub fn running_count(&self) -> usize {
-        self.running.lock().expect("host lock poisoned").len()
+        self.running
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len()
     }
 
     pub fn instances(&self) -> Vec<InstanceInfo> {
-        let running = self.running.lock().expect("host lock poisoned");
+        let running = self
+            .running
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         running
             .iter()
             .map(|(session, entry)| InstanceInfo {
@@ -208,7 +214,10 @@ impl Host {
         }
         let config = self.config.current();
         let slot = {
-            let running = self.running.lock().expect("实例锁损坏");
+            let running = self
+                .running
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if running
                 .values()
                 .any(|i| i.team == request.team && i.instance == request.instance)
@@ -269,6 +278,11 @@ impl Host {
         let tools = spec.banzi_tools.tools.clone();
 
         let (sender, mut receiver) = mpsc::unbounded_channel();
+        let settings = crate::event::Settings {
+            model: spec.model.clone(),
+            mode: spec.permission_mode.clone(),
+            thinking: spec.thinking.clone(),
+        };
         let mut session = adapter.start(spec, sender).await?;
         let pid = session.pid();
         let started = if let Some(pid) = pid {
@@ -285,28 +299,32 @@ impl Host {
         }
         if let Some(store) = self.store.get() {
             store.conn().execute(
-                "UPDATE sessions SET launch_signature=?,tool_schema=? WHERE id=?",
+                "UPDATE sessions SET launch_signature=?,tool_schema=?,settings=? WHERE id=?",
                 rusqlite::params![
                     definition,
                     serde_json::to_string(&tools)?,
+                    serde_json::to_string(&settings)?,
                     crate::store::seq_of(request.session.as_str())
                 ],
             )?;
         }
-        self.running.lock().expect("host lock poisoned").insert(
-            request.session.clone(),
-            Running {
-                team: request.team.clone(),
-                instance: request.instance.clone(),
-                session: Arc::new(tokio::sync::Mutex::new(session)),
-                pid,
-                capabilities,
-                slot,
-                tools,
-                definition,
-                restart: false,
-            },
-        );
+        self.running
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(
+                request.session.clone(),
+                Running {
+                    team: request.team.clone(),
+                    instance: request.instance.clone(),
+                    session: Arc::new(tokio::sync::Mutex::new(session)),
+                    pid,
+                    capabilities,
+                    slot,
+                    tools,
+                    definition,
+                    restart: false,
+                },
+            );
 
         let sink = self.sink.get().cloned();
         let running = self.running.clone();
@@ -332,10 +350,13 @@ impl Host {
             }
             running
                 .lock()
-                .expect("host lock poisoned")
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .remove(&session_id);
         });
-        let mut pumps = self.pumps.lock().expect("事件泵锁损坏");
+        let mut pumps = self
+            .pumps
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         pumps.retain(|_, pump| !pump.is_finished());
         pumps.insert(pump_id, pump);
         Ok(())
@@ -344,7 +365,7 @@ impl Host {
     fn session(&self, id: &SessionId) -> Result<Arc<tokio::sync::Mutex<Box<dyn EngineSession>>>> {
         self.running
             .lock()
-            .expect("host lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(id)
             .map(|entry| entry.session.clone())
             .ok_or_else(|| Error::NotFound(format!("会话 {id} 没有运行中的实例")))
@@ -353,7 +374,7 @@ impl Host {
     pub fn is_running(&self, id: &SessionId) -> bool {
         self.running
             .lock()
-            .expect("host lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .contains_key(id)
     }
 
@@ -408,7 +429,12 @@ impl Host {
             .await
             .set_tools(tools.clone())
             .await?;
-        if let Some(running) = self.running.lock().expect("实例锁损坏").get_mut(session) {
+        if let Some(running) = self
+            .running
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_mut(session)
+        {
             running.tools = tools;
         }
         Ok(())
@@ -420,7 +446,7 @@ impl Host {
         engine.lock().await.shutdown().await?;
         self.running
             .lock()
-            .expect("host lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(session);
         Ok(())
     }
@@ -429,7 +455,7 @@ impl Host {
         let pumps = self
             .pumps
             .lock()
-            .expect("事件泵锁损坏")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .drain()
             .map(|(_, h)| h)
             .collect::<Vec<_>>();
@@ -441,7 +467,11 @@ impl Host {
         }
     }
     pub async fn flush_session(&self, session: &SessionId) {
-        let pump = self.pumps.lock().expect("事件泵锁损坏").remove(session);
+        let pump = self
+            .pumps
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(session);
         if let Some(pump) = pump {
             let _ = pump.await;
         }
@@ -464,7 +494,12 @@ impl Host {
 
     /// 空闲边界由编排器判断;运行中的轮次不受新配置影响。
     pub async fn restart_when_idle(&self, team: &TeamId, member: &str) -> Result<()> {
-        for entry in self.running.lock().expect("实例锁损坏").values_mut() {
+        for entry in self
+            .running
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values_mut()
+        {
             if entry.team == *team && entry.instance.member.as_str() == member {
                 entry.restart = true;
             }
@@ -474,7 +509,10 @@ impl Host {
 
     pub fn needs_restart(&self, session: &SessionId) -> Result<bool> {
         let tools = self.tools.get().map(|p| p.tools(session)).transpose()?;
-        let running = self.running.lock().expect("实例锁损坏");
+        let running = self
+            .running
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let entry = running
             .get(session)
             .ok_or_else(|| Error::NotFound("实例不存在".into()))?;
@@ -537,7 +575,7 @@ impl Host {
     pub fn port_slot(&self, session: &SessionId) -> Result<u32> {
         self.running
             .lock()
-            .expect("实例锁损坏")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(session)
             .map(|e| e.slot)
             .ok_or_else(|| Error::NotFound("实例不存在".into()))
@@ -557,7 +595,7 @@ impl Host {
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let mut count = 0;
         for (pid, started) in rows {
-            if pid <= 1 || pid == std::process::id() {
+            if pid <= 1 || pid > i32::MAX as u32 || pid == std::process::id() {
                 continue;
             }
             if let Some(started) = started
@@ -566,7 +604,7 @@ impl Host {
                 // 内置和外置适配器都创建独立进程组。确认组长后才结束整组。
                 unsafe {
                     if libc::getpgid(pid as i32) == pid as i32 {
-                        libc::kill(-(pid as i32), libc::SIGKILL);
+                        crate::engine::process::kill_process_group(pid);
                     } else {
                         libc::kill(pid as i32, libc::SIGKILL);
                     }
@@ -582,20 +620,50 @@ impl Host {
 fn definition(config: &crate::config::Config, team: &TeamId, member: &str) -> Result<String> {
     let team = config.team(team)?;
     let (_, agent) = config.global.agent_for(team, member)?;
+    use sha2::{Digest, Sha256};
+    let member = team.member(member);
+    let scope = match member {
+        Some(m) => crate::skills::member_scope(agent, m),
+        None => crate::skills::superagent_scope(&config.global, team),
+    };
+    let bindings=member.map(|m|{
+        let paths=m.candidate_workdirs().chain(m.read.iter().map(String::as_str)).map(|n|(n,team.roots.get(n).map(|r|(&r.path,r.max_access)))).collect::<BTreeMap<_,_>>();
+        serde_json::json!({"workdir":m.workdir,"workdirs":m.workdirs,"read":m.read,"paths":paths,"mode":m.mode,"role":m.role,"env":m.cache_env,"worker":team.capabilities.iter().any(|c|c.allows(m))})
+    });
+    let servers = agent
+        .mcp
+        .iter()
+        .map(|n| (n, config.global.mcp.get(n)))
+        .collect::<BTreeMap<_, _>>();
+    let definition = serde_json::json!({
+        "engine":agent.engine,"adapter":config.global.engines.get(&agent.engine),"model":agent.model,"mode":agent.mode,"thinking":agent.thinking,
+        "options":agent.options,"allow_tools":agent.allow_tools,"deny_tools":agent.deny_tools,"mcp":servers,"skills":scope,"skills_config":config.global.skills,
+        "bindings":bindings,"prompt_file":agent.prompt_file,"rules_file":team.rules_file,"extra_rules":member.is_none().then_some(&team.superagent.extra_rules),
+        "auth":config.global.auth,"isolate_native":config.global.memory.isolate_native
+    });
     Ok(format!(
-        "{:?}",
-        (
-            agent,
-            team.member(member),
-            &team.superagent,
-            &config.global.skills,
-            &config.global.mcp,
-            config.global.memory.isolate_native,
-        )
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(&definition)?)
     ))
 }
+#[cfg(target_os = "linux")]
 async fn process_identity(pid: u32) -> Result<Option<String>> {
-    let output = tokio::process::Command::new("/bin/ps")
+    let stat = match tokio::fs::read_to_string(format!("/proc/{pid}/stat")).await {
+        Ok(stat) => stat,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let ticks = stat
+        .rsplit_once(')')
+        .and_then(|(_, fields)| fields.split_whitespace().nth(19))
+        .and_then(|v| v.parse::<u64>().ok())
+        .ok_or_else(|| Error::InvalidState("无法解析进程启动时间".into()))?;
+    let boot = tokio::fs::read_to_string("/proc/sys/kernel/random/boot_id").await?;
+    Ok(Some(format!("{}:{ticks}", boot.trim())))
+}
+#[cfg(not(target_os = "linux"))]
+async fn process_identity(pid: u32) -> Result<Option<String>> {
+    let output = tokio::process::Command::new("ps")
         .args(["-p", &pid.to_string(), "-o", "lstart="])
         .env("LC_ALL", "C")
         .kill_on_drop(true)

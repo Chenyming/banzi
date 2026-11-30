@@ -95,12 +95,20 @@ pub async fn run() -> Result<()> {
             // 一轮要等很久,另起任务;主循环继续读,才能收到 session/cancel。
             "session/prompt" => {
                 let (cancel, cancelled) = oneshot::channel();
-                *agent.cancel.lock().expect("cancel lock poisoned") = Some(cancel);
+                *agent
+                    .cancel
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(cancel);
                 tokio::spawn(agent.clone().turn(id, params, cancelled));
             }
             "session/cancel" => {
                 // 没有进行中的一轮时什么都不做,同样应答。
-                if let Some(cancel) = agent.cancel.lock().expect("cancel lock poisoned").take() {
+                if let Some(cancel) = agent
+                    .cancel
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take()
+                {
                     let _ = cancel.send(());
                 }
                 agent.reply(id, json!({}));
@@ -140,14 +148,16 @@ enum Outcome {
 
 impl Agent {
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
-        self.state.lock().expect("state lock poisoned")
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     fn take_pending(&self, id: &Value) -> Option<oneshot::Sender<Value>> {
         let key = id.as_str()?;
         self.pending
             .lock()
-            .expect("pending lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(key)
     }
 
@@ -170,9 +180,8 @@ impl Agent {
         self.send(json!({
             "jsonrpc": "2.0",
             "method": "session/update",
-            "params": { "update": {
-                "sessionUpdate": "agent_message_chunk",
-                "content": { "type": "text", "text": text.into() },
+            "params": { "event": {
+                "type": "assistant_delta", "text": text.into(),
             }},
         }));
     }
@@ -183,7 +192,7 @@ impl Agent {
         let (sender, receiver) = oneshot::channel();
         self.pending
             .lock()
-            .expect("pending lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(id.clone(), sender);
         self.send(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
         receiver.await.unwrap_or(Value::Null)

@@ -30,7 +30,7 @@ async fn harness(turns: Value) -> Harness {
     std::fs::write(dirs.global_config(),"[engines.fake]\nadapter='fake'\nscript='scenario.json'\n[agents.dev]\nengine='fake'\ndescription='测试'\n[superagent]\nagent='dev'\n").unwrap();
     std::fs::write(
         dirs.config.join("scenario.json"),
-        json!({"version":1,"turns":turns}).to_string(),
+        json!({"version":2,"turns":turns}).to_string(),
     )
     .unwrap();
     std::fs::write(dirs.teams_config_dir().join("demo.toml"),format!("name='demo'\n[roots.src]\npath='{}'\nmax_access='write'\n[[members]]\nid='dev'\nagent='dev'\nworkdir='src'\nmode='read'\n",dir.path().display())).unwrap();
@@ -133,7 +133,7 @@ async fn queued_prompts_snapshot_and_lossless_replay_survive_reopen() {
             if history
                 .entries
                 .iter()
-                .any(|e| serde_json::to_value(&e.update).unwrap()["content"]["text"] == "C")
+                .any(|e| serde_json::to_value(&e.event).unwrap()["text"] == "C")
             {
                 break;
             }
@@ -148,10 +148,10 @@ async fn queued_prompts_snapshot_and_lossless_replay_survive_reopen() {
         .router
         .events_after(&id.as_str().into(), 0)
         .unwrap();
-    assert_eq!(events.len(), 5);
+    assert_eq!(events.len(), 9);
     assert_eq!(
         events.iter().map(|e| e.seq).collect::<Vec<_>>(),
-        vec![1, 2, 3, 4, 5]
+        (1..=9).collect::<Vec<_>>()
     );
     let history = call(
         &mut h.client,
@@ -164,10 +164,17 @@ async fn queued_prompts_snapshot_and_lossless_replay_survive_reopen() {
     let older = call(
         &mut h.client,
         m::SESSIONS_HISTORY,
-        json!({"session":id,"before":history["before"],"limit":2}),
+        json!({"session":id,"before":history["before"],"limit":6}),
     )
     .await;
-    assert_eq!(older["entries"][1]["update"]["content"]["text"], "AB");
+    assert!(
+        older["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["event"]["text"] == "AB")
+    );
+    assert_ne!(events[0].turn_id, events[5].turn_id);
     let mut reconnect = Client::connect(&h.socket, "reconnect", None).await.unwrap();
     call(
         &mut reconnect,
@@ -176,7 +183,7 @@ async fn queued_prompts_snapshot_and_lossless_replay_survive_reopen() {
     )
     .await;
     let mut seqs = Vec::new();
-    while seqs.len() < 3 {
+    while seqs.len() < 7 {
         let f = tokio::time::timeout(Duration::from_secs(2), reconnect.next_frame())
             .await
             .unwrap()
@@ -185,14 +192,14 @@ async fn queued_prompts_snapshot_and_lossless_replay_survive_reopen() {
             seqs.push(f["params"]["seq"].as_u64().unwrap());
         }
     }
-    assert_eq!(seqs, vec![3, 4, 5]);
+    assert_eq!(seqs, (3..=9).collect::<Vec<_>>());
     let disk = Store::open(&h._dir.path().join("data/state.sqlite")).unwrap();
     // 使用实际 sqlite 路径重开,确认历史并非只存在于内存。
     let persisted: i64 = disk
         .conn()
         .query_row("SELECT count(*) FROM session_events", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(persisted, 5);
+    assert_eq!(persisted, 9);
     drop(disk);
     h.services.host.stop(&id.as_str().into()).await.unwrap();
 }
@@ -232,6 +239,28 @@ async fn permission_first_answer_wins_and_cancel_invalidates_question() {
             .await
             .is_err()
     );
+    let session = banzi::ids::SessionId::from(id.clone());
+    let replay = h.services.router.events_after(&session, 0).unwrap();
+    let refs: Vec<_> = replay
+        .iter()
+        .filter_map(|e| match &e.event {
+            banzi::event::EventPayload::AttentionRef {
+                attention_id,
+                status,
+                ..
+            } if attention_id == pending.id.as_str() => Some(*status),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        refs,
+        [
+            banzi::event::CardStatus::Pending,
+            banzi::event::CardStatus::Resolved
+        ]
+    );
+    let history = h.services.router.history(&session, None, 100).unwrap();
+    assert_eq!(history.entries.iter().filter(|e|matches!(&e.event,banzi::event::EventPayload::AttentionRef{attention_id,..} if attention_id==pending.id.as_str())).count(),1);
     prompt(&mut h, &id, "继续").await;
     idle(&h, &id).await;
     assert!(
@@ -514,7 +543,6 @@ async fn luna_acp_restarts_across_idle_output_permission_and_offline() {
 }
 
 async fn acp_restart_case(mode: &str, real_codex: bool) {
-    use std::os::unix::fs::PermissionsExt;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     let dir = tempfile::tempdir().unwrap();
     let dirs = Dirs {
@@ -548,33 +576,10 @@ async fn acp_restart_case(mode: &str, real_codex: bool) {
             }
             _ => json!({"type":"wait"}),
         };
-        std::fs::write(dirs.config.join("scenario.json"), json!({"version":1,"turns":[{"steps":[{"type":"message","text":"BEFORE_RESTART"},step]}]}).to_string()).unwrap();
+        std::fs::write(dirs.config.join("scenario.json"), json!({"version":2,"turns":[{"steps":[{"type":"message","text":"BEFORE_RESTART"},step]}]}).to_string()).unwrap();
     }
-    let bin = dir.path().join("bin");
     let tool_entered = dir.path().join("tool-entered");
     let tool_release = dir.path().join("tool-release");
-    if mode == "tool" {
-        // 记忆工具同步等待 Git 初始化。由独立进程打点，确保强杀发生在实际等待期间。
-        std::fs::create_dir(&bin).unwrap();
-        let git = bin.join("git");
-        std::fs::write(
-            &git,
-            r#"#!/bin/sh
-if [ "$3" != init ]; then
-    PATH="${PATH#*:}"; exec git "$@"
-fi
-printf 'entered\n' >> "$BANZI_TEST_TOOL_ENTERED"
-attempt=0
-while [ ! -e "$BANZI_TEST_TOOL_RELEASE" ] && [ "$attempt" -lt 100 ]; do
-    sleep 0.1
-    attempt=$((attempt + 1))
-done
-exit 1
-"#,
-        )
-        .unwrap();
-        std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o700)).unwrap();
-    }
     let base = || {
         let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_banzi"));
         command
@@ -585,7 +590,10 @@ exit 1
             .stderr(std::process::Stdio::null())
             .kill_on_drop(true);
         if mode == "tool" {
-            let path = std::iter::once(bin.clone()).chain(
+            // 从夹具目录调用 git，允许临时目录以 noexec 挂载。
+            let bin = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/acp/tool-wait");
+            let path = std::iter::once(bin).chain(
                 std::env::split_paths(&std::env::var_os("PATH").unwrap()).collect::<Vec<_>>(),
             );
             command
@@ -845,7 +853,7 @@ exit 1
             .filter(|event| {
                 event["source"] == "me"
                     && event
-                        .pointer("/update/content/text")
+                        .pointer("/event/text")
                         .and_then(Value::as_str)
                         .is_some_and(|text| text.contains(marker))
             })
@@ -895,7 +903,7 @@ async fn daemon_drain_rejects_new_rounds_accepts_answer_and_flushes_before_exit(
     let socket = dir.path().join("daemon.sock");
     std::fs::write(dirs.global_config(),format!("[gateway]\nlisten='127.0.0.1:0'\nsocket={socket:?}\n[engines.fake]\nadapter='fake'\nscript='scenario.json'\n[agents.dev]\nengine='fake'\ndescription='测试'\n[superagent]\nagent='dev'\n")).unwrap();
     std::fs::write(dirs.teams_config_dir().join("demo.toml"),format!("name='demo'\n[roots.src]\npath={repo:?}\nmax_access='read'\n[[members]]\nid='dev'\nagent='dev'\nworkdir='src'\nmode='read'\n")).unwrap();
-    std::fs::write(dirs.config.join("scenario.json"),json!({"version":1,"turns":[{"steps":[{"type":"permission","tool_name":"test","input":{},"action":{"kind":"other"},"on_allow":[{"type":"message","text":"DRAIN_FINISHED"}]}]}]}).to_string()).unwrap();
+    std::fs::write(dirs.config.join("scenario.json"),json!({"version":2,"turns":[{"steps":[{"type":"permission","tool_name":"test","input":{},"action":{"kind":"other"},"on_allow":[{"type":"message","text":"DRAIN_FINISHED"}]}]}]}).to_string()).unwrap();
     let spawn = || {
         tokio::process::Command::new(env!("CARGO_BIN_EXE_banzi"))
             .arg("--config-dir")

@@ -1,18 +1,18 @@
 # banzi 协议接口文档
 
-协议版本 **6**,与 `src/api/mod.rs::PROTOCOL_VERSION` 一致。客户端和服务端必须同时升级,不兼容旧版本。真实引擎及整体验收范围见 [HANDOFF](../HANDOFF.md)。[fake 环境](06-fake.md) 可用于客户端开发。
+协议版本 **7**,与 `src/api/mod.rs::PROTOCOL_VERSION` 一致。客户端和服务端必须同时升级,不兼容旧版本。真实引擎及整体验收范围见 [HANDOFF](../HANDOFF.md)。[fake 环境](06-fake.md) 可用于客户端开发。
 
 ## 连接、身份和错误
 
-本机 Unix socket 每行一个 JSON-RPC 2.0 帧;WebSocket 每个文本帧一个 JSON。请求带 `id`,响应复用它;通知没有 `id`。全部字段统一采用 banzi 自研 schema(snake_case),不再嵌入 ACP `SessionUpdate` 或 `ContentBlock`(完整事件定义见[会话事件模型](../design/banzi-05-会话事件模型.md);代码侧从协议版本 6 切换到自研事件载荷的过渡状态见 HANDOFF 第 8 节)。
+本机 Unix socket 每行一个 JSON-RPC 2.0 帧;WebSocket 每个文本帧一个 JSON。请求带 `id`,响应复用它;通知没有 `id`。全部字段统一采用 banzi 自研 schema(snake_case),不再嵌入 ACP `SessionUpdate` 或 `ContentBlock`(完整事件定义见[会话事件模型](../design/banzi-05-会话事件模型.md))。
 
 输入单帧上限 **16MiB** UTF-8 字节(socket 不含 LF,CRLF 的 CR 计入;WebSocket 按重组后的完整消息)。超限或无效 UTF-8 关闭该连接,不继续解析尾部。客户端读取 daemon 应答、ACP/MCP stdin、引擎输出采用同一上限;大记录应分页读取。
 
 连接后先调用 `hello`:
 
 ```json
-{"jsonrpc":"2.0","id":1,"method":"hello","params":{"protocol":6,"client":{"name":"banzi-android","version":"0.1.0"},"token":"设备令牌"}}
-{"jsonrpc":"2.0","id":1,"result":{"server_id":"服务端持久ID","version":"0.1.0","protocol":6,"device":"phone","capabilities":["teams","sessions","attention","tasks","board","memory","files","breakers"]}}
+{"jsonrpc":"2.0","id":1,"method":"hello","params":{"protocol":7,"client":{"name":"banzi-android","version":"0.1.0"},"token":"设备令牌"}}
+{"jsonrpc":"2.0","id":1,"result":{"server_id":"服务端持久ID","version":"0.1.0","protocol":7,"device":"phone","capabilities":["teams","sessions","attention","tasks","board","memory","files","breakers"]}}
 ```
 
 本机不需要 `token`,身份为 `local`;WebSocket 必填设备令牌。设备令牌只在创建时返回一次,服务端保存哈希。`server_id` 变更时客户端不能沿用旧游标。服务能力表示接口已接线,各引擎能力以 `teams/check` 为准。转接程序在本机通过 `mcp:{session,token}` 握手,随后只能调用 `mcp/message`。
@@ -46,10 +46,12 @@
 ```json
 {"jsonrpc":"2.0","id":2,"method":"subscribe","params":{"resource":"session:s_1","cursor":7}}
 {"jsonrpc":"2.0","id":2,"result":{"cursor":8}}
-{"jsonrpc":"2.0","method":"sessions/event","params":{"session":"s_1","seq":8,"ts":"2026-11-30T00:00:00Z","turn_id":"t_1","source":"agent","assignment":null,"event":{"type":"assistant_delta","text":"你好"}}}
+{"jsonrpc":"2.0","method":"sessions/event","params":{"session":"s_1","seq":8,"ts":"2026-11-30T00:00:00Z","turn_id":"t_1","source":"agent","event":{"type":"assistant_delta","text":"你好"}}}
 ```
 
-`source` 为 `me/superagent/system/agent`。历史接口返回合并快照,不能当成增量再次追加。文本按消息边界合并,工具更新按 toolCallId 合并。`sessions/turn_state` 参数为 `{session,state,stop_reason,error}`,state 为 `idle/running/waiting_for_input`;error 非空表示该轮失败,会话进程未必退出。
+`source` 为 `me/superagent/system/agent`。历史接口返回合并快照,不能当成增量再次追加。文本按消息边界合并,工具更新按同轮次的 `call_id` 合并，合并后的 `tool_call_updated.origin` 保留启动时的工具名、类型和输入。`sessions/turn_state` 参数为 `{session,state,stop_reason,error}`,state 为 `idle/running/waiting_for_input`;error 非空表示该轮失败,会话进程未必退出。
+
+首次打开旧库时，SQLite 迁移 v8 清空 v6 格式的会话快照和增量记录。会话序号接着旧游标递增。任务、分派、业务事件及原始引擎日志保留。
 
 ## 会话
 

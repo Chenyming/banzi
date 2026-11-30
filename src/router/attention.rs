@@ -104,6 +104,60 @@ pub struct NewAttention {
     pub options: Vec<AttentionOption>,
 }
 
+impl AttentionItem {
+    fn append_card(
+        &self,
+        conn: &rusqlite::Connection,
+    ) -> Result<Option<crate::event::SessionEvent>> {
+        use crate::event::{CardKind as K, CardResolution, CardStatus, EventPayload, Source};
+        use AttentionKind as A;
+        let Some(session) = &self.session else {
+            return Ok(None);
+        };
+        let kind = match self.kind {
+            A::Permission => K::Permission,
+            A::Question => K::Question,
+            A::PlanApproval => K::PlanApproval,
+            A::MergeConfirm => K::MergeProposal,
+            A::AccessRequest => K::AccessRequest,
+            A::MemoryProposal => K::MemoryProposal,
+            A::PlanTampered => K::PlanModified,
+            A::TaskWaiting => K::TaskWaiting,
+            A::AssignmentEnded => K::AssignmentEnded,
+            A::CapabilityRequest => K::CapabilityDispatch,
+            A::BreakerOpened => K::BreakerOpened,
+        };
+        let resolution = self.resolution.as_ref().map(|r| CardResolution {
+            by: r.by.clone(),
+            at: r.at.clone(),
+            choice: r
+                .answer
+                .option
+                .clone()
+                .or_else(|| r.answer.text.clone())
+                .unwrap_or_default(),
+        });
+        let status = if resolution.is_some() {
+            CardStatus::Resolved
+        } else {
+            CardStatus::Pending
+        };
+        super::Router::append_event(
+            conn,
+            session,
+            Source::System,
+            self.assignment.as_ref(),
+            EventPayload::AttentionRef {
+                attention_id: self.id.to_string(),
+                kind,
+                summary: self.title.clone(),
+                status,
+                resolution,
+            },
+        )
+        .map(Some)
+    }
+}
 pub struct Attention {
     #[allow(dead_code)]
     store: Store,
@@ -146,7 +200,11 @@ impl Attention {
                 "INSERT INTO attention_events(kind,item) VALUES(?,?)",
                 params!["attention/added", serde_json::to_string(&item)?],
             )?;
+            let card = item.append_card(&conn)?;
             conn.commit()?;
+            if let Some(card) = card {
+                let _ = self.pushes.send(Push::SessionEvent(Arc::new(card)));
+            }
             item
         };
         let _ = self
@@ -237,7 +295,11 @@ impl Attention {
                 "INSERT INTO attention_events(kind,item) VALUES(?,?)",
                 params!["attention/resolved", serde_json::to_string(&item)?],
             )?;
+            let card = item.append_card(&tx)?;
             tx.commit()?;
+            if let Some(card) = card {
+                let _ = self.pushes.send(Push::SessionEvent(Arc::new(card)));
+            }
             item
         };
         let _ = self

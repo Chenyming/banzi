@@ -14,7 +14,7 @@ pub use crate::router::{HistoryPage, SessionInfo, TurnState};
 
 use crate::engine::EngineHealth;
 use crate::error::{Error, Result};
-use crate::event::acp;
+use crate::event::PromptBlock;
 use crate::ids::{AttentionId, MemberId, SessionId, TaskId, TeamId};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -180,7 +180,7 @@ pub struct SessionsHistoryParams {
 pub struct SessionsPromptParams {
     pub session: SessionId,
     /// ACP 的内容块:文本、图片、资源引用。
-    pub content: Vec<acp::ContentBlock>,
+    pub content: Vec<PromptBlock>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

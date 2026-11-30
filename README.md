@@ -144,7 +144,7 @@ banzi tasks assignment-replay t_1 off
 ### 从编辑器或远程客户端使用
 
 - 在支持 ACP 的编辑器中，把 `banzi acp --team zed` 配为 stdio agent，并传入与 daemon 相同的配置和数据目录。可加 `--task t_1 --member server-dev`，在指定任务中创建成员分派。
-- 远程客户端需支持 banzi 协议 v6。通过 VPN 或反向代理访问时，设好 `[gateway].public_url`，或使用 `banzi devices add phone --url wss://banzi.example.com/` 注册设备。旧 acp-mux 客户端需要迁移协议后才能连接。
+- 远程客户端需支持 banzi 协议 v7。通过 VPN 或反向代理访问时，设好 `[gateway].public_url`，或使用 `banzi devices add phone --url wss://banzi.example.com/` 注册设备。旧 acp-mux 客户端需要迁移协议后才能连接。
 - 常用查看命令可加 `--json`。例如 `banzi --json status`、`banzi tasks status t_1 --json`。调试时可用 `BANZI_LOG=debug`，成员进程日志在数据目录的 `logs/agents/` 下。
 
 ## 测试与文档

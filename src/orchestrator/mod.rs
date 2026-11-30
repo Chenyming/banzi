@@ -36,6 +36,7 @@
 //! | [`template`] | 模板渲染、从任务生成模板(方案 4.9,2b) |
 //! | [`recovery`] | 重启后的恢复步骤(方案第 9 节,2b) |
 
+mod assign_flow;
 pub mod assignment;
 pub mod breaker;
 mod capabilities;
@@ -43,16 +44,18 @@ mod commands;
 mod curation;
 mod db;
 mod devices;
-mod flow;
 pub mod limits;
+mod merge_flow;
 pub mod ops;
 pub mod policy;
 pub mod prompts;
 pub mod recovery;
 mod sessions;
 pub mod task;
+mod task_flow;
 pub mod template;
 pub mod wake;
+mod wake_flow;
 
 use crate::config::watch::ConfigHandle;
 use crate::error::Result;
@@ -254,7 +257,10 @@ impl Orchestrator {
 
     pub async fn trace(&self, _task: TaskId) -> Result<TaskTrace> {
         self.task_info(&_task)?;
-        crate::records::trace::task_trace(&self.store, &_task)
+        let store = self.store.clone();
+        tokio::task::spawn_blocking(move || crate::records::trace::task_trace(&store, &_task))
+            .await
+            .map_err(anyhow::Error::from)?
     }
 
     /// 重启后恢复被中断的任务(R-REC0-4)。
@@ -496,7 +502,7 @@ impl Orchestrator {
         &self,
         _caller: Caller,
         _session: SessionId,
-        _content: Vec<crate::event::acp::ContentBlock>,
+        _content: Vec<crate::event::PromptBlock>,
     ) -> Result<()> {
         Self::require_me(&_caller)?;
         let info = self.router.get_session(&_session)?;
@@ -506,16 +512,15 @@ impl Orchestrator {
         {
             self.restart_direct(&info).await?;
         }
-        let text = _content
+        let blocks: Option<Vec<_>> = _content
             .iter()
-            .map(serde_json::to_value)
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        let text_only = text.iter().all(|v| v["type"] == "text");
-        let text = text
-            .iter()
-            .filter_map(|v| v["text"].as_str())
-            .collect::<Vec<_>>()
-            .join("\n");
+            .map(|block| match block {
+                crate::event::PromptBlock::Text { text } => Some(text.as_str()),
+                crate::event::PromptBlock::Attachment(_) => None,
+            })
+            .collect();
+        let text_only = blocks.is_some();
+        let text = blocks.unwrap_or_default().join("\n");
         let questions = self
             .router
             .attention

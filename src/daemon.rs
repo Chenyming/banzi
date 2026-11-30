@@ -84,7 +84,7 @@ impl SessionSink for EventWiring {
             while self
                 .queues
                 .lock()
-                .expect("事件队列锁损坏")
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .contains_key(session)
             {
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
@@ -94,7 +94,12 @@ impl SessionSink for EventWiring {
     fn flush(&self) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
         Box::pin(async move {
             loop {
-                if self.queues.lock().expect("事件队列锁损坏").is_empty() {
+                if self
+                    .queues
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .is_empty()
+                {
                     break;
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
@@ -103,7 +108,10 @@ impl SessionSink for EventWiring {
     }
 
     fn on_event(&self, session: &SessionId, event: EngineEvent) {
-        let mut queues = self.queues.lock().expect("会话事件队列锁损坏");
+        let mut queues = self
+            .queues
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let sender = queues.entry(session.clone()).or_insert_with(|| {
             let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
             let (router, orchestrator, tools, session) = (
@@ -134,7 +142,7 @@ impl SessionSink for EventWiring {
                         }
                     }
                     let result = match event {
-                        EngineEvent::Update(update) => {
+                        EngineEvent::Event(update) => {
                             let assignment =
                                 router.get_session(&session).ok().and_then(|s| s.assignment);
                             router.publish(
@@ -207,7 +215,10 @@ impl SessionSink for EventWiring {
                         break;
                     }
                 }
-                queues.lock().expect("会话队列锁损坏").remove(&session);
+                queues
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .remove(&session);
             });
             sender
         });

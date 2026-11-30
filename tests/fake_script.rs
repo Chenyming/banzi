@@ -2,7 +2,7 @@
 use banzi::config::EngineConfig;
 use banzi::engine::{EngineAdapter, EngineSession, SessionSpec, ToolSpec, fake::FakeAdapter};
 use banzi::event::{
-    EngineEvent, PermissionDecision, Prompt, SessionUpdate, Source, StopReason, ToolCallResult,
+    EngineEvent, EventPayload, PermissionDecision, Prompt, Source, StopReason, ToolCallResult,
 };
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -32,7 +32,7 @@ async fn start(adapter: &FakeAdapter) -> (Box<dyn EngineSession>, Receiver) {
 async fn scripted(turns: Value) -> (Box<dyn EngineSession>, Receiver) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("script.json");
-    std::fs::write(&path, json!({"version":1,"turns":turns}).to_string()).unwrap();
+    std::fs::write(&path, json!({"version":2,"turns":turns}).to_string()).unwrap();
     start(&adapter(Some(&path))).await
 }
 async fn prompt(session: &mut Box<dyn EngineSession>, text: &str) {
@@ -46,12 +46,7 @@ async fn prompt(session: &mut Box<dyn EngineSession>, text: &str) {
 }
 fn text(event: EngineEvent) -> String {
     match event {
-        EngineEvent::Update(SessionUpdate::AgentMessageChunk(chunk)) => {
-            serde_json::to_value(chunk.content).unwrap()["text"]
-                .as_str()
-                .unwrap()
-                .into()
-        }
+        EngineEvent::Event(EventPayload::AssistantDelta { text: delta }) => delta,
         other => panic!("预期消息,实际 {other:?}"),
     }
 }
@@ -80,8 +75,8 @@ async fn documented_fixture_replays_events_and_answer_branches() {
     let mut kinds = Vec::new();
     loop {
         match recv(&mut rx).await {
-            EngineEvent::Update(update) => kinds.push(
-                serde_json::to_value(update).unwrap()["sessionUpdate"]
+            EngineEvent::Event(update) => kinds.push(
+                serde_json::to_value(update).unwrap()["type"]
                     .as_str()
                     .unwrap()
                     .to_owned(),
@@ -99,14 +94,14 @@ async fn documented_fixture_replays_events_and_answer_branches() {
     assert_eq!(
         kinds,
         [
-            "agent_thought_chunk",
-            "plan",
-            "tool_call",
-            "tool_call_update",
-            "agent_message_chunk",
-            "agent_message_chunk",
-            "plan",
-            "usage_update"
+            "thought_delta",
+            "plan_updated",
+            "tool_call_started",
+            "tool_call_updated",
+            "assistant_delta",
+            "assistant_delta",
+            "plan_updated",
+            "usage_updated"
         ]
     );
     prompt(&mut session, "权限").await;
@@ -357,9 +352,9 @@ async fn malformed_scripts_fail_self_check_and_start() {
     let path = dir.path().join("bad.json");
     for contents in [
         "{".into(),
-        json!({"version":2,"turns":[]}).to_string(),
-        json!({"version":1,"turns":[{"steps":[{"type":"delay","ms":1,"typo":true}]}]}).to_string(),
-        json!({"version":1,"turns":[{"steps":[{"type":"end","cost_usd":-1}]}]}).to_string(),
+        json!({"version":99,"turns":[]}).to_string(),
+        json!({"version":2,"turns":[{"steps":[{"type":"delay","ms":1,"typo":true}]}]}).to_string(),
+        json!({"version":2,"turns":[{"steps":[{"type":"end","cost_usd":-1}]}]}).to_string(),
     ] {
         std::fs::write(&path, contents).unwrap();
         let adapter = adapter(Some(&path));
@@ -377,7 +372,7 @@ async fn sessions_have_independent_cursors_and_unique_ids() {
     let path = dir.path().join("script.json");
     std::fs::write(
         &path,
-        json!({"version":1,"turns":[{"steps":[{"type":"message","text":"首轮"}]}]}).to_string(),
+        json!({"version":2,"turns":[{"steps":[{"type":"message","text":"首轮"}]}]}).to_string(),
     )
     .unwrap();
     let adapter = adapter(Some(&path));
@@ -448,7 +443,7 @@ mode = "read"
     .unwrap();
     std::fs::write(
         dirs.config.join("scenario.json"),
-        json!({"version":1,"turns":[
+        json!({"version":2,"turns":[
             {"steps":[{"type":"question","question":"等待取消"}]},
             {"steps":[{"type":"message","text":"已恢复"}]}
         ]})
@@ -529,7 +524,7 @@ async fn cancel_racing_completion_emits_exactly_one_terminal_event() {
         while let Ok(event) = rx.try_recv() {
             match event {
                 EngineEvent::TurnEnded { error: None, .. } => terminal += 1,
-                EngineEvent::Update(_) => assert_eq!(terminal, 0, "终态后不能有旧事件"),
+                EngineEvent::Event(_) => assert_eq!(terminal, 0, "终态后不能有旧事件"),
                 other => panic!("非预期事件 {other:?}"),
             }
         }

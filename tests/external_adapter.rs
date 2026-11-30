@@ -4,7 +4,7 @@
 use banzi::config::EngineConfig;
 use banzi::engine::{self, EngineAdapter, EngineSession, SessionSpec, ToolDelivery, ToolSpec};
 use banzi::event::{
-    EngineEvent, PermissionDecision, Prompt, SessionUpdate, Source, StopReason, ToolAction,
+    EngineEvent, EventPayload, PermissionDecision, Prompt, Source, StopReason, ToolAction,
     ToolCallResult,
 };
 use serde_json::json;
@@ -45,12 +45,7 @@ async fn next(events: &mut Events) -> EngineEvent {
 /// 下一个事件必须是 agent 说的一句话。
 async fn said(events: &mut Events) -> String {
     match next(events).await {
-        EngineEvent::Update(SessionUpdate::AgentMessageChunk(chunk)) => {
-            serde_json::to_value(&chunk.content).unwrap()["text"]
-                .as_str()
-                .unwrap()
-                .to_owned()
-        }
+        EngineEvent::Event(EventPayload::AssistantDelta { text: delta }) => delta,
         other => panic!("应当是一条 agent 消息,实际是 {other:?}"),
     }
 }

@@ -263,7 +263,10 @@ impl Orchestrator {
         }
     }
     pub(super) fn clear_pending(&self, session: &SessionId) -> Result<()> {
-        let mut runtime = self.runtime.lock().expect("编排锁损坏");
+        let mut runtime = self
+            .runtime
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         runtime
             .pending_permissions
             .retain(|_, (id, _)| id != session);
@@ -371,7 +374,10 @@ impl Orchestrator {
                 return Ok(());
             }
         }
-        let mut runtime = self.runtime.lock().expect("编排锁损坏");
+        let mut runtime = self
+            .runtime
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let item=self.add_attention(NewAttention{kind:AttentionKind::Permission,team:Some(info.team),task:info.task,assignment:info.assignment,session:Some(session.clone()),title:format!("允许 {}?",request.tool_name),payload:json!({"action":request.action,"tool_name":request.tool_name,"input":request.input,"tool_call_id":request.tool_call_id}),options:vec![AttentionOption{id:"allow".into(),label:"允许".into()},AttentionOption{id:"deny".into(),label:"拒绝".into()}]})?;
         runtime
             .pending_permissions
@@ -385,7 +391,10 @@ impl Orchestrator {
     ) -> Result<()> {
         let info = self.router.get_session(session)?;
         {
-            let mut runtime = self.runtime.lock().expect("编排锁损坏");
+            let mut runtime = self
+                .runtime
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let item = self.add_attention(NewAttention {
                 kind: AttentionKind::Question,
                 team: Some(info.team.clone()),
@@ -450,7 +459,10 @@ impl Orchestrator {
             Caller::Me { device } => device,
             _ => "system".into(),
         };
-        let mut runtime = self.runtime.lock().expect("编排锁损坏");
+        let mut runtime = self
+            .runtime
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if runtime
             .pending_permissions
             .get(&id)

@@ -1,6 +1,6 @@
 //! fake 的本地脚本格式;版本独立于客户端协议,详见 docs/api/06-fake.md。
 use crate::error::{Error, Result};
-use crate::event::{SessionUpdate, StopReason, ToolAction};
+use crate::event::{EventPayload, StopReason, ToolAction};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
@@ -29,7 +29,7 @@ pub(super) enum Step {
         text: String,
     },
     Update {
-        update: SessionUpdate,
+        event: EventPayload,
     },
     Delay {
         ms: u64,
@@ -85,9 +85,9 @@ impl Script {
             .map_err(|e| Error::Config(format!("读取 fake 脚本 {path} 失败:{e}")))?;
         let script: Self = serde_json::from_str(&text)
             .map_err(|e| Error::Config(format!("fake 脚本 {path} 格式错误:{e}")))?;
-        if script.version != 1 {
+        if script.version != 2 {
             return Err(Error::Config(format!(
-                "fake 脚本版本 {} 不支持,需要 1",
+                "fake 脚本版本 {} 不支持,需要 2",
                 script.version
             )));
         }
@@ -116,6 +116,9 @@ impl Script {
 fn validate_steps(steps: &[Step]) -> Result<()> {
     for step in steps {
         match step {
+            Step::Update { event } if !event.is_engine_update() => {
+                return Err(Error::Config("fake update 只支持引擎输出事件".into()));
+            }
             Step::End {
                 cost_usd: Some(cost),
                 ..
