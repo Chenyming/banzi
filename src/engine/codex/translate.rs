@@ -5,6 +5,23 @@ use crate::event::{
     ToolProgress, ToolStatus, UsageStats,
 };
 use serde_json::Value;
+pub(super) fn file_diffs(changes: &Value) -> Vec<FileDiff> {
+    changes
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|change| {
+            let source = change["path"].as_str()?;
+            let target = change["kind"]["move_path"].as_str();
+            Some(FileDiff {
+                path: target.unwrap_or(source).into(),
+                old_path: target.map(|_| source.into()),
+                patch: change["diff"].as_str().map(str::to_owned),
+            })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 use serde_json::json;
 use std::collections::HashSet;
@@ -67,20 +84,7 @@ impl Translator {
                                 _ if item["success"] == false => ToolStatus::Failed,
                                 _ => ToolStatus::Completed,
                             };
-                            let diff = item["changes"]
-                                .as_array()
-                                .into_iter()
-                                .flatten()
-                                .filter_map(|c| {
-                                    let source = c["path"].as_str()?;
-                                    let target = c["kind"]["move_path"].as_str();
-                                    Some(FileDiff {
-                                        path: target.unwrap_or(source).into(),
-                                        old_path: target.map(|_| source.into()),
-                                        patch: c["diff"].as_str().map(str::to_owned),
-                                    })
-                                })
-                                .collect();
+                            let diff = file_diffs(&item["changes"]);
                             EventPayload::ToolCallUpdated {
                                 call_id,
                                 status,

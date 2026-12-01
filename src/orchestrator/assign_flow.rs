@@ -14,7 +14,7 @@ use crate::router::attention::AttentionKind as AK;
 use crate::router::{NewSession, TurnState};
 use crate::store::events::EventKind as EK;
 use crate::workspace::{git, shared, worktree};
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
@@ -58,7 +58,7 @@ impl Orchestrator {
         replay_basis: Option<Value>,
     ) -> Result<(AssignmentId, bool)> {
         let task = self.task_info(&task_required(p.task.clone())?)?;
-        Self::authorize_task(caller, &task)?;
+        self.authorize_task(caller, &task)?;
         let request = p
             .request
             .as_ref()
@@ -174,7 +174,7 @@ impl Orchestrator {
             self.event(caller, &task, None, EK::AssignmentCreated, json!({"params":p,"replay_basis":replay_basis})),
             |tx, event| {
                 let current = db::task_on(tx, &self.dirs, &task.id)?;
-                Self::authorize_task(caller, &current)?;
+                Self::authorize_task_on(tx, caller, &current, false)?;
                 if !current.state.accepts_assignments() || replay_basis.is_some() && !current.assignment_replay {
                     return Err(Error::InvalidState("任务当前不接受此分派".into()));
                 }
@@ -255,30 +255,30 @@ impl Orchestrator {
             if active >= team.superagent.max_concurrent_tasks as usize {
                 continue;
             }
-            if task.driver.has_superagent() {
-                if self.host.running_count() >= config.global.limits.max_agents_total as usize {
-                    continue;
-                }
-                if self.member_breaker(&task.team, "superagent")?.is_some() {
-                    continue;
-                }
-                if let Err(error) = self.start_superagent(task).await {
-                    self.member_failed(task, "superagent", &error.to_string(), true)?;
-                    self.change_task(
-                        &Caller::System,
-                        task,
-                        TE::StartupFailed,
-                        Some(&error.to_string()),
-                    )?;
-                    self.task_attention(
-                        task,
-                        AK::TaskWaiting,
-                        "启动失败",
-                        json!({"error":error.to_string()}),
-                        &[("recover", "恢复"), ("cancel", "取消")],
-                    )?;
-                    continue;
-                }
+            if self.host.running_count() >= config.global.limits.max_agents_total as usize {
+                continue;
+            }
+            if self.member_breaker(&task.team, "superagent")?.is_some() {
+                continue;
+            }
+            if let Err(error) = self.start_superagent(task).await {
+                self.member_failed(task, "superagent", &error.to_string(), true)?;
+                self.change_task(
+                    &Caller::System,
+                    task,
+                    TE::StartupFailed,
+                    Some(&error.to_string()),
+                )?;
+                self.task_attention(
+                    task,
+                    AK::TaskWaiting,
+                    "启动失败",
+                    json!({"error":error.to_string()}),
+                    &[("recover", "恢复"), ("cancel", "取消")],
+                )?;
+                continue;
+            }
+            if task.driver.auto_wake() {
                 let next = self.change_task(&Caller::System, task, TE::SuperagentReady, None)?;
                 if !task.plan_approval {
                     self.change_task(&Caller::System, &next, TE::PlanNotRequired, None)?;
@@ -295,7 +295,7 @@ impl Orchestrator {
                 continue;
             }
             for a in self.task_assignments(&task.id)? {
-                if a.state != AS::Queued {
+                if a.state != AS::Queued || self.worktree_setup_active(&a.id) {
                     continue;
                 }
                 if let Some(reason) = self.member_breaker(&task.team, a.member.as_str())? {
@@ -303,36 +303,41 @@ impl Orchestrator {
                     continue;
                 }
                 if let Err(error) = self.start_assignment(&task, &a).await {
-                    self.member_failed(&task, a.member.as_str(), &error.to_string(), true)?;
-                    let current = self.assignment_info(&a.id)?;
-                    if current.state == AS::Queued {
-                        self.change_assignment(
-                            &Caller::System,
-                            &current,
-                            AE::StartFailed,
-                            Some(&error.to_string()),
-                        )?;
-                    } else if !current.state.is_terminal() {
-                        self.change_assignment(
-                            &Caller::System,
-                            &current,
-                            AE::Interrupted,
-                            Some(&error.to_string()),
-                        )?;
-                    }
-                    self.release_lease(&current)?;
-                    self.task_attention(
-                        &task,
-                        AK::AssignmentEnded,
-                        "分派启动失败",
-                        json!({"assignment":a.id,"error":error.to_string()}),
-                        &[("ack", "已读")],
-                    )?;
+                    self.assignment_start_failed(&task, &a, &error)?;
                 }
             }
         }
         Ok(())
     }
+    pub(super) fn assignment_start_failed(
+        &self,
+        task: &TaskInfo,
+        a: &AssignmentInfo,
+        error: &Error,
+    ) -> Result<()> {
+        let current = self.assignment_info(&a.id)?;
+        if current.state.is_terminal() {
+            return Ok(());
+        }
+        let reason = error.to_string();
+        let transition = if current.state == AS::Queued {
+            AE::StartFailed
+        } else {
+            AE::Interrupted
+        };
+        self.change_assignment(&Caller::System, &current, transition, Some(&reason))?;
+        self.release_lease(&current)?;
+        self.member_failed(task, a.member.as_str(), &reason, true)?;
+        self.task_attention(
+            task,
+            AK::AssignmentEnded,
+            "分派启动失败",
+            json!({"assignment":a.id,"error":reason}),
+            &[("ack", "已读")],
+        )?;
+        Ok(())
+    }
+
     fn queue_reason(&self, a: &AssignmentInfo, reason: &str) -> Result<()> {
         self.store.conn().execute(
             "UPDATE assignments SET wait_reason=? WHERE id=? AND state='queued'",
@@ -374,12 +379,14 @@ impl Orchestrator {
             .member(a.member.as_str())
             .ok_or_else(|| Error::Config("成员已从配置删除".into()))?;
         let p = self.assignment_params(&a.id)?;
+        let (preparing, reserved) =
+            self.worktree_setup_slots(Some(&task.id), &task.team, &a.member);
         let active = self
             .task_assignments(&task.id)?
             .into_iter()
             .filter(uses_worker)
             .count();
-        if active >= team.superagent.max_workers as usize {
+        if active + preparing >= team.superagent.max_workers as usize {
             return self.queue_reason(a, "等待任务内的并发名额");
         }
         let previous = p
@@ -435,20 +442,25 @@ impl Orchestrator {
                 [id(previous.id.as_str(), "a_")?],
                 |r| r.get(0),
             )?;
-            if instances.iter().any(|i| {
-                i.team == task.team
-                    && i.instance.member == a.member
-                    && i.instance.index == n
-                    && Some(&i.session) != reuse.as_ref()
-            }) {
+            if reserved.contains(&n)
+                || instances.iter().any(|i| {
+                    i.team == task.team
+                        && i.instance.member == a.member
+                        && i.instance.index == n
+                        && Some(&i.session) != reuse.as_ref()
+                })
+            {
                 return self.queue_reason(a, "等待续接的原实例");
             }
             n
         } else {
             match (1..=member.max_instances).find(|n| {
-                !instances.iter().any(|i| {
-                    i.team == task.team && i.instance.member == a.member && i.instance.index == *n
-                })
+                !reserved.contains(n)
+                    && !instances.iter().any(|i| {
+                        i.team == task.team
+                            && i.instance.member == a.member
+                            && i.instance.index == *n
+                    })
             }) {
                 Some(n) => n,
                 None => return self.queue_reason(a, "等待该成员的空闲实例"),
@@ -489,6 +501,7 @@ impl Orchestrator {
             && let Some((prepared, _)) = &prepared
         {
             let path = self.assignment_cwd(prepared)?;
+            self.check_worktree_setup(&path)?;
             if !self.acquire_lease(task, a, &path)? {
                 return self.queue_reason(a, "等待已检出工作区的租约");
             }
@@ -520,7 +533,23 @@ impl Orchestrator {
                                 }),
                         );
                     }
-                    let intent = self.intent("worktree_add", json!({"task":task.id,"assignment":a.id,"path":path,"branch":branch,"repo":source,"base":base}))?;
+                    let exists = self.check_worktree_setup(&path)?;
+                    let pending_add: Option<i64> = self.store.conn().query_row(
+                        "SELECT id FROM intents WHERE kind='worktree_add'
+                         AND json_extract(data,'$.path')=? AND json_extract(data,'$.setup_required')=1",
+                        [path.to_string_lossy().as_ref()], |row| row.get(0),
+                    ).optional()?;
+                    let setup = root
+                        .setup_hook
+                        .as_deref()
+                        .filter(|_| !exists || pending_add.is_some());
+                    let intent = match pending_add {
+                        Some(intent) => intent,
+                        None => self.intent("worktree_add", json!({
+                            "task":task.id,"assignment":a.id,"path":path,"branch":branch,"repo":source,"base":base,
+                            "setup_required":setup.is_some(),
+                        }))?,
+                    };
                     if let Some(branch) = &branch {
                         worktree::ensure(
                             &worktree::Worktree {
@@ -534,6 +563,9 @@ impl Orchestrator {
                         .await?;
                     } else {
                         worktree::ensure_detached(&source, &path, &base, Some(&rules)).await?;
+                    }
+                    if let Some(command) = setup {
+                        return self.start_worktree_setup(task, a, instance, path, command, intent);
                     }
                     self.intent_done(intent)?;
                     path
@@ -605,6 +637,7 @@ impl Orchestrator {
                 });
             }
         }
+        let new_session = reuse.is_none();
         let session = match reuse {
             Some(s) => s,
             None => {
@@ -622,8 +655,9 @@ impl Orchestrator {
             }
         };
         // 先绑定,host 在启动时据此收窄工具表;状态在进程准备完成后再迁移。
-        self.store.conn().execute(
-            "UPDATE assignments SET instance=?,session_id=?,branch=? WHERE id=? AND state='queued'",
+        let bound = self.store.conn().execute(
+            "UPDATE assignments SET instance=?,session_id=?,branch=? WHERE id=? AND state='queued'
+             AND task_id IN (SELECT id FROM tasks WHERE state='running')",
             params![
                 index,
                 id(session.as_str(), "s_")?,
@@ -631,6 +665,13 @@ impl Orchestrator {
                 id(a.id.as_str(), "a_")?
             ],
         )?;
+        if bound == 0 {
+            if new_session {
+                self.router.close_session(&session)?;
+            }
+            self.release_lease(a)?;
+            return Ok(());
+        }
         if !self.host.is_running(&session) {
             let old_session = previous
                 .as_ref()
@@ -684,7 +725,16 @@ impl Orchestrator {
         } else {
             self.host.refresh_tools(&session).await?;
         }
-        self.change_assignment(&Caller::System, a, AE::Started, None)?;
+        if let Err(error) = self.change_assignment(&Caller::System, a, AE::Started, None) {
+            if !self.assignment_info(&a.id)?.state.is_terminal() {
+                return Err(error);
+            }
+            if self.host.is_running(&session) {
+                self.host.stop(&session).await?;
+            }
+            self.router.close_session(&session)?;
+            return Ok(());
+        }
         self.store.conn().execute(
             "UPDATE assignments SET started_at=? WHERE id=?",
             params![chrono::Utc::now().to_rfc3339(), id(a.id.as_str(), "a_")?],
@@ -752,7 +802,7 @@ impl Orchestrator {
     ) -> Result<AssignmentInfo> {
         let a = self.assignment_info(&aid)?;
         let task = self.task_info(&a.task)?;
-        Self::authorize_task(&caller, &task)?;
+        self.authorize_task(&caller, &task)?;
         self.require_assignment_control(&caller, &a)?;
         let next = self.stop_assignment(&caller, &a).await?;
         self.collab_notice(&caller, &task, format!("取消了分派 {aid}"))
@@ -779,6 +829,7 @@ impl Orchestrator {
         a: &AssignmentInfo,
     ) -> Result<AssignmentInfo> {
         let next = self.change_assignment(caller, a, AE::Cancelled, None)?;
+        self.cancel_worktree_setups(None, Some(&a.id)).await;
         if let Some(session) = &a.session {
             self.cancel_commands(session).await?;
             if self.host.is_running(session) {
@@ -961,7 +1012,7 @@ impl Orchestrator {
         p: ReadTranscriptParams,
     ) -> Result<HistoryPage> {
         let a = self.assignment_info(&p.assignment)?;
-        Self::authorize_task(&caller, &self.task_info(&a.task)?)?;
+        self.authorize_task_lookup(&caller, &self.task_info(&a.task)?)?;
         let session = a
             .session
             .ok_or_else(|| Error::InvalidState("分派还没有会话".into()))?;

@@ -376,6 +376,7 @@ impl Router {
         .map(|v| Ok(serde_json::from_str(&v?)?))
         .collect()
     }
+    /// 手动任务的 superagent 会丢弃系统提示并返回成功，避免接管与自动入队之间的竞态。
     pub async fn prompt(&self, session: &SessionId, prompt: Prompt) -> Result<()> {
         let op = self.operation(session);
         let _guard = op.lock().await;
@@ -384,8 +385,14 @@ impl Router {
             return Err(Error::NotFound(format!("会话 {session} 的实例未运行")));
         }
         self.store.conn().execute(
-            "INSERT INTO session_prompts(session_id,prompt) VALUES(?1,?2)",
-            params![seq_of(session.as_str()), serde_json::to_string(&prompt)?],
+            "INSERT INTO session_prompts(session_id,prompt)
+             SELECT s.id,?2 FROM sessions s LEFT JOIN tasks t ON t.id=s.task_id
+             WHERE s.id=?1 AND NOT (s.role='superagent' AND t.driver='me' AND ?3)",
+            params![
+                seq_of(session.as_str()),
+                serde_json::to_string(&prompt)?,
+                prompt.source == Source::System
+            ],
         )?;
         self.deliver_next(session).await
     }
@@ -422,8 +429,8 @@ impl Router {
             )?;
             tx.execute("DELETE FROM session_prompts WHERE id=?", [id])?;
             tx.execute(
-                "UPDATE sessions SET turn='running',merge_boundary=1,turn_id=? WHERE id=?",
-                params![format!("t_{id}"), seq_of(session.as_str())],
+                "UPDATE sessions SET turn='running',merge_boundary=1,turn_id=?,turn_source=? WHERE id=?",
+                params![format!("t_{id}"), serde_json::to_value(prompt.source)?.as_str(), seq_of(session.as_str())],
             )?;
             let mut text = String::new();
             let mut attachments = Vec::new();
@@ -534,7 +541,7 @@ impl Router {
                 error: error.clone(),
             },
         )?;
-        tx.execute("UPDATE sessions SET turn='idle',turn_id=NULL,merge_boundary=1,activity=NULL,stop_reason=?,turn_error=? WHERE id=?",params![serde_json::to_value(reason)?.as_str(),error,seq_of(session.as_str())])?;
+        tx.execute("UPDATE sessions SET turn='idle',turn_id=NULL,turn_source=NULL,merge_boundary=1,activity=NULL,stop_reason=?,turn_error=? WHERE id=?",params![serde_json::to_value(reason)?.as_str(),error,seq_of(session.as_str())])?;
         tx.commit()?;
         self.push(Push::SessionEvent(Arc::new(event)));
         self.push(Push::TurnState {
@@ -566,7 +573,7 @@ impl Router {
         }
         let conn = self.store.conn();
         let tx = conn.unchecked_transaction()?;
-        tx.execute("UPDATE sessions SET closed_at=?1,turn='idle',merge_boundary=1,activity=NULL WHERE id=?2",params![chrono::Utc::now().to_rfc3339(),seq_of(session.as_str())])?;
+        tx.execute("UPDATE sessions SET closed_at=?1,turn='idle',turn_source=NULL,merge_boundary=1,activity=NULL WHERE id=?2",params![chrono::Utc::now().to_rfc3339(),seq_of(session.as_str())])?;
         tx.execute(
             "DELETE FROM session_prompts WHERE session_id=?1",
             [seq_of(session.as_str())],

@@ -45,6 +45,7 @@ event_kinds! {
     // 命令工具
     ToolRequested => "tool_requested",
     ToolStateChanged => "tool_state_changed",
+    WorktreeSetupFinished => "worktree_setup_finished",
     CapabilityRequested => "capability_requested",
     CapabilityStateChanged => "capability_state_changed",
     AssignmentReplayChanged => "assignment_replay_changed",

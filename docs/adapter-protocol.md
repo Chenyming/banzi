@@ -219,6 +219,7 @@ agent 准备执行一个需要许可的工具时发出,**然后等待**。
 | `tool_call_id` | 对应会话流里的哪个工具调用。可以不带 |
 | `tool_name`、`input` | agent 自己的工具名和完整输入。banzi 只用来展示和记录 |
 | `action` | **归一后的动作**,banzi 的授权策略只看它,见下表 |
+| `proposed_diff` | 可选拟改动预览，数组元素为 `{path,old_path?,patch?}` |
 
 `action` 的取值:
 
@@ -256,7 +257,7 @@ agent 准备执行一个需要许可的工具时发出,**然后等待**。
 → {"id":"q1","result":{"answer":"保留旧配置"}}
 ```
 
-`options` 为空表示自由回答。谁来回答由 banzi 决定(superagent 或我),agent 程序不需要知道。
+`options` 为空表示自由回答。选项也可使用 `{id,label,desc?}` 结构，选择后 `answer` 返回该选项的 `id`。字符串选项的文本同时用作 ID 与显示名称。谁来回答由 banzi 决定。
 
 ### 5.7 `session/cancel`
 

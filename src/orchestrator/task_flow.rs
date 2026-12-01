@@ -60,7 +60,7 @@ impl Orchestrator {
     }
     pub(super) fn task_tree(&self, caller: Caller, task: TaskId) -> Result<TaskTree> {
         let info = self.task_info(&task)?;
-        Self::authorize_task(&caller, &info)?;
+        self.authorize_task_lookup(&caller, &info)?;
         let attention = if matches!(caller, Caller::Superagent { .. }) {
             vec![]
         } else {
@@ -181,6 +181,18 @@ impl Orchestrator {
             index,
         };
         let cwd = self.dirs.task(&task.team, &task.id);
+        let goal: String = self.store.conn().query_row(
+            "SELECT prompt FROM tasks WHERE id=?",
+            [id(task.id.as_str(), "t_")?],
+            |row| row.get(0),
+        )?;
+        let system_prompt = format!(
+            "{}\n当前任务 {} 的目标：{}\n任务计划路径：{}",
+            prompts::superagent_system_prompt(team, &self.team_rules(team)?),
+            task.id,
+            goal,
+            self.dirs.task_plan(&task.team, &task.id).display(),
+        );
         let session = self.router.create_session(NewSession {
             team: task.team.clone(),
             instance: instance.clone(),
@@ -191,7 +203,6 @@ impl Orchestrator {
             title: Some(task.title.clone()),
         })?;
         let intent = self.intent("launch", json!({"task":task.id,"session":session.id}))?;
-        let rules = self.team_rules(team)?;
         let resume = self
             .host
             .resume_candidate(
@@ -218,7 +229,7 @@ impl Orchestrator {
                         writable: false,
                     })
                     .collect(),
-                system_prompt: prompts::superagent_system_prompt(team, &rules),
+                system_prompt,
                 extra_deny_tools: vec![],
                 mcp_servers: Default::default(),
                 skills: crate::skills::session_skills(
@@ -298,6 +309,48 @@ impl Orchestrator {
             .prompt(session, prompt(text, Source::System))
             .await
     }
+    async fn notify_superagent_handover(&self, task: &TaskInfo) -> Result<()> {
+        let Some(session) = &task.superagent_session else {
+            return Ok(());
+        };
+        let changes = {
+            let conn = self.store.conn();
+            let mut query = conn.prepare(
+                "SELECT kind,assignment_id FROM events WHERE task_id=?1 AND assignment_id IS NOT NULL
+                 AND seq > COALESCE((SELECT MAX(seq) FROM events WHERE task_id=?1 AND kind='task_taken_over'),0)
+                 AND kind IN ('assignment_created','assignment_state_changed','assignment_reported','merge_step_done')
+                 ORDER BY seq",
+            )?;
+            query
+                .query_map([id(task.id.as_str(), "t_")?], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        AssignmentId::from_seq(row.get(1)?),
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        let assignments = self.task_assignments(&task.id)?;
+        let summary: Vec<_> = changes
+            .iter()
+            .filter_map(|(kind, aid)| {
+                assignments.iter().find(|a| &a.id == aid).map(|a| json!({
+                "event":kind, "assignment":a.id, "member":a.member, "request":a.request,
+                "state":a.state, "summary":a.report.as_ref().map(|r| &r.summary), "merged":a.merged,
+            }))
+            })
+            .collect();
+        let pending: Vec<_> = self
+            .capability_requests(&task.id)?
+            .into_iter()
+            .filter(|r| r.state == CapabilityRequestState::Pending)
+            .collect();
+        self.router.prompt(session, prompt(format!(
+            "已开启自动编排。请按当前任务状态继续。\n手动期间的分派与合并轨迹：{}\n待分派请求：{}",
+            serde_json::to_string(&summary)?,serde_json::to_string(&pending)?,
+        ),Source::System)).await
+    }
+
     pub(super) async fn load_skills(
         &self,
         team: &TeamId,
@@ -351,6 +404,7 @@ impl Orchestrator {
                 .map(|(id, label)| AttentionOption {
                     id: (*id).into(),
                     label: (*label).into(),
+                    desc: None,
                 })
                 .collect(),
         })
@@ -363,7 +417,7 @@ impl Orchestrator {
         summary: String,
     ) -> Result<TaskInfo> {
         let task = self.task_info(&task)?;
-        Self::authorize_task(&caller, &task)?;
+        self.authorize_task(&caller, &task)?;
         if action == TE::Cancelled {
             Self::require_me(&caller)?;
         }
@@ -399,6 +453,7 @@ impl Orchestrator {
             for member in &curators {tx.execute("INSERT OR IGNORE INTO curator_runs(task_id,member) VALUES(?,?)",params![id(task.id.as_str(),"t_")?,member])?;}
             Ok(())
         })?;
+        self.cancel_worktree_setups(Some(&task.id), None).await;
         for request in self.capability_requests(&task.id)? {
             self.close_capability_notice(&caller, &request.id, "task_closed")?;
         }
@@ -437,7 +492,7 @@ impl Orchestrator {
     ) -> Result<()> {
         let a = self.assignment_info(&p.assignment)?;
         let task = self.task_info(&a.task)?;
-        Self::authorize_task(&caller, &task)?;
+        self.authorize_task(&caller, &task)?;
         if a.state.is_terminal() || a.state == AS::Queued {
             return Err(Error::InvalidState("分派当前不接受消息".into()));
         }
@@ -512,7 +567,7 @@ impl Orchestrator {
     }
     pub(super) async fn write_plan_flow(&self, caller: Caller, p: SharedWriteParams) -> Result<()> {
         let task = self.task_info(&task_required(p.task)?)?;
-        Self::authorize_task(&caller, &task)?;
+        self.authorize_task(&caller, &task)?;
         if !matches!(task.state, TS::Running | TS::Planning) {
             return Err(Error::InvalidState("任务当前不能修改计划".into()));
         }
@@ -574,10 +629,23 @@ impl Orchestrator {
         driver: Driver,
     ) -> Result<TaskInfo> {
         Self::require_me(&caller)?;
+        let launch = self.launching.lock().await;
         let task = self.task_info(&task)?;
         if task.state.is_terminal() {
             return Err(Error::InvalidState("任务已结束".into()));
         }
+        if driver == task.driver {
+            return Ok(task);
+        }
+        let resume_auto = driver.auto_wake() && task.state != TS::New;
+        let already_running = task
+            .superagent_session
+            .as_ref()
+            .is_some_and(|s| self.host.is_running(s));
+        if resume_auto {
+            self.start_superagent(&task).await?;
+        }
+        let task_seq = id(task.id.as_str(), "t_")?;
         self.mutate(
             self.event(
                 &caller,
@@ -591,37 +659,46 @@ impl Orchestrator {
                 json!({"driver":driver}),
             ),
             |tx| {
-                tx.execute(
-                    "UPDATE tasks SET driver=?,updated_at=? WHERE id=?",
-                    params![
-                        name(&driver)?,
-                        chrono::Utc::now().to_rfc3339(),
-                        id(task.id.as_str(), "t_")?
-                    ],
-                )?;
+                if tx.execute(
+                    "UPDATE tasks SET driver=?,updated_at=? WHERE id=? AND ended_at IS NULL",
+                    params![name(&driver)?, chrono::Utc::now().to_rfc3339(), task_seq],
+                )? != 1
+                {
+                    return Err(Error::InvalidState("任务已结束".into()));
+                }
+                if driver == Driver::Me {
+                    tx.execute(
+                        "DELETE FROM session_prompts WHERE session_id IN
+                         (SELECT id FROM sessions WHERE task_id=? AND role='superagent')
+                         AND json_extract(prompt,'$.source')='system'",
+                        [task_seq],
+                    )?;
+                }
                 Ok(())
             },
         )?;
-        if driver.has_superagent() && task.state != TS::New {
-            let _launch = self.launching.lock().await;
-            if task
-                .superagent_session
-                .as_ref()
-                .is_none_or(|s| !self.host.is_running(s))
-                && self.host.running_count()
-                    >= self.config.current().global.limits.max_agents_total as usize
-            {
-                return Err(Error::LimitExceeded("没有 superagent 进程名额".into()));
+        if driver == Driver::Me {
+            if let Some(session) = &task.superagent_session {
+                self.runtime
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .wake_queues
+                    .remove(session);
             }
-            self.start_superagent(&task).await?;
-            self.prompt_superagent(&task.id).await?;
+        } else if resume_auto {
+            if task.driver == Driver::Me && already_running {
+                self.notify_superagent_handover(&task).await?;
+            } else if !already_running {
+                self.prompt_superagent(&task.id).await?;
+            }
         }
+        drop(launch);
         self.schedule().await?;
         self.task_info(&task.id)
     }
     pub(super) async fn ask_me_flow(&self, caller: Caller, p: AskMeParams) -> Result<AttentionId> {
         let task = self.task_info(&task_required(p.task)?)?;
-        Self::authorize_task(&caller, &task)?;
+        self.authorize_task(&caller, &task)?;
         if !matches!(caller, Caller::Superagent { .. }) {
             return Err(Error::Denied("只有 superagent 可以 ask_me".into()));
         }
@@ -643,7 +720,7 @@ impl Orchestrator {
         p: RequestAccessParams,
     ) -> Result<String> {
         let task = self.task_info(&task_required(p.task.clone())?)?;
-        Self::authorize_task(&caller, &task)?;
+        self.authorize_task(&caller, &task)?;
         if !matches!(caller, Caller::Superagent { .. }) {
             return Err(Error::Denied("只有 superagent 可请求目录访问".into()));
         }
@@ -893,6 +970,17 @@ impl Orchestrator {
         params: crate::memory::ProposeParams,
     ) -> Result<crate::memory::Proposal> {
         let info = self.router.get_session(session)?;
+        if info.role == SessionRole::Superagent
+            && let Some(task) = &info.task
+        {
+            self.authorize_task(
+                &Caller::Superagent {
+                    task: task.clone(),
+                    session: session.clone(),
+                },
+                &self.task_info(task)?,
+            )?;
+        }
         let proposal = self
             .memory
             .propose(
@@ -928,10 +1016,12 @@ impl Orchestrator {
                 AttentionOption {
                     id: "accept".into(),
                     label: "接受".into(),
+                    desc: None,
                 },
                 AttentionOption {
                     id: "reject".into(),
                     label: "拒绝".into(),
+                    desc: None,
                 },
             ],
         })?;
@@ -1016,9 +1106,12 @@ impl Orchestrator {
     }
     pub async fn get_team(&self, caller: Caller) -> Result<Value> {
         let task = match &caller {
-            Caller::Superagent { task, .. } | Caller::Member { task, .. } => {
-                self.task_info(task)?
+            Caller::Superagent { task, .. } => {
+                let info = self.task_info(task)?;
+                self.authorize_task_lookup(&caller, &info)?;
+                info
             }
+            Caller::Member { task, .. } => self.task_info(task)?,
             _ => return Err(Error::Denied("此工具需要任务身份".into())),
         };
         let config = self.config.current();

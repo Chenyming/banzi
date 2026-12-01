@@ -504,6 +504,7 @@ fn team_summaries(services: &Services) -> Vec<TeamSummary> {
                     .map(|(name, root)| RootSummary {
                         name: name.clone(),
                         path: crate::paths::expand_tilde(&root.path),
+                        setup_hook: root.setup_hook.clone(),
                     })
                     .collect(),
                 templates: team.templates.iter().map(|t| t.id.clone()).collect(),

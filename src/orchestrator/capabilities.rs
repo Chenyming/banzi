@@ -316,7 +316,7 @@ impl Orchestrator {
             ))),
             (None, Some(request)) => {
                 let info = request_on(&self.store.conn(), &request)?;
-                Self::authorize_task(&caller, &self.task_info(&info.task)?)?;
+                self.authorize_task_lookup(&caller, &self.task_info(&info.task)?)?;
                 Ok(LookupResult::Capability(Box::new(info)))
             }
             _ => Err(Error::InvalidParams("请指定一个分派或能力请求".into())),
@@ -336,7 +336,7 @@ impl Orchestrator {
         let request = CapabilityRequestId::from(reference.request.to_string());
         let info = request_on(&self.store.conn(), &request)?;
         let task = self.task_info(&info.task)?;
-        Self::authorize_task(&caller, &task)?;
+        self.authorize_task(&caller, &task)?;
         if info.state.is_terminal() {
             return Err(Error::InvalidState("能力请求已经结束".into()));
         }
@@ -588,7 +588,7 @@ impl Orchestrator {
         request: &CapabilityRequestInfo,
         notified: Option<&str>,
     ) -> Result<()> {
-        let driver = if task.driver.has_superagent() {
+        let driver = if task.driver.auto_wake() {
             "superagent"
         } else {
             "me"

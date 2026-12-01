@@ -132,7 +132,7 @@ async fn protocol_version_mismatch_is_rejected() {
     let (reader, mut writer) = stream.into_split();
     let hello = json!({
         "jsonrpc": "2.0", "id": 1, "method": "hello",
-        "params": { "protocol": 7, "client": { "name": "old-app", "version": "0" } }
+        "params": { "protocol": 8, "client": { "name": "old-app", "version": "0" } }
     });
     writer
         .write_all(format!("{hello}\n").as_bytes())
@@ -146,7 +146,7 @@ async fn protocol_version_mismatch_is_rejected() {
         .unwrap();
     let reply: Value = serde_json::from_str(&line).unwrap();
     // 返回双方版本(R-API-2)。
-    assert_eq!(reply["error"]["data"]["client"], 7);
+    assert_eq!(reply["error"]["data"]["client"], 8);
     assert_eq!(
         reply["error"]["data"]["server"],
         banzi::api::PROTOCOL_VERSION

@@ -45,12 +45,8 @@ pub enum AttentionKind {
     BreakerOpened,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AttentionOption {
-    /// 应答时回传的标识,如 `allow`、`deny`、`approve`、`reject`。
-    pub id: String,
-    pub label: String,
-}
+// 选项 ID 也是 attention/answer 回传的值。
+pub use crate::event::QuestionOption as AttentionOption;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AttentionItem {

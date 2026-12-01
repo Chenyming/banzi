@@ -1,6 +1,6 @@
 # banzi 协议接口文档
 
-协议版本 **8**,与 `src/api/mod.rs::PROTOCOL_VERSION` 一致。客户端和服务端必须同时升级,不兼容旧版本。真实引擎及整体验收范围见 [HANDOFF](../HANDOFF.md)。[fake 环境](06-fake.md) 可用于客户端开发。
+协议版本 **9**,与 `src/api/mod.rs::PROTOCOL_VERSION` 一致。客户端和服务端必须同时升级,不兼容旧版本。真实引擎及整体验收范围见 [HANDOFF](../HANDOFF.md)。[fake 环境](06-fake.md) 可用于客户端开发。
 
 ## 连接、身份和错误
 
@@ -11,8 +11,8 @@
 连接后先调用 `hello`:
 
 ```json
-{"jsonrpc":"2.0","id":1,"method":"hello","params":{"protocol":8,"client":{"name":"banzi-android","version":"0.1.0"},"token":"设备令牌"}}
-{"jsonrpc":"2.0","id":1,"result":{"server_id":"服务端持久ID","version":"0.1.0","protocol":8,"device":"phone","capabilities":["teams","sessions","attention","tasks","board","memory","files","breakers"]}}
+{"jsonrpc":"2.0","id":1,"method":"hello","params":{"protocol":9,"client":{"name":"banzi-android","version":"0.1.0"},"token":"设备令牌"}}
+{"jsonrpc":"2.0","id":1,"result":{"server_id":"服务端持久ID","version":"0.1.0","protocol":9,"device":"phone","capabilities":["teams","sessions","attention","tasks","board","memory","files","breakers"]}}
 ```
 
 本机不需要 `token`,身份为 `local`;WebSocket 必填设备令牌。设备令牌只在创建时返回一次,服务端保存哈希。`server_id` 变更时客户端不能沿用旧游标。服务能力表示接口已接线,运行中会话的引擎能力见 `SessionInfo.capabilities`。转接程序在本机通过 `mcp:{session,token}` 握手,随后只能调用 `mcp/message`。
@@ -115,9 +115,13 @@ SessionInfo 字段: `id,team,member,instance,task,assignment,role,driver,taken_o
 | `tasks/fail` | `{task,reason}` | TaskInfo |
 | `board/get` | `{}` | `{agents_running,agents_max,running,queued,recent,teams,direct_sessions,cursor}` |
 
-TeamSummary 的 `roots` 是登记根目录数组，每项包含 `name` 和展开 `~` 后的 `path`，配置损坏的项目组返回空数组。任务创建后即可使用 `task_dir` 浏览工作区，或使用 `plan_path` 读取 `PLAN.md`。
+TeamSummary 的 `roots` 是登记根目录数组，每项包含 `name` 和展开 `~` 后的 `path`，配置损坏的项目组返回空数组。已配置初始化命令的根目录还返回 `setup_hook`，配置入口为服务端 TOML。任务创建后即可使用 `task_dir` 浏览工作区，或使用 `plan_path` 读取 `PLAN.md`。
 
 TaskTree 为 `{task:TaskInfo,assignments:[AssignmentInfo],capability_requests:[CapabilityRequestInfo],attention:[AttentionItem],cursor}`。TaskInfo 含 `id,team,task_dir,plan_path,title,driver,state,wait_reason,plan_approval,plan_approved,assignment_replay,superagent_session,cost_usd,wakeups,created_at,updated_at,ended_at,summary`。TaskState: `new/planning/awaiting_plan/running/waiting_for_me/done/failed/cancelled`。AssignmentState: `queued/running/waiting/blocked/done/failed/cancelled/interrupted`。`report done` 才算分派完成,普通回复结束不算。
+
+任务进入运行阶段时启动 superagent，会话占用一个实例名额。`me` 模式下可直接向其会话发 `sessions/prompt`。只读工具允许查询本任务，修改性编排调用仅在用户直接发起的轮次内放行。切回 `me` 时清理待投递的自动唤醒，切回自动编排时向常驻会话发送自上次切到 `me` 以来的分派与合并摘要。
+
+`tasks/trace` 的 `worktree_setup_finished` 事件包含分派 ID、`success`、`log_path` 和 `outcome`。初始化失败会阻止启动成员。
 
 ### 能力请求与代分派
 
@@ -129,7 +133,7 @@ TaskTree 为 `{task:TaskInfo,assignments:[AssignmentInfo],capability_requests:[C
 
 ## 待处理项
 
-`attention/list {}` → 当前未处理项数组。每项为 `{id,kind,team,task,assignment,session,title,payload,options,created_at,resolution?}`。options 是 `{id,label}` 数组;回答必须使用实际返回的 option id。resolution 为 `{by,at,answer}`。失效由 system 处理,不能继续放行。
+`attention/list {}` → 当前未处理项数组。每项为 `{id,kind,team,task,assignment,session,title,payload,options,created_at,resolution?}`。options 是 `{id,label,desc?}` 数组;回答必须使用实际返回的 option id。resolution 为 `{by,at,answer}`。失效由 system 处理,不能继续放行。
 
 `attention/answer` 的参数把 Answer **平铺**,不是嵌套 `answer`:
 
@@ -141,8 +145,8 @@ TaskTree 为 `{task:TaskInfo,assignments:[AssignmentInfo],capability_requests:[C
 
 | kind | payload 重点 | 应答用途 |
 |---|---|---|
-| permission | action、tool_name、input、tool_call_id | allow / deny |
-| question | question 或成员问题上下文 | text 回答 |
+| permission | action、tool_name、input、tool_call_id、可选 proposed_diff | allow / deny |
+| question | question 或成员问题上下文，结构化备选项见 options | 使用 option 提交一个 id，或用 text 自由回答 |
 | plan_approval | 计划内容/路径 | approve / reject,可附意见 |
 | merge_confirm | assignments | merge / reject |
 | access_request | member、path、reason | 确认已读;仍需修改配置 |
@@ -152,6 +156,8 @@ TaskTree 为 `{task:TaskInfo,assignments:[AssignmentInfo],capability_requests:[C
 | capability_request | request、assignment、capability、args | 通过 tasks/assign 分派或 tasks/cancel_tool 取消 |
 | assignment_ended | 分派结果 | 确认已读 |
 | breaker_opened | target、reason | reset |
+
+`proposed_diff` 为 `[{path,old_path?,patch?}]`，只有适配器提供时才返回。会话提问的应答同时带 `option` 和 `text` 时，以 `option` 的选项 ID 为准。发送自由文本时，请省略 `option` 或传 `null`。
 
 不同来源的 payload 可以有补充字段,客户端展示完整载荷,不从标题猜动作。
 
@@ -191,6 +197,7 @@ restart 令 daemon 退出,由服务管理器重启;drain 会拒绝新轮次,等�
 | 3 | 2026-11-14 | attention 独立持久游标;turn_state 终止原因与错误;SessionInfo.cwd、TaskInfo.plan_approved、sessions/set_model;完成接口目录 |
 | 4 | 2026-11-14 | memory_propose 增加可选 path,支持审阅已有记忆修改;config_changed 记录加载结果 |
 | 8 | 2026-12-01 | 项目组与任务路径、会话设置与引擎能力快照、任务与会话 ID 分页、目录截断和 UTF-8 续读 |
+| 9 | 2026-12-02 | 常驻 superagent、worktree 初始化、拟改动和结构化提问选项 |
 
 协议 4 新增记忆工具参数 `memory_propose {layer,path?,content,evidence}`。省略 path 创建条目;填写已有根目录 Markdown 文件名(可含 `_index.md`)提出修改,不能是路径或符号链接。content 是新的完整正文;系统附加本次来源。提议保存旧内容并展示删除/新增 diff,批准时原文发生变化则拒绝覆盖,需要重新提议。所有改动仍走人工审阅。
 

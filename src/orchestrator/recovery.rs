@@ -148,6 +148,7 @@ impl Orchestrator {
                         let actual = std::fs::read_to_string(path.join("PLAN.md"))?;
                         if saved != content || actual != content { return Ok(false); }
                     }
+                    "worktree_add" if data["setup_required"] == true => return Ok(false),
                     "worktree_add" => {
                         let (Some(path),Some(repo),Some(base)) = (data["path"].as_str(),data["repo"].as_str(),data["base"].as_str()) else { return Ok(false); };
                         if !std::path::Path::new(path).join(".git").exists() { return Ok(false); }
@@ -213,6 +214,7 @@ impl Orchestrator {
 
     pub(super) async fn recover_task_flow(&self, caller: Caller, task: TaskId) -> Result<TaskInfo> {
         Self::require_me(&caller)?;
+        let launch = self.launching.lock().await;
         let task = self.task_info(&task)?;
         if task.state != TS::WaitingForMe {
             return Err(Error::InvalidState("任务不是等待恢复状态".into()));
@@ -229,7 +231,7 @@ impl Orchestrator {
             })
             .collect();
         // 无法确认是否送达的 prompt 由使用者核对;保留意图作为审计证据,不据此自动补发。
-        let target = if task.driver.has_superagent() && task.plan_approval && !task.plan_approved {
+        let target = if task.driver.auto_wake() && task.plan_approval && !task.plan_approved {
             if self
                 .router
                 .attention
@@ -244,6 +246,7 @@ impl Orchestrator {
         } else {
             TS::Running
         };
+        self.start_superagent(&task).await?;
         let assignments = self.task_assignments(&task.id)?;
         self.mutate(self.event(&caller,&task,None,EK::TaskStateChanged,json!({"state":target,"recovered":true})),|tx|{
             if tx.execute("UPDATE tasks SET state=?,wait_reason=NULL,updated_at=? WHERE id=? AND state='waiting_for_me'",params![name(&target)?,chrono::Utc::now().to_rfc3339(),id(task.id.as_str(),"t_")?])?!=1{return Err(Error::InvalidState("任务已被另一请求恢复".into()));}
@@ -253,10 +256,10 @@ impl Orchestrator {
             }}Ok(())
         })?;
         self.resolve_notices(&caller, &pending, "recover")?;
-        if task.driver.has_superagent() {
-            self.switch_driver(caller, task.id.clone(), task.driver)
-                .await?;
+        if task.driver.auto_wake() {
+            self.prompt_superagent(&task.id).await?;
         }
+        drop(launch);
         self.schedule().await?;
         self.task_info(&task.id)
     }

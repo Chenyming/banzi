@@ -38,7 +38,7 @@
 
 **我驱动的场景:**
 
-1. 我用 `banzi tasks create --team zed "发版前检查"` 建一个任务(默认由我驱动,不启动 superagent),或在编辑器中用 `banzi acp --team zed --task <id> --member reviewer` 直接在任务里开一个 reviewer 会话。
+1. 我用 `banzi tasks create --team zed "发版前检查"` 建一个任务(默认由我驱动，常驻 superagent 接收直接对话),或在编辑器中用 `banzi acp --team zed --task <id> --member reviewer` 直接在任务里开一个 reviewer 会话。
 2. 我自己用 `tasks assign` 分派 reviewer 和 server-dev。成员提交编译请求后，我看到待分派请求，使用 `tasks assign … --request <id>` 指定执行成员。我查看结果后用 `tasks merge` 合并、`tasks finish` 结束。
 3. 结束时 `tasks save-template`:系统从事件表提取分派序列(成员、说明、顺序、工具)生成模板草案,我编辑后放进项目组配置。
 4. 下次同类任务,我 `tasks create --template release-check --driver superagent`,superagent 拿着模板中的参考流程代劳;我仍随时可以插手或接管。

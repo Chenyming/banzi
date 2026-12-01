@@ -78,6 +78,8 @@ pub struct RootConfig {
     /// 登记的命令:键被命令工具引用;`check` 在每次合并后运行(R-WS-5)。
     #[serde(default)]
     pub commands: BTreeMap<String, String>,
+    /// 新建成员 worktree 时执行的管理员登记命令。
+    pub setup_hook: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

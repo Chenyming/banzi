@@ -1,6 +1,6 @@
 # banzi 开发交接文档
 
-> 2026-12-01 更新，对应设计文档 v0.5.0。供后续开发和验收使用。
+> 2026-12-02 更新，对应设计文档 v0.5.0。供后续开发和验收使用。
 > 本文记录实现、验证、剩余工作和设计偏离。它不重复设计文档的内容,只给指向。
 
 ## 1. 现状
@@ -9,12 +9,12 @@
 
 | 项 | 当前验证状态 |
 |---|---|
-| 常规测试 | 2026-12-01，macOS arm64 的协议 v8 常规回归通过 162 项，13 项真实引擎或独立测试卷用例按默认配置跳过。Linux arm64 上一次全量记录为 2026-11-30 的 155 项。详见第 10 节 |
+| 常规测试 | 2026-12-02，macOS arm64 的协议 v9 常规回归通过 166 项，13 项真实引擎或独立测试卷用例按默认配置跳过。Linux arm64 上一次全量记录为 2026-11-30 的 155 项。详见第 10 节 |
 | 真实 Codex | 0.156.0 + `gpt-5.6-luna`:有效配置基线通过;原生记忆 v1/v2 正负 canary、options 冲突拒绝、resume/换模式通过。旧 workspace requirements 失败是探针配置错误,不是已证实的上游阻塞 |
 | 真实任务 | 用户驱动和 superagent 驱动的并行、审查、续接与合并均通过。会话及任务接管、插话、分派轮次上限和构建请求往返已实测 |
 | ACP | macOS 上 fake 与真实 Codex 均通过空闲重启和活动输出、审批等待、工具等待期间的强杀，以及持续离线的验收。重连期限覆盖握手和恢复，旧 prompt 不重发，迟到审批失效 |
-| 数据库 | 追加迁移 v2–v8，覆盖事件与队列、检查点、attention 通知流、整理队列、resume 签名、能力请求和自研会话快照 |
-| 协议 | banzi v8，外置适配器 v2。接口目录见 [协议文档](api/README.md) |
+| 数据库 | 追加迁移 v2–v9，覆盖事件与队列、检查点、attention 通知流、整理队列、resume 签名、能力请求和自研会话快照 |
+| 协议 | banzi v9，外置适配器 v2。接口目录见 [协议文档](api/README.md) |
 | 能力请求 | 已实现手动分派、superagent 分派、默认关闭的任务级历史代分派、检出与构建交接，由 fake 集成测试覆盖。Android 客户端仍使用 acp-mux |
 | 运行辅助 | stderr 轮转、周期清理、配置重载事件、drain、adapter-check 已实现;systemd/launchd/CI 模板已提供,未安装或远端运行 |
 
@@ -53,7 +53,7 @@ banzi fake-agent                              # 说适配器协议的参考程�
 | 方案设计与实现 | [design/banzi-03-方案设计与实现.md](design/banzi-03-方案设计与实现.md) | 配置、机制、协议、实测清单 |
 | 开发计划 | [design/banzi-04-开发计划.md](design/banzi-04-开发计划.md) | 阶段划分和每阶段的验收 |
 | 本文 | `HANDOFF.md` | 设计要点、目录、分阶段指南和验证记录 |
-| 接口文档 | [api/README.md](api/README.md) | banzi 协议 v8，含方法目录与游标规则 |
+| 接口文档 | [api/README.md](api/README.md) | banzi 协议 v9，含方法目录与游标规则 |
 | 适配器协议 | [adapter-protocol.md](adapter-protocol.md) | 外置适配器（自研 agent、边车）与 banzi 之间的协议 v2，banzi 一侧已实现 |
 
 规则(来自方向讨论):下层文档与上层冲突时以上层为准。代码注释里的 `R-TASK-5` 指需求编号,"方案 4.3"指方案文档的章节。
@@ -155,7 +155,7 @@ banzi 给 agent 的工具(编排、上报、命令工具)也由适配器负责�
 
 superagent 和成员用同一种定义,**差别全部由位置决定、由系统强制**,代码里对应三处:工具表按 `SessionRole` 生成(`tools::catalog::tools_for`);`host/spec.rs` 给 superagent 位置的会话加 `SessionSpec::deny_actions`(禁改文件、禁执行命令、禁起子 agent,适配器映射成引擎的工具名);`Orchestrator::authorize` 对 superagent 位置的这类权限请求直接拒绝(给禁不掉工具的引擎兜底)。不要通过在 agent 定义里写 `deny_tools`、或者靠提示词来实现这些约束。
 
-我和 superagent 是同一级的编排者:任务的驱动方默认是我(`Driver::Me`),此时不启动 superagent;`hand_over_task` 让它接入,`take_over_task` 拿回来;模板可以指定一开始就交给它。
+我和 superagent 是同一级的编排者。默认由我驱动（`Driver::Me`），常驻 superagent 可响应直接对话。`hand_over_task` 开启自动唤醒，`take_over_task` 切回手动。
 
 ### 3.4 身份和连接
 
@@ -428,10 +428,12 @@ acp-mux 用 smol,banzi 用 tokio;迁移的是逻辑,不是照搬代码。
 | 65 | 原始日志 flush 失败 | flush/sync 失败后保持失败状态,丢弃后续输入;close 即使失败也等待工作线程退出,不隐式重试缓冲数据、不压缩/删除原文 | 独立卷 ENOSPC 复现原 flush 失败后释放容量会静默恢复,违反“落盘失败停止记录”的契约;避免关闭失败后后台写入与恢复截尾竞争 | 已复现失败并修复,真实卷回归通过 |
 | 66 | 规则文件审批兜底 | 归一 Edit 路径包含 AGENTS.md/CLAUDE.md(含嵌套、大小写变体与能解析的符号链接)时系统拒绝并记录,优先于成员自动批准;Codex 移动文件同时提供源、目的路径 | 仅覆盖实际进入 banzi 的文件审批,不宣称拦住无审批写入、任意 shell/外部工具。0.156.0 实测拒绝 read 文件名 glob,精确清单漏掉新目录,批准提权可绕过 profile;完整 R-MEM-5 禁写仍未完成 | 审批兜底已实现并回归;完整约束未完成 |
 | 67 | Web 端架构定稿与协议 v8 规划（2026-12-01） | Web 网页端采用反向代理静态托管 + 同仓 `web/` + 首版 W1+W2（见 `docs/web-backend.md`、`docs/gui-spec.md`）；配套将工作区文件浏览补齐（`TeamSummary.roots`、`TaskInfo.task_dir`/`plan_path`、`files/read` UTF-8 字符边界分段对齐与 `limit` 下限 4、`workspace/browse` 普通文件增 `size` 且超 2000 项截断返回 `truncated: true`；注：`tasks/<task>/worktrees/` 已在 `files.rs` 现有 `tasks` 白名单内）、`SessionInfo.settings`/`capabilities` 与 `tasks/list`/`sessions/list` 可选分页统一规划进协议 v8 | 消除根目录发现缺口、中文大文件分段误报与多端硬编码引擎名问题，避免零碎升协议版本；不改 SQLite schema，不引入多用户或 PTY 流 | 后端与接口文档已升级为 v8；Web 客户端另行实施 |
-| 68 | 常驻 superagent 与 `me` 模式语义调整（2026-12-01） | 调整 `banzi-02`（R-TASK-11/R-TASK-14）、`banzi-03`（§4.3/§4.5/§4.8）与 `docs/gui-spec.md`（v0.8）：任务始终常驻 superagent；`driver = me` 仅关闭系统自动唤醒，保留我直接向 superagent 对话时触发的查询与编排执行能力，同时保留直连成员能力 | 避免切到 `me` 后 superagent 沦为无法协助的旁观者，贴合“我口头指挥 SA 编排 + 随时直连成员”的真实心智 | 设计与需求文档已更新；后端 `task_flow.rs` / `db.rs` 尚待实现（当前后端 `me` 仍不启动 SA 且拒绝其工具调用） |
-| 69 | 待实现 | 仓库级 Worktree `setup_hook`：Team `roots` 配置支持可选初始化脚本，创建成员 worktree 时自动执行并输出日志（见 `docs/gui-spec.md` §4.5） |
-| 70 | 待实现 | 结构化审批/提问载荷升级：`permission` 增加可选 `proposed_diff` 预览，`question` 增加可选 `options` 多选决策数组（见 `docs/gui-spec.md` §4.5） |
+| 68 | 常驻 superagent 与 `me` 模式语义调整（2026-12-01） | 调整 `banzi-02`（R-TASK-11/R-TASK-14）、`banzi-03`（§4.3/§4.5/§4.8）与 `docs/gui-spec.md`（v0.8）：任务始终常驻 superagent；`driver = me` 仅关闭系统自动唤醒，保留我直接向 superagent 对话时触发的查询与编排执行能力，同时保留直连成员能力 | 避免切到 `me` 后 superagent 沦为无法协助的旁观者，贴合“我口头指挥 SA 编排 + 随时直连成员”的真实心智 | 后端已实现，SQLite v9 记录活动轮次来源 |
+| 69 | 已实现 | 仓库级 Worktree `setup_hook`：Team `roots` 配置支持可选初始化脚本，创建成员 worktree 时自动执行并输出日志（见 `docs/gui-spec.md` §4.5） |
+| 70 | 已实现 | 结构化审批/提问载荷升级：`permission` 增加可选 `proposed_diff` 预览，`question` 增加可选 `options` 多选决策数组（见 `docs/gui-spec.md` §4.5） |
 | 71 | 已定稿 | GUI 视觉与交互终版定稿为方向 A（One Dark/Light + `shadcn/ui` New York + 非原生 `Select` + 三端统一 Web 架构），终版可交互原型已留存 `docs/prototypes/banzi-gui-direction-a.html`，规格见 `docs/gui-spec.md` v0.15 |
+
+任意回复分叉尚需确定历史截点及引擎能力契约。现行引擎接口可处理会话级恢复与分叉，未提供从指定回复截断后分叉的统一语义。
 
 ### v0.5.0 事件模型的落地约定
 
@@ -464,6 +466,15 @@ App 是独立开发线;pi/opencode/自研 agent 和定期记忆整理仍属于�
 - **第 8 节里标"待确认"的各条。**
 
 ## 10. 验证记录
+
+### 2026-12-02 后端审核跟进
+
+[审核报告](reviews/2026-12-02-5def3d4-backend-review.md)中的初始化问题已修复。初始化期间分派保持排队，预留任务内和成员名额。测试覆盖并行调度、切换驱动方、取消后回收进程、建树失败、配置热加载及失败目录复用。手动模式下 superagent 意外退出仍挂起任务，回归验证了显式恢复及交接轮次的来源切换。
+
+### 2026-12-02 客户端协议 v9
+
+- fake 集成测试覆盖常驻 superagent 手动分派、成员结束后保持待命、交接后继续使用原会话，以及接管时清理排队的自动提示。
+- 验证 worktree 初始化输出落盘及失败后阻止启动，确认审批拟改动和结构化选项经协议返回，按所选 ID 回传回答。Codex 字段与 0.156.0 本地协议录制核对。
 
 ### 2026-12-01 客户端协议 v8
 

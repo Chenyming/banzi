@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Driver {
-    /// 我驱动。superagent 不被唤醒,它的编排调用被拒绝;它的会话可能还没启动过。
+    /// 我驱动。superagent 常驻，仅在用户直接发起的轮次内执行编排。
     #[default]
     Me,
     /// superagent 驱动。
@@ -21,8 +21,8 @@ pub enum Driver {
 }
 
 impl Driver {
-    /// 这种驱动方下 superagent 是否在编排(要不要唤醒它、接受它的编排调用)。
-    pub fn has_superagent(self) -> bool {
+    /// 是否让系统自动唤醒 superagent。
+    pub fn auto_wake(self) -> bool {
         !matches!(self, Driver::Me)
     }
 }

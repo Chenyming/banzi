@@ -417,6 +417,7 @@ pub struct PermissionRequest {
     pub input: serde_json::Value,
     /// 对应会话流里的哪个工具调用(用于在会话流中插入引用事件)。
     pub tool_call_id: Option<String>,
+    pub proposed_diff: Vec<FileDiff>,
     pub responder: oneshot::Sender<PermissionDecision>,
 }
 
@@ -499,12 +500,45 @@ impl ToolCallResult {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(from = "QuestionOptionInput")]
+pub struct QuestionOption {
+    pub id: String,
+    pub label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub desc: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum QuestionOptionInput {
+    Label(String),
+    Structured {
+        id: String,
+        label: String,
+        desc: Option<String>,
+    },
+}
+
+impl From<QuestionOptionInput> for QuestionOption {
+    fn from(input: QuestionOptionInput) -> Self {
+        match input {
+            QuestionOptionInput::Label(label) => Self {
+                id: label.clone(),
+                label,
+                desc: None,
+            },
+            QuestionOptionInput::Structured { id, label, desc } => Self { id, label, desc },
+        }
+    }
+}
+
 /// 成员的提问。默认交给 superagent 回答(R-AUTH-3)。
 #[derive(Debug)]
 pub struct QuestionRequest {
     pub question: String,
     /// 可选项;为空表示自由回答。
-    pub options: Vec<String>,
+    pub options: Vec<QuestionOption>,
     pub responder: oneshot::Sender<String>,
 }
 

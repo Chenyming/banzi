@@ -1,6 +1,6 @@
-# banzi Web 端后端与接入架构设计（目标协议 v8 / 同仓 `web/`）
+# banzi Web 端后端与接入架构设计（协议 v9 / 同仓 `web/`）
 
-> 版本：v0.5（2026-12-01，明确 Web 1:1 同源与桌面/移动端多服务器边界），基于 banzi v0.5.0（当前后端已实现协议 v8，首版 W1+W2 以第 6 节为联调基线；会话事件模型 `banzi-05`）。
+> 版本：v0.5（2026-12-01，明确 Web 1:1 同源与桌面/移动端多服务器边界），基于 banzi v0.5.0（首版 W1+W2 对接协议 v9；会话事件模型 `banzi-05`）。
 > 已确认前提：① 静态托管采用**反向代理**（Nginx / Caddy / frp）；② 前端代码**同仓演进**（`banzi/web/`）；③ 首版范围 **W1 + W2**（总览 + 待处理 + 会话 + 任务指挥台 + 工作区文件浏览）。
 > 配套文档：面向 UI/UX 设计师的独立需求与原语规范见 [banzi GUI 产品需求与设计原语规范（三端合一）](gui-spec.md)。
 
@@ -8,9 +8,9 @@
 
 ## 1. 架构总览与边界原则
 
-banzi 后端已通过 `src/gateway/remote.rs` 与 `src/api/dispatch.rs` 提供完整的 **banzi 协议 over WebSocket**（当前 v8，含 JSON-RPC 2.0 文本帧、设备令牌认证、四条独立游标订阅流、16MiB 帧上限、心跳与吊销检查）。
+banzi 后端已通过 `src/gateway/remote.rs` 与 `src/api/dispatch.rs` 提供完整的 **banzi 协议 over WebSocket**（当前 v9，含 JSON-RPC 2.0 文本帧、设备令牌认证、四条独立游标订阅流、16MiB 帧上限、心跳与吊销检查）。
 
-因此 Web 端遵循**「零额外 BFF、核心编排与存储零改动、先在后端合入轻量协议 v8 增量再交付 W1+W2」**的极简架构：
+浏览器通过反向代理直连 banzi 协议 v9。
 
 ```mermaid
 flowchart LR
@@ -20,13 +20,13 @@ flowchart LR
     core["api::dispatch → Router / Orchestrator / Host / Store"]
 
     browser -- "HTTPS GET / (静态资源)" --> proxy
-    browser <-- "WSS /ws (banzi 协议 v8 JSON-RPC 2.0)" --> proxy
+    browser <-- "WSS /ws (banzi 协议 v9 JSON-RPC 2.0)" --> proxy
     proxy <-- "WS 127.0.0.1 (回环地址)" --> gw
     gw <--> core
 ```
 
 核心边界：
-1. **无中间业务层**：浏览器直接说 banzi 协议（v8），与 Android App、CLI 共享同一套方法与错误码，不引入独立 Node/Go BFF。
+1. **无中间业务层**：浏览器直接说 banzi 协议（v9），与 Android App、CLI 共享同一套方法与错误码，不引入独立 Node/Go BFF。
 2. **协议层与 UI 解耦**：在 `web/src/protocol/` 封装独立的连接、认证、游标同步与状态归约模块，未来如衍生桌面壳（Tauri / Electron）可直接复用。
 3. **只靠一道门（`N-SEC-1`）**：`src/gateway/remote.rs:14-18` 强制仅绑定回环地址；公网/内网访问统一经由 VPN 或反向代理（HTTPS/WSS）+ 设备令牌，门内不细分多用户权限。
 4. **Web 端 1:1 同源、多服下沉到桌面/移动端**：每台服务器的反向代理各自托管一份 `web/`，浏览器通过多标签页天然隔离多台服务器，Web 网页版**不内置**多服务器连接池或切换器；多服务器档案与跨服轻量保活仅在单一入口的独立桌面版（Tauri 2）与移动端（App / PWA）中按特性开关启用。
@@ -143,7 +143,7 @@ stateDiagram-v2
     [*] --> Disconnected
     Disconnected --> Connecting: connect()
     Connecting --> Handshaking: ws.onopen
-    Handshaking --> Ready: hello 成功 (protocol=8)
+    Handshaking --> Ready: hello 成功 (protocol=9)
     Handshaking --> AuthError: -32002 / 未认证 / 设备吊销
     Handshaking --> VersionMismatch: -32001 (含 client/server 版本)
     Ready --> Reconnecting: 网络断开 / 心跳超时 / 异常关闭
@@ -189,9 +189,9 @@ stateDiagram-v2
 
 ## 5. 首版（W1 + W2）接口映射矩阵
 
-| 模块 | 页面能力 | 对应协议方法（v8） | 备注 |
+| 模块 | 页面能力 | 对应协议方法（v9） | 备注 |
 |---|---|---|---|
-| 连接 | 握手 / 版本与能力校验 | `hello` | `protocol: 8`，`client.name: "banzi-web"` |
+| 连接 | 握手 / 版本与能力校验 | `hello` | `protocol: 9`，`client.name: "banzi-web"` |
 | 总览（W1） | 全局看板（进程数/排队/运行中/最近/项目组） | `board/get` + `subscribe("board")` | — |
 | 总览（W1） | 项目组详情与成员列表 | `teams/list`、`teams/get`、`teams/check` | `teams/check` 同时提供引擎健康状态；v8 `TeamSummary.roots` 提供工作区根目录 |
 | 待处理（W1） | 全局待处理列表与实时增删 | `attention/list` + `subscribe("attention")` | 覆盖 11 类 `AttentionKind` |
@@ -240,19 +240,23 @@ stateDiagram-v2
    - `gateway/remote.rs` 单连接顺序分发 `handle_frame`，前端对 `workspace/browse`、`files/read`、`tasks/diff` 限制同页并发 ≤ 3，确保不阻塞审批与发送消息。
 ---
 
+### 6.3 协议 v9 增量
+
+项目组根目录可包含 `setup_hook`。审批卡使用 `payload.proposed_diff` 展示拟改动，提问卡根据 `options` 中的 `id`、`label`、可选 `desc` 呈现备选项。点击一项即提交其 ID。任务的 `superagent_session` 在任务获准启动时可用，手动模式保持该会话在线。
+
 ## 7. 同仓工程结构与协作规范
 
 前端工程放在仓库根目录 `web/`，完全独立于 Rust `Cargo.toml` 和 `script/check-layers.py`：
 
 ```text
 banzi/
-├── src/                    # Rust daemon（仅落地第 6 节协议 v8 增量，不改核心编排与 SQLite schema）
+├── src/                    # Rust daemon（提供协议 v9）
 ├── docs/
 └── web/                    # 同仓 Web 前端（Node >= 20, Vite + React 19 + TS）
     ├── package.json        # 声明 engines.node >= 20，提交 package-lock.json
     ├── vite.config.ts      # dev server 内置 /ws 代理指向本机 banzi fake/daemon
     ├── src/
-    │   ├── protocol/       # 独立协议 v8 客户端：WS、hello、防雪崩重连、四类游标订阅、类型定义
+    │   ├── protocol/       # 独立协议 v9 客户端：WS、hello、防雪崩重连、四类游标订阅、类型定义
     │   ├── store/          # Zustand 状态切片（connection / board / attention / tasks / sessions）
     │   ├── components/     # 按 GUI 原语文档实现的原子与业务组件
     │   ├── pages/          # Login / Board / TaskWorkbench / SessionView

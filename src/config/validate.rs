@@ -26,6 +26,17 @@ pub fn validate_team(global: &GlobalConfig, team: &TeamConfig, check_fs: bool) -
         errors.push(error.to_string());
     }
 
+    for (name, root) in &team.roots {
+        if let Some(hook) = &root.setup_hook {
+            if hook.trim().is_empty() {
+                errors.push(format!("路径 {name} 的 setup_hook 不能为空"));
+            }
+            if root.max_access == Access::Read {
+                errors.push(format!("只读路径 {name} 不支持 setup_hook"));
+            }
+        }
+    }
+
     let mut tool_names = BTreeSet::new();
     for tool in &team.tools {
         if !tool_names.insert(tool.name.as_str()) {
@@ -292,6 +303,26 @@ mod tests {
             "#
         ))
         .unwrap()
+    }
+
+    #[test]
+    fn setup_hook_requires_nonempty_command_and_writable_root() {
+        for command in ["", "  \t"] {
+            let mut config = team("");
+            config.roots.get_mut("src").unwrap().setup_hook = Some(command.into());
+            config.roots.get_mut("spec").unwrap().setup_hook = Some("true".into());
+            let errors = validate_team(&global(), &config, false);
+            assert!(
+                errors
+                    .iter()
+                    .any(|error| error.contains("setup_hook 不能为空"))
+            );
+            assert!(
+                errors
+                    .iter()
+                    .any(|error| error.contains("只读路径 spec 不支持 setup_hook"))
+            );
+        }
     }
 
     #[test]

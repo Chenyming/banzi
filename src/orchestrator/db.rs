@@ -122,16 +122,44 @@ impl Orchestrator {
             .map(|n| assignment_on(&conn, &AssignmentId::from_seq(n)))
             .collect()
     }
-    pub(super) fn authorize_task(caller: &Caller, task: &TaskInfo) -> Result<()> {
+    pub(super) fn authorize_task(&self, caller: &Caller, task: &TaskInfo) -> Result<()> {
+        Self::authorize_task_on(&self.store.conn(), caller, task, false)
+    }
+
+    pub(super) fn authorize_task_lookup(&self, caller: &Caller, task: &TaskInfo) -> Result<()> {
+        Self::authorize_task_on(&self.store.conn(), caller, task, true)
+    }
+
+    pub(super) fn authorize_task_on(
+        conn: &Connection,
+        caller: &Caller,
+        task: &TaskInfo,
+        lookup: bool,
+    ) -> Result<()> {
         match caller {
             Caller::Me { .. } | Caller::System => Ok(()),
-            Caller::Superagent { task: id, .. }
-                if *id == task.id && task.driver.has_superagent() =>
+            Caller::Superagent { task: own, session }
+                if own == &task.id && task.superagent_session.as_ref() == Some(session) =>
             {
-                Ok(())
-            }
-            Caller::Superagent { task: id, .. } if *id == task.id => {
-                Err(Error::Denied("任务现在由我驱动".into()))
+                if lookup {
+                    return Ok(());
+                }
+                let can_orchestrate: bool = conn.query_row(
+                    "SELECT EXISTS(
+                         SELECT 1 FROM sessions s JOIN tasks t ON t.id=s.task_id
+                         WHERE s.id=? AND s.closed_at IS NULL AND t.ended_at IS NULL
+                         AND (t.driver!='me' OR (s.turn!='idle' AND s.turn_source='me'))
+                     )",
+                    [id(session.as_str(), "s_")?],
+                    |row| row.get(0),
+                )?;
+                if can_orchestrate {
+                    Ok(())
+                } else {
+                    Err(Error::Denied(
+                        "任务现在由我驱动，仅可在我直接发起的轮次执行编排".into(),
+                    ))
+                }
             }
             _ => Err(Error::Denied("无权编排此任务".into())),
         }

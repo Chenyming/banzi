@@ -56,6 +56,7 @@ mod task_flow;
 pub mod template;
 pub mod wake;
 mod wake_flow;
+mod worktree_setup;
 
 use crate::config::watch::ConfigHandle;
 use crate::error::Result;
@@ -89,6 +90,7 @@ pub struct Runtime {
     wake_queues: std::collections::HashMap<SessionId, Vec<wake::Wake>>,
     // wake_queues:         HashMap<SessionId, Vec<wake::Wake>>,      // 忙时排队,轮次结束合并投递
     tool_workers: std::collections::HashMap<SessionId, tokio::task::AbortHandle>,
+    worktree_setups: std::collections::HashMap<AssignmentId, worktree_setup::WorktreeSetup>,
     command_cancellations: std::collections::HashMap<
         crate::ids::ToolRequestId,
         tokio::sync::oneshot::Sender<tokio::sync::oneshot::Sender<()>>,
@@ -175,10 +177,8 @@ impl Orchestrator {
     /// R-TASK-1、9、11。步骤:校验项目组和模板 → 定驱动方(参数里写了用参数的;否则用模板的
     /// `driver`;都没有就是我)→ 写 `tasks` 行(New)和 `TaskCreated` →
     /// 记录各路径的基准分支 → 建任务目录(`workspace::shared::create_task_dir`)→
-    /// 项目组并发名额已满则停在 New 排队;否则:驱动方为我 → Running(不启动 superagent,
-    /// 以后要它接入用 [`Self::hand_over_task`]);
-    /// 否则启动 superagent 会话(cwd = 任务目录,系统提示词和首条 prompt 见 [`prompts`])
-    /// → Planning(未开启计划审批时紧接着 → Running)。
+    /// 名额不足时停在 New。superagent 就绪后，手动任务进入 Running。
+    /// 自动任务进入 Planning，未开启计划审批时直接进入 Running。
     pub async fn create_task(
         &self,
         _caller: Caller,
@@ -213,24 +213,19 @@ impl Orchestrator {
 
     /// 切换驱动方(R-TASK-14;方案 4.8)。我和 superagent 是对等的编排者,驱动方就是一个可变的字段。
     ///
-    /// `take_over`:驱动方改成我。superagent 不再被唤醒,它的编排调用返回“任务现在由我驱动”;
-    /// 它的会话保留(空闲回收照常)。
+    /// `take_over` 切回手动。superagent 保持在线，仅在用户发起的对话轮次执行编排。
     pub async fn take_over_task(&self, _caller: Caller, _task: TaskId) -> Result<TaskInfo> {
         self.switch_driver(_caller, _task, task::Driver::Me).await
     }
 
-    /// `hand_over`:让 superagent 接入,驱动方改成 `collab` 或 `superagent`。
-    /// - 这个任务还没有 superagent 会话(一直是我驱动):启动它,首条 prompt 是任务说明 +
-    ///   到目前为止的情况(PLAN.md、各分派的状态和结果摘要,从事件表生成);
-    /// - 已有会话(之前被我拿回来过):把我驱动期间的事件摘要作为一条系统消息发给它。
-    ///
-    /// 之后它按常规被唤醒。计划审批开启且还没有批准过的计划时,它要先提交计划。
+    /// `hand_over` 开启自动唤醒，并把手动期间的事件摘要发给常驻会话。
+    /// 恢复缺失的实例时使用完整任务快照初始化会话。
     pub async fn hand_over_task(
         &self,
         _caller: Caller,
         _params: HandOverParams,
     ) -> Result<TaskInfo> {
-        if !_params.driver.has_superagent() {
+        if !_params.driver.auto_wake() {
             return Err(crate::Error::InvalidParams(
                 "交还必须指定 collab 或 superagent".into(),
             ));
@@ -328,7 +323,7 @@ impl Orchestrator {
         _params: AssignmentRef,
     ) -> Result<AssignmentInfo> {
         let a = self.assignment_info(&_params.assignment)?;
-        Self::authorize_task(&_caller, &self.task_info(&a.task)?)?;
+        self.authorize_task_lookup(&_caller, &self.task_info(&a.task)?)?;
         Ok(a)
     }
 

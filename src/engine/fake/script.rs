@@ -50,6 +50,8 @@ pub(super) enum Step {
         input: serde_json::Value,
         tool_call_id: Option<String>,
         #[serde(default)]
+        proposed_diff: Vec<crate::event::FileDiff>,
+        #[serde(default)]
         on_allow: Vec<Step>,
         #[serde(default)]
         on_deny: Vec<Step>,
@@ -57,7 +59,7 @@ pub(super) enum Step {
     Question {
         question: String,
         #[serde(default)]
-        options: Vec<String>,
+        options: Vec<crate::event::QuestionOption>,
         #[serde(default)]
         answers: BTreeMap<String, Vec<Step>>,
         #[serde(default)]

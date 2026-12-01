@@ -293,6 +293,7 @@ async fn run(
                 tool_name,
                 input,
                 tool_call_id,
+                proposed_diff,
                 on_allow,
                 on_deny,
             } => {
@@ -304,6 +305,7 @@ async fn run(
                         tool_name,
                         input,
                         tool_call_id,
+                        proposed_diff,
                         responder,
                     }),
                 )?;

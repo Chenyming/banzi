@@ -87,12 +87,20 @@ impl Link {
                         .get(p["itemId"].as_str().unwrap_or_default())
                         .cloned();
                     let action = translate::action(&method, &p, item.as_ref());
+                    let proposed_diff = if method == "item/fileChange/requestApproval" {
+                        item.as_ref()
+                            .map(|item| translate::file_diffs(&item["changes"]))
+                            .unwrap_or_default()
+                    } else {
+                        Vec::new()
+                    };
                     let (sender, receiver) = oneshot::channel();
                     let _ = link.events.send(EngineEvent::Permission(PermissionRequest {
                         action,
                         tool_name: method.clone(),
                         input: json!({"request":p,"item":item}),
                         tool_call_id: p["itemId"].as_str().map(str::to_owned),
+                        proposed_diff,
                         responder: sender,
                     }));
                     match receiver.await {
@@ -110,6 +118,7 @@ impl Link {
                             tool_name: p["serverName"].as_str().unwrap_or("MCP").into(),
                             input: p.clone(),
                             tool_call_id: None,
+                            proposed_diff: vec![],
                             responder: sender,
                         }));
                         match receiver.await {
@@ -169,7 +178,16 @@ impl Link {
                                     .as_array()
                                     .map(|v| {
                                         v.iter()
-                                            .filter_map(|o| o["label"].as_str().map(str::to_owned))
+                                            .filter_map(|option| {
+                                                let label = option["label"].as_str()?;
+                                                Some(crate::event::QuestionOption {
+                                                    id: label.into(),
+                                                    label: label.into(),
+                                                    desc: option["description"]
+                                                        .as_str()
+                                                        .map(str::to_owned),
+                                                })
+                                            })
                                             .collect()
                                     })
                                     .unwrap_or_default(),

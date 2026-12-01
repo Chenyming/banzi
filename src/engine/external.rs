@@ -743,6 +743,15 @@ struct Waiter {
     cancelled: watch::Receiver<u64>,
 }
 
+fn optional_array<T: serde::de::DeserializeOwned>(
+    value: Option<&Value>,
+) -> serde_json::Result<Vec<T>> {
+    match value {
+        Some(value) if !value.is_null() => serde_json::from_value(value.clone()),
+        _ => Ok(Vec::new()),
+    }
+}
+
 impl Waiter {
     fn permission(self, params: Value, events: &mpsc::UnboundedSender<EngineEvent>) {
         let field = |name: &str| params.get(name).cloned().unwrap_or(Value::Null);
@@ -753,6 +762,14 @@ impl Waiter {
             tool_name: field("tool_name").as_str().unwrap_or_default().to_owned(),
             input: field("input"),
             tool_call_id: field("tool_call_id").as_str().map(str::to_owned),
+            proposed_diff: match optional_array(params.get("proposed_diff")) {
+                Ok(diff) => diff,
+                Err(error) => {
+                    return self
+                        .link
+                        .fail(&self.id, CODE_INVALID_PARAMS, &error.to_string());
+                }
+            },
             responder,
         };
         let _ = events.send(EngineEvent::Permission(request));
@@ -778,16 +795,14 @@ impl Waiter {
                 .link
                 .fail(&self.id, CODE_INVALID_PARAMS, "缺少 question");
         };
-        let options = params
-            .get("options")
-            .and_then(Value::as_array)
-            .map(|options| {
-                options
-                    .iter()
-                    .filter_map(|option| option.as_str().map(str::to_owned))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let options = match optional_array(params.get("options")) {
+            Ok(options) => options,
+            Err(error) => {
+                return self
+                    .link
+                    .fail(&self.id, CODE_INVALID_PARAMS, &error.to_string());
+            }
+        };
         let (responder, answer) = oneshot::channel();
         let _ = events.send(EngineEvent::Question(QuestionRequest {
             question: question.to_owned(),

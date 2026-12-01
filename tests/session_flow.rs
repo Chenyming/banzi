@@ -1179,3 +1179,41 @@ async fn device_links_validate_before_creation_and_cli_supports_text_and_json() 
     assert!(output.status.success());
     assert!(serde_json::from_slice::<Value>(&output.stdout).unwrap()["running"].is_array());
 }
+
+#[tokio::test]
+async fn structured_attention_exposes_diff_and_sends_selected_id() {
+    let mut h = harness(json!([{"steps":[
+        {"type":"permission","tool_name":"edit","action":{"kind":"other"},"input":{},
+         "proposed_diff":[{"path":"example.txt","patch":"-before\\n+after"}]},
+        {"type":"question","question":"选择","options":[{"id":"run","label":"执行","desc":"继续执行检查"}],
+         "answers":{"run":[{"type":"message","text":"selected-id"}]}}
+    ]}])).await;
+    let id = create(&mut h).await;
+    prompt(&mut h, &id, "测试").await;
+    let item = attention(&h).await;
+    assert_eq!(item.payload["proposed_diff"][0]["path"], "example.txt");
+    call(
+        &mut h.client,
+        m::ATTENTION_ANSWER,
+        json!({"id":item.id,"option":"allow"}),
+    )
+    .await;
+    let item = attention(&h).await;
+    assert_eq!(
+        serde_json::to_value(&item.options).unwrap(),
+        json!([{"id":"run","label":"执行","desc":"继续执行检查"}])
+    );
+    call(
+        &mut h.client,
+        m::ATTENTION_ANSWER,
+        json!({"id":item.id,"option":"run","text":"显示文本"}),
+    )
+    .await;
+    idle(&h, &id).await;
+    let history = h
+        .services
+        .router
+        .events_after(&id.as_str().into(), 0)
+        .unwrap();
+    assert!(history.iter().any(|e|matches!(&e.event,banzi::event::EventPayload::AssistantDelta{text} if text=="selected-id")));
+}

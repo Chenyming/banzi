@@ -32,7 +32,7 @@ impl Orchestrator {
         if task.state.is_terminal() {
             return Ok(());
         }
-        if task.driver.has_superagent()
+        if task.driver.auto_wake()
             && let Some(session) = &task.superagent_session
             && self.host.is_running(session)
         {
@@ -87,7 +87,7 @@ impl Orchestrator {
             let task = self.task_info(task_id)?;
             self.check_plan_integrity(&task)?;
             if task.state.is_terminal()
-                || info.role == SessionRole::Superagent && !task.driver.has_superagent()
+                || info.role == SessionRole::Superagent && !task.driver.auto_wake()
             {
                 return Ok(());
             }
@@ -237,7 +237,10 @@ impl Orchestrator {
                 )
                 .await?;
             }
-        } else if !task.state.is_terminal() && task.state == TS::Running {
+        } else if info.role == SessionRole::Superagent
+            && !task.state.is_terminal()
+            && task.state == TS::Running
+        {
             self.member_failed(&task, "superagent", "superagent 意外退出", false)?;
             self.change_task(
                 &Caller::System,

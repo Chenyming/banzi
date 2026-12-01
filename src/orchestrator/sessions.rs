@@ -46,13 +46,15 @@ impl Orchestrator {
             if active.len() >= config.global.limits.max_agents_total as usize {
                 return Err(Error::LimitExceeded("全局实例数已满".into()));
             }
+            let (_, reserved) = self.worktree_setup_slots(None, &params.team, &params.member);
             let index = (1..=member.max_instances)
                 .find(|index| {
-                    !active.iter().any(|i| {
-                        i.team == params.team
-                            && i.instance.member == params.member
-                            && i.instance.index == *index
-                    })
+                    !reserved.contains(index)
+                        && !active.iter().any(|i| {
+                            i.team == params.team
+                                && i.instance.member == params.member
+                                && i.instance.index == *index
+                        })
                 })
                 .ok_or_else(|| Error::LimitExceeded("成员实例数已满".into()))?;
             (
@@ -192,8 +194,11 @@ impl Orchestrator {
             return Err(Error::Denied("历史会话目录不再属于成员允许范围".into()));
         }
         let instances = self.host.instances();
+        let (_, reserved) = self.worktree_setup_slots(None, &info.team, &info.member);
         if instances.len() >= config.global.limits.max_agents_total as usize
-            || info.instance.is_none_or(|i| i > member.max_instances)
+            || info
+                .instance
+                .is_none_or(|i| i > member.max_instances || reserved.contains(&i))
             || instances.iter().any(|i| {
                 i.team == info.team
                     && i.instance.member == info.member
@@ -378,7 +383,31 @@ impl Orchestrator {
             .runtime
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let item=self.add_attention(NewAttention{kind:AttentionKind::Permission,team:Some(info.team),task:info.task,assignment:info.assignment,session:Some(session.clone()),title:format!("允许 {}?",request.tool_name),payload:json!({"action":request.action,"tool_name":request.tool_name,"input":request.input,"tool_call_id":request.tool_call_id}),options:vec![AttentionOption{id:"allow".into(),label:"允许".into()},AttentionOption{id:"deny".into(),label:"拒绝".into()}]})?;
+        let mut payload = json!({"action":request.action,"tool_name":request.tool_name,"input":request.input,"tool_call_id":request.tool_call_id});
+        if !request.proposed_diff.is_empty() {
+            payload["proposed_diff"] = serde_json::to_value(request.proposed_diff)?;
+        }
+        let item = self.add_attention(NewAttention {
+            kind: AttentionKind::Permission,
+            team: Some(info.team),
+            task: info.task,
+            assignment: info.assignment,
+            session: Some(session.clone()),
+            title: format!("允许 {}?", request.tool_name),
+            payload,
+            options: vec![
+                AttentionOption {
+                    id: "allow".into(),
+                    label: "允许".into(),
+                    desc: None,
+                },
+                AttentionOption {
+                    id: "deny".into(),
+                    label: "拒绝".into(),
+                    desc: None,
+                },
+            ],
+        })?;
         runtime
             .pending_permissions
             .insert(item.id, (session.clone(), request.responder));
@@ -403,14 +432,7 @@ impl Orchestrator {
                 session: Some(session.clone()),
                 title: request.question.clone(),
                 payload: json!({"question":request.question.clone()}),
-                options: request
-                    .options
-                    .into_iter()
-                    .map(|s| AttentionOption {
-                        id: s.clone(),
-                        label: s,
-                    })
-                    .collect(),
+                options: request.options,
             })?;
             runtime
                 .pending_questions
@@ -428,7 +450,7 @@ impl Orchestrator {
                     None,
                 )?;
             }
-            if task.driver.has_superagent() {
+            if task.driver.auto_wake() {
                 self.wake_driver(
                     &task,
                     wake::Wake::AssignmentBlocked {
@@ -515,7 +537,7 @@ impl Orchestrator {
                 },
             )?;
         } else if let Some((session, responder)) = runtime.pending_questions.remove(&id) {
-            let _ = responder.send(answer.text.or(answer.option).unwrap_or_default());
+            let _ = responder.send(answer.option.or(answer.text).unwrap_or_default());
             let waiting = runtime
                 .pending_permissions
                 .values()

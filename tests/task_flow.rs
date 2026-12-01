@@ -5,6 +5,7 @@ use banzi::{
     ids::*,
     orchestrator::{assignment::*, ops::*, task::*},
     paths::Dirs,
+    router::attention::{Answer, AttentionKind},
     store::Store,
 };
 use serde_json::{Value, json};
@@ -24,6 +25,14 @@ async fn setup(turns: Value, mode: &str) -> Harness {
     setup_in(turns, mode, dir).await
 }
 async fn setup_in(turns: Value, mode: &str, dir: tempfile::TempDir) -> Harness {
+    setup_in_with_hook(turns, mode, dir, None).await
+}
+async fn setup_in_with_hook(
+    turns: Value,
+    mode: &str,
+    dir: tempfile::TempDir,
+    hook: Option<&str>,
+) -> Harness {
     let repo = dir.path().join("repo");
     std::fs::create_dir_all(&repo).unwrap();
     for args in [
@@ -78,6 +87,14 @@ name = "slow"
 description = "等待"
 command = "slow"
 "#);
+        std::fs::write(path, text).unwrap();
+    }
+    if let Some(command) = hook {
+        let path = dirs.teams_config_dir().join("demo.toml");
+        let text = std::fs::read_to_string(&path).unwrap().replace(
+            "[superagent]",
+            &format!("setup_hook = {}\n[superagent]", json!(command)),
+        );
         std::fs::write(path, text).unwrap();
     }
     let config = Config::load(&dirs, false).unwrap();
@@ -1096,7 +1113,12 @@ async fn maintenance_keeps_busy_cache_and_never_purges_worktree_artifacts() {
     h.s.config.reload().unwrap();
     let task = create(&h, Driver::Me).await;
     h.s.orchestrator.assign(me(), assign(&task)).await.unwrap();
-    let instance = h.s.host.instances().remove(0);
+    let instance =
+        h.s.host
+            .instances()
+            .into_iter()
+            .find(|i| i.instance.member.as_str() == "dev")
+            .unwrap();
     let busy = dirs.instance_cache(&"demo".into(), &instance.instance);
     std::fs::write(busy.join("keep"), "缓存").unwrap();
     let stale = dirs.team(&"demo".into()).join("cache/stale-1");
@@ -1164,7 +1186,9 @@ async fn recovery_finishes_commit_and_memory_decision_exactly_once() {
             )
             .unwrap();
     }
-    h.s.host.stop(&session).await.unwrap();
+    for instance in h.s.host.instances() {
+        h.s.host.stop(&instance.session).await.unwrap();
+    }
     h.s.host.flush_events().await;
     let dirs = h.s.orchestrator.dirs.clone();
     let s = banzi::daemon::build(
@@ -1254,7 +1278,9 @@ async fn recovery_reconciles_git_merge_but_never_invents_check_success() {
         )
         .await
         .unwrap();
-        h.s.host.stop(&session).await.unwrap();
+        for instance in h.s.host.instances() {
+            h.s.host.stop(&instance.session).await.unwrap();
+        }
         h.s.host.flush_events().await;
         let dirs = h.s.orchestrator.dirs.clone();
         let s = banzi::daemon::build(
@@ -1412,8 +1438,6 @@ async fn luna_parallel_review_continue_and_check() {
 #[tokio::test]
 #[ignore = "真实 Luna superagent 端到端验收，需要登录 Codex，显式运行"]
 async fn luna_superagent_parallel_review_and_merge() {
-    use banzi::router::attention::{Answer, AttentionKind};
-
     let h = luna_parallel_harness().await;
     let task = h.s.orchestrator.create_task(me(), CreateTaskParams {
         team: "demo".into(),
@@ -1836,6 +1860,7 @@ async fn rule_file_edits_are_denied_before_worktree_auto_approval() {
                     tool_name: "test-edit".into(),
                     input: json!({"path":path}),
                     tool_call_id: None,
+                    proposed_diff: vec![],
                     responder: tx,
                 },
             )
@@ -2668,4 +2693,461 @@ async fn an_expired_capability_request_wakes_the_caller_without_assigning() {
         orch.assign(me(), execute).await,
         Err(banzi::Error::InvalidState(_))
     ));
+}
+
+#[tokio::test]
+async fn manual_superagent_only_orchestrates_in_user_turns() {
+    let h = setup(
+        json!([{"steps":[
+            {"type":"tool","name":"report","arguments":{"status":"done","summary":"完成"}}
+        ]}]),
+        "read",
+    )
+    .await;
+    let dirs = &h.s.orchestrator.dirs;
+    std::fs::write(dirs.config.join("lead.json"), json!({"version":2,"turns":[
+        {"contains":"手动编排","steps":[
+            {"type":"tool","name":"assign","arguments":{"member":"dev","brief":"检查成员"},"echo_result":true}
+        ]},
+        {"contains":"已开启自动编排","steps":[{"type":"question","question":"等我确认"}]}
+    ]}).to_string()).unwrap();
+    let global = std::fs::read_to_string(dirs.global_config()).unwrap();
+    std::fs::write(dirs.global_config(), global.replace("[superagent]\nagent='dev'",
+        "[engines.lead]\nadapter='fake'\nscript='lead.json'\n[agents.lead]\nengine='lead'\n[superagent]\nagent='lead'")).unwrap();
+    h.s.config.reload().unwrap();
+    let orch = &h.s.orchestrator;
+    let task = create(&h, Driver::Me).await;
+    let lead = tree(&h, &task).await.task.superagent_session.unwrap();
+    assert!(h.s.host.is_running(&lead));
+    let actor = Caller::Superagent {
+        task: task.clone(),
+        session: lead.clone(),
+    };
+    assert!(
+        orch.status(actor.clone(), TaskRef { task: task.clone() })
+            .await
+            .is_ok()
+    );
+    assert!(orch.assign(actor.clone(), assign(&task)).await.is_err());
+
+    let assignment = orch.assign(me(), assign(&task)).await.unwrap();
+    wait(&h, &task, |t| {
+        t.assignments[0].state == AssignmentState::Done
+    })
+    .await;
+    assert!(h.s.router.events_after(&lead, 0).unwrap().is_empty());
+    orch.user_prompt(me(), lead.clone(), vec!["手动编排".into()])
+        .await
+        .unwrap();
+    wait(&h, &task, |t| t.assignments.len() == 2).await;
+    assert_eq!(
+        tree(&h, &task).await.assignments[1].created_by,
+        "superagent"
+    );
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while h.s.router.turn_state(&lead) != banzi::router::TurnState::Idle {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(orch.assign(actor, assign(&task)).await.is_err());
+
+    orch.hand_over_task(
+        me(),
+        HandOverParams {
+            task: task.clone(),
+            driver: Driver::Collab,
+        },
+    )
+    .await
+    .unwrap();
+    wait(&h, &task, |t| {
+        t.attention
+            .iter()
+            .any(|i| i.session.as_ref() == Some(&lead))
+    })
+    .await;
+    let history = h.s.router.events_after(&lead, 0).unwrap();
+    assert!(history.iter().any(|e|matches!(&e.event,banzi::event::EventPayload::UserMessage{text,..}
+        if text.contains("手动期间的分派与合并轨迹") && text.contains(assignment.assignment.as_str()))));
+
+    h.s.router
+        .prompt(
+            &lead,
+            banzi::event::Prompt::text(banzi::event::Source::System, "排队的自动提示"),
+        )
+        .await
+        .unwrap();
+    orch.take_over_task(me(), task.clone()).await.unwrap();
+    assert_eq!(
+        tree(&h, &task).await.task.superagent_session,
+        Some(lead.clone())
+    );
+    assert!(h.s.host.is_running(&lead));
+    assert!(
+        orch.assign(
+            Caller::Superagent {
+                task: task.clone(),
+                session: lead.clone()
+            },
+            assign(&task)
+        )
+        .await
+        .is_err()
+    );
+    let queued: i64 =
+        h.s.store
+            .conn()
+            .query_row("SELECT count(*) FROM session_prompts", [], |r| r.get(0))
+            .unwrap();
+    assert_eq!(queued, 0);
+    orch.cancel_task(me(), task).await.unwrap();
+    assert!(!h.s.host.is_running(&lead));
+}
+
+#[tokio::test]
+async fn worktree_setup_logs_success_and_blocks_a_failed_initialization() {
+    for (hook, successful) in [
+        ("printf 'initialized\\n'", true),
+        ("printf 'setup failed\\n'; exit 7", false),
+    ] {
+        let h = setup_in_with_hook(
+            json!([]),
+            "worktree",
+            tempfile::tempdir().unwrap(),
+            Some(hook),
+        )
+        .await;
+        let task = create(&h, Driver::Me).await;
+        let orch = &h.s.orchestrator;
+        let ack = orch.assign(me(), assign(&task)).await.unwrap();
+        wait(&h, &task, |tree| {
+            let a = &tree.assignments[0];
+            if successful {
+                a.session.is_some()
+            } else {
+                a.state == AssignmentState::Failed
+            }
+        })
+        .await;
+        let tree_before = tree(&h, &task).await;
+        let log = orch
+            .dirs
+            .task_records(&"demo".into(), &task)
+            .join("tools")
+            .join(format!("setup-{}.log", ack.assignment));
+        let data = std::fs::read_to_string(&log).unwrap();
+        if successful {
+            assert_eq!(data.trim(), "initialized");
+            assert!(tree_before.assignments[0].session.is_some());
+        } else {
+            assert_eq!(data.trim(), "setup failed");
+            assert!(tree_before.assignments[0].session.is_none());
+            assert_eq!(tree_before.assignments[0].state, AssignmentState::Failed);
+            let config = orch.dirs.teams_config_dir().join("demo.toml");
+            let edited = std::fs::read_to_string(&config)
+                .unwrap()
+                .lines()
+                .filter(|line| !line.starts_with("setup_hook = "))
+                .collect::<Vec<_>>()
+                .join("\n");
+            std::fs::write(config, edited).unwrap();
+            h.s.config.reload().unwrap();
+            orch.reset_breaker(me(), "member:demo/dev".into())
+                .await
+                .unwrap();
+            orch.assign(me(), assign(&task)).await.unwrap();
+            let retry = tree(&h, &task).await;
+            assert!(retry.assignments[1].session.is_none());
+            assert!(
+                retry.assignments[1]
+                    .wait_reason
+                    .as_deref()
+                    .unwrap()
+                    .contains("初始化未完成")
+            );
+        }
+        orch.cancel_task(me(), task).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn worktree_hook_does_not_block_scheduler_or_task_control_and_can_be_cancelled() {
+    let hook = r#"case "$PWD" in
+        */t_1/*) printf 'started %s\n' "$$"; exec sleep 60 ;;
+        *) printf 'other task\n' ;;
+    esac"#;
+    for cancel_task in [false, true] {
+        let h = setup_in_with_hook(
+            json!([{"steps":[{"type":"wait"}]}]),
+            "worktree",
+            tempfile::tempdir().unwrap(),
+            Some(hook),
+        )
+        .await;
+        let orch = &h.s.orchestrator;
+        let task = create(&h, Driver::Me).await;
+        let ack = tokio::time::timeout(Duration::from_secs(4), orch.assign(me(), assign(&task)))
+            .await
+            .unwrap()
+            .unwrap();
+        let log = orch
+            .dirs
+            .task_records(&"demo".into(), &task)
+            .join("tools")
+            .join(format!("setup-{}.log", ack.assignment));
+        let pid = tokio::time::timeout(Duration::from_secs(4), async {
+            loop {
+                if let Some(pid) = std::fs::read_to_string(&log)
+                    .ok()
+                    .and_then(|s| s.strip_prefix("started ")?.trim().parse::<i32>().ok())
+                {
+                    break pid;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(ack.state, AssignmentState::Queued);
+        let other = tokio::time::timeout(Duration::from_secs(4), create(&h, Driver::Me))
+            .await
+            .unwrap();
+        orch.assign(me(), assign(&other)).await.unwrap();
+        wait(&h, &other, |t| {
+            t.assignments[0].state == AssignmentState::Running
+        })
+        .await;
+        assert_eq!(unsafe { libc::kill(pid, 0) }, 0);
+        tokio::time::timeout(
+            Duration::from_secs(4),
+            orch.hand_over_task(
+                me(),
+                HandOverParams {
+                    task: task.clone(),
+                    driver: Driver::Collab,
+                },
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+        tokio::time::timeout(Duration::from_secs(4), async {
+            if cancel_task {
+                orch.cancel_task(me(), task.clone()).await.unwrap();
+            } else {
+                orch.cancel_assignment(
+                    me(),
+                    AssignmentRef {
+                        assignment: ack.assignment.clone(),
+                    },
+                )
+                .await
+                .unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        let a = &tree(&h, &task).await.assignments[0];
+        assert_eq!(a.state, AssignmentState::Cancelled);
+        assert!(a.session.is_none());
+        tokio::time::timeout(Duration::from_secs(4), async {
+            while unsafe { libc::kill(pid, 0) } == 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(libc::ESRCH)
+        );
+        let trace = orch.trace(task.clone()).await.unwrap();
+        let value = serde_json::to_value(trace).unwrap().to_string();
+        assert!(value.contains("worktree_setup_finished") && value.contains("初始化已取消"));
+        if !cancel_task {
+            orch.cancel_task(me(), task).await.unwrap();
+        }
+        orch.cancel_task(me(), other).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn failed_worktree_creation_keeps_creation_intent_without_starting_hook() {
+    let h = setup_in_with_hook(
+        json!([]),
+        "worktree",
+        tempfile::tempdir().unwrap(),
+        Some("printf 'initialized\\n'"),
+    )
+    .await;
+    let orch = &h.s.orchestrator;
+    use banzi::workspace::git::run_ok;
+    let revision = run_ok(&h.repo, &["rev-parse", "HEAD"]).await.unwrap();
+    let missing = h._dir.path().join("missing-submodule.git");
+    std::fs::write(
+        h.repo.join(".gitmodules"),
+        format!(
+            "[submodule \"fixture\"]\npath = fixture\nurl = {}\n",
+            missing.display()
+        ),
+    )
+    .unwrap();
+    run_ok(&h.repo, &["add", ".gitmodules"]).await.unwrap();
+    run_ok(
+        &h.repo,
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("160000,{},fixture", revision.trim()),
+        ],
+    )
+    .await
+    .unwrap();
+    run_ok(&h.repo, &["commit", "-m", "回归用不可用子模块"])
+        .await
+        .unwrap();
+    let task = create(&h, Driver::Me).await;
+    let first = orch.assign(me(), assign(&task)).await.unwrap();
+    assert_eq!(first.state, AssignmentState::Failed);
+    let worktree = orch
+        .dirs
+        .task(&"demo".into(), &task)
+        .join("worktrees/dev-1");
+    assert!(worktree.join(".git").is_file());
+    let (adds,setups): (i64,i64) = h.s.store.conn().query_row(
+        "SELECT count(*) FILTER (WHERE kind='worktree_add' AND json_extract(data,'$.setup_required')=1),
+                count(*) FILTER (WHERE kind='worktree_setup') FROM intents",[],|r|Ok((r.get(0)?,r.get(1)?)),
+    ).unwrap();
+    assert_eq!((adds, setups), (1, 0));
+    let logs = orch.dirs.task_records(&"demo".into(), &task).join("tools");
+    assert!(
+        !logs
+            .join(format!("setup-{}.log", first.assignment))
+            .exists()
+    );
+    std::fs::remove_file(worktree.join(".gitmodules")).unwrap();
+    orch.reset_breaker(me(), "member:demo/dev".into())
+        .await
+        .unwrap();
+    let second = orch.assign(me(), assign(&task)).await.unwrap();
+    wait(&h, &task, |t| t.assignments[1].session.is_some()).await;
+    assert_eq!(
+        std::fs::read_to_string(logs.join(format!("setup-{}.log", second.assignment))).unwrap(),
+        "initialized\n"
+    );
+    orch.cancel_task(me(), task).await.unwrap();
+}
+
+#[tokio::test]
+async fn manual_superagent_exit_suspends_until_user_recovers() {
+    let h = setup(json!([{"steps":[{"type":"exit","code":9}]}]), "read").await;
+    let orch = &h.s.orchestrator;
+    let task = create(&h, Driver::Me).await;
+    let lead = tree(&h, &task).await.task.superagent_session.unwrap();
+    orch.user_prompt(me(), lead.clone(), vec!["模拟退出".into()])
+        .await
+        .unwrap();
+    wait(&h, &task, |t| {
+        t.task.state == TaskState::WaitingForMe
+            && t.attention.iter().any(|i| {
+                i.kind == AttentionKind::TaskWaiting
+                    && i.options
+                        .iter()
+                        .map(|o| o.id.as_str())
+                        .eq(["recover", "cancel"])
+            })
+            && !h.s.host.is_running(&lead)
+    })
+    .await;
+    let recovered = orch.recover_task(me(), task.clone()).await.unwrap();
+    assert_eq!(recovered.state, TaskState::Running);
+    assert_eq!(recovered.driver, Driver::Me);
+    let new = recovered.superagent_session.unwrap();
+    assert_ne!(new, lead);
+    assert!(h.s.host.is_running(&new));
+    assert!(h.s.router.events_after(&new, 0).unwrap().is_empty());
+    orch.cancel_task(me(), task).await.unwrap();
+}
+
+#[tokio::test]
+async fn handover_waits_behind_user_turn_and_resets_the_active_source() {
+    let h = setup(
+        json!([
+            {"contains":"用户轮次","steps":[{"type":"question","question":"用户轮次结束？"}]},
+            {"contains":"已开启自动编排","steps":[{"type":"question","question":"交接轮次结束？"}]}
+        ]),
+        "read",
+    )
+    .await;
+    let orch = &h.s.orchestrator;
+    let task = create(&h, Driver::Me).await;
+    let lead = tree(&h, &task).await.task.superagent_session.unwrap();
+    let source = || {
+        h.s.store
+            .conn()
+            .query_row(
+                "SELECT turn_source FROM sessions WHERE id=?",
+                [banzi::store::seq_of(lead.as_str())],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .unwrap()
+    };
+    orch.user_prompt(me(), lead.clone(), vec!["用户轮次".into()])
+        .await
+        .unwrap();
+    wait(&h, &task, |t| {
+        t.attention.iter().any(|i| i.title == "用户轮次结束？")
+    })
+    .await;
+    orch.hand_over_task(
+        me(),
+        HandOverParams {
+            task: task.clone(),
+            driver: Driver::Collab,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(source().as_deref(), Some("me"));
+    assert_eq!(
+        h.s.store
+            .conn()
+            .query_row("SELECT count(*) FROM session_prompts", [], |r| r
+                .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    for prompt in ["用户轮次结束？", "交接轮次结束？"] {
+        wait(&h, &task, |t| t.attention.iter().any(|i| i.title == prompt)).await;
+        if prompt.starts_with("交接") {
+            assert_eq!(source().as_deref(), Some("system"));
+        }
+        let item = tree(&h, &task)
+            .await
+            .attention
+            .into_iter()
+            .find(|i| i.title == prompt)
+            .unwrap();
+        orch.answer_attention(
+            me(),
+            item.id,
+            Answer {
+                option: None,
+                text: Some("是".into()),
+                updated_input: None,
+            },
+        )
+        .await
+        .unwrap();
+    }
+    wait(&h, &task, |_| {
+        h.s.router.turn_state(&lead) == banzi::router::TurnState::Idle
+    })
+    .await;
+    assert_eq!(source(), None);
+    orch.cancel_task(me(), task).await.unwrap();
 }

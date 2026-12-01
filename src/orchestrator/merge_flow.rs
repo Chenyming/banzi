@@ -32,7 +32,7 @@ impl Orchestrator {
                 return Err(Error::Denied("成员只能读取 review_of 的 diff".into()));
             }
         } else {
-            Self::authorize_task(&caller, &task)?;
+            self.authorize_task_lookup(&caller, &task)?;
         }
         if a.mode == Some(WriteMode::Direct) {
             let (start, end): (Option<String>, Option<String>) = self.store.conn().query_row(
@@ -80,7 +80,7 @@ impl Orchestrator {
     }
     pub(super) async fn merge_flow(&self, caller: Caller, p: MergeParams) -> Result<()> {
         let task = self.task_info(&task_required(p.task)?)?;
-        Self::authorize_task(&caller, &task)?;
+        self.authorize_task(&caller, &task)?;
         if task.state != TS::Running || p.assignments.is_empty() {
             return Err(Error::InvalidState(
                 "仅运行中的任务可以合并非空分派列表".into(),

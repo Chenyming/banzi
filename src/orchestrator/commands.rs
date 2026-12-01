@@ -19,6 +19,7 @@ impl Orchestrator {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .commands_stopping = true;
         }
+        self.cancel_worktree_setups(None, None).await;
         for session in self.router.list_sessions(None, None)? {
             self.cancel_commands(&session.id).await?;
         }
@@ -49,7 +50,7 @@ impl Orchestrator {
                 aid.ok_or_else(|| Error::NotFound(format!("工具请求 {}", params.request)))?,
             ))?;
             let task = self.task_info(&assignment.task)?;
-            Self::authorize_task(&caller, &task)?;
+            self.authorize_task(&caller, &task)?;
             let mut info = assignment
                 .tool_requests
                 .iter()
@@ -408,7 +409,7 @@ impl Orchestrator {
             }
             if matches!(state, RS::Failed | RS::TimedOut)
                 && let Some(failures) = self.record_tool_failure(&task, &tool)?
-                && task.driver.has_superagent()
+                && task.driver.auto_wake()
             {
                 self.wake_driver(
                     &task,
