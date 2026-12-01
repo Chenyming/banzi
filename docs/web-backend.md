@@ -176,7 +176,7 @@ stateDiagram-v2
 | `task:<id>` | 打开对应任务指挥台时订阅，离开时 `unsubscribe` | 全局业务事件 `seq` | `tasks/updated { task, cursor }` | 收到提示后调用 `tasks/get` 刷新任务树 |
 | `session:<id>` | 打开对应会话（含右侧分屏抽屉）时订阅，关闭时 `unsubscribe` | 会话内 `seq` | `sessions/event`（未合并增量）+ `sessions/turn_state`（非持久） | 先 `subscribe` 并缓冲 → `sessions/get` + `sessions/history` → 丢弃 `seq <= last_seq` 的缓冲帧，顺序应用其余增量 |
 
-> 非持久通知处理：`sessions/changed` 会自动推送给所有普通连接，用于刷新侧边栏直接对话列表和标题；断线重连后对当前打开的会话必须重新调用 `sessions/get` 以同步最新的 `turn` 轮次状态。
+> 非持久通知处理：`sessions/changed` 会自动推送给所有普通连接，用于刷新侧边栏直接对话列表和标题；打开或重连会话时，用 `sessions/get` 同步 `turn` 和 `settings`。后续设置变更随已订阅会话的 `settings_changed` 事件送达，仅合并事件中出现的字段。
 
 ### 4.2 历史快照与实时增量合并规约
 

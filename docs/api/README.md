@@ -75,6 +75,8 @@ SessionInfo 字段: `id,team,member,instance,task,assignment,role,driver,taken_o
 
 `settings` 包含已知的 `model`、`mode`、`thinking`。引擎启动时初始化，设置变化按字段合并，历史会话也可读取。运行中的实例返回 `capabilities`（例如 `set_model`、`set_mode`、`set_thinking`、`cancel`），没有运行实例时省略。创建成功的响应和启动通知都包含启动后的快照。
 
+打开或重连会话时，用 `sessions/get` 初始化设置。随后按 `seq` 顺序处理新于快照 `last_seq` 的 `settings_changed` 会话事件，只覆盖事件中出现的字段。设置变更通过 `session:<id>` 订阅送达，不单独广播全局 `sessions/changed`。
+
 `sessions/list` 与 `tasks/list` 均返回数组，按 ID 数字部分降序排列。`limit` 默认 100，有效范围 1–500。`before` 取上一页末项的完整 ID（如 `s_123` 或 `t_123`），该项不再返回。续页沿用相同筛选条件，返回不足 `limit` 项即结束；满页可继续请求，末页可能为空。错误的 ID 类型或超范围条数返回 `-32602`。CLI 的 `tasks list` 和 `sessions list` 默认读完所有页；指定 `--limit` 或 `--before` 时仅取一页。
 
 ```json
@@ -170,7 +172,7 @@ TaskTree 为 `{task:TaskInfo,assignments:[AssignmentInfo],capability_requests:[C
 | `daemon/restart` | `{drain?}` | `null`;仅本机,drain 默认false |
 | `mcp/message` | `{message:MCP帧}` | `{message:应答帧或null}`;仅已认证的转接会话 |
 
-文件接口允许读取登记目录和任务目录（含 `worktrees/`），符号链接按解析后的路径检查。`workspace/browse` 只给普通文件返回字节数 `size`。目录至多返回文件系统枚举到的前 2000 项，按名称排序；只有发现第 2001 项才返回 `truncated: true`。
+文件接口允许读取登记目录和任务目录（含 `worktrees/`），符号链接按解析后的路径检查。`workspace/browse` 只给普通文件返回字节数 `size`。目录至多返回文件系统枚举到的前 2000 项，按名称排序；只有发现第 2001 项才返回 `truncated: true`。读取元数据时已经消失的条目会被跳过，仍计入扫描上限。其他 I/O 错误照常返回。
 
 `files/read` 从字节 `offset` 开始，遇跨段 UTF-8 字符时保留给下一页。按响应的 `next_offset` 续读，直到 `truncated: false`。从字符中间起读、非法 UTF-8、文件末尾残缺字符或包含 NUL 的分段返回 `-32602`。
 

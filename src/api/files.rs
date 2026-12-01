@@ -67,23 +67,35 @@ pub(super) fn read(services: &Services, request: FileRequest) -> Result<Value> {
 }
 pub(super) fn browse(services: &Services, path: &str) -> Result<Value> {
     let path = allowed(services, path)?;
+    let (entries, truncated) = browse_entries(std::fs::read_dir(&path)?)?;
+    Ok(json!({"path":path,"entries":entries,"truncated":truncated}))
+}
+
+fn browse_entries(
+    listing: impl Iterator<Item = std::io::Result<std::fs::DirEntry>>,
+) -> Result<(Vec<Value>, bool)> {
     let mut entries = Vec::new();
     let mut truncated = false;
-    for entry in std::fs::read_dir(&path)? {
+    for (index, entry) in listing.enumerate() {
         let entry = entry?;
-        if entries.len() == 2000 {
+        if index == 2000 {
             truncated = true;
             break;
         }
-        let kind = entry.file_type()?;
+        let metadata = match entry.metadata() {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error.into()),
+        };
+        let kind = metadata.file_type();
         let mut item = json!({"name":entry.file_name().to_string_lossy(),"path":entry.path(),"directory":kind.is_dir(),"symlink":kind.is_symlink()});
         if kind.is_file() {
-            item["size"] = json!(entry.metadata()?.len());
+            item["size"] = json!(metadata.len());
         }
         entries.push(item);
     }
     entries.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
-    Ok(json!({"path":path,"entries":entries,"truncated":truncated}))
+    Ok((entries, truncated))
 }
 pub(super) fn scan_export(path: &Path) -> Result<()> {
     let mut dirs = vec![path.to_path_buf()];
@@ -137,6 +149,25 @@ fn stream_has_secrets(mut source: impl Read) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn browse_continues_when_an_enumerated_file_disappears() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a"), b"").unwrap();
+        std::fs::write(dir.path().join("b"), b"text").unwrap();
+        let mut listing = std::fs::read_dir(dir.path())
+            .unwrap()
+            .collect::<std::io::Result<Vec<_>>>()
+            .unwrap();
+        listing.sort_by_key(|entry| entry.file_name());
+        std::fs::remove_file(dir.path().join("a")).unwrap();
+
+        let (entries, truncated) = browse_entries(listing.into_iter().map(Ok)).unwrap();
+        assert!(!truncated);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0]["name"], "b");
+        assert_eq!(entries[0]["size"], 4);
+    }
+
     #[test]
     fn scan_crosses_chunk_boundary_and_handles_non_utf8() {
         let mut data = vec![b' '; 65530];
