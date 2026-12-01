@@ -1,6 +1,6 @@
 # banzi Web 端后端与接入架构设计（目标协议 v8 / 同仓 `web/`）
 
-> 版本：v0.4（2026-12-01，按代码库评审校准路径/状态机边界并统一协议 v8 口径），基于 banzi v0.5.0（当前后端已实现协议 v8，首版 W1+W2 以第 6 节为联调基线；会话事件模型 `banzi-05`）。
+> 版本：v0.5（2026-12-01，明确 Web 1:1 同源与桌面/移动端多服务器边界），基于 banzi v0.5.0（当前后端已实现协议 v8，首版 W1+W2 以第 6 节为联调基线；会话事件模型 `banzi-05`）。
 > 已确认前提：① 静态托管采用**反向代理**（Nginx / Caddy / frp）；② 前端代码**同仓演进**（`banzi/web/`）；③ 首版范围 **W1 + W2**（总览 + 待处理 + 会话 + 任务指挥台 + 工作区文件浏览）。
 > 配套文档：面向 UI/UX 设计师的独立需求与原语规范见 [banzi GUI 产品需求与设计原语规范（三端合一）](gui-spec.md)。
 
@@ -29,6 +29,7 @@ flowchart LR
 1. **无中间业务层**：浏览器直接说 banzi 协议（v8），与 Android App、CLI 共享同一套方法与错误码，不引入独立 Node/Go BFF。
 2. **协议层与 UI 解耦**：在 `web/src/protocol/` 封装独立的连接、认证、游标同步与状态归约模块，未来如衍生桌面壳（Tauri / Electron）可直接复用。
 3. **只靠一道门（`N-SEC-1`）**：`src/gateway/remote.rs:14-18` 强制仅绑定回环地址；公网/内网访问统一经由 VPN 或反向代理（HTTPS/WSS）+ 设备令牌，门内不细分多用户权限。
+4. **Web 端 1:1 同源、多服下沉到桌面/移动端**：每台服务器的反向代理各自托管一份 `web/`，浏览器通过多标签页天然隔离多台服务器，Web 网页版**不内置**多服务器连接池或切换器；多服务器档案与跨服轻量保活仅在单一入口的独立桌面版（Tauri 2）与移动端（App / PWA）中按特性开关启用。
 
 ---
 
@@ -262,7 +263,7 @@ banzi/
 **`.gitignore` 与 `.patch` 通道防污染（对齐 `AGENTS.md`）**：
 - 动手初始化 `web/` 时，第一时间在根 `.gitignore` 加入 `web/node_modules/` 与 `web/dist/`；
 - `web/package-lock.json` 入库锁定依赖，构建产物 `web/dist/` 由部署机或 CI 执行 `npm ci && npm run build` 生成，严禁进入 Git 或云端 `.patch`。
-- **多端复用演进**：`web/` 内置响应式布局与 PWA `manifest.json` 覆盖手机浏览器；后续独立桌面版直接以 Tauri 2 打包 `web/dist/`，并在壳层增加本机 Unix Socket 桥接与系统托盘通知，无需重写 UI。
+- **多端复用与多服务器边界**：`web/` 业务视图与协议层完全共享；Web 网页模式（`multiServer = false`）坚持 1:1 同源直连；独立桌面版（Tauri 2，打包 `web/dist/` + 本机 Unix Socket 桥接与系统托盘）及移动端（App / PWA）开启 `multiServer = true`，按 `serverId` 分片隔离状态，对非当前聚焦的辅服仅保活 `hello` + `subscribe("attention")` + `subscribe("board")` 驱动跨服待处理红点，后端无需任何中心化改造。
 
 ---
 

@@ -482,7 +482,7 @@ prompt = "审查 {版本} 相对上一个 tag 的改动，按需请求构建已�
 | banzi 协议 `tasks/*` 方法 | App、`banzi tasks …` CLI | 第 11.2 节;参数与 MCP 工具相同 |
 | 编辑器桥接参数 | 我 | `banzi acp --task <id> --member <成员>`:桥接程序内部调用 `tasks/assign`,不是第四条路径 |
 
-每个驱动方操作带调用方(`me` / `superagent`),写进事件表。语义差异只有:`merge` 由我调用时直接执行,superagent 调用的是 `propose_merge`,进入"需要我处理";`ask_me` 只给 superagent。任务驱动方为 `me`(默认)时不启动 superagent 会话,已有会话的也不再唤醒,它的编排调用返回错误;为 `collab` 时我的每个编排操作生成一条"系统"消息唤醒 superagent(与插话同样的合并投递规则)。驱动方的切换见第 4.8 节。处理能力请求时，驱动方仍调用 `assign`，在分派事件中记录实际分派者和请求 ID。
+每个驱动方操作带调用方(`me` / `superagent`),写进事件表。语义差异只有:`merge` 由我调用时直接执行,superagent 调用的是 `propose_merge`,进入"需要我处理";`ask_me` 只给 superagent。superagent 会话在任务期间**始终常驻运行**：驱动方为 `me`(默认)时**关闭自动唤醒**（成员终态、受阻或我的手动操作均不自动唤醒它），仅在我直接向 superagent 发消息触发的轮次内允许其调用查询与编排工具按我指令执行（拒绝无用户触发的后台自主编排）；为 `collab` 时开启自动唤醒，我的每个编排操作也生成一条"系统"消息唤醒 superagent(与插话同样的合并投递规则)。驱动方的切换见第 4.8 节。处理能力请求时，驱动方仍调用 `assign`，在分派事件中记录实际分派者和请求 ID。
 
 **给 superagent:**
 
@@ -608,7 +608,7 @@ stateDiagram-v2
 
  [*] --> New
  New --> Planning: superagent 会话就绪(驱动方为 superagent / collab)
- New --> Running: 驱动方为 me
+ New --> Running: superagent 常驻就绪(驱动方为 me，不自动推进)
  Planning --> AwaitPlan: 提交计划(开启计划审批)
  Planning --> Running: 未开启计划审批
  AwaitPlan --> Running: 我批准
@@ -710,9 +710,9 @@ stateDiagram-v2
 - **按历史代分派开关。** 任务页提供开关，CLI 对应 `tasks assignment-replay <任务> on|off`。设置写入任务并记入事件，无需重启会话。匹配及生效规则见第 4.3 节。
 - **插话:** 我给成员发的消息照常送达,系统同时唤醒 superagent 告知。
 - **会话级接管:** 会话标记"用户接管",期间 superagent 对它的 `send_message`、`cancel` 返回错误;交还后唤醒 superagent,它可以读取接管期间的记录。
-- **驱动方切换(R-TASK-14):** 我和 superagent 是同一级的编排者,驱动方是任务上一个可变的字段,默认是我。
- - `tasks hand-over [--driver collab|superagent]` 让 superagent 接入。这个任务还没有 superagent 会话时启动它,首条 prompt 是任务说明加到目前为止的情况(`PLAN.md`、各分派的状态和结果摘要,从事件表生成);已有会话时,把我驱动期间的摘要(新建、完成、取消了哪些分派,合并了什么)作为一条"系统"消息发给它。
- - `tasks take-over` 改回由我驱动:superagent 不再被唤醒,它的编排调用返回"任务现在由我驱动";它的会话保留。
+- **驱动方切换(R-TASK-14):** 我和 superagent 是同一级的编排者,驱动方是任务上一个可变的字段,默认是我(`me`)，superagent 会话始终常驻运行。
+ - `tasks hand-over [--driver collab|superagent]` 开启自动编排。把 `me` 期间尚未告知它的事件摘要(新建、完成、取消了哪些分派,合并了什么)作为一条"系统"消息发给常驻会话(若因异常退出尚未运行则先拉起)，并恢复系统自动唤醒。
+ - `tasks take-over` 切回由我驱动(`me`):superagent 保持常驻运行，仅**关闭系统自动唤醒**(成员事件与我的手动操作不再自动叫醒它);我随时可直接发消息口头指挥它查询状态或执行编排，权限校验仅放行只读查询与由我主动对话触发的轮次内编排调用。
  - 驱动方切换时，未分派的能力请求保留原 ID 并通知新驱动方。已创建的执行分派按任务原有规则继续。
  - 我交接给 superagent 时，从事件表生成手动分派摘要。新会话在首条消息收到，已有会话通过系统消息收到。摘要包含移交范围内按时间排序的请求、执行成员和结果状态，更早的记录可通过 `status` 和 `get_result` 查询。
  - 用模板创建的任务按模板的 `driver`;流程固定的模板写 `superagent`,一开始就交给它。

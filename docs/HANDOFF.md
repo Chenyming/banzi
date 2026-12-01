@@ -428,6 +428,10 @@ acp-mux 用 smol,banzi 用 tokio;迁移的是逻辑,不是照搬代码。
 | 65 | 原始日志 flush 失败 | flush/sync 失败后保持失败状态,丢弃后续输入;close 即使失败也等待工作线程退出,不隐式重试缓冲数据、不压缩/删除原文 | 独立卷 ENOSPC 复现原 flush 失败后释放容量会静默恢复,违反“落盘失败停止记录”的契约;避免关闭失败后后台写入与恢复截尾竞争 | 已复现失败并修复,真实卷回归通过 |
 | 66 | 规则文件审批兜底 | 归一 Edit 路径包含 AGENTS.md/CLAUDE.md(含嵌套、大小写变体与能解析的符号链接)时系统拒绝并记录,优先于成员自动批准;Codex 移动文件同时提供源、目的路径 | 仅覆盖实际进入 banzi 的文件审批,不宣称拦住无审批写入、任意 shell/外部工具。0.156.0 实测拒绝 read 文件名 glob,精确清单漏掉新目录,批准提权可绕过 profile;完整 R-MEM-5 禁写仍未完成 | 审批兜底已实现并回归;完整约束未完成 |
 | 67 | Web 端架构定稿与协议 v8 规划（2026-12-01） | Web 网页端采用反向代理静态托管 + 同仓 `web/` + 首版 W1+W2（见 `docs/web-backend.md`、`docs/gui-spec.md`）；配套将工作区文件浏览补齐（`TeamSummary.roots`、`TaskInfo.task_dir`/`plan_path`、`files/read` UTF-8 字符边界分段对齐与 `limit` 下限 4、`workspace/browse` 普通文件增 `size` 且超 2000 项截断返回 `truncated: true`；注：`tasks/<task>/worktrees/` 已在 `files.rs` 现有 `tasks` 白名单内）、`SessionInfo.settings`/`capabilities` 与 `tasks/list`/`sessions/list` 可选分页统一规划进协议 v8 | 消除根目录发现缺口、中文大文件分段误报与多端硬编码引擎名问题，避免零碎升协议版本；不改 SQLite schema，不引入多用户或 PTY 流 | 后端与接口文档已升级为 v8；Web 客户端另行实施 |
+| 68 | 常驻 superagent 与 `me` 模式语义调整（2026-12-01） | 调整 `banzi-02`（R-TASK-11/R-TASK-14）、`banzi-03`（§4.3/§4.5/§4.8）与 `docs/gui-spec.md`（v0.8）：任务始终常驻 superagent；`driver = me` 仅关闭系统自动唤醒，保留我直接向 superagent 对话时触发的查询与编排执行能力，同时保留直连成员能力 | 避免切到 `me` 后 superagent 沦为无法协助的旁观者，贴合“我口头指挥 SA 编排 + 随时直连成员”的真实心智 | 设计与需求文档已更新；后端 `task_flow.rs` / `db.rs` 尚待实现（当前后端 `me` 仍不启动 SA 且拒绝其工具调用） |
+| 69 | 待实现 | 仓库级 Worktree `setup_hook`：Team `roots` 配置支持可选初始化脚本，创建成员 worktree 时自动执行并输出日志（见 `docs/gui-spec.md` §4.5） |
+| 70 | 待实现 | 结构化审批/提问载荷升级：`permission` 增加可选 `proposed_diff` 预览，`question` 增加可选 `options` 多选决策数组（见 `docs/gui-spec.md` §4.5） |
+| 71 | 已定稿 | GUI 视觉与交互终版定稿为方向 A（One Dark/Light + `shadcn/ui` New York + 非原生 `Select` + 三端统一 Web 架构），终版可交互原型已留存 `docs/prototypes/banzi-gui-direction-a.html`，规格见 `docs/gui-spec.md` v0.15 |
 
 ### v0.5.0 事件模型的落地约定
 
