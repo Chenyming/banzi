@@ -1,6 +1,6 @@
 # banzi Pi 适配器方案设计（TS 边车 / 外置适配器协议 v2）
 
-> 草案版本：v0.1（2026-12-01），对应 banzi v0.5.0（banzi 协议 v7、外置适配器协议 v2）、`@earendil-works/pi-coding-agent` `0.76.x`（本机实查版本 `0.76.0`）。
+> 草案版本：v0.2（2026-12-01，合入设计评审修订），对应 banzi v0.5.0（banzi 协议 v7、外置适配器协议 v2）、`@earendil-works/pi-coding-agent` `0.76.x`（本机实查版本 `0.76.0`）。
 > 上层文档：[方向讨论](design/banzi-01-方向讨论.md)、[需求设计](design/banzi-02-需求设计.md)（`R-ENG-6`、`R-ENG-8`、`R-ENG-9`、`R-ENG-10`、`R-ENG-11`、`R-ENG-14`、`R-SKILL-6`）、[方案设计与实现](design/banzi-03-方案设计与实现.md)、[会话事件模型](design/banzi-05-会话事件模型.md)、[适配器协议](adapter-protocol.md)、[开发交接文档](HANDOFF.md)。
 
 ---
@@ -107,8 +107,8 @@ sequenceDiagram
         S->>P: 若有 updated_input 则原地修改 event.input，返回 undefined
         P--)S: tool_execution_update (累积快照 → 差分)
         S--)B: session/update (tool_call_updated.output_delta)
-        P--)S: tool_execution_end (result, details.patch)
-        S--)B: session/update (tool_call_updated: completed, diff)
+        P--)S: tool_execution_end (result, details.diff / exitCode)
+        S--)B: session/update (tool_call_updated: completed, diff / exit_code)
     else deny
         S->>P: 记录 declined，返回 { block: true, reason: message }
         P--)S: tool_execution_end (isError=true)
@@ -198,7 +198,7 @@ description = "基于 Pi 的 superagent"
 |---|---|---|---|
 | `auth_home` | `string` | `PI_CODING_AGENT_DIR` 或 `~/.pi/agent` | 查找 `auth.json` 与 `models.json` 的目录（`~` 自动展开） |
 | `auto_compaction` | `boolean` | `true` | 是否允许 Pi 在上下文接近上限时自动压缩 |
-| `auto_retry` | `boolean` | `true` | 是否启用 Pi 对 429/5xx 的瞬态重试 |
+| `auto_retry` | `boolean` | `false` | 是否启用 Pi 对 429/5xx 的供应商瞬态重试（默认关闭，遵循 `AGENTS.md` 不默认引入自动重试原则；显式开启时重试日志写入 stderr） |
 | `no_context_files` | `boolean` | `false` | 为 `true` 时禁用 `cwd` 树中的 `AGENTS.md` 自动发现（彻底仅依赖 `system_prompt`） |
 | `builtin_tools` | `string[]` | `["read","bash","edit","write","grep","find","ls"]` | 覆盖基础候选内置工具集（仍受 `allow_tools` / `deny_tools` / `deny_actions` 约束） |
 
@@ -224,7 +224,7 @@ banzi 的 `engine/external.rs` 对协议传输有两项硬约束（协议文档�
   - `activeTurn: { rpcId, cancelled, turnCostUsd, hasKnownCost, turnCount } | null`：当前进行中的 `session/prompt`。
 - **绝不阻塞读循环**：`session/prompt` 收到后异步触发 `runTurn(...)`，主循环立即继续读 `stdin`，因此可以在一轮运行期间同时接收：
   - banzi 对 `session/permission`、`session/tool_call` 的应答；
-  - `session/cancel`（立即应答并调 `session.abort()`）；
+  - `session/cancel`（**必须先立即应答 `{}`，再异步调用 `session.abort()`**；不可 `await session.abort()` 后再应答，否则与 banzi `ExternalSession::cancel` 先等应答再取消挂起 `session/permission`/`session/tool_call` 的顺序会形成 30s 死锁）；
   - `session/set_model`、`session/set_mode`、`session/set_thinking`、`session/set_tools`；
   - `shutdown`。
 - **状态校验**：
@@ -247,15 +247,15 @@ banzi 的 `engine/external.rs` 对协议传输有两项硬约束（协议文档�
 | `session/start` 字段 | Pi SDK 侧处理 |
 |---|---|
 | `cwd` | 传入 `createAgentSession({ cwd })`、`DefaultResourceLoader({ cwd })`、`SettingsManager.create(cwd, home)`、`SessionManager` |
-| `add_dirs` | Pi 无原生 `--add-dir` 参数；将其整理为附加目录说明段（区分只读/可写路径）追加至 `appendSystemPrompt`，同时在权限拦截器中保留 `add_dirs` 上下文供审阅/展示 |
+| `add_dirs` | Pi 无原生 `--add-dir` 参数；将其整理为附加目录说明段（区分只读/可写路径）追加至 `appendSystemPrompt`（协议 v2 的 `session/permission` 不含 `add_dirs` 字段，权限判定仍由 banzi `policy.rs` 统一负责） |
 | `system_prompt` | 通过 `DefaultResourceLoader({ appendSystemPrompt: [spec.system_prompt, ...addDirsNote] })` 追加，保留 Pi 内置工具使用规范 |
 | `allow_tools`、`deny_tools` | 与 `deny_actions` 合并计算初始激活内置工具集合（见 5.1 / 5.2） |
-| `deny_actions` | 确定性映射为需禁用的 Pi 内置工具：`edit` → `["edit", "write"]`、`execute` → `["bash"]`、`delegate` → 无内置子 agent 工具（空集），强制剔除且不允许被 `allow_tools` 复活 |
+| `deny_actions` | 确定性映射为需禁用的 Pi 内置工具：`edit` → `["edit", "write"]`、`execute` → `["bash"]`、`delegate` → 无内置子 agent 工具（空集）；作为会话级不可变硬上限强制剔除，**不允许被 `allow_tools`、`session/set_mode` 或 `session/set_tools` 复活** |
 | `permission_mode` | 校验并记录为会话当前模式（`null` → `"default"`；支持 `"default"` / `"strict"` / `"read-only"`），非法值返回 `-32602` |
 | `model` | 通过 `ModelRegistry` 解析；`null` 时使用 Pi 默认模型（resume 时优先恢复原会话模型）；不认识返回 `-32602` |
 | `thinking` | 校验属于 `ThinkingLevel` 枚举；`null` 时沿用会话/默认设置；非法值返回 `-32602` |
 | `options` | 白名单校验（见 3.3 节），未知键或非法类型返回 `-32602` |
-| `max_turns` | 记录为单次 `session/prompt` 或会话级第二道保险上限（见 5.5 节） |
+| `max_turns` | 记录为**单次 `session/prompt`**（每轮重置）的第二道保险上限（见 5.5 节） |
 | `home` | 作为 `agentDir` 传给 `DefaultResourceLoader`、`SettingsManager` 与 `SessionManager`（会话放 `<home>/sessions/`） |
 | `mcp_servers` | 因 `external_mcp = false`，正常情况下为空；若非空返回 `-32602` 明确报错 |
 | `skill_dirs` | 传给 `DefaultResourceLoader({ noSkills: true, additionalSkillPaths: skill_dirs })` |
@@ -284,7 +284,7 @@ banzi 的 `engine/external.rs` 对协议传输有两项硬约束（协议文档�
      - 更新 `activeBanziToolMap`（整表替换）；
      - 对新表中的每个工具重新 `pi.registerTool(def)`（覆盖同名旧 schema/description 或注册新工具）；
      - 调用 `session.setActiveToolsByName([...activeBuiltinTools, ...newBanziToolNames])`，将已移除的旧工具移出激活集（不再发送给 LLM）。
-     - 在 `tool_call` 钩子中做第二层守卫：若模型因历史上下文幻觉调用了已移除的 banzi 工具名，直接 `{ block: true, reason: "工具在当前分派中不可用" }`。
+     - 在 `tool_call` 钩子中做第二层守卫：若模型因历史上下文幻觉调用了已移除的 banzi 工具名，直接 `{ block: true, reason: "工具在当前分派中不可用" }`（不加入 `declinedToolCalls`，因此 `tool_execution_end` 映射为 `failed` 而非权限拒绝的 `declined`）。
 
 #### ToolSpec 到 Pi `ToolDefinition` 的转换
 
@@ -302,6 +302,7 @@ function toPiToolDefinition(spec: BanziToolSpec, bridge: BanziBridge): ToolDefin
       if (signal?.aborted) {
         throw new Error("本轮已取消");
       }
+      // 若因取消收到 banzi 的 -32009 或 signal.aborted，抛出取消错误并由 activeTurn.cancelled 映射为 cancelled
       const res = await bridge.callBanziTool(spec.name, params ?? {}, signal);
       if (res.is_error) {
         // pi-agent-core 约定：工具业务错误通过 throw 传回 isError=true 的 ToolResultMessage
@@ -339,12 +340,12 @@ function toPiToolDefinition(spec: BanziToolSpec, bridge: BanziBridge): ToolDefin
 
 | Pi 工具名 | 受哪个 `deny_actions` 禁用 | 归一后的 `ToolAction` | `EventPayload` 的 `ToolKind` | 默认模式（`default`）是否发 `session/permission` |
 |---|---|---|---|---|
-| `read` | — | `{ kind: "read", paths: [input.path] }` | `read` | 否（`strict` 模式下发） |
+| `read` | — | `{ kind: "read", paths: [resolvePiPath(cwd, input.path)] }` | `read` | 否（`strict` 模式下发） |
 | `grep` | — | `{ kind: "search" }` | `search` | 否（`strict` 模式下发） |
 | `find` | — | `{ kind: "search" }` | `search` | 否（`strict` 模式下发） |
 | `ls` | — | `{ kind: "search" }` | `search` | 否（`strict` 模式下发） |
-| `edit` | `edit` | `{ kind: "edit", paths: [input.path] }` | `edit` | **是** |
-| `write` | `edit` | `{ kind: "edit", paths: [input.path] }` | `edit` | **是** |
+| `edit` | `edit` | `{ kind: "edit", paths: [resolvePiPath(cwd, input.path)] }` | `edit` | **是** |
+| `write` | `edit` | `{ kind: "edit", paths: [resolvePiPath(cwd, input.path)] }` | `edit` | **是** |
 | `bash` | `execute` | `{ kind: "execute", command: input.command }` | `command` | **是** |
 | banzi 内带工具 | —（由 `tools` 列表控制） | `{ kind: "banzi_tool" }` | `banzi_tool` | **否**（协议 5.9 明确无需再问） |
 | 其他未知工具 | — | `{ kind: "other" }` | `other` | **是**（交由 banzi 策略询问用户） |
@@ -357,15 +358,19 @@ function toPiToolDefinition(spec: BanziToolSpec, bridge: BanziBridge): ToolDefin
    - 而 `edit`、`write`、`bash` 与未知工具**一律**经过 `session/permission`，因此：
      - `AGENTS.md` / `CLAUDE.md` 规则文件编辑（含相对路径、嵌套路径、符号链接）会进入 `Orchestrator::session_permission` 并被 `policy::edits_rule_file` 强制拒绝；
      - `worktree` 成员的工作区内编辑、登记命令、只读 shell 子集自动放行，`git push`/网络写/越界编辑/未登记命令推送给用户审批；
-     - 具能力请求权限的成员调用非只读 `bash` 会被 banzi 拦截并提示使用 `request_<capability>`；
+     - 具能力请求权限的成员由 `src/host/spec.rs:49-58` 自动追加 `deny_actions: ["execute"]` 直接在工具层禁用 `bash`（第一道硬防线），`Orchestrator::session_permission` 中的 `request_<capability>` 拦截作为第二道保险；
      - `superagent` 与 `memory_curator` 既由 `deny_actions` 关闭 `edit`/`write`/`bash`，又有权限层硬拒绝作为双保险。
-2. **关于 `read-only` 模式与只读成员的配合**：
-   - 检查 `src/host/spec.rs:39-44`：banzi 对 `WriteMode::Read` 成员和 `Direct` 会话传入 `deny_actions = ["edit", "delegate"]`（保留 `bash` 以便执行受限只读命令并走审批策略），对 `Superagent`/`MemoryCurator` 传入 `deny_actions = ["edit", "execute", "delegate"]`。
-   - 当 `permission_mode === "read-only"` 时，边车禁用 `edit`/`write`（保留 `bash` 并通过 `session/permission` 走 banzi 策略）；当 `deny_actions` 包含 `execute` 时进一步禁用 `bash`。两者组合完全对齐 `HANDOFF.md` 第 8 节第 46 条。
-3. **关于 `updated_input`、长等待与取消**：
+2. **路径归一防绕过（`resolvePiPath`）**：
+   - `src/orchestrator/policy.rs` 的 `edits_rule_file` 通过文件名匹配 `AGENTS.md`/`CLAUDE.md`，`path_inside` 拒绝任何 `..` 分段。而 Pi 内置 `read`/`edit`/`write` 会剥离路径前导 `@` 并展开 `~`。
+   - `normalize.ts` 必须复用与 Pi 内置工具完全一致的路径解析规则（剥离前导 `@`、展开 `~`、`path.resolve(cwd, p)`）后再填入 `ToolAction.{Read,Edit}.paths`，防止 `@AGENTS.md` 或 `~/.../AGENTS.md` 绕过规则文件保护；若 `input.path` 缺失或非字符串，统一降级为 `ToolAction::Other`。
+3. **关于 `read-only` 模式与 `deny_actions` 硬上限**：
+   - 检查 `src/host/spec.rs:31-58`：banzi 对 `WriteMode::Read` 成员和 `Direct` 会话传入 `deny_actions = ["edit", "delegate"]`（保留 `bash` 以便执行受限只读命令并走审批策略），对 `Superagent`/`MemoryCurator` 传入 `deny_actions = ["edit", "execute", "delegate"]`，对拥有 `capabilities` 的成员追加 `"execute"`。
+   - 当 `permission_mode === "read-only"` 时，边车禁用 `edit`/`write`（保留 `bash` 并通过 `session/permission` 走 banzi 策略）；当 `deny_actions` 包含 `execute` 时进一步禁用 `bash`。两者组合对齐 `HANDOFF.md` 第 8 节第 46 条。
+   - **`deny_actions` 与 `deny_tools` 为会话级不可变硬上限**：即使后续通过 `session/set_mode` 从 `read-only` 切回 `default`，也不得复活被 `deny_actions` 或 `deny_tools` 禁用的内置工具。
+4. **关于 `updated_input`、长等待与取消**：
    - **不设超时**：`session/permission` 可能等待用户在手机上审批数十分钟，边车严禁对其加超时定时器（协议 5.5）。
-   - **`updated_input` 处理**：当 banzi 返回 `{ decision: "allow", updated_input }` 且 `updated_input` 为对象时，清空 `event.input` 原键并以 `Object.assign(event.input, updated_input)` 原地替换（符合 Pi `ToolCallEvent` 文档契约）。
-   - **取消联动**：若用户触发 `session/cancel`，banzi 侧 `ExternalSession::cancel` 会自动给挂起的 `session/permission` 回复 `deny("本轮已取消")`，同时 `session.abort()` 触发 `ctx.signal` 中断。权限拦截器同时监听 `ctx.signal` 与 RPC 应答，任一先到即解除阻塞返回 `{ block: true, reason: "本轮已取消" }`，绝不泄漏 Promise。
+   - **`updated_input` 处理**：当 banzi 返回 `{ decision: "allow", updated_input }` 且 `updated_input` 为对象时，清空 `event.input` 原键并以 `Object.assign(event.input, updated_input)` 原地替换（符合 Pi `ToolCallEvent` 文档契约）。动手前需核验 Pi SDK `0.76.0` 中 `tool_call` 钩子与 `tool_execution_start` 的触发顺序：若 `tool_call` 先于 `tool_execution_start`，后续 `tool_execution_start` 会直接携带新输入与标题，不得提前发送 `tool_call_updated`；仅在同 `call_id` 已发出 `tool_call_started` 时才补发 `tool_call_updated { call_id, status: "running", title }`。
+   - **取消联动与防死锁**：`src/engine/external.rs:905-910` 在收到 `session/cancel` 应答后才向挂起的 `session/permission` 回复 `deny("本轮已取消")`、向 `session/tool_call` 回复 `-32009`。边车必须先立即应答 `session/cancel`（`{}`）再触发 `session.abort()`；权限拦截器同时监听 `ctx.signal` 与 RPC 应答，任一先到即解除阻塞返回 `{ block: true, reason: "本轮已取消" }`，绝不泄漏 Promise。
 
 ### 5.3 会话事件模型（`banzi-05`）纯函数翻译
 
@@ -377,11 +382,9 @@ function toPiToolDefinition(spec: BanziToolSpec, bridge: BanziBridge): ToolDefin
 | `message_update` (`assistantMessageEvent.type === "thinking_delta"`) | `thought_delta { text }` | `delta` 非空时发送 |
 | `tool_execution_start` | `tool_call_started { call_id, name, title, kind, input }` | `title` 按工具生成可读摘要（如 `bash` 取首行命令、`read`/`edit`/`write` 取路径、`grep` 取 pattern）；`kind` 见 5.2 表 |
 | `tool_execution_update` | `tool_call_updated { call_id, status: "running", output_delta?, log_path? }` | **关键**：Pi `bash` 的 `partialResult.content` 是累积快照而非增量！维护 `prevOutputByCallId` 计算差分（若 `next.startsWith(prev)` 发 `next.slice(prev.length)`，若因滚动截断导致前缀变化则发截取提示或尾部差异）；若 `details.fullOutputPath` 存在则带 `log_path` |
-| `tool_execution_end` | `tool_call_updated { call_id, status, output_delta?, diff?, result_summary?, log_path? }` | `status` 判定优先级：`declinedIds.has(id)` → `"declined"`；`aborted` → `"cancelled"`；`isError` → `"failed"`；其余 → `"completed"`。`edit` 工具提取 `details.patch` 填入 `diff: [{ path, patch }]`；补充未发出的尾部输出与 `result_summary` |
+| `tool_execution_end` | `tool_call_updated { call_id, status, output_delta?, diff?, result_summary?, log_path?, exit_code? }` | `status` 判定优先级：`declinedIds.has(id)` → `"declined"`；`activeTurn.cancelled` 或 `aborted` → `"cancelled"`（含 `session/tool_call` 收到 `-32009`）；`isError` → `"failed"`；其余 → `"completed"`。`edit` 工具提取 diff 字段（动手前需对照本机 `0.76.0` `edit.d.ts` 确认字段为 `details.diff` 还是 `details.patch`）填入 `diff: [{ path, patch }]`；`bash` 若 `result.details` 含退出码则填入 `exit_code`；补充未发出的尾部输出与 `result_summary` |
 | `turn_end`（`message.role === "assistant"`） | `usage_updated { turn, total }` | 从 `message.usage` 提取 `input_tokens`、`output_tokens`、`cache_read_tokens`；若价格非零附 `cost_usd`；从 `session.getSessionStats()` 与 `session.getContextUsage()` 填充 `total` 及 `context_used`/`context_window` |
-| `thinking_level_changed` | `settings_changed { thinking }` | 报告实际生效（clamp 后）的思考深度 |
-| `setModel` 成功（或 `model_select` 扩展事件） | `settings_changed { model }` | 使用 `"${model.provider}/${model.id}"` 形式报告 |
-| `setMode` 成功 | `settings_changed { mode }` | 报告当前生效的权限模式 |
+| `thinking_level_changed` / `model_select` | `settings_changed { thinking? / model? }` | 注意 `src/router/mod.rs:415-426` 在 `session/set_model`/`set_mode`/`set_thinking` 成功后 daemon 自己会发布一条 `SettingsChanged`。因此响应显式 `session/set_*` 且生效值与请求值一致时**不重复发送**；仅在引擎自发变化或实际值被 clamp（与请求值不同）时，于 `set_*` 应答之后补发实际生效值（模型用 `"${model.provider}/${model.id}"`） |
 | `compaction_start` / `compaction_end` / `auto_retry_*` | 不发未知事件（仅记录至 stderr） | 遵守 `banzi-05` 第 4 节适配器产出边界；用户消息、轮次边界和编排卡片均由 daemon 写入 |
 
 > **关于 `plan_updated`**：Pi 内置工具不包含计划/Todo 工具，遵守 `banzi-05`「缺失能力不伪造」原则，不伪造 `plan_updated` 事件。
@@ -427,29 +430,31 @@ banzi 的 `external` 适配器在 `prepare_home` 中仅执行 `create_dir_all(&s
 #### Resume 与 Fork 寻址
 
 - 每次 `session/start` 成功后返回 `session_id = sessionManager.getSessionId()`（Pi 生成的 UUID）。
+- **跨实例 `home` 目录寻址（关键）**：`src/host/spec.rs:112-114` 按实例分配 `spec.home`（如 `.../homes/server-dev/server-dev-1` 与 `.../homes/server-dev/server-dev-2`），续接分派可能落到同成员的新实例编号。
 - 当 `session/start` 带有 `resume: { session_id, fork }` 时：
-  1. 在 `<home>/sessions/` 下按后缀 `*_${session_id}.jsonl` 查找（并校验 `session_id` 不含路径穿越字符，也支持解析已有文件头 `header.id === session_id`）。
-  2. 找不到对应文件 → 立即返回 JSON-RPC 错误 **`-32003`**（banzi 收到后会自动回退为新建会话并附上次结果摘要）。
-  3. 找到文件 `sourceFile`：
-     - `fork === false`：`SessionManager.open(sourceFile, sessionDir, spec.cwd)`，在原会话文件上续写，返回原 `session_id`；
-     - `fork === true`：`SessionManager.forkFrom(sourceFile, spec.cwd, sessionDir)`，生成新会话文件并复制完整历史，返回新 `session_id`。
+  1. 用严格字符白名单（如 `^[A-Za-z0-9_-]+$`）校验 `session_id`；优先在当前实例的 `<home>/sessions/` 下按 `*_${session_id}.jsonl`（或解析文件头 `header.id === session_id`）查找。
+  2. 若当前实例目录未命中，再扫描同成员兄弟实例目录 `<home>/../<member>-*/sessions/`（仅限同一父目录下，跳过符号链接并校验 `realpath` 未逃逸出 `<home>/..`）。
+  3. 仍找不到对应文件 → 立即返回 JSON-RPC 错误 **`-32003`**（banzi 收到后会自动回退为新建会话并附上次结果摘要）。
+  4. 找到文件 `sourceFile`：
+     - 命中本实例且 `fork === false`：`SessionManager.open(sourceFile, sessionDir, spec.cwd)`，在原会话文件上续写，返回原 `session_id`；
+     - `fork === true` 或命中兄弟实例目录：使用 `SessionManager.forkFrom(sourceFile, spec.cwd, sessionDir)` 落盘到当前实例的 `sessionDir`（避免多实例并发写同一 JSONL 文件），返回新 `session_id`（banzi 经 `EngineSessionId` 自动更新存储）。
 
 ### 5.5 取消、设置热切换与 `max_turns`
 
 - **`session/prompt` 附件处理**：
   - `PromptBlock` 中 `type === "text"` 拼接为 `text`；
-  - `type === "attachment"` 且 `kind === "image"` 且提供 `path`：从本地读取文件 base64 编码，按 `pi-ai` 的 `ImageContent` 结构 `{ type: "image", data, mimeType }` 传入 `session.prompt(text, { images, expandPromptTemplates: false, source: "rpc" })`（注：不可套用 Anthropic 的嵌套 `source` 结构，`pi-ai/dist/types.d.ts` 规定为扁平字段）；
+  - `type === "attachment"` 且 `kind === "image"` 且提供 `path`：校验文件存在性与体积上限（如 ≤ 20MiB），从本地读取并 base64 编码，`mime_type` 缺失时按扩展名推断；按 `pi-ai` 的 `ImageContent` 结构 `{ type: "image", data, mimeType }` 传入 `session.prompt(text, { images, expandPromptTemplates: false, source: "rpc" })`（注：不可套用 Anthropic 的嵌套 `source` 结构，`pi-ai/dist/types.d.ts` 规定为扁平字段）。若文件不可读、超限或无法确定 `mimeType`，记录 stderr 并安全降级为文本路径提示，不抛出未捕获异常；
   - 其他文件附件在文本中附上路径提示 `[Attachment <kind>: <name> (<path>)]`。
 - **`session/prompt` 终态判定**：
   - 正常结束：`stop_reason = "end_turn"`；
-  - 收到 `session/cancel` 或最终 `AssistantMessage.stopReason === "aborted"`：`stop_reason = "cancelled"`；
+  - **取消优先判定（覆盖 `adapter-check` 100ms 早取消窗口）**：只要 `activeTurn.cancelled === true` 或最终 `AssistantMessage.stopReason === "aborted"`，无论 `session.prompt()` 在首包到达前是正常 resolve 还是抛出 `AbortError`，一律返回 `stop_reason = "cancelled"`，不可落入 `-32603`；
   - 达到 `max_turns`：`stop_reason = "max_turns"`；
   - 最终 `AssistantMessage.stopReason === "error"` 或 `session.prompt()` 抛出非取消异常：返回 JSON-RPC 错误 `-32603`（带清晰 `errorMessage`，banzi 将该轮记为失败且保持会话存活，不杀进程）。
-- **`max_turns` 第二道保险**：
-  - 在 `session/start` 收到 `max_turns`（非 null）时，边车统计当前会话/单轮内的 LLM `turn_end` 次数；到达上限时调用 `session.abort()` 并将本轮 `stop_reason` 标记为 `"max_turns"`（权威的成员分派轮次计数仍在 banzi `orchestrator::limits`）。
+- **`max_turns` 第二道保险（按单次 `session/prompt` 计数）**：
+  - 因为 banzi 会在实例存活时复用同一会话发多次分派（`assign_flow.rs`），`max_turns` 计数器**必须在每次 `session/prompt` 开始时归零**，不可跨 prompt 累计；在 `turn_end` 达到上限时调用 `session.abort()` 并将本轮 `stop_reason` 标记为 `"max_turns"`（权威的成员分派轮次计数仍在 banzi `orchestrator::limits`）。
 - **`session/set_model`、`session/set_thinking`、`session/set_mode`**：
-  - 均在调用前校验参数合法性（不合法回 `-32602`）；
-  - 生效后立即发出对应的 `session/update`（`settings_changed`）并应答 `{}`。
+  - 均在调用前校验参数合法性（不合法回 `-32602`）；`set_mode` 切换后重新计算激活内置工具集时仍严格遵守 `deny_actions` 与 `deny_tools` 硬上限；
+  - 因 `Router::set_config` 会在收到 `{}` 应答后由 daemon 自动发布 `SettingsChanged`，边车仅在生效值与请求值不同（如 thinking 被 clamp）时于应答后补发 `settings_changed`，避免会话流出现重复事件或覆盖 clamp 值。
 
 ---
 
@@ -479,6 +484,10 @@ adapters/banzi-pi/
 **运行时建议**：优先基于 **Node.js（>= 20 LTS，编译输出 `dist/index.js`）** 执行，原因：
 - 与 Linux 生产服务器和 macOS 开发机均广泛可用，无需额外安装 Bun；
 - 编译为 `dist/index.js` 后冷启动快（`initialize` 探测可在 ~150ms 内完成），满足 `teams check` 并发探测要求。
+
+**依赖与 `.gitignore` 规范（对齐 `AGENTS.md` 的 `.patch` 协作流）**：
+- `package.json` 声明 `"engines": { "node": ">=20" }` 并提交 lockfile（`package-lock.json`）精确锁定 `@earendil-works/pi-coding-agent`；
+- 在根 `.gitignore` 中显式忽略 `adapters/banzi-pi/node_modules/` 与 `adapters/banzi-pi/dist/`，避免云端 `git add -A` 导出 `.patch` 时把依赖和构建产物打进补丁。
 
 ---
 
@@ -540,3 +549,4 @@ adapters/banzi-pi/
 | 3 | 默认运行环境 | Node.js（编译 `dist/index.js`） | 跨 macOS / Linux 零额外运行时依赖；也可同时兼容 Bun |
 | 4 | `default` 模式下只读内置工具 | `read`/`grep`/`find`/`ls` 免发 `session/permission`，`edit`/`write`/`bash`/未知工具必发 | 避免 Direct 会话被读操作审批刷屏，同时保留完整写入/执行/规则文件保护；严格需求可用 `mode = "strict"` |
 | 5 | 实测目标模型 | 待指定（如本机 Pi 已配置凭据的 provider/model） | 阶段 P3 真实录制与 `adapter-check` 需固定一款可用模型，沿用 Codex/agy 的脱敏归档规范 |
+| 6 | 构建产物与 `.gitignore` | `package-lock.json` 入库，`node_modules/` 与 `dist/` 加入 `.gitignore` | 由本地 `npm ci && npm run build` 构建，避免污染 GitHub 与云端 `.patch` 通道 |

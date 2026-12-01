@@ -427,6 +427,7 @@ acp-mux 用 smol,banzi 用 tokio;迁移的是逻辑,不是照搬代码。
 | 64 | 真实卷写满验收 | 只在独立、有容量上限的测试卷运行显式 ignored 用例,触发 OS ENOSPC 后验证 SQLite 回滚、原始日志故障与释放容量后的恢复 | 补齐 max_page_count 模拟的覆盖边界;不写满工作区所在卷、不依赖服务管理器 | macOS 16MiB HFS+ 独立卷通过 |
 | 65 | 原始日志 flush 失败 | flush/sync 失败后保持失败状态,丢弃后续输入;close 即使失败也等待工作线程退出,不隐式重试缓冲数据、不压缩/删除原文 | 独立卷 ENOSPC 复现原 flush 失败后释放容量会静默恢复,违反“落盘失败停止记录”的契约;避免关闭失败后后台写入与恢复截尾竞争 | 已复现失败并修复,真实卷回归通过 |
 | 66 | 规则文件审批兜底 | 归一 Edit 路径包含 AGENTS.md/CLAUDE.md(含嵌套、大小写变体与能解析的符号链接)时系统拒绝并记录,优先于成员自动批准;Codex 移动文件同时提供源、目的路径 | 仅覆盖实际进入 banzi 的文件审批,不宣称拦住无审批写入、任意 shell/外部工具。0.156.0 实测拒绝 read 文件名 glob,精确清单漏掉新目录,批准提权可绕过 profile;完整 R-MEM-5 禁写仍未完成 | 审批兜底已实现并回归;完整约束未完成 |
+| 67 | Web 端架构定稿与协议 v8 规划（2026-12-01） | Web 网页端采用反向代理静态托管 + 同仓 `web/` + 首版 W1+W2（见 `docs/web-backend.md`、`docs/gui-spec.md`）；配套将工作区文件浏览补齐（`TeamSummary.roots`、`TaskInfo.task_dir`/`plan_path`、`files/read` UTF-8 字符边界分段对齐与 `limit` 下限 4、`workspace/browse` 普通文件增 `size` 且超 2000 项截断返回 `truncated: true`；注：`tasks/<task>/worktrees/` 已在 `files.rs` 现有 `tasks` 白名单内）、`SessionInfo.settings`/`capabilities` 与 `tasks/list`/`sessions/list` 可选分页统一规划进协议 v8 | 消除根目录发现缺口、中文大文件分段误报与多端硬编码引擎名问题，避免零碎升协议版本；不改 SQLite schema，不引入多用户或 PTY 流 | 设计已定稿登记；当前代码与 `docs/api/README.md` 仍为协议 v7，待后端实现时同步升 `api::PROTOCOL_VERSION` |
 
 ### v0.5.0 事件模型的落地约定
 

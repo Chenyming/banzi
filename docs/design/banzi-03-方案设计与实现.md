@@ -971,13 +971,13 @@ banzi 处在所有 agent 和客户端中间,引擎的每条原始消息都经过
 | 分组 | 方法 |
 |---|---|
 | 握手 | `hello`(协议版本、设备令牌、客户端名和版本)→ 服务端 ID、banzi 版本、能力 |
-| 项目组 | `teams/list`、`teams/get` |
-| 任务 | `tasks/create`(文字或模板;`driver`)、`tasks/list`、`tasks/get`(任务树:分派、命令工具请求、能力请求及执行分派、待处理项、驱动方、历史代分派开关)、`tasks/set_assignment_replay`(我即时设置任务开关)、`tasks/cancel`、`tasks/cancel_tool`、`tasks/approve_plan`、`tasks/take_over`(我来驱动)、`tasks/hand_over`(让 superagent 接入)、`tasks/save_template`、`tasks/trace`、`tasks/export` |
+| 项目组 | `teams/list`、`teams/get`（协议 v8 规划在 `TeamSummary` 补充 `roots` 登记根目录列表，供工作区文件浏览发现入口） |
+| 任务 | `tasks/create`(文字或模板;`driver`)、`tasks/list`（协议 v8 规划支持可选分页 `limit/before`）、`tasks/get`(任务树:分派、命令工具请求、能力请求及执行分派、待处理项、驱动方、历史代分派开关；协议 v8 规划在 `TaskInfo` 补充 `task_dir`、`plan_path`)、`tasks/set_assignment_replay`(我即时设置任务开关)、`tasks/cancel`、`tasks/cancel_tool`、`tasks/approve_plan`、`tasks/take_over`(我来驱动)、`tasks/hand_over`(让 superagent 接入)、`tasks/save_template`、`tasks/trace`、`tasks/export` |
 | 编排(与 MCP 工具同名同参) | `tasks/assign`、`tasks/send_message`、`tasks/cancel_assignment`、`tasks/status`、`tasks/get_result`、`tasks/read_transcript`、`tasks/diff`、`tasks/shared_write`、`tasks/merge`(我调用时直接执行)、`tasks/finish`、`tasks/fail` |
 | 待处理项 | `attention/list`、`attention/answer`;通知 `attention/added`、`attention/resolved`(含由谁、何时、选了什么) |
 | 总览 | `board/get`;通知 `board/updated`(最多每秒一次) |
-| 会话 | `sessions/list`、`sessions/create`(只用于不属于任务的直接对话:项目组 + 成员;任务内的成员会话由分派操作创建)、`sessions/get`、`sessions/history`(分页)、`sessions/prompt`、`sessions/cancel`、`sessions/set_mode`、`sessions/set_thinking`(换思考深度,引擎支持时可用)、`sessions/rename`、`sessions/take_over`、`sessions/hand_back`;通知 `sessions/event`(会话流)、`sessions/changed`、`sessions/turn_state` |
-| 工作区 | `workspace/browse`、`files/read`(限任务目录和登记路径) |
+| 会话 | `sessions/list`（协议 v8 规划支持可选分页 `limit/before`）、`sessions/create`(只用于不属于任务的直接对话:项目组 + 成员;任务内的成员会话由分派操作创建)、`sessions/get`、`sessions/history`(分页)、`sessions/prompt`、`sessions/cancel`、`sessions/set_model`、`sessions/set_mode`、`sessions/set_thinking`(换思考深度,引擎支持时可用)、`sessions/rename`、`sessions/take_over`、`sessions/hand_back`;通知 `sessions/event`(会话流)、`sessions/changed`、`sessions/turn_state` |
+| 工作区 | `workspace/browse`（协议 v8 规划普通文件 `entries` 含可选 `size`、超 2000 项按扫描序截断返回 2000 项并标 `truncated: true`）、`files/read`(限任务目录——含任务下 `worktrees/`——和登记路径，协议 v8 按 UTF-8 字符边界安全分段) |
 | 记忆 | `memory/proposals`、`memory/decide` |
 | 熔断 | `breakers/list`、`breakers/reset` |
 | 订阅 | `subscribe(资源, 游标)`、`unsubscribe`;资源:`board`、`task:<id>`、`session:<id>`、`attention` |
@@ -996,7 +996,7 @@ banzi 处在所有 agent 和客户端中间,引擎的每条原始消息都经过
 
 `event` 使用完全自研的[会话事件模型](banzi-05-会话事件模型.md)(`user_message`、`assistant_delta`、`thought_delta`、`tool_call_started`、`tool_call_updated`、`plan_updated`、`settings_changed`、`usage_updated`、`turn_started`、`turn_completed`、`attention_ref`、`assignment_brief`、`member_report`、`capability_request_updated`),不依赖 ACP schema。引擎适配器直接产出引擎侧事件,编排与路由补充编排卡片和待处理项引用,到 banzi 客户端零翻译。superagent 的编排工具调用在分派推进时持续发 `tool_call_updated`(标题、状态、结果摘要),所以只看 superagent 会话也能看到分派进度。
 
-**会话信息:** 会话 ID、项目组、成员、实例、任务、分派、角色(`superagent` / `member` / `direct`)、驱动方、接管状态、标题、创建和更新时间、当前活动(最近工具调用标题,或"思考中"、"输出中")。
+**会话信息:** 会话 ID、项目组、成员、实例、任务、分派、角色(`superagent` / `member` / `direct`)、驱动方、接管状态、标题、工作目录、创建和更新时间、当前活动(最近工具调用标题,或"思考中"、"输出中")；协议 v8 规划补充当前生效 `settings`（模型/模式/思考深度）与所属引擎 `capabilities` 快照，便于客户端按能力渲染控件。
 
 ### 11.3 ACP 投影(`banzi acp`)
 
