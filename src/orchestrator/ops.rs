@@ -331,6 +331,8 @@ pub struct ToolAccepted {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TaskInfo {
+    pub task_dir: String,
+    pub plan_path: String,
     pub id: TaskId,
     pub team: TeamId,
     pub title: String,

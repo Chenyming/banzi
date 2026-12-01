@@ -117,14 +117,10 @@ impl Bridge {
         {
             self.parents.insert(task.into(), session.into());
             let sessions = self
-                .call(m::SESSIONS_LIST, json!({"team":self.args.team,"task":task}))
+                .client
+                .list_all(m::SESSIONS_LIST, json!({"team":self.args.team,"task":task}))
                 .await?;
-            for child in sessions
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|c| c["role"] == "member")
-            {
+            for child in sessions.iter().filter(|c| c["role"] == "member") {
                 self.announce_child(session, child).await?;
             }
         }
@@ -275,12 +271,13 @@ impl Bridge {
             }
             "session/list" => {
                 let list = self
-                    .call(
+                    .client
+                    .list_all(
                         m::SESSIONS_LIST,
                         json!({"team":self.args.team,"task":self.args.task}),
                     )
                     .await?;
-                let sessions:Vec<_>=list.as_array().into_iter().flatten().filter(|s|self.args.member.as_ref().is_none_or(|m|s["member"]==*m)).map(|s|json!({"sessionId":s["id"],"cwd":s["cwd"],"title":format!("{}: {}",s["member"].as_str().unwrap_or_default(),s["title"].as_str().unwrap_or_default()),"updatedAt":s["updated_at"]})).collect();
+                let sessions:Vec<_>=list.iter().filter(|s|self.args.member.as_ref().is_none_or(|m|s["member"]==*m)).map(|s|json!({"sessionId":s["id"],"cwd":s["cwd"],"title":format!("{}: {}",s["member"].as_str().unwrap_or_default(),s["title"].as_str().unwrap_or_default()),"updatedAt":s["updated_at"]})).collect();
                 Ok(Some(json!({"sessions":sessions})))
             }
             "session/prompt" => {

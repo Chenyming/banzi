@@ -1,6 +1,6 @@
 # banzi 协议接口文档
 
-协议版本 **7**,与 `src/api/mod.rs::PROTOCOL_VERSION` 一致。客户端和服务端必须同时升级,不兼容旧版本。真实引擎及整体验收范围见 [HANDOFF](../HANDOFF.md)。[fake 环境](06-fake.md) 可用于客户端开发。
+协议版本 **8**,与 `src/api/mod.rs::PROTOCOL_VERSION` 一致。客户端和服务端必须同时升级,不兼容旧版本。真实引擎及整体验收范围见 [HANDOFF](../HANDOFF.md)。[fake 环境](06-fake.md) 可用于客户端开发。
 
 ## 连接、身份和错误
 
@@ -11,11 +11,11 @@
 连接后先调用 `hello`:
 
 ```json
-{"jsonrpc":"2.0","id":1,"method":"hello","params":{"protocol":7,"client":{"name":"banzi-android","version":"0.1.0"},"token":"设备令牌"}}
-{"jsonrpc":"2.0","id":1,"result":{"server_id":"服务端持久ID","version":"0.1.0","protocol":7,"device":"phone","capabilities":["teams","sessions","attention","tasks","board","memory","files","breakers"]}}
+{"jsonrpc":"2.0","id":1,"method":"hello","params":{"protocol":8,"client":{"name":"banzi-android","version":"0.1.0"},"token":"设备令牌"}}
+{"jsonrpc":"2.0","id":1,"result":{"server_id":"服务端持久ID","version":"0.1.0","protocol":8,"device":"phone","capabilities":["teams","sessions","attention","tasks","board","memory","files","breakers"]}}
 ```
 
-本机不需要 `token`,身份为 `local`;WebSocket 必填设备令牌。设备令牌只在创建时返回一次,服务端保存哈希。`server_id` 变更时客户端不能沿用旧游标。服务能力表示接口已接线,各引擎能力以 `teams/check` 为准。转接程序在本机通过 `mcp:{session,token}` 握手,随后只能调用 `mcp/message`。
+本机不需要 `token`,身份为 `local`;WebSocket 必填设备令牌。设备令牌只在创建时返回一次,服务端保存哈希。`server_id` 变更时客户端不能沿用旧游标。服务能力表示接口已接线,运行中会话的引擎能力见 `SessionInfo.capabilities`。转接程序在本机通过 `mcp:{session,token}` 握手,随后只能调用 `mcp/message`。
 
 错误统一为 `{"jsonrpc":"2.0","id":1,"error":{"code":-32004,"message":"当前状态不允许:…"}}`。下表适用于所有方法;引擎不支持的控制也明确返回错误。
 
@@ -59,7 +59,7 @@
 
 | 方法 | params | result |
 |---|---|---|
-| `sessions/list` | `{team?,task?}` | SessionInfo 数组 |
+| `sessions/list` | `{team?,task?,limit?,before?}` | SessionInfo 数组 |
 | `sessions/create` | `{team,member,workdir?,title?}` | SessionInfo;仅直接对话,任务成员由 assign 创建 |
 | `sessions/get` | `{session}` | SessionInfo |
 | `sessions/history` | `{session,before?,limit?}` | `{entries:[SessionEvent],before}`;默认50,上限500,before=null为没有更早页 |
@@ -71,7 +71,11 @@
 | `sessions/rename` | `{session,title}` | `null` |
 | `sessions/take_over` / `sessions/hand_back` | `{session}` | `null`;会话级控制权 |
 
-SessionInfo 字段: `id,team,member,instance,task,assignment,role,driver,taken_over,title,cwd,created_at,updated_at,activity,turn,last_seq`。无关联对象的字段可为 null。`role` 为 `superagent/member/direct`;`driver` 为 `me/superagent/collab` 或 null。
+SessionInfo 字段: `id,team,member,instance,task,assignment,role,driver,taken_over,title,cwd,created_at,updated_at,activity,turn,last_seq,settings,capabilities?`。无关联对象的字段可为 null。`role` 为 `superagent/member/direct`;`driver` 为 `me/superagent/collab` 或 null。
+
+`settings` 包含已知的 `model`、`mode`、`thinking`。引擎启动时初始化，设置变化按字段合并，历史会话也可读取。运行中的实例返回 `capabilities`（例如 `set_model`、`set_mode`、`set_thinking`、`cancel`），没有运行实例时省略。创建成功的响应和启动通知都包含启动后的快照。
+
+`sessions/list` 与 `tasks/list` 均返回数组，按 ID 数字部分降序排列。`limit` 默认 100，有效范围 1–500。`before` 取上一页末项的完整 ID（如 `s_123` 或 `t_123`），该项不再返回。续页沿用相同筛选条件，返回不足 `limit` 项即结束；满页可继续请求，末页可能为空。错误的 ID 类型或超范围条数返回 `-32602`。CLI 的 `tasks list` 和 `sessions list` 默认读完所有页；指定 `--limit` 或 `--before` 时仅取一页。
 
 ```json
 {"jsonrpc":"2.0","id":3,"method":"sessions/prompt","params":{"session":"s_1","content":[{"type":"text","text":"请检查当前目录"}]}}
@@ -87,7 +91,7 @@ SessionInfo 字段: `id,team,member,instance,task,assignment,role,driver,taken_o
 | `teams/list` / `teams/check` | `{}` | TeamSummary 数组 / `{teams,engines}` |
 | `teams/get` | `{team}` | TeamSummary |
 | `tasks/create` | `{team,prompt?,driver?,template?,args?,plan_approval?,title?}` | TaskInfo;默认 driver=me,args={} |
-| `tasks/list` | `{team?,all?}` | TaskInfo 数组;all 默认false |
+| `tasks/list` | `{team?,all?,limit?,before?}` | TaskInfo 数组;all 默认false |
 | `tasks/get` / `tasks/status` | `{task}` | TaskTree |
 | `tasks/cancel` / `tasks/take_over` / `tasks/recover` | `{task}` | TaskInfo |
 | `tasks/hand_over` | `{task,driver}` | TaskInfo;driver=collab 或 superagent |
@@ -109,7 +113,9 @@ SessionInfo 字段: `id,team,member,instance,task,assignment,role,driver,taken_o
 | `tasks/fail` | `{task,reason}` | TaskInfo |
 | `board/get` | `{}` | `{agents_running,agents_max,running,queued,recent,teams,direct_sessions,cursor}` |
 
-TaskTree 为 `{task:TaskInfo,assignments:[AssignmentInfo],capability_requests:[CapabilityRequestInfo],attention:[AttentionItem],cursor}`。TaskInfo 含 `id,team,title,driver,state,wait_reason,plan_approval,plan_approved,assignment_replay,superagent_session,cost_usd,wakeups,created_at,updated_at,ended_at,summary`。TaskState: `new/planning/awaiting_plan/running/waiting_for_me/done/failed/cancelled`。AssignmentState: `queued/running/waiting/blocked/done/failed/cancelled/interrupted`。`report done` 才算分派完成,普通回复结束不算。
+TeamSummary 的 `roots` 是登记根目录数组，每项包含 `name` 和展开 `~` 后的 `path`，配置损坏的项目组返回空数组。任务创建后即可使用 `task_dir` 浏览工作区，或使用 `plan_path` 读取 `PLAN.md`。
+
+TaskTree 为 `{task:TaskInfo,assignments:[AssignmentInfo],capability_requests:[CapabilityRequestInfo],attention:[AttentionItem],cursor}`。TaskInfo 含 `id,team,task_dir,plan_path,title,driver,state,wait_reason,plan_approval,plan_approved,assignment_replay,superagent_session,cost_usd,wakeups,created_at,updated_at,ended_at,summary`。TaskState: `new/planning/awaiting_plan/running/waiting_for_me/done/failed/cancelled`。AssignmentState: `queued/running/waiting/blocked/done/failed/cancelled/interrupted`。`report done` 才算分派完成,普通回复结束不算。
 
 ### 能力请求与代分派
 
@@ -151,8 +157,8 @@ TaskTree 为 `{task:TaskInfo,assignments:[AssignmentInfo],capability_requests:[C
 
 | 方法 | params | result |
 |---|---|---|
-| `workspace/browse` | `{path}` | `{path,entries:[{name,path,directory,symlink}]}`;最多2000项 |
-| `files/read` | `{path,offset?,limit?}` | `{path,content,offset,next_offset,size,truncated}`;UTF-8字节段,默认64KiB,最大1MiB |
+| `workspace/browse` | `{path}` | `{path,entries:[{name,path,directory,symlink,size?}],truncated}`;最多2000项 |
+| `files/read` | `{path,offset?,limit?}` | `{path,content,offset,next_offset,size,truncated}`;UTF-8 文本，字节数默认 64 KiB，限制在 4 B 至 1 MiB |
 | `memory/proposals` | `{}` | 待审提议数组 |
 | `memory/decide` | `{proposal,accept}` | `null`;批准后写入Git并关闭对应待处理项 |
 | `breakers/list` | `{}` | `[{target,reason,opened_at}]` |
@@ -164,7 +170,11 @@ TaskTree 为 `{task:TaskInfo,assignments:[AssignmentInfo],capability_requests:[C
 | `daemon/restart` | `{drain?}` | `null`;仅本机,drain 默认false |
 | `mcp/message` | `{message:MCP帧}` | `{message:应答帧或null}`;仅已认证的转接会话 |
 
-文件接口仅访问登记目录或任务目录,符号链接按解析后的路径检查。restart 令 daemon 退出,由服务管理器重启;drain 会拒绝新轮次,等待活动会话空闲,期间仍可回答待处理项。设备链接为 `banzi://add?url=…&token=…`,url 使用标准查询参数编码。接受 ws/wss/http/https,后两者规范化为 ws/wss;拒绝缺少主机、含用户名密码或 fragment 的地址。校验失败不创建设备。
+文件接口允许读取登记目录和任务目录（含 `worktrees/`），符号链接按解析后的路径检查。`workspace/browse` 只给普通文件返回字节数 `size`。目录至多返回文件系统枚举到的前 2000 项，按名称排序；只有发现第 2001 项才返回 `truncated: true`。
+
+`files/read` 从字节 `offset` 开始，遇跨段 UTF-8 字符时保留给下一页。按响应的 `next_offset` 续读，直到 `truncated: false`。从字符中间起读、非法 UTF-8、文件末尾残缺字符或包含 NUL 的分段返回 `-32602`。
+
+restart 令 daemon 退出,由服务管理器重启;drain 会拒绝新轮次,等待活动会话空闲,期间仍可回答待处理项。设备链接为 `banzi://add?url=…&token=…`,url 使用标准查询参数编码。接受 ws/wss/http/https,后两者规范化为 ws/wss;拒绝缺少主机、含用户名密码或 fragment 的地址。校验失败不创建设备。
 
 ## ACP 投影
 
@@ -178,6 +188,7 @@ TaskTree 为 `{task:TaskInfo,assignments:[AssignmentInfo],capability_requests:[C
 | 2 | 2026-11-14 | 会话/任务主链路与历史、权限、控制方法落地 |
 | 3 | 2026-11-14 | attention 独立持久游标;turn_state 终止原因与错误;SessionInfo.cwd、TaskInfo.plan_approved、sessions/set_model;完成接口目录 |
 | 4 | 2026-11-14 | memory_propose 增加可选 path,支持审阅已有记忆修改;config_changed 记录加载结果 |
+| 8 | 2026-12-01 | 项目组与任务路径、会话设置与引擎能力快照、任务与会话 ID 分页、目录截断和 UTF-8 续读 |
 
 协议 4 新增记忆工具参数 `memory_propose {layer,path?,content,evidence}`。省略 path 创建条目;填写已有根目录 Markdown 文件名(可含 `_index.md`)提出修改,不能是路径或符号链接。content 是新的完整正文;系统附加本次来源。提议保存旧内容并展示删除/新增 diff,批准时原文发生变化则拒绝覆盖,需要重新提议。所有改动仍走人工审阅。
 

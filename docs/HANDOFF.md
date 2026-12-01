@@ -1,6 +1,6 @@
 # banzi 开发交接文档
 
-> 2026-11-30 更新，对应设计文档 v0.5.0。供后续开发和验收使用。
+> 2026-12-01 更新，对应设计文档 v0.5.0。供后续开发和验收使用。
 > 本文记录实现、验证、剩余工作和设计偏离。它不重复设计文档的内容,只给指向。
 
 ## 1. 现状
@@ -9,12 +9,12 @@
 
 | 项 | 当前验证状态 |
 |---|---|
-| 常规测试 | 2026-11-30，macOS 与 Linux arm64 常规回归各通过 155 项。11 项真实 Codex、1 项真实 agy 与 1 项独立测试卷用例默认跳过。历次显式验收见第 10 节 |
+| 常规测试 | 2026-12-01，macOS arm64 的协议 v8 常规回归通过 162 项，13 项真实引擎或独立测试卷用例按默认配置跳过。Linux arm64 上一次全量记录为 2026-11-30 的 155 项。详见第 10 节 |
 | 真实 Codex | 0.156.0 + `gpt-5.6-luna`:有效配置基线通过;原生记忆 v1/v2 正负 canary、options 冲突拒绝、resume/换模式通过。旧 workspace requirements 失败是探针配置错误,不是已证实的上游阻塞 |
 | 真实任务 | 用户驱动和 superagent 驱动的并行、审查、续接与合并均通过。会话及任务接管、插话、分派轮次上限和构建请求往返已实测 |
 | ACP | macOS 上 fake 与真实 Codex 均通过空闲重启和活动输出、审批等待、工具等待期间的强杀，以及持续离线的验收。重连期限覆盖握手和恢复，旧 prompt 不重发，迟到审批失效 |
 | 数据库 | 追加迁移 v2–v8，覆盖事件与队列、检查点、attention 通知流、整理队列、resume 签名、能力请求和自研会话快照 |
-| 协议 | banzi v7，外置适配器 v2。接口目录见 [协议文档](api/README.md) |
+| 协议 | banzi v8，外置适配器 v2。接口目录见 [协议文档](api/README.md) |
 | 能力请求 | 已实现手动分派、superagent 分派、默认关闭的任务级历史代分派、检出与构建交接，由 fake 集成测试覆盖。Android 客户端仍使用 acp-mux |
 | 运行辅助 | stderr 轮转、周期清理、配置重载事件、drain、adapter-check 已实现;systemd/launchd/CI 模板已提供,未安装或远端运行 |
 
@@ -53,7 +53,7 @@ banzi fake-agent                              # 说适配器协议的参考程�
 | 方案设计与实现 | [design/banzi-03-方案设计与实现.md](design/banzi-03-方案设计与实现.md) | 配置、机制、协议、实测清单 |
 | 开发计划 | [design/banzi-04-开发计划.md](design/banzi-04-开发计划.md) | 阶段划分和每阶段的验收 |
 | 本文 | `HANDOFF.md` | 设计要点、目录、分阶段指南和验证记录 |
-| 接口文档 | [api/README.md](api/README.md) | banzi 协议 v7，含方法目录与游标规则 |
+| 接口文档 | [api/README.md](api/README.md) | banzi 协议 v8，含方法目录与游标规则 |
 | 适配器协议 | [adapter-protocol.md](adapter-protocol.md) | 外置适配器（自研 agent、边车）与 banzi 之间的协议 v2，banzi 一侧已实现 |
 
 规则(来自方向讨论):下层文档与上层冲突时以上层为准。代码注释里的 `R-TASK-5` 指需求编号,"方案 4.3"指方案文档的章节。
@@ -427,7 +427,7 @@ acp-mux 用 smol,banzi 用 tokio;迁移的是逻辑,不是照搬代码。
 | 64 | 真实卷写满验收 | 只在独立、有容量上限的测试卷运行显式 ignored 用例,触发 OS ENOSPC 后验证 SQLite 回滚、原始日志故障与释放容量后的恢复 | 补齐 max_page_count 模拟的覆盖边界;不写满工作区所在卷、不依赖服务管理器 | macOS 16MiB HFS+ 独立卷通过 |
 | 65 | 原始日志 flush 失败 | flush/sync 失败后保持失败状态,丢弃后续输入;close 即使失败也等待工作线程退出,不隐式重试缓冲数据、不压缩/删除原文 | 独立卷 ENOSPC 复现原 flush 失败后释放容量会静默恢复,违反“落盘失败停止记录”的契约;避免关闭失败后后台写入与恢复截尾竞争 | 已复现失败并修复,真实卷回归通过 |
 | 66 | 规则文件审批兜底 | 归一 Edit 路径包含 AGENTS.md/CLAUDE.md(含嵌套、大小写变体与能解析的符号链接)时系统拒绝并记录,优先于成员自动批准;Codex 移动文件同时提供源、目的路径 | 仅覆盖实际进入 banzi 的文件审批,不宣称拦住无审批写入、任意 shell/外部工具。0.156.0 实测拒绝 read 文件名 glob,精确清单漏掉新目录,批准提权可绕过 profile;完整 R-MEM-5 禁写仍未完成 | 审批兜底已实现并回归;完整约束未完成 |
-| 67 | Web 端架构定稿与协议 v8 规划（2026-12-01） | Web 网页端采用反向代理静态托管 + 同仓 `web/` + 首版 W1+W2（见 `docs/web-backend.md`、`docs/gui-spec.md`）；配套将工作区文件浏览补齐（`TeamSummary.roots`、`TaskInfo.task_dir`/`plan_path`、`files/read` UTF-8 字符边界分段对齐与 `limit` 下限 4、`workspace/browse` 普通文件增 `size` 且超 2000 项截断返回 `truncated: true`；注：`tasks/<task>/worktrees/` 已在 `files.rs` 现有 `tasks` 白名单内）、`SessionInfo.settings`/`capabilities` 与 `tasks/list`/`sessions/list` 可选分页统一规划进协议 v8 | 消除根目录发现缺口、中文大文件分段误报与多端硬编码引擎名问题，避免零碎升协议版本；不改 SQLite schema，不引入多用户或 PTY 流 | 设计已定稿登记；当前代码与 `docs/api/README.md` 仍为协议 v7，待后端实现时同步升 `api::PROTOCOL_VERSION` |
+| 67 | Web 端架构定稿与协议 v8 规划（2026-12-01） | Web 网页端采用反向代理静态托管 + 同仓 `web/` + 首版 W1+W2（见 `docs/web-backend.md`、`docs/gui-spec.md`）；配套将工作区文件浏览补齐（`TeamSummary.roots`、`TaskInfo.task_dir`/`plan_path`、`files/read` UTF-8 字符边界分段对齐与 `limit` 下限 4、`workspace/browse` 普通文件增 `size` 且超 2000 项截断返回 `truncated: true`；注：`tasks/<task>/worktrees/` 已在 `files.rs` 现有 `tasks` 白名单内）、`SessionInfo.settings`/`capabilities` 与 `tasks/list`/`sessions/list` 可选分页统一规划进协议 v8 | 消除根目录发现缺口、中文大文件分段误报与多端硬编码引擎名问题，避免零碎升协议版本；不改 SQLite schema，不引入多用户或 PTY 流 | 后端与接口文档已升级为 v8；Web 客户端另行实施 |
 
 ### v0.5.0 事件模型的落地约定
 
@@ -460,6 +460,12 @@ App 是独立开发线;pi/opencode/自研 agent 和定期记忆整理仍属于�
 - **第 8 节里标"待确认"的各条。**
 
 ## 10. 验证记录
+
+### 2026-12-01 客户端协议 v8
+
+- macOS arm64 上运行 `cargo test --locked`，通过 162 项，默认跳过 13 项。`cargo clippy --locked --all-targets -- -D warnings` 和模块分层检查通过。
+- 新增 6 项集成测试，覆盖创建任务即读取计划、worktree 访问范围、2000/2001 项目录、UTF-8 跨段读取、运行和历史会话设置与能力、两类列表的游标与筛选。
+- 使用 105 条记录验证 CLI 自动翻页、看板全量统计，以及 ACP 挂接 superagent 后能发现跨页的 104 个成员会话。握手测试验证 v7 客户端收到版本不匹配错误。
 
 ### 2026-11-30 自研会话事件迁移与审查修复
 

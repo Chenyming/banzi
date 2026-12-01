@@ -84,6 +84,26 @@ impl Client {
         }
     }
 
+    /// CLI 完整列表与 ACP 子会话发现共用同一套翻页规则。
+    pub async fn list_all(&mut self, method: &str, mut params: Value) -> Result<Vec<Value>> {
+        let limit = crate::api::types::DEFAULT_LIST_LIMIT;
+        params["limit"] = json!(limit);
+        let mut items = Vec::new();
+        loop {
+            let page: Vec<Value> = self.call(method, &params).await?;
+            let full = page.len() == limit as usize;
+            items.extend(page);
+            if !full {
+                return Ok(items);
+            }
+            let cursor = items
+                .last()
+                .and_then(|item| item["id"].as_str())
+                .ok_or_else(|| Error::InvalidState("列表页缺少末项 ID".into()))?;
+            params["before"] = json!(cursor);
+        }
+    }
+
     pub async fn send(&mut self, frame: &Value) -> Result<()> {
         let mut bytes = serde_json::to_vec(frame)?;
         bytes.push(b'\n');

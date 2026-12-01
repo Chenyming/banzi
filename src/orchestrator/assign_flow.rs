@@ -173,7 +173,7 @@ impl Orchestrator {
         let created = self.mutate_event(
             self.event(caller, &task, None, EK::AssignmentCreated, json!({"params":p,"replay_basis":replay_basis})),
             |tx, event| {
-                let current = db::task_on(tx, &task.id)?;
+                let current = db::task_on(tx, &self.dirs, &task.id)?;
                 Self::authorize_task(caller, &current)?;
                 if !current.state.accepts_assignments() || replay_basis.is_some() && !current.assignment_replay {
                     return Err(Error::InvalidState("任务当前不接受此分派".into()));
@@ -644,7 +644,7 @@ impl Orchestrator {
                 "launch",
                 json!({"task":task.id,"assignment":a.id,"session":session}),
             )?;
-            self.host
+            self.router
                 .launch(LaunchRequest {
                     session: session.clone(),
                     team: task.team.clone(),

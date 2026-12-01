@@ -1,6 +1,6 @@
 # banzi Web 端后端与接入架构设计（目标协议 v8 / 同仓 `web/`）
 
-> 版本：v0.4（2026-12-01，按代码库评审校准路径/状态机边界并统一协议 v8 口径），基于 banzi v0.5.0（当前代码为协议 v7，首版 W1+W2 以第 6 节规划的协议 v8 为交付基线；会话事件模型 `banzi-05`）。
+> 版本：v0.4（2026-12-01，按代码库评审校准路径/状态机边界并统一协议 v8 口径），基于 banzi v0.5.0（当前后端已实现协议 v8，首版 W1+W2 以第 6 节为联调基线；会话事件模型 `banzi-05`）。
 > 已确认前提：① 静态托管采用**反向代理**（Nginx / Caddy / frp）；② 前端代码**同仓演进**（`banzi/web/`）；③ 首版范围 **W1 + W2**（总览 + 待处理 + 会话 + 任务指挥台 + 工作区文件浏览）。
 > 配套文档：面向 UI/UX 设计师的独立需求与原语规范见 [banzi GUI 产品需求与设计原语规范（三端合一）](gui-spec.md)。
 
@@ -8,7 +8,7 @@
 
 ## 1. 架构总览与边界原则
 
-banzi 后端已通过 `src/gateway/remote.rs` 与 `src/api/dispatch.rs` 提供完整的 **banzi 协议 over WebSocket**（当前 v7，含 JSON-RPC 2.0 文本帧、设备令牌认证、四条独立游标订阅流、16MiB 帧上限、心跳与吊销检查）。
+banzi 后端已通过 `src/gateway/remote.rs` 与 `src/api/dispatch.rs` 提供完整的 **banzi 协议 over WebSocket**（当前 v8，含 JSON-RPC 2.0 文本帧、设备令牌认证、四条独立游标订阅流、16MiB 帧上限、心跳与吊销检查）。
 
 因此 Web 端遵循**「零额外 BFF、核心编排与存储零改动、先在后端合入轻量协议 v8 增量再交付 W1+W2」**的极简架构：
 
@@ -26,7 +26,7 @@ flowchart LR
 ```
 
 核心边界：
-1. **无中间业务层**：浏览器直接说 banzi 协议（目标 v8，基于现有 v7 扩展），与 Android App、CLI 共享同一套方法与错误码，不引入独立 Node/Go BFF。
+1. **无中间业务层**：浏览器直接说 banzi 协议（v8），与 Android App、CLI 共享同一套方法与错误码，不引入独立 Node/Go BFF。
 2. **协议层与 UI 解耦**：在 `web/src/protocol/` 封装独立的连接、认证、游标同步与状态归约模块，未来如衍生桌面壳（Tauri / Electron）可直接复用。
 3. **只靠一道门（`N-SEC-1`）**：`src/gateway/remote.rs:14-18` 强制仅绑定回环地址；公网/内网访问统一经由 VPN 或反向代理（HTTPS/WSS）+ 设备令牌，门内不细分多用户权限。
 
@@ -188,7 +188,7 @@ stateDiagram-v2
 
 ## 5. 首版（W1 + W2）接口映射矩阵
 
-| 模块 | 页面能力 | 对应协议方法（目标 v8） | 备注 |
+| 模块 | 页面能力 | 对应协议方法（v8） | 备注 |
 |---|---|---|---|
 | 连接 | 握手 / 版本与能力校验 | `hello` | `protocol: 8`，`client.name: "banzi-web"` |
 | 总览（W1） | 全局看板（进程数/排队/运行中/最近/项目组） | `board/get` + `subscribe("board")` | — |
@@ -210,7 +210,7 @@ stateDiagram-v2
 
 ## 6. 工作区文件浏览与协议 v8 目标升级方案（已定稿）
 
-为避免多次零碎升协议版本（`AGENTS.md` 规定线上格式变更同步更新 `docs/api/` 并提升 `PROTOCOL_VERSION`，不做旧版兼容层），将工作区文件浏览与 Web/多端所需元数据统一打包规划为 **banzi 协议 v8**（不改动 SQLite schema）。
+为避免多次零碎升协议版本（`AGENTS.md` 规定线上格式变更同步更新 `docs/api/` 并提升 `PROTOCOL_VERSION`，不做旧版兼容层），将工作区文件浏览与 Web/多端所需元数据统一纳入 **banzi 协议 v8**（不改动 SQLite schema）。
 
 ### 6.1 协议 v8 已定稿变更清单
 
@@ -218,25 +218,24 @@ stateDiagram-v2
 |---|---|---|---|
 | 1 | `TeamSummary`（`src/api/types.rs`、`dispatch.rs`） | 新增 `roots: Vec<{ name, path }>`（返回 `expand_tilde` 后的规范化路径） | Web / App 打开「工作区文件」时可直接列出项目组全部登记根目录 |
 | 2 | `TaskInfo`（`src/orchestrator/ops.rs`、`db.rs`） | 新增 `task_dir: String`、`plan_path: String`（由 `dirs.task(team, task)` / `dirs.task_plan(team, task)` 实时计算） | 任务刚创建、尚无分派时即可直接打开任务「文件」Tab 浏览共享目录与 `PLAN.md` |
-| 3 | `files.rs::allowed()` 回归校验（`src/api/files.rs`） | 经核对 `src/paths.rs:109-113`，worktree 位于 `dirs.task(team, task)/worktrees/<instance>`，**已在现有 `dirs.team(id)/tasks` 白名单内**（且经 `canonicalize` 防符号链接逃逸）；无需新增额外目录规则，补齐 worktree 读写边界与符号链接逃逸回归测试即可。前端通过 `SessionInfo.cwd` 或 `<task_dir>/worktrees/<instance>` 定位成员 worktree | 确认点击成员会话工具卡或 `report.artifacts` 里的 worktree 文件路径可直接只读预览，同时不引入多余路径白名单 |
+| 3 | `files.rs::allowed()` 回归校验（`src/api/files.rs`） | 经核对 `src/paths.rs:109-113`，worktree 位于 `dirs.task(team, task)/worktrees/<instance>`，**已在现有 `dirs.team(id)/tasks` 白名单内**（且经 `canonicalize` 防符号链接逃逸）；无需新增额外目录规则，已覆盖 worktree 文件读取、目录浏览和越界链接拒绝。前端通过 `SessionInfo.cwd` 或 `<task_dir>/worktrees/<instance>` 定位成员 worktree | 成员会话工具卡可预览 worktree 文件。`report.artifacts` 仍引用任务目录直属、以成员名加点开头的产出文件 |
 | 4 | `workspace/browse`（`src/api/files.rs`） | `entries` 新增可选 `size?: u64`（仅在 `kind.is_file()` 时填充，目录与符号链接省略）；扫描目录超过 2000 项时停止扫描、对已扫描的 2000 项按名称排序并返回 `truncated: true`，不再直接报 `-32006`（注：为避免超大目录全量遍历，截断发生在文件系统枚举序而非严格字典序前 2000 项） | 点开文件前即可展示体积；浏览 `node_modules` 等超大目录不再报错中断 |
 | 5 | `files/read`（`src/api/files.rs`） | 将 `limit` 下限由 `1` 调整为 `4`（`clamp(4, 1024 * 1024)`）；当 `truncated == true` 且尾部 `Utf8Error::error_len().is_none()`（切在多字节 UTF-8 字符中间）时，向前回退 1–3 字节至 `valid_up_to()` 再计算 `next_offset`（若 `valid_up_to() == 0` 仍报 `-32602` 防零步进死循环）；真二进制/非法 UTF-8 仍返回 `-32602` | 彻底消除大中文文档/代码按 64KiB 分段续读时的误报，同时避免极小 `limit` 导致续读卡死 |
 | 6 | `SessionInfo`（`src/router/mod.rs`、`api/types.rs`） | 新增 `settings: Settings`（当前生效 `model/mode/thinking`）与 `capabilities?: Capabilities`（会话所属引擎能力快照） | 前端按能力动态展示模型/模式/思考深度与取消控件，不按引擎名分支，接入 Pi/OpenCode 自动适配 |
+| 7 | `tasks/list`、`sessions/list` | 按 ID 降序返回数组；可选 `limit`（默认 100，范围 1–500）、`before`（上页末项 ID，排他）。保持筛选条件，短页结束 | 分页读取任务和会话历史列表 |
 
 ### 6.2 面向未来扩展的协议完善建议
 
 结合后续可能演进的功能（历史任务检索、多引擎扩展、Web 传图、代码搜索等），同时守住 `banzi` 简洁底线：
 
-1. **列表接口补齐可选分页（建议一并纳入 v8）**：
-   - `tasks/list { team?, all?, limit?, before? }` 与 `sessions/list { team?, task?, limit?, before? }` 补充可选分页参数（省略时默认给合理上限如 100），避免长期运行后全量列表逼近 16MiB 帧上限。
-2. **未知枚举前向降级约定（客户端规范）**：
+1. **未知枚举前向降级约定（客户端规范）**：
    - 协议端保持 `EventPayload` 已有 `Unknown` 兜底；客户端对 `AttentionKind`、`CardKind` 等枚举同样实现「未知变体通用卡片降级」（展示 `title` + `payload` + `options` 按钮），确保后续新增审批类型时前端不会白屏。
-3. **未来功能的独立扩展点（首版不实现，保持命名空间清晰）**：
+2. **未来功能的独立扩展点（首版不实现，保持命名空间清晰）**：
    - **代码/文件名搜索**：后续可在 `workspace/*` 下新增 `workspace/search { root, query, limit? }`，不改动 `workspace/browse`。
    - **浏览器图片/文件附件**：避免把大文件 base64 塞进 16MiB JSON-RPC 帧；后续如需 Web 端发图，建议通过反代受令牌保护的上传端点或 `files/stage` 落盘至受控临时目录，再将返回的路径/ID 传入 `PromptBlock::Attachment`。
-4. **明确不纳入协议的非目标（对齐 `banzi-01` 与 `AGENTS.md`）**：
+3. **明确不纳入协议的非目标（对齐 `banzi-01` 与 `AGENTS.md`）**：
    - 不引入多用户/RBAC、不在服务端持久化 UI 个人偏好（主题/抽屉宽度放浏览器 `localStorage`）、不引入双向 PTY 终端流。
-5. **前端并发节流**：
+4. **前端并发节流**：
    - `gateway/remote.rs` 单连接顺序分发 `handle_frame`，前端对 `workspace/browse`、`files/read`、`tasks/diff` 限制同页并发 ≤ 3，确保不阻塞审批与发送消息。
 ---
 

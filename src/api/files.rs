@@ -45,28 +45,45 @@ pub(super) fn read(services: &Services, request: FileRequest) -> Result<Value> {
         return Err(Error::InvalidParams("offset 超过文件大小".into()));
     }
     file.seek(SeekFrom::Start(request.offset))?;
-    let limit = request.limit.unwrap_or(64 * 1024).clamp(1, 1024 * 1024);
+    let limit = request.limit.unwrap_or(64 * 1024).clamp(4, 1024 * 1024);
     let mut bytes = Vec::new();
     file.take(limit as u64).read_to_end(&mut bytes)?;
-    let content = std::str::from_utf8(&bytes)
-        .map_err(|_| Error::InvalidParams("文件或所选字节段不是 UTF-8 文本".into()))?;
+    let more = bytes.len() == limit && request.offset + (bytes.len() as u64) < size;
+    let invalid_text = || Error::InvalidParams("文件或所选字节段不是 UTF-8 文本".into());
+    if bytes.contains(&0) {
+        return Err(invalid_text());
+    }
+    let content = match std::str::from_utf8(&bytes) {
+        Ok(text) => text,
+        Err(err) if more && err.error_len().is_none() && err.valid_up_to() > 0 => {
+            // 下一段从完整字符开始，保留本次没有消费的尾部字节。
+            std::str::from_utf8(&bytes[..err.valid_up_to()]).map_err(|_| invalid_text())?
+        }
+        Err(_) => return Err(invalid_text()),
+    };
     Ok(
-        json!({"path":path,"content":content,"offset":request.offset,"next_offset":request.offset+bytes.len() as u64,"size":size,"truncated":request.offset+(bytes.len() as u64)<size}),
+        json!({"path":path,"content":content,"offset":request.offset,"next_offset":request.offset+content.len() as u64,"size":size,"truncated":more}),
     )
 }
 pub(super) fn browse(services: &Services, path: &str) -> Result<Value> {
     let path = allowed(services, path)?;
     let mut entries = Vec::new();
+    let mut truncated = false;
     for entry in std::fs::read_dir(&path)? {
         let entry = entry?;
-        let kind = entry.file_type()?;
-        entries.push(json!({"name":entry.file_name().to_string_lossy(),"path":entry.path(),"directory":kind.is_dir(),"symlink":kind.is_symlink()}));
-        if entries.len() >= 2000 {
-            return Err(Error::LimitExceeded("目录条目超过 2000".into()));
+        if entries.len() == 2000 {
+            truncated = true;
+            break;
         }
+        let kind = entry.file_type()?;
+        let mut item = json!({"name":entry.file_name().to_string_lossy(),"path":entry.path(),"directory":kind.is_dir(),"symlink":kind.is_symlink()});
+        if kind.is_file() {
+            item["size"] = json!(entry.metadata()?.len());
+        }
+        entries.push(item);
     }
     entries.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
-    Ok(json!({"path":path,"entries":entries}))
+    Ok(json!({"path":path,"entries":entries,"truncated":truncated}))
 }
 pub(super) fn scan_export(path: &Path) -> Result<()> {
     let mut dirs = vec![path.to_path_buf()];

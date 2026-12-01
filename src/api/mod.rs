@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// banzi 协议版本。系统和 App 一起升级,握手时必须相等。
-pub const PROTOCOL_VERSION: u32 = 7;
+pub const PROTOCOL_VERSION: u32 = 8;
 
 /// 收到的一帧:请求(有 id)或通知(无 id)。
 #[derive(Debug, Clone, Deserialize)]

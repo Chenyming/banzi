@@ -141,6 +141,12 @@ pub enum TasksCommand {
         /// 包含已结束的任务。
         #[arg(long)]
         all: bool,
+        /// 单页条数（1–500）。省略分页参数时读取全部记录。
+        #[arg(long)]
+        limit: Option<u32>,
+        /// 读取此 ID 之前的记录。
+        #[arg(long)]
+        before: Option<String>,
     },
     /// 时间线和统计。
     Trace { task: String },
@@ -271,6 +277,12 @@ pub enum SessionsCommand {
         team: Option<String>,
         #[arg(long)]
         task: Option<String>,
+        /// 单页条数（1–500）。省略分页参数时读取全部记录。
+        #[arg(long)]
+        limit: Option<u32>,
+        /// 读取此 ID 之前的记录。
+        #[arg(long)]
+        before: Option<String>,
     },
     /// 会话记录;--raw 输出原始引擎消息。
     Log {
@@ -372,7 +384,14 @@ async fn run_command(dirs: Dirs, command: Command, json: bool) -> Result<()> {
         command => {
             let (method, params) = request_for(command)?;
             let mut client = connect(&dirs).await?;
-            let result: Value = client.call(method, &params).await?;
+            let result = if matches!(method, m::SESSIONS_LIST | m::TASKS_LIST)
+                && params["limit"].is_null()
+                && params["before"].is_null()
+            {
+                Value::Array(client.list_all(method, params).await?)
+            } else {
+                client.call(method, &params).await?
+            };
             println!("{}", output::render(method, &result, json)?);
             Ok(())
         }
@@ -430,9 +449,15 @@ fn request_for(command: Command) -> Result<(&'static str, Value)> {
             ),
         },
         Command::Sessions(command) => match command {
-            SessionsCommand::List { team, task } => (
+            SessionsCommand::List {
+                team,
+                task,
+                limit,
+                before,
+            } => (
                 m::SESSIONS_LIST,
                 to_value(&SessionsListParams {
+                    page: ListPageParams { limit, before },
                     team: team.map(Into::into),
                     task: task.map(Into::into),
                 })?,
@@ -486,9 +511,15 @@ fn tasks_request(command: TasksCommand) -> Result<(&'static str, Value)> {
                 })?,
             )
         }
-        TasksCommand::List { team, all } => (
+        TasksCommand::List {
+            team,
+            all,
+            limit,
+            before,
+        } => (
             m::TASKS_LIST,
             to_value(&TasksListParams {
+                page: ListPageParams { limit, before },
                 team: team.map(Into::into),
                 all,
             })?,

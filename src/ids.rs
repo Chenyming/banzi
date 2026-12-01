@@ -3,9 +3,18 @@
 //! 运行时对象的 ID 是 `前缀 + SQLite 自增序号`(如 `t_12`、`a_7`、`s_42`),短、可读、
 //! 能在 CLI 里手敲。配置对象(项目组、成员、路径、工具)的 ID 就是配置里写的名字。
 
+use crate::error::{Error, Result};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::fmt;
+
+pub fn parse_seq(value: &str, prefix: &str) -> Result<i64> {
+    value
+        .strip_prefix(prefix)
+        .and_then(|s| s.parse::<i64>().ok())
+        .filter(|n| *n > 0 && value == format!("{prefix}{n}"))
+        .ok_or_else(|| Error::InvalidParams(format!("无效 ID: {value}")))
+}
 
 macro_rules! string_id {
     ($(#[$doc:meta])* $name:ident) => {

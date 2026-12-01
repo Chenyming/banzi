@@ -62,7 +62,7 @@ impl Orchestrator {
                 let cwd=self.dirs.task_records(&task.team,&task.id);
                 let info=self.router.create_session(NewSession{team:task.team.clone(),instance:instance.clone(),role:SessionRole::Direct,task:Some(task.id.clone()),engine:agent.engine.clone(),cwd:cwd.clone(),title:Some(format!("记忆整理:{}",task.title))})?;
                 self.store.conn().execute("UPDATE curator_runs SET session_id=? WHERE task_id=? AND member=?",params![id(info.id.as_str(),"s_")?,task_id,member_name])?;
-                self.host.launch(LaunchRequest{session:info.id.clone(),team:task.team.clone(),instance,role:SessionRole::Direct,task:Some(task.id.clone()),cwd,add_dirs:vec![],system_prompt:"你是只读的记忆管理员。只能检索、阅读、提议记忆;所有提交必须由我审阅。".into(),extra_deny_tools:vec![],mcp_servers:Default::default(),skills:crate::skills::session_skills(&config.global.skills,&crate::skills::member_scope(agent,member))?,max_turns:Some(1),resume:None}).await?;
+                self.router.launch(LaunchRequest{session:info.id.clone(),team:task.team.clone(),instance,role:SessionRole::Direct,task:Some(task.id.clone()),cwd,add_dirs:vec![],system_prompt:"你是只读的记忆管理员。只能检索、阅读、提议记忆;所有提交必须由我审阅。".into(),extra_deny_tools:vec![],mcp_servers:Default::default(),skills:crate::skills::session_skills(&config.global.skills,&crate::skills::member_scope(agent,member))?,max_turns:Some(1),resume:None}).await?;
                 self.store.conn().execute("UPDATE curator_runs SET state='running' WHERE task_id=? AND member=?",params![task_id,member_name])?;
                 self.router.prompt(&info.id,Prompt::text(Source::System,context)).await?;
                 Ok::<(),Error>(())

@@ -29,10 +29,33 @@ impl Orchestrator {
         team: Option<TeamId>,
         include_ended: bool,
     ) -> Result<Vec<TaskInfo>> {
+        self.task_page(team, include_ended, None, None)
+    }
+    pub fn task_page(
+        &self,
+        team: Option<TeamId>,
+        include_ended: bool,
+        before: Option<i64>,
+        limit: Option<u32>,
+    ) -> Result<Vec<TaskInfo>> {
         let conn = self.store.conn();
-        let ids=conn.prepare("SELECT id FROM tasks WHERE (?1 IS NULL OR team=?1) AND (?2 OR ended_at IS NULL) ORDER BY id DESC")?.query_map(params![team.as_ref().map(|t|t.as_str()),include_ended],|r|r.get::<_,i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut query = conn.prepare(
+            "SELECT id FROM tasks WHERE (?1 IS NULL OR team=?1) AND (?2 OR ended_at IS NULL)
+             AND id <= ?3 ORDER BY id DESC LIMIT ?4",
+        )?;
+        let ids = query
+            .query_map(
+                params![
+                    team.as_ref().map(TeamId::as_str),
+                    include_ended,
+                    before.map_or(i64::MAX, |id| id.saturating_sub(1)),
+                    limit.map_or(-1, i64::from),
+                ],
+                |r| r.get::<_, i64>(0),
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
         ids.into_iter()
-            .map(|n| db::task_on(&conn, &TaskId::from_seq(n)))
+            .map(|n| db::task_on(&conn, &self.dirs, &TaskId::from_seq(n)))
             .collect()
     }
     pub(super) fn task_tree(&self, caller: Caller, task: TaskId) -> Result<TaskTree> {
@@ -179,7 +202,7 @@ impl Orchestrator {
             )
             .await?;
         let result = self
-            .host
+            .router
             .launch(LaunchRequest {
                 session: session.id.clone(),
                 team: task.team.clone(),

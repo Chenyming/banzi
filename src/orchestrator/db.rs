@@ -6,13 +6,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
-pub(super) fn id(value: &str, prefix: &str) -> Result<i64> {
-    value
-        .strip_prefix(prefix)
-        .and_then(|s| s.parse::<i64>().ok())
-        .filter(|n| *n > 0 && value == format!("{prefix}{n}"))
-        .ok_or_else(|| Error::InvalidParams(format!("无效 ID: {value}")))
-}
+pub(super) use crate::ids::parse_seq as id;
 pub(super) fn name(value: &impl Serialize) -> rusqlite::Result<String> {
     serde_json::to_value(value)
         .and_then(serde_json::from_value)
@@ -39,11 +33,42 @@ pub(super) fn actor(caller: &Caller) -> Actor {
         Caller::System => Actor::System,
     }
 }
-pub(super) fn task_on(conn: &Connection, task: &TaskId) -> Result<TaskInfo> {
+pub(super) fn task_on(
+    conn: &Connection,
+    dirs: &crate::paths::Dirs,
+    task: &TaskId,
+) -> Result<TaskInfo> {
     let seq = id(task.as_str(), "t_")?;
-    conn.query_row("SELECT t.*, (SELECT s.id FROM sessions s WHERE s.task_id=t.id AND s.role='superagent' ORDER BY s.id DESC LIMIT 1) AS lead FROM tasks t WHERE t.id=?",[seq], |r| Ok(TaskInfo {
-        id:task.clone(),team:r.get::<_,String>("team")?.into(),title:r.get("title")?,driver:decode_name(r.get("driver")?)?,state:decode_name(r.get("state")?)?,wait_reason:r.get("wait_reason")?,plan_approval:r.get("plan_approval")?,plan_approved:r.get("plan_approved")?,assignment_replay:r.get("assignment_replay")?,superagent_session:r.get::<_,Option<i64>>("lead")?.map(SessionId::from_seq),cost_usd:r.get("cost_usd")?,wakeups:r.get("wakeups")?,created_at:r.get("created_at")?,updated_at:r.get("updated_at")?,ended_at:r.get("ended_at")?,summary:r.get("summary")?
-    })).optional()?.ok_or_else(||Error::NotFound(format!("任务 {task}")))
+    conn.query_row(
+        "SELECT t.*, (SELECT s.id FROM sessions s WHERE s.task_id=t.id AND s.role='superagent'
+         ORDER BY s.id DESC LIMIT 1) AS lead FROM tasks t WHERE t.id=?",
+        [seq],
+        |row| {
+            let team = row.get::<_, String>("team")?.into();
+            Ok(TaskInfo {
+                task_dir: dirs.task(&team, task).to_string_lossy().into_owned(),
+                plan_path: dirs.task_plan(&team, task).to_string_lossy().into_owned(),
+                id: task.clone(),
+                team,
+                title: row.get("title")?,
+                driver: decode_name(row.get("driver")?)?,
+                state: decode_name(row.get("state")?)?,
+                wait_reason: row.get("wait_reason")?,
+                plan_approval: row.get("plan_approval")?,
+                plan_approved: row.get("plan_approved")?,
+                assignment_replay: row.get("assignment_replay")?,
+                superagent_session: row.get::<_, Option<i64>>("lead")?.map(SessionId::from_seq),
+                cost_usd: row.get("cost_usd")?,
+                wakeups: row.get("wakeups")?,
+                created_at: row.get("created_at")?,
+                updated_at: row.get("updated_at")?,
+                ended_at: row.get("ended_at")?,
+                summary: row.get("summary")?,
+            })
+        },
+    )
+    .optional()?
+    .ok_or_else(|| Error::NotFound(format!("任务 {task}")))
 }
 pub(super) fn assignment_on(
     conn: &Connection,
@@ -74,7 +99,7 @@ pub(super) fn assignment_on(
 }
 impl Orchestrator {
     pub(super) fn task_info(&self, task: &TaskId) -> Result<TaskInfo> {
-        task_on(&self.store.conn(), task)
+        task_on(&self.store.conn(), &self.dirs, task)
     }
     pub(super) fn assignment_info(&self, assignment: &AssignmentId) -> Result<AssignmentInfo> {
         assignment_on(&self.store.conn(), assignment)

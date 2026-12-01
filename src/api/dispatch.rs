@@ -185,7 +185,8 @@ pub async fn dispatch(
         m::TASKS_CREATE => json(orch.create_task(me(), parse(params)?).await?),
         m::TASKS_LIST => {
             let params: TasksListParams = parse(params)?;
-            json(orch.list_tasks(params.team, params.all).await?)
+            let (limit, before) = params.page.bounds(crate::ids::TaskId::PREFIX)?;
+            json(orch.task_page(params.team, params.all, before, Some(limit))?)
         }
         m::TASKS_GET | m::TASKS_STATUS => json(orch.status(me(), parse(params)?).await?),
         m::TASKS_CANCEL => {
@@ -260,7 +261,8 @@ pub async fn dispatch(
         // ---- 会话 ----
         m::SESSIONS_LIST => {
             let params: SessionsListParams = parse(params)?;
-            json(router.list_sessions(params.team.as_ref(), params.task.as_ref())?)
+            let (limit, before) = params.page.bounds(crate::ids::SessionId::PREFIX)?;
+            json(router.session_page(params.team.as_ref(), params.task.as_ref(), before, limit)?)
         }
         m::SESSIONS_CREATE => json(orch.create_session(me(), parse(params)?).await?),
         m::SESSIONS_GET => {
@@ -496,6 +498,14 @@ fn team_summaries(services: &Services) -> Vec<TeamSummary> {
                         max_instances: member.max_instances,
                     })
                     .collect(),
+                roots: team
+                    .roots
+                    .iter()
+                    .map(|(name, root)| RootSummary {
+                        name: name.clone(),
+                        path: crate::paths::expand_tilde(&root.path),
+                    })
+                    .collect(),
                 templates: team.templates.iter().map(|t| t.id.clone()).collect(),
             },
             TeamEntry::Broken { errors } => TeamSummary {
@@ -506,6 +516,7 @@ fn team_summaries(services: &Services) -> Vec<TeamSummary> {
                 superagent: None,
                 members: Vec::new(),
                 templates: Vec::new(),
+                roots: Vec::new(),
             },
         })
         .collect()

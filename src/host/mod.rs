@@ -165,12 +165,16 @@ impl Host {
 
     /// 运行中会话所用引擎的能力。上游在调用可能不支持的操作前先看它。
     pub fn capabilities(&self, session: &SessionId) -> Result<Capabilities> {
+        self.running_capabilities(session)
+            .ok_or_else(|| Error::NotFound(format!("会话 {session} 没有运行中的实例")))
+    }
+
+    pub fn running_capabilities(&self, session: &SessionId) -> Option<Capabilities> {
         self.running
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(session)
             .map(|entry| entry.capabilities)
-            .ok_or_else(|| Error::NotFound(format!("会话 {session} 没有运行中的实例")))
     }
 
     /// 各引擎的能力自检(R-ENG-5)。daemon 启动和 `teams check` 时调用。

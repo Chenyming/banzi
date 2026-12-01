@@ -52,6 +52,9 @@ pub struct SessionInfo {
     pub taken_over: bool,
     pub title: String,
     pub cwd: std::path::PathBuf,
+    pub settings: crate::event::Settings,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<crate::engine::Capabilities>,
     pub created_at: String,
     pub updated_at: String,
     /// 当前活动:最近工具调用标题,或“思考中”“输出中”。
@@ -165,15 +168,18 @@ impl Router {
             conn.execute("INSERT INTO sessions(team,member,instance,role,task_id,engine,cwd,title,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?9)",params![new.team.as_str(),new.instance.member.as_str(),new.instance.index,serde_json::to_value(new.role)?.as_str(),new.task.as_ref().and_then(|t|seq_of(t.as_str())),new.engine,new.cwd.to_string_lossy(),new.title.unwrap_or_else(||new.instance.member.to_string()),now])?;
             SessionId::from_seq(conn.last_insert_rowid())
         };
-        let info = self.get_session(&id)?;
-        self.push(Push::SessionsChanged(Arc::new(info.clone())));
-        Ok(info)
+        self.get_session(&id)
+    }
+    /// 实例启动后再广播，确保客户端读到实际启动的设置和能力。
+    pub async fn launch(&self, request: crate::host::LaunchRequest) -> Result<()> {
+        let id = request.session.clone();
+        self.host.launch(request).await?;
+        self.push(Push::SessionsChanged(Arc::new(self.get_session(&id)?)));
+        Ok(())
     }
     pub fn get_session(&self, id: &SessionId) -> Result<SessionInfo> {
-        if !id.as_str().starts_with("s_") || seq_of(id.as_str()).is_none_or(|n| n <= 0) {
-            return Err(Error::InvalidParams("无效的会话 ID".into()));
-        }
-        self.query_sessions(None, None, Some(id))?
+        let seq = crate::ids::parse_seq(id.as_str(), SessionId::PREFIX)?;
+        self.query_sessions(None, None, Some(seq), None, None)?
             .into_iter()
             .next()
             .ok_or_else(|| Error::NotFound(format!("会话 {id}")))
@@ -182,21 +188,74 @@ impl Router {
         &self,
         team: Option<&TeamId>,
         task: Option<&TaskId>,
-        id: Option<&SessionId>,
+        id: Option<i64>,
+        before: Option<i64>,
+        limit: Option<u32>,
     ) -> Result<Vec<SessionInfo>> {
+        let task = task
+            .map(|t| crate::ids::parse_seq(t.as_str(), TaskId::PREFIX))
+            .transpose()?;
         let conn = self.store.conn();
-        let mut stmt=conn.prepare("SELECT s.id,s.team,s.member,s.instance,s.task_id,s.role,s.taken_over,s.title,s.created_at,s.updated_at,s.activity,s.turn,s.last_seq,t.driver,(SELECT id FROM assignments WHERE session_id=s.id ORDER BY id DESC LIMIT 1),s.cwd FROM sessions s LEFT JOIN tasks t ON t.id=s.task_id WHERE (?1 IS NULL OR s.team=?1) AND (?2 IS NULL OR s.task_id=?2) AND (?3 IS NULL OR s.id=?3) ORDER BY s.id")?;
-        let rows=stmt.query_map(params![team.map(|v|v.as_str()),task.and_then(|v|seq_of(v.as_str())),id.and_then(|v|seq_of(v.as_str()))],|r|{
-            Ok(serde_json::json!({"id":SessionId::from_seq(r.get(0)?),"team":r.get::<_,String>(1)?,"member":r.get::<_,String>(2)?,"instance":r.get::<_,Option<u32>>(3)?,"task":r.get::<_,Option<i64>>(4)?.map(TaskId::from_seq),"role":r.get::<_,String>(5)?,"taken_over":r.get::<_,bool>(6)?,"title":r.get::<_,Option<String>>(7)?.unwrap_or_default(),"created_at":r.get::<_,String>(8)?,"updated_at":r.get::<_,String>(9)?,"activity":r.get::<_,Option<String>>(10)?,"turn":r.get::<_,String>(11)?,"last_seq":r.get::<_,i64>(12)?,"driver":r.get::<_,Option<String>>(13)?,"assignment":r.get::<_,Option<i64>>(14)?.map(AssignmentId::from_seq),"cwd":r.get::<_,String>(15)?}))
-        })?;
-        rows.map(|v| Ok(serde_json::from_value(v?)?)).collect()
+        let mut stmt = conn.prepare(
+            "SELECT s.id,s.team,s.member,s.instance,s.task_id,s.role,s.taken_over,s.title,
+                    s.created_at,s.updated_at,s.activity,s.turn,s.last_seq,t.driver,
+                    (SELECT id FROM assignments WHERE session_id=s.id ORDER BY id DESC LIMIT 1),
+                    s.cwd,s.settings
+             FROM sessions s LEFT JOIN tasks t ON t.id=s.task_id
+             WHERE (?1 IS NULL OR s.team=?1) AND (?2 IS NULL OR s.task_id=?2)
+               AND s.id BETWEEN ?3 AND ?4 ORDER BY s.id DESC LIMIT ?5",
+        )?;
+        let mut rows = stmt.query(params![
+            team.map(TeamId::as_str),
+            task,
+            id.unwrap_or(1),
+            id.unwrap_or_else(|| before.map_or(i64::MAX, |seq| seq.saturating_sub(1))),
+            limit.map_or(-1, i64::from),
+        ])?;
+        let mut sessions = Vec::new();
+        while let Some(row) = rows.next()? {
+            let id = SessionId::from_seq(row.get(0)?);
+            sessions.push(SessionInfo {
+                capabilities: self.host.running_capabilities(&id),
+                id,
+                team: TeamId::from(row.get::<_, String>(1)?),
+                member: MemberId::from(row.get::<_, String>(2)?),
+                instance: row.get(3)?,
+                task: row.get::<_, Option<i64>>(4)?.map(TaskId::from_seq),
+                role: serde_json::from_value(serde_json::Value::String(row.get(5)?))?,
+                taken_over: row.get(6)?,
+                title: row.get::<_, Option<String>>(7)?.unwrap_or_default(),
+                created_at: row.get(8)?,
+                updated_at: row.get(9)?,
+                activity: row.get(10)?,
+                turn: serde_json::from_value(serde_json::Value::String(row.get(11)?))?,
+                last_seq: u64::try_from(row.get::<_, i64>(12)?)
+                    .map_err(|_| Error::InvalidState("会话游标不能为负数".into()))?,
+                driver: row.get(13)?,
+                assignment: row.get::<_, Option<i64>>(14)?.map(AssignmentId::from_seq),
+                cwd: std::path::PathBuf::from(row.get::<_, String>(15)?),
+                settings: serde_json::from_str(&row.get::<_, String>(16)?)?,
+            });
+        }
+        Ok(sessions)
+    }
+    pub fn session_page(
+        &self,
+        team: Option<&TeamId>,
+        task: Option<&TaskId>,
+        before: Option<i64>,
+        limit: u32,
+    ) -> Result<Vec<SessionInfo>> {
+        self.query_sessions(team, task, None, before, Some(limit))
     }
     pub fn list_sessions(
         &self,
         team: Option<&TeamId>,
         task: Option<&TaskId>,
     ) -> Result<Vec<SessionInfo>> {
-        self.query_sessions(team, task, None)
+        let mut sessions = self.query_sessions(team, task, None, None, None)?;
+        sessions.reverse();
+        Ok(sessions)
     }
     pub fn rename_session(&self, id: &SessionId, title: &str) -> Result<SessionInfo> {
         self.get_session(id)?;

@@ -22,6 +22,7 @@ adapter = "fake"
 
 [agents.fake-dev]
 engine = "fake"
+model = "test-model"
 
 [superagent]
 agent = "fake-dev"
@@ -31,7 +32,7 @@ const TEAM: &str = r#"
 name = "demo"
 
 [roots.src]
-path = "/tmp"
+path = "ROOT_PATH"
 max_access = "write"
 commands = { check = "true" }
 
@@ -50,7 +51,7 @@ command = "check"
 "#;
 
 struct Harness {
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     socket: PathBuf,
     services: Arc<Services>,
 }
@@ -62,15 +63,25 @@ async fn start() -> Harness {
         data: dir.path().join("data"),
     };
     std::fs::create_dir_all(dirs.teams_config_dir()).unwrap();
-    std::fs::write(dirs.global_config(), GLOBAL).unwrap();
-    std::fs::write(dirs.teams_config_dir().join("demo.toml"), TEAM).unwrap();
+    let socket = dir.path().join("control.sock");
+    std::fs::write(
+        dirs.global_config(),
+        format!("{GLOBAL}\n[gateway]\nsocket={socket:?}\n"),
+    )
+    .unwrap();
+    let root = dir.path().join("src");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(
+        dirs.teams_config_dir().join("demo.toml"),
+        TEAM.replace("ROOT_PATH", root.to_str().unwrap()),
+    )
+    .unwrap();
 
-    // check_fs = false:/tmp 不是 Git 仓库,这里只测接线。
+    // 登记目录与任务目录互相独立，便于检查文件访问范围。
     let config = Config::load(&dirs, false).unwrap();
     let store = Store::open(&dirs.sqlite()).unwrap();
     let services = banzi::daemon::build(dirs.clone(), ConfigHandle::fixed(dirs, config), store);
 
-    let socket = dir.path().join("control.sock");
     tokio::spawn({
         let services = services.clone();
         let socket = socket.clone();
@@ -83,7 +94,7 @@ async fn start() -> Harness {
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
     Harness {
-        _dir: dir,
+        dir,
         socket,
         services,
     }
@@ -100,6 +111,9 @@ async fn hello_and_teams_list_over_local_socket() {
 
     let teams: Vec<TeamSummary> = client.call(methods::TEAMS_LIST, &json!({})).await.unwrap();
     assert_eq!(teams.len(), 1);
+    assert_eq!(teams[0].roots.len(), 1);
+    assert_eq!(teams[0].roots[0].name, "src");
+    assert_eq!(teams[0].roots[0].path, harness.dir.path().join("src"));
     assert!(teams[0].ok, "{:?}", teams[0].errors);
     assert_eq!(teams[0].members[0].id.as_str(), "dev");
     assert_eq!(teams[0].members[0].agent, "fake-dev");
@@ -118,7 +132,7 @@ async fn protocol_version_mismatch_is_rejected() {
     let (reader, mut writer) = stream.into_split();
     let hello = json!({
         "jsonrpc": "2.0", "id": 1, "method": "hello",
-        "params": { "protocol": 999, "client": { "name": "old-app", "version": "0" } }
+        "params": { "protocol": 7, "client": { "name": "old-app", "version": "0" } }
     });
     writer
         .write_all(format!("{hello}\n").as_bytes())
@@ -132,7 +146,7 @@ async fn protocol_version_mismatch_is_rejected() {
         .unwrap();
     let reply: Value = serde_json::from_str(&line).unwrap();
     // 返回双方版本(R-API-2)。
-    assert_eq!(reply["error"]["data"]["client"], 999);
+    assert_eq!(reply["error"]["data"]["client"], 7);
     assert_eq!(
         reply["error"]["data"]["server"],
         banzi::api::PROTOCOL_VERSION
@@ -212,4 +226,362 @@ async fn attention_reconnect_replays_original_added_and_resolved_snapshots() {
     assert_eq!(second["params"]["resolution"]["answer"]["text"], "Blue");
     assert_eq!(second["params"]["cursor"], 2);
     assert!(attention.open_items().unwrap().is_empty());
+}
+
+impl Harness {
+    async fn rpc(&self, method: &str, params: Value) -> banzi::Result<Value> {
+        use banzi::api::dispatch::{Conn, Origin, dispatch};
+        let mut conn = Conn::new(Origin::Local);
+        dispatch(
+            &self.services,
+            &mut conn,
+            methods::HELLO,
+            json!({"protocol":banzi::api::PROTOCOL_VERSION,"client":{"name":"test","version":"1"}}),
+        )
+        .await?;
+        dispatch(&self.services, &mut conn, method, params).await
+    }
+}
+
+#[tokio::test]
+async fn task_paths_and_worktree_file_access() {
+    let h = start().await;
+    let task = h
+        .rpc(
+            methods::TASKS_CREATE,
+            json!({"team":"demo","prompt":"检查工作区"}),
+        )
+        .await
+        .unwrap();
+    let dir = h
+        .services
+        .orchestrator
+        .dirs
+        .task(&"demo".into(), &task["id"].as_str().unwrap().into());
+    let tree = h
+        .rpc(methods::TASKS_GET, json!({"task":task["id"]}))
+        .await
+        .unwrap();
+    assert_eq!(tree["assignments"], json!([]));
+    assert_eq!(tree["task"]["task_dir"], json!(dir));
+    assert_eq!(task["plan_path"], json!(dir.join("PLAN.md")));
+    let plan = h
+        .rpc(methods::FILES_READ, json!({"path":task["plan_path"]}))
+        .await
+        .unwrap();
+    assert_eq!(plan["content"], "");
+
+    let worktree = dir.join("worktrees/dev-1");
+    std::fs::create_dir(&worktree).unwrap();
+    std::fs::write(worktree.join("a"), "班子").unwrap();
+    let outside = h.dir.path().join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::write(outside.join("private"), "x").unwrap();
+    std::os::unix::fs::symlink(&outside, worktree.join("link")).unwrap();
+    let browse = h
+        .rpc(methods::WORKSPACE_BROWSE, json!({"path":worktree}))
+        .await
+        .unwrap();
+    assert_eq!(browse["truncated"], false);
+    assert_eq!(browse["entries"][0]["size"], 6);
+    assert_eq!(browse["entries"][1]["symlink"], true);
+    assert!(browse["entries"][1].get("size").is_none());
+    assert_eq!(
+        h.rpc(methods::FILES_READ, json!({"path":worktree.join("a")}))
+            .await
+            .unwrap()["content"],
+        "班子"
+    );
+    for (method, path) in [
+        (methods::WORKSPACE_BROWSE, worktree.join("link")),
+        (methods::FILES_READ, worktree.join("link/private")),
+    ] {
+        assert_eq!(
+            h.rpc(method, json!({"path":path}))
+                .await
+                .unwrap_err()
+                .code(),
+            -32005
+        );
+    }
+}
+
+#[tokio::test]
+async fn directory_scan_truncates_only_after_two_thousand_entries() {
+    let h = start().await;
+    let root = h.dir.path().join("src");
+    std::fs::create_dir(root.join("0000")).unwrap();
+    for i in 1..2000 {
+        std::fs::File::create(root.join(format!("{i:04}"))).unwrap();
+    }
+    for truncated in [false, true] {
+        if truncated {
+            std::fs::File::create(root.join("2000")).unwrap();
+        }
+        let listing = h
+            .rpc(methods::WORKSPACE_BROWSE, json!({"path":root}))
+            .await
+            .unwrap();
+        let entries = listing["entries"].as_array().unwrap();
+        assert_eq!(listing["truncated"], truncated);
+        assert_eq!(entries.len(), 2000);
+        assert!(
+            entries
+                .windows(2)
+                .all(|w| w[0]["name"].as_str() < w[1]["name"].as_str())
+        );
+        if !truncated {
+            assert_eq!(entries[0]["directory"], true);
+            assert!(entries[0].get("size").is_none());
+        }
+    }
+}
+
+#[tokio::test]
+async fn utf8_file_pages_preserve_bytes_and_reject_malformed_ranges() {
+    let h = start().await;
+    let path = h.dir.path().join("src/text");
+    for text in ["abc中文🙂".to_owned(), "x".repeat(65535) + "🙂中文"] {
+        std::fs::write(&path, &text).unwrap();
+        let limit = (text.len() < 100).then_some(1);
+        let mut content = String::new();
+        loop {
+            let offset = content.len();
+            let page = h
+                .rpc(
+                    methods::FILES_READ,
+                    json!({"path":path,"offset":offset,"limit":limit}),
+                )
+                .await
+                .unwrap();
+            content.push_str(page["content"].as_str().unwrap());
+            assert_eq!(page["next_offset"], content.len());
+            if page["truncated"] == false {
+                break;
+            }
+            assert!(content.len() > offset);
+        }
+        assert_eq!(content, text);
+    }
+    for (bytes, offset) in [
+        (b"abc\xffx".as_slice(), 0),
+        (b"abc\xf0\x9f", 0),
+        ("🙂".as_bytes(), 1),
+        (b"ab\0c", 0),
+    ] {
+        std::fs::write(&path, bytes).unwrap();
+        assert_eq!(
+            h.rpc(methods::FILES_READ, json!({"path":path,"offset":offset}))
+                .await
+                .unwrap_err()
+                .code(),
+            -32602
+        );
+    }
+}
+
+async fn paginated_harness() -> Harness {
+    let h = start().await;
+    h.services
+        .store
+        .conn()
+        .execute_batch(
+            "
+        WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<105)
+        INSERT INTO tasks(team,title,prompt,driver,state,plan_approval,created_at,updated_at)
+        SELECT 'demo','x','x','me','new',0,'now','now' FROM ids;
+        INSERT INTO sessions(team,member,role,task_id,engine,cwd,created_at,updated_at)
+        SELECT team,'dev','member',1,'fake','.','now','now' FROM tasks;
+        UPDATE tasks SET state='done', ended_at='now' WHERE id=104;
+        UPDATE sessions SET task_id=2 WHERE id=104;",
+        )
+        .unwrap();
+    h
+}
+
+#[tokio::test]
+async fn list_pages_keep_filters_and_internal_full_scans() {
+    let h = paginated_harness().await;
+    let mut client = Client::connect(&h.socket, "test", None).await.unwrap();
+    for (method, filter, prefix) in [
+        (methods::TASKS_LIST, json!({"team":"demo"}), "t_"),
+        (
+            methods::SESSIONS_LIST,
+            json!({"team":"demo","task":"t_1"}),
+            "s_",
+        ),
+    ] {
+        let first = h.rpc(method, filter.clone()).await.unwrap();
+        assert_eq!(first.as_array().unwrap().len(), 100);
+        let mut next = filter.clone();
+        next["before"] = first[99]["id"].clone();
+        next["limit"] = json!(4);
+        let rest = h.rpc(method, next).await.unwrap();
+        assert_eq!(rest[0]["id"], format!("{prefix}4"));
+        assert_eq!(rest[3]["id"], format!("{prefix}1"));
+        let all = client.list_all(method, filter).await.unwrap();
+        let ids: Vec<_> = all
+            .iter()
+            .map(|v| v["id"].as_str().unwrap().to_owned())
+            .collect();
+        let expected: Vec<_> = (1..=105)
+            .rev()
+            .filter(|n| *n != 104)
+            .map(|n| format!("{prefix}{n}"))
+            .collect();
+        assert_eq!(ids, expected);
+        for invalid in [
+            json!({"limit":0}),
+            json!({"limit":501}),
+            json!({"before":"a_3"}),
+            json!({"before":3}),
+        ] {
+            assert_eq!(h.rpc(method, invalid).await.unwrap_err().code(), -32602);
+        }
+    }
+    let ended = h
+        .rpc(
+            methods::TASKS_LIST,
+            json!({"before":"t_105","all":true,"limit":1}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ended[0]["id"], "t_104");
+    let board = h.rpc(methods::BOARD_GET, json!({})).await.unwrap();
+    assert_eq!(board["queued"].as_array().unwrap().len(), 104);
+    assert_eq!(
+        h.services.router.list_sessions(None, None).unwrap().len(),
+        105
+    );
+}
+
+#[tokio::test]
+async fn cli_and_acp_follow_list_pages() {
+    let h = paginated_harness().await;
+    let cli = tokio::process::Command::new(env!("CARGO_BIN_EXE_banzi"))
+        .arg("--config-dir")
+        .arg(&h.services.orchestrator.dirs.config)
+        .args(["--json", "tasks", "list"])
+        .kill_on_drop(true)
+        .output();
+    let output = tokio::time::timeout(std::time::Duration::from_secs(10), cli)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(output.status.success(), "{:?}", output.stderr);
+    assert_eq!(
+        serde_json::from_slice::<Vec<Value>>(&output.stdout)
+            .unwrap()
+            .len(),
+        104
+    );
+
+    h.services
+        .store
+        .conn()
+        .execute(
+            "INSERT INTO sessions(team,member,role,task_id,engine,cwd,created_at,updated_at)
+        VALUES('demo','superagent','superagent',1,'fake','.','now','now')",
+            [],
+        )
+        .unwrap();
+    let mut bridge = tokio::process::Command::new(env!("CARGO_BIN_EXE_banzi"))
+        .arg("--config-dir")
+        .arg(&h.services.orchestrator.dirs.config)
+        .args(["acp", "--team", "demo"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    {
+        use tokio::io::AsyncWriteExt;
+        let mut input = bridge.stdin.take().unwrap();
+        for frame in [
+            json!({"id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{"subagents":{}}}}),
+            json!({"id":2,"method":"session/load","params":{"sessionId":"s_106"}}),
+        ] {
+            input
+                .write_all(format!("{frame}\n").as_bytes())
+                .await
+                .unwrap();
+        }
+    }
+    let output = tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        bridge.wait_with_output(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(output.status.success(), "{:?}", output.stderr);
+    let frames: Vec<Value> = serde_json::Deserializer::from_slice(&output.stdout)
+        .into_iter()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert!(
+        frames
+            .iter()
+            .any(|f| f["id"] == 2 && f.get("result").is_some()),
+        "{:?}",
+        frames.last()
+    );
+    let children: std::collections::HashSet<_> = frames
+        .iter()
+        .filter(|f| f["params"]["update"]["sessionUpdate"] == "subagent_update")
+        .map(|f| f["params"]["update"]["sessionId"].as_str().unwrap())
+        .collect();
+    assert_eq!(children.len(), 104);
+    assert!(children.contains("s_1"));
+}
+
+#[tokio::test]
+async fn session_metadata_matches_launch_changes_and_offline_history() {
+    let h = start().await;
+    let mut observer = Client::connect(&h.socket, "observer", None).await.unwrap();
+    let session = h
+        .rpc(
+            methods::SESSIONS_CREATE,
+            json!({"team":"demo","member":"dev"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(session["settings"]["model"], "test-model");
+    assert_eq!(session["capabilities"]["set_model"], true);
+    let notice = tokio::time::timeout(std::time::Duration::from_secs(3), observer.next_frame())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(notice["method"], methods::N_SESSIONS_CHANGED);
+    assert_eq!(notice["params"], session);
+    let id = session["id"].as_str().unwrap();
+    for (method, field, value) in [
+        (methods::SESSIONS_SET_MODEL, "model", "new-model"),
+        (methods::SESSIONS_SET_MODE, "mode", "strict"),
+        (methods::SESSIONS_SET_THINKING, "thinking", "high"),
+    ] {
+        let mut params = json!({"session":id});
+        params[field] = json!(value);
+        h.rpc(method, params).await.unwrap();
+    }
+    let updated = h
+        .rpc(methods::SESSIONS_GET, json!({"session":id}))
+        .await
+        .unwrap();
+    assert_eq!(
+        updated["settings"],
+        json!({"model":"new-model","mode":"strict","thinking":"high"})
+    );
+    assert_eq!(
+        h.rpc(methods::SESSIONS_LIST, json!({})).await.unwrap()[0],
+        updated
+    );
+    h.services.host.stop(&id.into()).await.unwrap();
+    let historical = h
+        .rpc(methods::SESSIONS_GET, json!({"session":id}))
+        .await
+        .unwrap();
+    assert_eq!(historical["settings"], updated["settings"]);
+    assert!(historical.get("capabilities").is_none());
 }

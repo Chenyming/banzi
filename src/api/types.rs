@@ -118,6 +118,13 @@ pub struct TeamSummary {
     pub superagent: Option<String>,
     pub members: Vec<MemberSummary>,
     pub templates: Vec<String>,
+    pub roots: Vec<RootSummary>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RootSummary {
+    pub name: String,
+    pub path: std::path::PathBuf,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -145,10 +152,35 @@ pub struct TeamsCheckResult {
     pub engines: BTreeMap<String, EngineHealth>,
 }
 
+pub const DEFAULT_LIST_LIMIT: u32 = 100;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ListPageParams {
+    pub limit: Option<u32>,
+    pub before: Option<String>,
+}
+
+impl ListPageParams {
+    pub(super) fn bounds(&self, prefix: &str) -> Result<(u32, Option<i64>)> {
+        let limit = self.limit.unwrap_or(DEFAULT_LIST_LIMIT);
+        if !(1..=500).contains(&limit) {
+            return Err(Error::InvalidParams("limit 必须在 1 到 500 之间".into()));
+        }
+        let before = self
+            .before
+            .as_deref()
+            .map(|id| crate::ids::parse_seq(id, prefix))
+            .transpose()?;
+        Ok((limit, before))
+    }
+}
+
 // ---- 任务(零散方法)----
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TasksListParams {
+    #[serde(flatten)]
+    pub page: ListPageParams,
     pub team: Option<TeamId>,
     /// 是否包含已结束的任务。
     #[serde(default)]
@@ -159,6 +191,8 @@ pub struct TasksListParams {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SessionsListParams {
+    #[serde(flatten)]
+    pub page: ListPageParams,
     pub team: Option<TeamId>,
     pub task: Option<TaskId>,
 }
