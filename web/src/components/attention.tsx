@@ -1,0 +1,192 @@
+import { AlertTriangle, Check, ChevronRight, CircleHelp, FileDiff, FileText, GitMerge, ListTodo, ShieldAlert } from 'lucide-react'
+import { useState } from 'react'
+import { toast } from 'sonner'
+import { RpcError } from '../protocol/connection'
+import type { Answer, Attention, Session, TaskTree } from '../protocol/types'
+import { reloadResource, rememberAttention, rpc, useData } from '../store'
+import { display, pathFrom, PathChip, RichText } from './content'
+import { Blank, Button, clock, explain, Modal, Status } from './ui'
+
+export const attentionKinds: Record<string, [string, typeof ShieldAlert, string]> = {
+  permission: ['权限审批', ShieldAlert, 'danger'],
+  question: ['提问', CircleHelp, 'warning'],
+  plan_approval: ['计划审批', FileText, 'warning'],
+  merge_confirm: ['合并确认', GitMerge, 'danger'],
+  memory_proposal: ['记忆提议', FileDiff, 'warning'],
+  plan_tampered: ['计划变更', FileText, 'warning'],
+  task_waiting: ['任务等待', AlertTriangle, 'danger'],
+  capability_request: ['能力请求', ListTodo, 'warning'],
+  access_request: ['目录访问', FileText, 'muted'],
+  assignment_ended: ['分派结束', Check, 'muted'],
+  breaker_opened: ['熔断', AlertTriangle, 'danger'],
+}
+
+const optionNames: Record<string, string> = {
+  allow: '允许执行', deny: '拒绝', approve: '批准计划', reject: '退回', merge: '确认按序合并',
+  accept: '采纳写入', keep: '保留当前内容', restore: '恢复原计划', recover: '恢复任务',
+  continue: '继续', cancel: '取消任务', reset: '重置熔断器', ack: '已阅', acknowledge: '已知晓',
+}
+
+export interface AttentionActions {
+  openFile: (path: string) => void
+  openChanges: (task: string) => void
+  assignRequest: (task: string, request: string) => void
+}
+
+export function AttentionCard({ item, actions, inline = false }: { item: Attention; actions: AttentionActions; inline?: boolean }) {
+  const [expanded, setExpanded] = useState(inline)
+  const [text, setText] = useState('')
+  const [advanced, setAdvanced] = useState(false)
+  const [input, setInput] = useState(() => JSON.stringify(item.payload?.input ?? null, null, 2))
+  const [busy, setBusy] = useState(false)
+  const [already, setAlready] = useState(false)
+  const [confirmation, setConfirmation] = useState<string>()
+  const connected = useData(s => s.connection.phase === 'ready')
+  const [kind, Icon, tone] = attentionKinds[item.kind] ?? [item.kind, AlertTriangle, 'warning']
+  const payload = item.payload ?? {}
+  const action = payload.action as { command?: string; path?: string } | undefined
+  const rawPath = payload.path ?? payload.plan_path ?? action?.path
+  const path = typeof rawPath === 'string' ? rawPath : undefined
+  const request = typeof payload.request === 'string' ? payload.request : undefined
+  const command = action?.command ?? (payload.input as { command?: string } | undefined)?.command
+  const question = typeof payload.question === 'string' ? payload.question : undefined
+  const proposed = Array.isArray(payload.proposed_diff) ? payload.proposed_diff as { path: string; old_path?: string; patch?: string }[] : []
+  const options = item.options ?? []
+  const mergeOrder = Array.isArray(payload.assignments) ? payload.assignments : []
+  const reason = typeof payload.reason === 'string' ? payload.reason : undefined
+  const resolved = item.resolution
+  const label = (id: string, fallback?: string) => {
+    if (item.kind === 'question') return fallback ?? id
+    if (item.kind === 'access_request' && id === 'ack') return '已知晓'
+    return optionNames[id] ?? fallback ?? id
+  }
+
+  async function previewFile(value: string) {
+    try {
+      let path = pathFrom(value)
+      if (!path && item.session) {
+        const session = await rpc<Session>('sessions/get', { session: item.session })
+        path = pathFrom(value, session.cwd)
+      }
+      if (!path && item.task) {
+        const tree = await rpc<TaskTree>('tasks/get', { task: item.task })
+        path = pathFrom(value, tree.task.task_dir)
+      }
+      if (!path) throw new Error('无法定位该路径')
+      actions.openFile(path)
+    } catch (error) { toast.error(explain(error)) }
+  }
+
+  async function resolve(option?: string, cancelRequest = false) {
+    if (busy || !connected) return
+    const answer: Answer = { option, text: text.trim() || undefined }
+    if (advanced && option === 'allow') {
+      try { answer.updated_input = JSON.parse(input) } catch { toast.error('工具输入须为有效 JSON'); return }
+    }
+    setBusy(true)
+    try {
+      if (cancelRequest) await rpc('tasks/cancel_tool', { request })
+      else rememberAttention(await rpc<Attention>('attention/answer', { id: item.id, ...answer }))
+      setConfirmation(undefined)
+    } catch (error) {
+      if (error instanceof RpcError && [-32004, -32003].includes(error.code) && !cancelRequest) {
+        try {
+          const pending = await rpc<Attention[]>('attention/list')
+          if (!pending.some(candidate => candidate.id === item.id)) {
+            reloadResource('attention')
+            setAlready(true)
+            setConfirmation(undefined)
+            toast.info('该项已处理或已失效')
+            return
+          }
+        } catch { /* 保留原始应答错误。 */ }
+      }
+      toast.error(explain(error))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const critical = (id: string) => id === 'merge' || id === 'reset' || (item.kind === 'task_waiting' && id === 'cancel')
+  return <article className={`attention-card ${resolved || already ? 'resolved' : tone}`}>
+    <button type="button" className="attention-header" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+      <span className="attention-icon"><Icon size={17} /></span>
+      <span className="attention-main">
+        <span className="attention-context mono">{item.team ?? '全局'}{item.task && ` / ${item.task}`}{item.assignment && ` / ${item.assignment}`}</span>
+        <strong>{item.title}</strong>
+        {typeof command === 'string' && !expanded && <code className="ellipsis">{command}</code>}
+      </span>
+      <span className="attention-end">
+        {resolved ? <span className="badge success">✓ {resolved.by} 已处理</span> : already ? <Status state="done" /> : <span className={`badge ${tone}`}>{kind}</span>}
+        <time className="muted small">{clock(item.created_at)}</time><ChevronRight className={expanded ? 'turned' : ''} size={16} />
+      </span>
+    </button>
+    {expanded && <div className="attention-body stack">
+      {typeof command === 'string' && <pre className="payload">{command}</pre>}
+      {question && <RichText text={question} />}
+      {typeof payload.plan === 'string' && <RichText text={payload.plan} />}
+      {typeof payload.content === 'string' && <RichText text={payload.content} />}
+      {reason && <p>{reason}</p>}
+      {path && (['access_request', 'memory_proposal'].includes(item.kind) ? <code>{path}</code> : <PathChip path={path} open={value => void previewFile(value)} />)}
+      {item.kind === 'memory_proposal' && <>
+        {typeof payload.diff === 'string' && <pre className="payload diff-preview">{payload.diff}</pre>}
+        {typeof payload.evidence === 'string' && <div className="stack"><strong>证据来源</strong><RichText text={payload.evidence} /></div>}
+      </>}
+      {item.kind === 'merge_confirm' && mergeOrder.length > 0 && <ol className="merge-order">
+        {mergeOrder.map((assignment, index) => <li key={index}><code>{display(assignment)}</code></li>)}
+      </ol>}
+      {item.kind === 'plan_approval' && !path && item.task && <Button onClick={async () => {
+        try {
+          const tree = await rpc<{ task: { plan_path: string } }>('tasks/get', { task: item.task })
+          actions.openFile(tree.task.plan_path)
+        } catch (error) { toast.error(explain(error)) }
+      }}>预览 PLAN.md</Button>}
+      {item.kind === 'access_request' && <div className="muted">在服务器的 Team TOML 中登记该目录后生效。</div>}
+      {payload.unknown_effects === true && <div className="problem">此前执行可能留下未知副作用，请核对现场。</div>}
+      {item.kind === 'merge_confirm' && item.task && <Button onClick={() => actions.openChanges(item.task!)}><FileDiff size={15} />查看改动</Button>}
+      {proposed.length > 0 && <div className="stack"><strong>拟改动</strong>{proposed.map((file, index) => <div key={`${file.path}:${index}`}>
+        <PathChip path={file.path} open={value => void previewFile(value)} />{file.patch && <pre className="payload diff-preview">{file.patch}</pre>}
+      </div>)}</div>}
+      {Object.keys(payload).length > 0 && <details className="detail" open={kind === '权限审批' && !command && !path ? true : undefined}>
+        <summary>完整载荷</summary><pre className="payload">{display(payload)}</pre>
+      </details>}
+      {resolved ? <span className="muted">由 {resolved.by} 于 {clock(resolved.at)} 处理{resolved.answer.option && ` · ${label(resolved.answer.option)}`}{resolved.answer.text && ` · ${resolved.answer.text}`}</span>
+        : !already && <div className="stack">
+          {['permission', 'plan_approval'].includes(item.kind) && <details className="detail">
+            <summary>{item.kind === 'permission' ? '填写拒绝理由（可选）' : '填写修改意见'}</summary>
+            <textarea value={text} onChange={e => setText(e.target.value)} aria-label="回复意见" rows={2} />
+          </details>}
+          {item.kind === 'permission' && <details className="detail" onToggle={e => setAdvanced(e.currentTarget.open)}>
+            <summary>高级：修改工具输入</summary>
+            <textarea value={input} onChange={e => setInput(e.target.value)} className="mono" aria-label="工具输入 JSON" rows={4} />
+          </details>}
+          <div className="row wrap actions">
+            {item.kind === 'capability_request' && item.task && request
+              ? <><Button disabled={busy || !connected} onClick={() => void resolve(undefined, true)}>取消请求</Button>
+                <Button variant="primary" disabled={!connected} onClick={() => actions.assignRequest(item.task!, request)}>分派请求</Button></>
+              : options.map(option => <Button key={option.id} variant={critical(option.id) ? 'danger' : ['allow', 'approve', 'accept'].includes(option.id) ? 'primary' : 'outline'}
+                title={option.desc} disabled={busy || !connected}
+                onClick={() => critical(option.id) ? setConfirmation(option.id) : void resolve(option.id)}>
+                <span>{label(option.id, option.label)}{option.desc && <small className="option-desc">{option.desc}</small>}</span>
+              </Button>)}
+          </div>
+          {(item.kind === 'question' && options.length === 0) && <form className="row" onSubmit={e => { e.preventDefault(); void resolve() }}>
+            <textarea aria-label="回答问题" placeholder="填写回复" rows={2} value={text} onChange={e => setText(e.target.value)} required />
+            <Button type="submit" variant="primary" disabled={!text.trim() || busy || !connected}>回复</Button>
+          </form>}
+        </div>}
+    </div>}
+    {confirmation && !resolved && <Modal title={label(confirmation)} description={item.title} close={() => setConfirmation(undefined)}>
+      <div className="row actions"><Button onClick={() => setConfirmation(undefined)}>返回</Button>
+        <Button variant="danger" disabled={busy || !connected} onClick={() => void resolve(confirmation)}>{busy ? '处理中…' : '确认'}</Button></div>
+    </Modal>}
+  </article>
+}
+
+export function AttentionList({ items, actions, empty = true }: { items: Attention[]; actions: AttentionActions; empty?: boolean }) {
+  const sorted = [...items].sort((a, b) => Number(!!a.resolution) - Number(!!b.resolution)
+    || Number(attentionKinds[b.kind]?.[2] === 'danger') - Number(attentionKinds[a.kind]?.[2] === 'danger')
+    || b.created_at.localeCompare(a.created_at))
+  if (!items.length) return empty ? <Blank><Check size={17} /> 当前没有待处理项。</Blank> : null
+  return <div className="stack">{sorted.map(item => <AttentionCard key={item.id} item={item} actions={actions} />)}</div>
+}

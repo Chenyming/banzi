@@ -106,6 +106,10 @@ daemon 默认在 `127.0.0.1:8765` 提供 WebSocket。本机 CLI 和 ACP 桥接�
 
 前台运行时用 Ctrl-C 停止。`banzi restart --drain` 会等待活动轮次空闲再退出。由进程管理器托管时，它会按配置重新拉起。手动前台运行时，退出后再执行一次 `banzi serve`。恢复中断的任务用 `banzi recover <任务 ID>`。正式部署见 [部署说明](docs/deployment.md)。
 
+## Web 前端
+
+Banzi Web 位于 `web/`，可通过浏览器访问任务指挥台、待处理、Agent 会话和工作区文件。开发、运行与部署方法见 [Web 前端说明](docs/web.md)。
+
 ## 使用
 
 ### 创建任务与分派成员

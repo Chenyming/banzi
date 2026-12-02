@@ -1,0 +1,110 @@
+import * as Dialog from '@radix-ui/react-dialog'
+import * as Select from '@radix-ui/react-select'
+import { Check, ChevronDown, X } from 'lucide-react'
+import type { ButtonHTMLAttributes, ReactNode } from 'react'
+import { toast } from 'sonner'
+
+export function Button({ variant = 'outline', className = '', ...props }: ButtonHTMLAttributes<HTMLButtonElement> & {
+  variant?: 'outline' | 'primary' | 'ghost' | 'danger'
+}) {
+  return <button type="button" {...props} className={`button button-${variant} ${className}`} />
+}
+
+export function IconButton({ label, ...props }: Omit<Parameters<typeof Button>[0], 'title'> & { label: string }) {
+  return <Button {...props} variant={props.variant ?? 'ghost'} aria-label={label} title={label} className={`icon-button ${props.className ?? ''}`} />
+}
+
+export function Picker({ label, value, options, change, disabled }: {
+  label: string; value: string; options: { value: string; label: string }[]
+  change: (value: string) => void; disabled?: boolean
+}) {
+  return <Select.Root value={value} onValueChange={change} disabled={disabled}>
+    <Select.Trigger className="button button-outline select-trigger" aria-label={label}>
+      <Select.Value placeholder={label} /><Select.Icon asChild><ChevronDown size={15} /></Select.Icon>
+    </Select.Trigger>
+    <Select.Portal><Select.Content position="popper" sideOffset={5} className="select-content">
+      <Select.Viewport>
+        {options.map(option => <Select.Item key={option.value} value={option.value} className="select-item">
+          <Select.ItemText>{option.label}</Select.ItemText>
+          <Select.ItemIndicator><Check size={15} /></Select.ItemIndicator>
+        </Select.Item>)}
+      </Select.Viewport>
+    </Select.Content></Select.Portal>
+  </Select.Root>
+}
+
+export function Modal({ title, description, close, children, sheet = false }: {
+  title: string; description?: string; close: () => void; children: ReactNode; sheet?: boolean
+}) {
+  return <Dialog.Root open onOpenChange={open => { if (!open) close() }}>
+    <Dialog.Portal>
+      <Dialog.Overlay className="overlay" />
+      <Dialog.Content className={sheet ? 'dialog sheet' : 'dialog'} {...(!description && { 'aria-describedby': undefined })}>
+        <div className="dialog-head"><Dialog.Title>{title}</Dialog.Title>
+          <Dialog.Close asChild><IconButton label="关闭"><X size={17} /></IconButton></Dialog.Close>
+        </div>
+        {description && <Dialog.Description className="muted">{description}</Dialog.Description>}
+        {children}
+      </Dialog.Content>
+    </Dialog.Portal>
+  </Dialog.Root>
+}
+
+const statuses: Record<string, [string, string, string]> = {
+  running: ['●', '运行中', 'brand'], planning: ['●', '规划中', 'brand'],
+  waiting: ['◐', '等待中', 'muted'], waiting_for_input: ['⚠', '等待应答', 'warning'],
+  blocked: ['?', '受阻', 'warning'], waiting_for_me: ['⏸', '等待处理', 'warning'],
+  awaiting_plan: ['⏸', '待批计划', 'warning'], awaiting_dispatch: ['◐', '待分派', 'warning'],
+  new: ['○', '新建', 'muted'], queued: ['○', '排队中', 'muted'], pending: ['○', '待处理', 'warning'],
+  idle: ['◐', '待命', 'muted'], accepted: ['◐', '已受理', 'muted'], assigned: ['●', '已分派', 'brand'],
+  dispatched: ['●', '已分派', 'brand'], in_progress: ['●', '进行中', 'brand'], progress: ['●', '进展', 'brand'],
+  done: ['✓', '已完成', 'success'], completed: ['✓', '已完成', 'success'],
+  failed: ['✕', '失败', 'danger'], error: ['✕', '异常', 'danger'],
+  cancelled: ['✕', '已取消', 'danger'], interrupted: ['✕', '已中断', 'danger'],
+  declined: ['✕', '已拒绝', 'muted'], timeout: ['✕', '已超时', 'danger'], timed_out: ['✕', '已超时', 'danger'],
+  permission: ['⚠', '等待授权', 'danger'], breaker_opened: ['⛔', '熔断中', 'danger'],
+  connected: ['●', '已连接', 'success'], disconnected: ['○', '已断开', 'muted'],
+  online: ['●', '在线待命', 'success'], ok: ['✓', '配置正常', 'success'],
+}
+
+export function Status({ state, compact = false }: { state: string; compact?: boolean }) {
+  const [symbol, label, tone] = statuses[state] ?? ['◦', state, 'muted']
+  return <span className={`badge state ${tone} ${state === 'running' ? 'running' : ''}`} title={label}>
+    <span className="state-symbol" aria-hidden>{symbol}</span><span className={compact ? 'sr-only' : undefined}>{label}</span>
+  </span>
+}
+
+export function Blank({ children }: { children: ReactNode }) { return <div className="blank">{children}</div> }
+
+export function Problem({ message, retry }: { message?: string; retry?: () => void }) {
+  if (!message) return null
+  return <div className="problem row spread" role="alert"><span>{message}</span>{retry && <Button onClick={retry}>重试</Button>}</div>
+}
+
+export function explain(error: unknown) {
+  return error instanceof Error ? error.message : String(error)
+}
+
+export function copy(value: string) {
+  void navigator.clipboard.writeText(value).then(() => toast.success('已复制'), error => toast.error(explain(error)))
+}
+
+export function bytes(value: number) {
+  return value >= 1024 * 1024 ? `${(value / (1024 * 1024)).toFixed(1)} MB` : value >= 1024 ? `${(value / 1024).toFixed(value % 1024 ? 1 : 0)} KB` : `${value} B`
+}
+
+export function clock(value: string) {
+  return new Date(value).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
+}
+
+export function elapsed(start: string, end?: string | null, now = Date.now()) {
+  const seconds = Math.max(0, Math.floor(((end ? Date.parse(end) : now) - Date.parse(start)) / 1000))
+  if (seconds < 60) return `${seconds}s`
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}m`
+  return `${Math.floor(seconds / 3600)}h ${Math.floor(seconds / 60) % 60}m`
+}
+
+export function dollars(value: number) { return `$${value.toFixed(2)}` }
+
+export const terminalTask = (state: string) => ['done', 'failed', 'cancelled'].includes(state)
+export const terminalAssignment = (state: string) => ['done', 'failed', 'cancelled', 'interrupted'].includes(state)

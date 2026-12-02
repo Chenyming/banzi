@@ -1,0 +1,98 @@
+import { Copy, FileCode2 } from 'lucide-react'
+import { memo, useMemo } from 'react'
+import Markdown from 'react-markdown'
+import remarkGfm from 'remark-gfm'
+import highlight from 'highlight.js/lib/core'
+import bash from 'highlight.js/lib/languages/bash'
+import javascript from 'highlight.js/lib/languages/javascript'
+import json from 'highlight.js/lib/languages/json'
+import python from 'highlight.js/lib/languages/python'
+import rust from 'highlight.js/lib/languages/rust'
+import typescript from 'highlight.js/lib/languages/typescript'
+import yaml from 'highlight.js/lib/languages/yaml'
+import { IconButton, copy } from './ui'
+
+for (const [name, language] of Object.entries({ bash, javascript, json, python, rust, typescript, yaml })) {
+  highlight.registerLanguage(name, language)
+}
+const extensionLanguages: Record<string, string> = {
+  rs: 'rust', ts: 'typescript', tsx: 'typescript', js: 'javascript', jsx: 'javascript',
+  mjs: 'javascript', json: 'json', sh: 'bash', bash: 'bash', py: 'python', yml: 'yaml', yaml: 'yaml',
+}
+
+export function display(value: unknown): string {
+  return typeof value === 'string' ? value : JSON.stringify(value, null, 2) ?? ''
+}
+
+export function basename(path: string) { return path.split('/').filter(Boolean).at(-1) ?? '/' }
+
+export function pathFrom(path: string, base?: string): string | undefined {
+  if (!path || /[\u0000-\u001f]/.test(path) || /^[a-z][a-z0-9+.-]*:/i.test(path)) return undefined
+  if (!path.startsWith('/') && !base?.startsWith('/')) return undefined
+  const parts: string[] = []
+  for (const part of (path.startsWith('/') ? path : `${base}/${path}`).split('/')) {
+    if (part === '..') parts.pop()
+    else if (part && part !== '.') parts.push(part)
+  }
+  return '/' + parts.join('/')
+}
+
+export function PathChip({ path, open, label }: { path: string; open: (path: string) => void; label?: string }) {
+  return <button type="button" className="path-chip mono" title={path} onClick={() => open(path)}>
+    <FileCode2 size={14} /><span>{label ?? path}</span>
+  </button>
+}
+
+export const RichText = memo(function RichText({ text, cwd, open }: { text: string; cwd?: string; open?: (path: string) => void }) {
+  return <div className="markdown"><Markdown
+    remarkPlugins={[remarkGfm]}
+    skipHtml
+    components={{
+      img: ({ alt }) => <span>{alt}</span>,
+      a: ({ href, children }) => {
+        const path = href && !href.startsWith('#') ? pathFrom(href, cwd) : undefined
+        return path && open
+          ? <button type="button" className="inline-link" onClick={() => open(path)}>{children}</button>
+          : <a href={href} target={href?.startsWith('#') ? undefined : '_blank'} rel="noreferrer">{children}</a>
+      },
+      pre: ({ children, node }) => {
+        const code = node?.children[0]
+        const text = code?.type === 'element' ? code.children.map(item => item.type === 'text' ? item.value : '').join('') : ''
+        const className = code?.type === 'element' ? code.properties.className : undefined
+        const language = Array.isArray(className) ? String(className[0]).replace(/^language-/, '') : undefined
+        return <div className="code-block"><CodeText text={text} language={language} fallback={children} />
+          <IconButton label="复制代码" onClick={() => copy(text)}><Copy size={14} /></IconButton>
+        </div>
+      },
+    }}
+  >{text}</Markdown></div>
+})
+
+function highlighted(text: string, language?: string) {
+  if (!language || !highlight.getLanguage(language)) return undefined
+  // highlight.js 输出转义后的文本与语法着色 span。
+  return highlight.highlight(text, { language, ignoreIllegals: true }).value
+}
+
+function CodeText({ text, language, fallback }: { text: string; language?: string; fallback?: React.ReactNode }) {
+  const html = useMemo(() => highlighted(text, language), [text, language])
+  return <pre>{html === undefined ? (fallback ?? <code>{text}</code>) : <code dangerouslySetInnerHTML={{ __html: html }} />}</pre>
+}
+
+export const SourceCode = memo(function SourceCode({ text, path, wrap }: { text: string; path: string; wrap: boolean }) {
+  const language = extensionLanguages[path.split('.').at(-1) ?? ''] ?? ''
+  const lines = useMemo(() => text.split('\n'), [text])
+  return <div className={`source-code mono ${wrap ? 'wrap' : ''}`} tabIndex={0} aria-label="文件源码">
+    {lines.map((line, i) => {
+      const html = highlighted(line, language)
+      return <div className="source-line" key={i}><span className="line-number" aria-hidden>{i + 1}</span>
+        {html === undefined ? <code>{line || ' '}</code> : <code dangerouslySetInnerHTML={{ __html: html || ' ' }} />}
+      </div>
+    })}
+  </div>
+})
+
+export function InlineCode({ text, path }: { text: string; path: string }) {
+  const html = highlighted(text, extensionLanguages[path.split('.').at(-1) ?? ''])
+  return html === undefined ? <code>{text || ' '}</code> : <code dangerouslySetInnerHTML={{ __html: html || ' ' }} />
+}

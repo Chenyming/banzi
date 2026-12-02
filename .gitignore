@@ -4,3 +4,5 @@
 *.sqlite-shm
 .DS_Store
 /tmp
+/web/node_modules/
+/web/dist/

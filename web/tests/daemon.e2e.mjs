@@ -1,0 +1,352 @@
+import assert from 'node:assert/strict'
+import { execFileSync, spawn } from 'node:child_process'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:net'
+import { dirname, join, resolve } from 'node:path'
+import { setTimeout as wait } from 'node:timers/promises'
+import { fileURLToPath } from 'node:url'
+import { chromium } from 'playwright'
+
+const web = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+const repo = resolve(web, '..')
+const parent = resolve(process.env.BANZI_WEB_TEST_TMP ?? join(repo, 'tmp'))
+await mkdir(parent, { recursive: true })
+const temp = await mkdtemp(join(parent, 'web-e2e-'))
+const children = []
+let browser
+let logs = ''
+const screenshotDir = process.env.BANZI_WEB_SCREENSHOTS
+
+async function freePort() {
+  const server = createServer()
+  await new Promise((accept, reject) => { server.on('error', reject); server.listen(0, '127.0.0.1', accept) })
+  const port = server.address().port
+  await new Promise(accept => server.close(accept))
+  return port
+}
+function run(command, args, options) {
+  const child = spawn(command, args, options)
+  children.push(child)
+  child.on('error', error => { logs += error.message })
+  child.stdout.on('data', data => { logs += data })
+  child.stderr.on('data', data => { logs += data })
+  return child
+}
+async function until(check, label) {
+  const start = Date.now()
+  while (Date.now() - start < 15_000) {
+    try { if (await check()) return } catch { /* 等待进程初始化。 */ }
+    await wait(80)
+  }
+  throw new Error(`等待超时：${label}\n${logs.slice(-4000)}`)
+}
+async function shot(page, filename) {
+  if (!screenshotDir) return
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+  await page.screenshot({ path: join(screenshotDir, filename) })
+}
+
+try {
+  if (screenshotDir) await mkdir(screenshotDir, { recursive: true })
+  const port = await freePort()
+  const webPort = await freePort()
+  const origin = `http://127.0.0.1:${webPort}`
+  const endpoint = `ws://127.0.0.1:${webPort}/ws`
+  const config = join(temp, 'config')
+  const root = join(temp, 'repo')
+  const data = join(temp, 'data')
+  const socket = join(temp, 'b.sock')
+  const cliPath = resolve(process.env.BANZI_WEB_TEST_BIN ?? join(repo, 'target/debug/banzi'))
+  const cliArgs = ['--config-dir', config, '--data-dir', data]
+  const cli = (...args) => JSON.parse(execFileSync(cliPath, [...cliArgs, '--json', ...args], { encoding: 'utf8' }))
+  await mkdir(join(config, 'teams'), { recursive: true })
+  await mkdir(root)
+  const git = (...args) => execFileSync('git', args, { cwd: root, stdio: 'ignore' })
+  git('init', '-b', 'main')
+  git('config', 'user.name', 'Banzi Web Test')
+  git('config', 'user.email', 'banzi-test@example.invalid')
+  await writeFile(join(root, 'README.md'), '# Banzi 实例\n\n通过真实 daemon 验证工作区。\n')
+  await writeFile(join(root, 'large.txt'), 'a'.repeat(65535) + '折叠屏读文件\n结束')
+  await writeFile(join(root, 'binary.bin'), Buffer.from([0, 1, 3]))
+  git('add', '.')
+  git('commit', '-m', 'Create web test repository')
+  await writeFile(join(config, 'config.toml'), `
+[engines.manager]
+adapter = "fake"
+
+[engines.worker]
+adapter = "fake"
+script = "worker.json"
+
+[engines.builder]
+adapter = "fake"
+script = "builder.json"
+
+[agents.manager]
+engine = "manager"
+
+[agents.developer]
+engine = "worker"
+description = "开发测试"
+model = "test-model"
+
+[agents.builder]
+engine = "builder"
+description = "构建测试"
+
+[superagent]
+agent = "manager"
+
+[gateway]
+listen = "127.0.0.1:${port}"
+socket = ${JSON.stringify(socket)}
+public_url = ${JSON.stringify(endpoint)}
+`)
+  const worker = JSON.parse(await readFile(join(repo, 'tests/fixtures/fake/session.json'), 'utf8'))
+  worker.turns[0].steps.find(step => step.event?.type === 'tool_call_started').event.input = { path: 'README.md' }
+  worker.turns[1].steps.unshift({
+    type: 'update', event: { type: 'tool_call_started', call_id: 'cmd-1', name: 'fake_command',
+      kind: 'command', title: '运行示例命令', input: { command: 'echo demo' } },
+  })
+  worker.turns[1].steps.push({
+    type: 'update', event: { type: 'tool_call_updated', call_id: 'cmd-1', status: 'completed', exit_code: 0 },
+  })
+  await writeFile(join(config, 'worker.json'), JSON.stringify(worker))
+  await writeFile(join(config, 'builder.json'), JSON.stringify({ version: 2, turns: [
+    { steps: [{ type: 'message', text: '成员分派已接收。' }] },
+    { steps: [{ type: 'tool', name: 'report', arguments: { status: 'done', summary: '测试改动完成' } }] },
+  ] }))
+  await writeFile(join(config, 'teams', 'banzi.toml'), `
+name = "banzi"
+
+[roots.src]
+path = ${JSON.stringify(root)}
+max_access = "write"
+commands = { check = "true" }
+
+[[members]]
+id = "developer"
+agent = "developer"
+workdir = "src"
+mode = "read"
+
+[[members]]
+id = "builder"
+agent = "builder"
+workdir = "src"
+mode = "worktree"
+`)
+  run(cliPath, [...cliArgs, 'serve'], { cwd: repo })
+  await until(async () => (await fetch(`http://127.0.0.1:${port}/health`)).ok, 'daemon')
+  const teams = cli('teams', 'list')
+  assert(teams[0]?.ok, JSON.stringify(teams))
+  const device = cli('devices', 'add', 'web-e2e', '--url', endpoint)
+  const secondDevice = cli('devices', 'add', 'web-e2e-second', '--url', endpoint)
+  const command = process.env.BANZI_WEB_PREVIEW ? ['preview'] : []
+  run(process.execPath, [join(web, 'node_modules/vite/bin/vite.js'), ...command, '--port', String(webPort), '--strictPort'], {
+    cwd: web, env: { ...process.env, BANZI_WS_TARGET: `ws://127.0.0.1:${port}` },
+  })
+  await until(async () => (await fetch(origin)).ok, 'Vite')
+
+  browser = await chromium.launch({ executablePath: process.env.BANZI_WEB_CHROMIUM || undefined })
+  const page = await browser.newPage({ viewport: { width: 1440, height: 940 }, colorScheme: 'dark' })
+  page.setDefaultTimeout(8000)
+  const errors = []
+  page.on('pageerror', error => errors.push(error))
+  let socketRoute
+  let allowConnection = true
+  await page.routeWebSocket('**/ws', route => {
+    socketRoute = route
+    if (allowConnection) route.connectToServer()
+    else void route.close()
+  })
+  await page.goto(origin)
+  await shot(page, 'login.png')
+  await page.getByLabel('设备连接链接').fill(device.link)
+  await page.getByRole('button', { name: '连接工作台' }).click()
+  await page.getByRole('heading', { name: 'Teams 状态' }).waitFor()
+  await page.getByRole('heading', { name: 'banzi', exact: true }).waitFor()
+  await shot(page, 'board.png')
+
+  await page.getByRole('button', { name: '新建任务' }).click()
+  await page.getByLabel('任务标题').fill('协议 v9 工作区联调')
+  await page.getByLabel('任务目标').fill('验证 Banzi Web 与 daemon 的任务链路')
+  await page.getByRole('button', { name: '创建任务' }).click()
+  await page.getByRole('heading', { name: '协议 v9 工作区联调' }).waitFor()
+  await page.getByRole('button', { name: '与 superagent 对话' }).click()
+  await page.getByLabel('发消息给 superagent').fill('验证常驻会话')
+  await page.getByRole('button', { name: '发送', exact: true }).click()
+  await page.getByText('fake: 验证常驻会话').waitFor()
+  await page.getByLabel('发消息给 superagent').fill('折叠屏草稿')
+  await page.setViewportSize({ width: 740, height: 850 })
+  assert.equal(await page.getByLabel('发消息给 superagent').inputValue(), '折叠屏草稿')
+  await shot(page, 'agents-folded-open.png')
+  await page.setViewportSize({ width: 320, height: 680 })
+  assert.equal(await page.getByLabel('发消息给 superagent').inputValue(), '折叠屏草稿')
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320)
+  await shot(page, 'agents-phone.png')
+  assert.equal(await page.getByLabel('发消息给 superagent').evaluate(element => element.getBoundingClientRect().bottom <= innerHeight), true)
+  await page.getByRole('button', { name: '打开导航' }).click()
+  await page.getByRole('button', { name: '关闭导航' }).click()
+  assert.equal(await page.getByLabel('发消息给 superagent').inputValue(), '折叠屏草稿')
+  await page.setViewportSize({ width: 1440, height: 940 })
+
+  await page.getByRole('tab', { name: '文件', exact: true }).click()
+  await page.getByRole('button', { name: 'PLAN.md', exact: true }).first().click()
+  await page.getByRole('button', { name: '编辑 PLAN.md' }).click()
+  await page.getByRole('textbox', { name: '编辑 PLAN.md' }).fill('# Web 联调计划\n\n- 验证计划保存')
+  await page.getByRole('button', { name: '保存计划' }).click()
+  await page.getByRole('heading', { name: 'Web 联调计划' }).waitFor()
+  await shot(page, 'workspace.png')
+  await page.getByRole('combobox', { name: '切换根目录' }).click()
+  await page.getByRole('option', { name: 'src', exact: true }).click()
+  await page.getByRole('button', { name: /large\.txt/ }).click()
+  await page.getByRole('button', { name: '加载下一段' }).click()
+  await page.getByText('折叠屏读文件', { exact: false }).waitFor()
+  await page.getByRole('button', { name: /binary\.bin/ }).click()
+  await page.getByText('非文本文件暂不支持在线预览').waitFor()
+  await page.getByRole('tab', { name: '时间线' }).click()
+  await page.getByText('task_created', { exact: false }).first().waitFor()
+
+  await page.getByRole('tab', { name: '概览' }).click()
+  await page.getByRole('button', { name: '分派成员' }).click()
+  await page.getByRole('combobox', { name: '选择成员' }).click()
+  await page.getByRole('option', { name: 'builder' }).click()
+  await page.getByLabel('任务说明').fill('准备验证合并的工作树')
+  await page.getByRole('button', { name: '确认分派' }).click()
+  await page.getByRole('button', { name: '发消息给 builder-1' }).waitFor()
+  const task = cli('tasks', 'status', 't_1')
+  const member = task.assignments.find(item => item.member === 'builder')
+  await writeFile(join(task.task.task_dir, 'worktrees', member.instance, 'README.md'), '# Banzi Web\n\n通过真实 daemon 验证工作区。\n')
+  await page.getByRole('button', { name: '发消息给 builder-1' }).click()
+  await page.getByLabel('发消息给 builder-1').fill('请完成并上报')
+  await page.getByRole('button', { name: '发送', exact: true }).click()
+  await page.getByText('测试改动完成', { exact: true }).waitFor()
+  await page.getByRole('button', { name: '全部平铺' }).click()
+  await shot(page, 'agents-wall.png')
+  await page.getByRole('tab', { name: '文件', exact: true }).click()
+  await page.getByRole('combobox', { name: '切换根目录' }).click()
+  await page.getByRole('option', { name: /builder-1.*只读/ }).click()
+  await page.getByRole('button', { name: /README\.md/ }).click()
+  await page.getByRole('heading', { name: 'Banzi Web', exact: true }).waitFor()
+
+  await page.getByRole('tab', { name: '改动' }).click()
+  await page.getByRole('button', { name: /批注新行 1/ }).click()
+  await page.getByRole('button', { name: '发送给成员' }).waitFor()
+  await page.getByRole('button', { name: '取消', exact: true }).click()
+  await page.getByRole('button', { name: 'Split', exact: true }).click()
+  await shot(page, 'changes.png')
+  await page.getByRole('checkbox', { name: /^选择合并/ }).check()
+  await page.getByRole('button', { name: '发起合并' }).click()
+  await page.getByRole('button', { name: '确认合并' }).click()
+  await page.getByText('已合并', { exact: false }).first().waitFor()
+
+  await page.getByRole('button', { name: '新建直接对话', exact: true }).click()
+  await page.getByRole('combobox', { name: '选择成员' }).click()
+  await page.getByRole('option', { name: 'developer', exact: true }).click()
+  await page.getByLabel('标题', { exact: true }).fill('协议 v9 交互测试')
+  await page.getByRole('button', { name: '创建对话' }).click()
+  const composer = page.getByRole('textbox', { name: '发消息给 协议 v9 交互测试' })
+  async function send(text) {
+    await composer.fill(text)
+    await page.getByRole('button', { name: '发送', exact: true }).click()
+  }
+  await send('演示')
+  await page.getByText('检查完成。', { exact: true }).waitFor()
+  assert.equal(await page.getByLabel('上下文窗口占用').count(), 1)
+  await page.getByText('读取示例文件', { exact: true }).click()
+  await page.getByRole('button', { name: /README\.md/ }).click()
+  await page.getByRole('dialog', { name: '文件预览' }).getByRole('heading', { name: 'Banzi Web' }).waitFor()
+  await page.getByRole('button', { name: '关闭', exact: true }).click()
+  await send('权限')
+  await page.getByRole('button', { name: '允许执行' }).waitFor()
+  const tool = page.locator('.event-detail.tool').filter({ hasText: '运行示例命令' })
+  await tool.waitFor()
+  assert.equal(await tool.locator('..').getByRole('button', { name: '允许执行' }).count(), 1)
+  await shot(page, 'inline-verdict.png')
+  const mirror = await browser.newPage({ viewport: { width: 900, height: 800 }, colorScheme: 'light' })
+  mirror.setDefaultTimeout(8000)
+  mirror.on('pageerror', error => errors.push(error))
+  await mirror.goto(`${origin}/#${new URLSearchParams({ link: secondDevice.link })}`)
+  await mirror.getByRole('heading', { name: '待处理', exact: false }).first().waitFor()
+  assert(!new URL(mirror.url()).hash.includes('link='))
+  await mirror.getByRole('button', { name: /允许 fake_command/ }).click()
+  await shot(mirror, 'attention-light.png')
+  await mirror.getByRole('button', { name: '允许执行' }).click()
+  await page.getByText('web-e2e-second 已处理', { exact: false }).first().waitFor()
+  await mirror.goto(`${origin}/${new URL(page.url()).hash}`)
+  await mirror.getByRole('heading', { name: '协议 v9 交互测试' }).waitFor()
+  await page.getByText('已允许（只模拟，不执行命令）。', { exact: true }).waitFor()
+
+  await send('提问')
+  await page.getByRole('button', { name: '蓝', exact: true }).click()
+  await page.getByText('选择了蓝色。', { exact: true }).waitFor()
+  await send('挂起')
+  await page.getByText('等待取消。', { exact: true }).waitFor()
+  allowConnection = false
+  await socketRoute.close()
+  await page.getByText('连接已断开', { exact: false }).first().waitFor()
+  assert.equal(await page.getByText('等待取消。', { exact: true }).count(), 1)
+  await mirror.getByRole('button', { name: '停止当前轮次' }).click()
+  await mirror.getByText('轮次结束', { exact: true }).waitFor()
+  assert.equal(await page.getByText('轮次结束', { exact: true }).count(), 0)
+  allowConnection = true
+  if (await page.getByRole('button', { name: '立即重试' }).isVisible()) await page.getByRole('button', { name: '立即重试' }).click()
+  await page.getByText('轮次结束', { exact: true }).waitFor()
+  await mirror.close()
+  await page.reload()
+  await page.getByText('等待取消。', { exact: true }).waitFor()
+  assert.equal(await page.getByText('等待取消。', { exact: true }).count(), 1)
+
+  await page.goto(origin)
+  await page.getByRole('button', { name: '新建任务' }).click()
+  await page.getByLabel('任务标题').fill('计划审批流程')
+  await page.getByLabel('任务目标').fill('验证计划审批前后的任务状态')
+  await page.getByRole('radio', { name: /Auto/ }).check()
+  await page.getByRole('button', { name: '创建任务' }).click()
+  await page.getByRole('heading', { name: '计划审批流程' }).waitFor()
+  await page.getByRole('tab', { name: '文件', exact: true }).click()
+  await page.getByRole('button', { name: 'PLAN.md', exact: true }).click()
+  await page.getByRole('button', { name: '编辑 PLAN.md' }).click()
+  await page.getByRole('textbox', { name: '编辑 PLAN.md' }).fill('# 待审批的计划')
+  await page.getByRole('button', { name: '保存计划' }).click()
+  await page.getByText('待批计划', { exact: true }).waitFor()
+  assert.equal(await page.getByRole('button', { name: '编辑 PLAN.md' }).count(), 0)
+  await page.getByRole('tab', { name: '概览', exact: true }).click()
+  await page.getByRole('button', { name: /审批任务计划/ }).click()
+  await page.getByRole('button', { name: '批准计划' }).click()
+  await page.getByRole('button', { name: '分派成员', exact: true }).waitFor()
+  await until(() => page.getByRole('button', { name: '分派成员', exact: true }).isEnabled(), '批准后允许分派')
+
+  const incompatible = await browser.newPage()
+  incompatible.setDefaultTimeout(8000)
+  let attempted = 0
+  await incompatible.routeWebSocket('**/ws', route => {
+    attempted++
+    const server = route.connectToServer()
+    route.onMessage(data => {
+      const frame = JSON.parse(String(data))
+      if (frame.method === 'hello') frame.params.protocol = 8
+      server.send(JSON.stringify(frame))
+    })
+  })
+  await incompatible.goto(`${origin}/#${new URLSearchParams({ link: secondDevice.link })}`)
+  await incompatible.getByText('协议版本不匹配', { exact: false }).waitFor()
+  assert.equal(attempted, 1)
+  await incompatible.close()
+  assert.deepEqual(errors, [])
+  console.log('浏览器与真实 daemon 联调通过')
+} catch (error) {
+  if (screenshotDir && browser) {
+    const page = browser.contexts().flatMap(context => context.pages()).at(-1)
+    if (page) await shot(page, 'failure.png').catch(() => {})
+  }
+  console.error(logs.slice(-5000))
+  throw error
+} finally {
+  await browser?.close()
+  for (const child of children) child.kill('SIGTERM')
+  await Promise.all(children.map(child => child.exitCode !== null || child.signalCode
+    ? Promise.resolve() : new Promise(accept => child.once('exit', accept))))
+  await rm(temp, { recursive: true, force: true })
+}
