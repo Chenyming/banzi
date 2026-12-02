@@ -5,6 +5,7 @@ export interface Transcript {
   rows: Row[]
   indexes: Map<string, number>
   cursor: number
+  textTailAt?: number
   turnUsage?: Usage
   totalUsage?: Usage
   latestUsageSeq: number
@@ -42,7 +43,8 @@ export function applyFrames(base: Transcript, frames: SessionEvent[], snapshot =
   const next = { ...base, rows: [...base.rows], indexes: new Map(base.indexes) }
   for (const frame of frames) {
     if (!snapshot && frame.seq <= next.cursor) continue
-    const previousCursor = next.cursor
+    const canExtendText = next.textTailAt === frame.seq - 1 && next.cursor === frame.seq - 1
+    next.textTailAt = undefined
     next.cursor = Math.max(next.cursor, frame.seq)
     const event = frame.event
     if (event.type === 'usage_updated') {
@@ -51,6 +53,7 @@ export function applyFrames(base: Transcript, frames: SessionEvent[], snapshot =
         next.turnUsage = event.turn
         next.totalUsage = event.total ?? next.totalUsage
       }
+      if (canExtendText) next.textTailAt = frame.seq
       continue
     }
     if (event.type === 'turn_started') {
@@ -60,15 +63,20 @@ export function applyFrames(base: Transcript, frames: SessionEvent[], snapshot =
       }
       continue
     }
-    if (event.type === 'settings_changed' || (event.type === 'turn_completed' && event.reason === 'completed' && !event.error)) continue
+    if (event.type === 'settings_changed') {
+      if (canExtendText) next.textTailAt = frame.seq
+      continue
+    }
+    if (event.type === 'turn_completed' && event.reason === 'completed' && !event.error) continue
 
     const last = next.rows.at(-1)
-    if (!snapshot && last?.frame.seq === previousCursor && frame.seq === previousCursor + 1
-      && last.frame.turn_id === frame.turn_id && last.frame.source === frame.source && last.frame.assignment === frame.assignment
-      && (event.type === 'assistant_delta' || event.type === 'thought_delta')
-      && last.frame.event.type === event.type) {
-      next.rows[next.rows.length - 1] = { key: last.key, frame: { ...frame, event: { ...event, text: last.frame.event.text + event.text } } }
-      continue
+    if (event.type === 'assistant_delta' || event.type === 'thought_delta') {
+      next.textTailAt = frame.seq
+      if (canExtendText && last && last.frame.event.type === event.type && last.frame.turn_id === frame.turn_id
+        && last.frame.source === frame.source && last.frame.assignment === frame.assignment) {
+        next.rows[next.rows.length - 1] = { key: last.key, frame: { ...frame, event: { ...event, text: last.frame.event.text + event.text } } }
+        continue
+      }
     }
 
     const key = eventKey(frame)

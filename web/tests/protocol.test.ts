@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { parseDeviceLink, socketUrl } from '../src/protocol/connection'
-import { diffGroups, parseDiff } from '../src/protocol/diff'
+import { Connection, parseDeviceLink, socketUrl } from '../src/protocol/connection'
+import type { ConnectionStatus } from '../src/protocol/connection'
+import { assignmentDiffSelection, diffGroups, parseDiff } from '../src/protocol/diff'
 import { applyFrames, emptyTranscript, prependHistory } from '../src/protocol/transcript'
 import type { EventData, SessionEvent } from '../src/protocol/types'
 
@@ -18,6 +19,72 @@ test('Web 设备链接仅使用当前站点的 WebSocket 地址', () => {
   assert.throws(() => parseDeviceLink(link(`${origin}/ws?x=1`), origin), /当前站点/)
 })
 
+test('曾成功连接的网络错误可以限频探测，认证错误停止重连', async () => {
+  let socket: FakeSocket
+  let opened = 0
+  class FakeSocket {
+    onopen?: () => Promise<void>
+    onclose?: () => void
+    onmessage?: (message: { data: string }) => void
+    constructor() { socket = this; opened++ }
+    close() { this.onclose?.() }
+    send(text: string) {
+      const { id } = JSON.parse(text)
+      queueMicrotask(() => this.onmessage?.({ data: JSON.stringify({ id, jsonrpc: '2.0', ...hello }) }))
+    }
+  }
+  let hello: object = { result: { protocol: 9 } }
+  const original = globalThis.WebSocket
+  const document = Object.getOwnPropertyDescriptor(globalThis, 'document')
+  const storage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  globalThis.WebSocket = FakeSocket as unknown as typeof WebSocket
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: { hidden: false } })
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: undefined })
+  let phase: ConnectionStatus['phase'] = 'login'
+  const connection = new Connection('ws://localhost/ws', status => { phase = status.phase }, () => {})
+  const failTwice = () => {
+    socket.close()
+    connection.retry()
+    socket.close()
+  }
+  const credentials = { token: 'test-token', sessionOnly: true }
+  try {
+    connection.connect(credentials)
+    failTwice()
+    assert.equal(phase, 'network')
+    connection.retryAfterNetworkChange()
+    assert.equal(opened, 2)
+
+    connection.retry(true)
+    await socket!.onopen?.()
+    assert.equal(phase, 'ready')
+    socket!.close()
+    connection.retry()
+    failTwice()
+    assert.equal(phase, 'network')
+    connection.retryAfterNetworkChange()
+    assert.equal(phase, 'connecting')
+    socket!.close()
+    const afterProbe = opened
+    connection.retryAfterNetworkChange()
+    assert.equal(opened, afterProbe)
+
+    hello = { error: { code: -32002, message: '令牌已失效' } }
+    connection.retry(true)
+    await socket!.onopen?.()
+    assert.equal(phase, 'auth')
+    connection.retryAfterNetworkChange()
+    assert.equal(opened, afterProbe + 1)
+  } finally {
+    connection.disconnect()
+    globalThis.WebSocket = original
+    if (document) Object.defineProperty(globalThis, 'document', document)
+    else Reflect.deleteProperty(globalThis, 'document')
+    if (storage) Object.defineProperty(globalThis, 'localStorage', storage)
+    else Reflect.deleteProperty(globalThis, 'localStorage')
+  }
+})
+
 test('快照游标过滤快照已覆盖的文本，续传增量只追加一次', () => {
   const snapshot = applyFrames(emptyTranscript, [frame(4, { type: 'assistant_delta', text: '你好' })], true)
   const next = applyFrames(snapshot, [
@@ -30,6 +97,26 @@ test('快照游标过滤快照已覆盖的文本，续传增量只追加一次',
     { type: 'assistant_delta', text: '你好！' }, { type: 'assistant_delta', text: '新一轮' },
   ])
   assert.equal(next.cursor, 6)
+})
+
+test('合并跨批次元数据的流式文本，保留可见事件、缺帧和轮次边界', () => {
+  const first = frame(1, { type: 'assistant_delta', text: '甲' })
+  const usage = frame(2, { type: 'usage_updated', turn: { input_tokens: 1, output_tokens: 0 } })
+  const settings = frame(3, { type: 'settings_changed', model: 'test' })
+  const second = frame(4, { type: 'assistant_delta', text: '乙' })
+  const base = applyFrames(emptyTranscript, [first, usage])
+  const live = applyFrames(base, [usage, settings, second])
+  assert.deepEqual(live.rows.map(row => row.frame.event), [{ type: 'assistant_delta', text: '甲乙' }])
+  assert.equal(live.cursor, 4)
+  assert.equal(live.turnUsage?.input_tokens, 1)
+  assert.deepEqual(applyFrames(emptyTranscript, [first, usage, settings, second], true).rows, live.rows)
+  assert.equal(applyFrames(base, [second]).rows.length, 2)
+  assert.equal(applyFrames(base, [{ ...second, seq: 3, turn_id: 'next' }]).rows.length, 2)
+
+  const tool = frame(1, { type: 'tool_call_started', call_id: 'read', kind: 'read', name: 'read', title: '读取' })
+  const tools = applyFrames(emptyTranscript, [tool, { ...first, seq: 2 },
+    frame(3, { type: 'tool_call_updated', call_id: 'read', status: 'completed' }), second])
+  assert.deepEqual(tools.rows.slice(1).map(row => row.frame.event), [first.event, second.event])
 })
 
 test('历史中合并的工具卡继承 origin，同一工具 ID 在不同轮次保持独立', () => {
@@ -84,4 +171,16 @@ test('统一 Diff 保留删除行旧坐标、新增行新坐标与非 ASCII 路�
   const changed = diffGroups(files[0].lines)[1]
   assert.equal(changed[0].before, 11)
   assert.equal(changed[1].after, 15)
+})
+
+test('旧分派链接选中同一分支的最新分派', () => {
+  const unrelated = { id: 'a_1', branch: 'main-work', mode: 'worktree' }
+  const original = { id: 'a_2', branch: 'fix', mode: 'worktree' }
+  const continued = { ...original, id: 'a_3' }
+  const direct = { id: 'a_4', branch: null, mode: 'direct' }
+  const assignments = [unrelated, original, continued, direct]
+  assert.deepEqual(assignmentDiffSelection(assignments, original.id), {
+    eligible: [unrelated, continued, direct], selected: continued,
+  })
+  assert.equal(assignmentDiffSelection(assignments, direct.id).selected, direct)
 })

@@ -1,8 +1,7 @@
 import * as Tabs from '@radix-ui/react-tabs'
 import { ArrowLeft, Bot, CircleStop, GitBranch, ListTree, MessageSquare, Plus, Radio, RotateCcw, Waypoints } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { toast } from 'sonner'
-import { useShallow } from 'zustand/react/shallow'
 import { AttentionList } from '../components/attention'
 import type { AttentionActions } from '../components/attention'
 import { Changes } from '../components/changes'
@@ -29,10 +28,15 @@ function ExecutionTree({ tree, openSession, actions, dialog }: {
   const { task, assignments, capability_requests: requests } = tree
   const ready = useData(s => s.connection.phase === 'ready')
   const [now, setNow] = useState(Date.now)
+  const ticking = !terminalTask(task.state) && assignments.some(item =>
+    (!terminalAssignment(item.state) && !item.ended_at)
+    || item.tool_requests.some(tool => tool.state === 'running' && tool.started_at && !tool.ended_at))
   useEffect(() => {
+    if (!ticking) return
+    setNow(Date.now())
     const timer = setInterval(() => setNow(Date.now()), 1000)
     return () => clearInterval(timer)
-  }, [])
+  }, [ticking])
 
   function requestRow(request: CapabilityRequest) {
     const delegate = assignments.find(item => item.id === request.assignment)
@@ -143,7 +147,9 @@ export function TaskPage({ id, tab, session, branch, pendingRequest, clearReques
   const ready = useData(s => s.connection.phase === 'ready')
   const team = useData(s => s.teams.find(item => item.name === tree?.task.team))
   const error = useData(s => s.errors[`task:${id}`])
-  const attention = useData(useShallow(s => Object.values(s.attention).filter(item => item.task === id && (!item.resolution || Date.now() - Date.parse(item.resolution.at) < 120_000))))
+  const visibleAttention = useData(s => s.visibleAttention)
+  const attentionById = useData(s => s.attention)
+  const attention = useMemo(() => visibleAttention.filter(item => item.task === id), [visibleAttention, id])
   useEffect(() => openResource(`task:${id}`), [id])
   const task = tree?.task
   function chat(id: string) { navigate('agents', id) }
@@ -167,7 +173,8 @@ export function TaskPage({ id, tab, session, branch, pendingRequest, clearReques
     ...(team?.roots ?? []),
     ...tree.assignments.flatMap(item => item.branch && item.instance ? [{ name: item.instance, path: `${task.task_dir}/worktrees/${item.instance}`, branch: item.branch }] : []),
   ].filter((item, index, list) => list.findIndex(other => other.path === item.path) === index)
-  const mergedAttention = [...new Map([...tree.attention, ...attention].map(item => [item.id, item])).values()]
+  const taskPending = tree.attention.filter(item => !attentionById[item.id]?.resolution)
+  const mergedAttention = [...new Map([...taskPending, ...attention].map(item => [item.id, item])).values()]
   const changeCount = tree.assignments.filter(item => item.branch || item.mode === 'direct').length
   const configuredRequest = current?.kind === 'assign' && current.request ? tree.capability_requests.find(item => item.id === current.request) : undefined
   const titles = { recover: '恢复任务', cancel: '取消任务', finish: '结束任务', fail: '标记任务失败',

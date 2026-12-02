@@ -1,3 +1,5 @@
+import type { Assignment } from './types'
+
 export interface DiffLine {
   key: number
   kind: 'add' | 'remove' | 'context' | 'meta'
@@ -7,6 +9,15 @@ export interface DiffLine {
 }
 
 export interface DiffFile { path: string; lines: DiffLine[]; added: number; removed: number }
+
+export function assignmentDiffSelection<T extends Pick<Assignment, 'id' | 'branch' | 'mode'>>(assignments: T[], requested?: string) {
+  const byBranch = new Map(assignments.filter(item => item.branch || item.mode === 'direct')
+    .map(item => [item.branch ?? item.id, item]))
+  const eligible = [...byBranch.values()]
+  const original = assignments.find(item => item.id === requested)
+  const selected = (original && byBranch.get(original.branch ?? original.id)) ?? eligible[0]
+  return { eligible, selected }
+}
 
 export function gitPath(value: string) {
   if (value.startsWith('"')) {

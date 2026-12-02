@@ -79,7 +79,10 @@ export function AttentionCard({ item, actions, inline = false }: { item: Attenti
 
   async function resolve(option?: string, cancelRequest = false) {
     if (busy || !connected) return
-    const answer: Answer = { option, text: text.trim() || undefined }
+    const includeText = (item.kind === 'permission' && option === 'deny')
+      || (item.kind === 'plan_approval' && option === 'reject')
+      || (item.kind === 'question' && option === undefined)
+    const answer: Answer = { option, text: includeText ? text.trim() || undefined : undefined }
     if (advanced && option === 'allow') {
       try { answer.updated_input = JSON.parse(input) } catch { toast.error('工具输入须为有效 JSON'); return }
     }
@@ -170,8 +173,8 @@ export function AttentionCard({ item, actions, inline = false }: { item: Attenti
                 <span>{label(option.id, option.label)}{option.desc && <small className="option-desc">{option.desc}</small>}</span>
               </Button>)}
           </div>
-          {(item.kind === 'question' && options.length === 0) && <form className="row" onSubmit={e => { e.preventDefault(); void resolve() }}>
-            <textarea aria-label="回答问题" placeholder="填写回复" rows={2} value={text} onChange={e => setText(e.target.value)} required />
+          {item.kind === 'question' && <form className="row" onSubmit={e => { e.preventDefault(); void resolve() }}>
+            <textarea aria-label="回答问题" placeholder={options.length ? '也可以填写自定义回复' : '填写回复'} rows={2} value={text} onChange={e => setText(e.target.value)} required />
             <Button type="submit" variant="primary" disabled={!text.trim() || busy || !connected}>回复</Button>
           </form>}
         </div>}

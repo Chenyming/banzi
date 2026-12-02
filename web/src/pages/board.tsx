@@ -1,6 +1,5 @@
 import { Activity, ArrowLeft, ChevronRight, FolderCode, LayoutGrid, Radio, Wrench } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
-import { useShallow } from 'zustand/react/shallow'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { AttentionList } from '../components/attention'
 import type { AttentionActions } from '../components/attention'
 import { Blank, Button, dollars, elapsed, explain, Picker, Problem, Status } from '../components/ui'
@@ -49,7 +48,7 @@ export function BoardPage({ actions, teamPage, taskPage, create, nav }: {
 }) {
   const board = useData(s => s.board)
   const teams = useData(s => s.teams)
-  const items = useData(useShallow(s => Object.values(s.attention).filter(item => !item.resolution || Date.now() - Date.parse(item.resolution.at) < 120_000)))
+  const items = useData(s => s.visibleAttention)
   const attentionLoaded = useData(s => s.attentionLoaded)
   const pending = items.filter(item => !item.resolution)
   const errors = useData(s => s.errors)
@@ -120,7 +119,8 @@ export function TeamPage({ team, nav, back, actions, taskPage, create, files }: 
   const ready = useData(s => s.connection.phase === 'ready')
   const running = board?.running.filter(tree => tree.task.team === team.name) ?? []
   const queued = board?.queued.filter(task => task.team === team.name) ?? []
-  const items = useData(useShallow(s => Object.values(s.attention).filter(item => item.team === team.name && (!item.resolution || Date.now() - Date.parse(item.resolution.at) < 120_000))))
+  const visibleAttention = useData(s => s.visibleAttention)
+  const items = useMemo(() => visibleAttention.filter(item => item.team === team.name), [visibleAttention, team.name])
   const [firstPage, setFirstPage] = useState<Task[]>([])
   useEffect(() => {
     if (!ready) return

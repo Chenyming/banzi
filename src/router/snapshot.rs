@@ -10,7 +10,7 @@ pub struct OpenEntry {
     pub event: Option<SessionEvent>,
 }
 
-/// 纯函数:只合并同来源、同分派、同消息 ID 的相邻文本块。
+/// 纯函数:只合并同来源、同分派、同轮次且类型一致的文本块。
 pub fn merge(old: &SessionEvent, new: &SessionEvent) -> Option<SessionEvent> {
     if old.session != new.session
         || old.source != new.source
@@ -64,9 +64,14 @@ pub(crate) fn persist(conn: &Connection, event: &SessionEvent, boundary: bool) -
     } else if let Some((kind, card)) = key {
         conn.query_row("SELECT event FROM snapshot_entries WHERE session_id=? AND event_type=? AND card_id IS ? ORDER BY seq DESC LIMIT 1",params![id,kind,card],|r|r.get(0)).optional()?
     } else if !boundary && matches!(event.event, AssistantDelta { .. } | ThoughtDelta { .. }) {
+        // 以原始流识别文本边界。快照会压缩工具卡和元数据，不能根据快照缺号推断中间的事件。
         conn.query_row(
-            "SELECT event FROM snapshot_entries WHERE session_id=? AND seq=?",
-            params![id, event.seq.saturating_sub(1) as i64],
+            "SELECT event FROM snapshot_entries WHERE session_id=?1 AND seq=(
+                SELECT seq FROM session_events WHERE session_id=?1 AND seq<?2
+                AND json_extract(event, '$.event.type') NOT IN ('usage_updated', 'settings_changed')
+                ORDER BY seq DESC LIMIT 1
+            )",
+            params![id, event.seq as i64],
             |r| r.get(0),
         )
         .optional()?
@@ -200,7 +205,48 @@ pub fn read_entries(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::event::Source;
     use serde_json::{Value, json};
+
+    #[test]
+    fn text_snapshots_merge_across_metadata_and_keep_tool_boundaries() {
+        let store = Store::open_in_memory().unwrap();
+        let conn = store.conn();
+        conn.execute_batch("INSERT INTO sessions(team,member,role,engine,cwd,created_at,updated_at) VALUES('dev','member','direct','fake','.','now','now')").unwrap();
+        let session = SessionId::from_seq(1);
+        let append = |event: Value| {
+            super::super::Router::append_event(
+                &conn,
+                &session,
+                Source::Agent,
+                None,
+                serde_json::from_value(event).unwrap(),
+            )
+            .unwrap();
+        };
+        append(json!({"type":"assistant_delta","text":"甲"}));
+        append(json!({"type":"usage_updated"}));
+        append(json!({"type":"settings_changed","model":"test"}));
+        append(json!({"type":"assistant_delta","text":"乙"}));
+        append(
+            json!({"type":"tool_call_started","call_id":"read","name":"read","kind":"read","title":"读取"}),
+        );
+        append(json!({"type":"usage_updated"}));
+        append(json!({"type":"assistant_delta","text":"丙"}));
+        append(json!({"type":"tool_call_updated","call_id":"read","status":"completed"}));
+        append(json!({"type":"assistant_delta","text":"丁"}));
+        drop(conn);
+        let entries = read_entries(&store, &session, None, 10).unwrap();
+        let text_entries: Vec<_> = entries
+            .iter()
+            .filter_map(|frame| match &frame.event {
+                EventPayload::AssistantDelta { text } => Some((frame.seq, text.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(text_entries, [(4, "甲乙"), (7, "丙"), (9, "丁")]);
+    }
+
     #[test]
     fn same_call_id_in_two_turns_and_partial_updates_keep_distinct_snapshots() {
         let store = Store::open_in_memory().unwrap();

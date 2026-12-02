@@ -1,7 +1,7 @@
 import { ArrowDown, ArrowUp, FileDiff, GitBranch, GitMerge, MessageSquare, RefreshCw } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { toast } from 'sonner'
-import { diffGroups, parseDiff } from '../protocol/diff'
+import { assignmentDiffSelection, diffGroups, parseDiff } from '../protocol/diff'
 import type { DiffFile, DiffLine } from '../protocol/diff'
 import type { Assignment, TaskTree } from '../protocol/types'
 import { readRemote, reloadResource, rpc, useData } from '../store'
@@ -94,10 +94,8 @@ export function DiffView({ file, split = false, comment, continues = false }: {
 interface BranchDiff { raw?: string; error?: string }
 
 export function Changes({ tree, initialAssignment }: { tree: TaskTree; initialAssignment?: string }) {
-  const eligible = [...new Map(tree.assignments.filter(item => item.branch || item.mode === 'direct')
-    .map(item => [item.branch ?? item.id, item])).values()]
-  const [current, setCurrent] = useState(initialAssignment ?? eligible[0]?.id)
-  const selected = eligible.find(item => item.id === current) ?? eligible[0]
+  const [current, setCurrent] = useState(initialAssignment)
+  const { eligible, selected } = assignmentDiffSelection(tree.assignments, current)
   const [diffs, setDiffs] = useState<Record<string, BranchDiff>>({})
   const [version, setVersion] = useState(0)
   const [split, setSplit] = useState(false)

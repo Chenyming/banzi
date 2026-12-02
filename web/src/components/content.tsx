@@ -81,14 +81,23 @@ function CodeText({ text, language, fallback }: { text: string; language?: strin
 
 export const SourceCode = memo(function SourceCode({ text, path, wrap }: { text: string; path: string; wrap: boolean }) {
   const language = extensionLanguages[path.split('.').at(-1) ?? ''] ?? ''
-  const lines = useMemo(() => text.split('\n'), [text])
+  const lines = useMemo(() => {
+    const html = highlighted(text, language)
+    if (html === undefined) return text.split('\n').map(line => <code>{line || ' '}</code>)
+    const openSpans: string[] = []
+    return html.split('\n').map(line => {
+      // highlight.js 转义源码，只生成用于着色的 span。跨行 span 在每一行重新打开。
+      const prefix = openSpans.join('')
+      for (const [tag] of line.matchAll(/<\/span>|<span class="[^"]+">/g)) {
+        if (tag === '</span>') openSpans.pop()
+        else openSpans.push(tag)
+      }
+      const row = prefix + (line || ' ') + '</span>'.repeat(openSpans.length)
+      return <code dangerouslySetInnerHTML={{ __html: row }} />
+    })
+  }, [text, language])
   return <div className={`source-code mono ${wrap ? 'wrap' : ''}`} tabIndex={0} aria-label="文件源码">
-    {lines.map((line, i) => {
-      const html = highlighted(line, language)
-      return <div className="source-line" key={i}><span className="line-number" aria-hidden>{i + 1}</span>
-        {html === undefined ? <code>{line || ' '}</code> : <code dangerouslySetInnerHTML={{ __html: html || ' ' }} />}
-      </div>
-    })}
+    {lines.map((line, i) => <div className="source-line" key={i}><span className="line-number" aria-hidden>{i + 1}</span>{line}</div>)}
   </div>
 })
 

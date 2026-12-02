@@ -19,6 +19,7 @@ interface RemoteData {
   board?: Board
   teams: Team[]
   attention: Record<string, Attention>
+  visibleAttention: Attention[]
   attentionLoaded: boolean
   tasks: Record<string, TaskTree>
   sessions: Record<string, SessionView>
@@ -28,7 +29,7 @@ interface RemoteData {
 }
 
 const emptyData = {
-  board: undefined, teams: [], attention: {}, attentionLoaded: false, tasks: {}, sessions: {},
+  board: undefined, teams: [], attention: {}, visibleAttention: [], attentionLoaded: false, tasks: {}, sessions: {},
   direct: {}, moreDirect: false, errors: {},
 }
 export const useData = create<RemoteData>(() => ({ ...emptyData, generation: 0, connection: { phase: 'login' } }))
@@ -48,6 +49,8 @@ interface Subscription {
 
 const subscriptions = new Map<string, Subscription>()
 let attentionCursor: number | undefined
+let attentionTimer: ReturnType<typeof setTimeout> | undefined
+const ATTENTION_RETENTION = 120_000
 let lastServer: string | undefined
 let epoch = 0
 let pageVersion = 0
@@ -69,6 +72,7 @@ const connection = new Connection(
     if (lastServer !== server) {
       lastServer = server
       attentionCursor = undefined
+      clearTimeout(attentionTimer)
       directBefore = undefined
       set(s => ({ ...emptyData, generation: s.generation + 1 }))
     }
@@ -86,8 +90,8 @@ export function startConnection() {
   if (credentials) connection.connect(credentials)
   else if (error) set({ connection: { phase: 'login', error } })
 
-  window.addEventListener('online', () => connection.retry())
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) connection.retry() })
+  window.addEventListener('online', () => connection.retryAfterNetworkChange())
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) connection.retryAfterNetworkChange() })
 }
 
 export function connect(credentials: Credentials) {
@@ -101,6 +105,7 @@ export function signOut() {
   saveCredentials()
   lastServer = undefined
   attentionCursor = undefined
+  clearTimeout(attentionTimer)
   directBefore = undefined
   set(s => ({ ...emptyData, generation: s.generation + 1 }))
 }
@@ -236,7 +241,8 @@ async function synchronize(key: string, sub: Subscription) {
       const snapshot = await rpc<Attention[]>('attention/list')
       if (!valid()) return
       const retained = cursor === undefined ? [] : Object.values(get().attention).filter(item => item.resolution)
-      set({ attention: Object.fromEntries([...retained, ...snapshot].map(item => [item.id, item])), attentionLoaded: true })
+      const attention = Object.fromEntries([...retained, ...snapshot].map(item => [item.id, item]))
+      set({ attention, visibleAttention: visibleAttention(attention), attentionLoaded: true })
       attentionCursor = cursor ?? result.cursor
       for (const item of sub.attentionQueue) receiveAttention(item)
     } else if (kind === 'board' || kind === 'task') {
@@ -316,11 +322,30 @@ function queueSummary(key: string, sub: Subscription) {
   })
 }
 
-export function rememberAttention(item: Attention) {
-  set(s => {
-    if (s.attention[item.id]?.resolution && !item.resolution) return s
-    return { attention: { ...s.attention, [item.id]: item } }
+function visibleAttention(attention: Record<string, Attention>) {
+  clearTimeout(attentionTimer)
+  const now = Date.now()
+  let nextExpiry = Infinity
+  const items = Object.values(attention).filter(item => {
+    if (!item.resolution) return true
+    const expiry = Date.parse(item.resolution.at) + ATTENTION_RETENTION
+    if (!(expiry > now)) return false
+    nextExpiry = Math.min(nextExpiry, expiry)
+    return true
   })
+  if (Number.isFinite(nextExpiry)) {
+    attentionTimer = setTimeout(() => {
+      set({ visibleAttention: visibleAttention(get().attention) })
+    }, Math.min(nextExpiry - now, ATTENTION_RETENTION))
+  }
+  return items
+}
+
+export function rememberAttention(item: Attention) {
+  const previous = get().attention
+  if (previous[item.id]?.resolution && !item.resolution) return
+  const attention = { ...previous, [item.id]: item }
+  set({ attention, visibleAttention: visibleAttention(attention) })
 }
 
 function receiveAttention(item: Attention & { cursor: number }) {

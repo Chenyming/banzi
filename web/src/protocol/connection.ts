@@ -3,6 +3,7 @@ import type { Hello } from './types'
 export const PROTOCOL = 9
 const MAX_FRAME = 16 * 1024 * 1024
 const HANDSHAKE_TIMEOUT = 9_000
+const NETWORK_PROBE_INTERVAL = 60_000
 const STORAGE_KEY = 'banzi.connection'
 
 export class RpcError extends Error {
@@ -97,6 +98,8 @@ export class Connection {
   private nextId = 0
   private retryTimer?: ReturnType<typeof setTimeout>
   private failures = 0
+  private hasConnected = false
+  private nextNetworkProbeAt = 0
 
   constructor(
     private url: string,
@@ -125,6 +128,19 @@ export class Connection {
     this.open()
   }
 
+  retryAfterNetworkChange() {
+    if (this.phase === 'retrying') {
+      this.retry()
+      return
+    }
+    if (this.phase !== 'network' || !this.hasConnected || this.socket) return
+    const now = Date.now()
+    if (now < this.nextNetworkProbeAt) return
+    // 探测失败后仍停在 network，避免重新启动整轮自动重试。
+    this.nextNetworkProbeAt = now + NETWORK_PROBE_INTERVAL
+    this.open()
+  }
+
   call<T>(method: string, params: object = {}): Promise<T> {
     if (!this.socket || this.phase !== 'ready') return Promise.reject(new Error('连接尚未就绪'))
     return this.send(this.socket, method, params, 120_000) as Promise<T>
@@ -142,6 +158,8 @@ export class Connection {
     clearTimeout(this.retryTimer)
     this.rejectPending()
     this.failures = 0
+    this.hasConnected = false
+    this.nextNetworkProbeAt = 0
   }
 
   private rejectPending() {
@@ -172,6 +190,8 @@ export class Connection {
         clearTimeout(deadline)
         this.hello = hello
         this.failures = 0
+        this.hasConnected = true
+        this.nextNetworkProbeAt = 0
         saveCredentials(credentials)
         this.status('ready')
       } catch (error) {

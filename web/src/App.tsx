@@ -1,7 +1,6 @@
 import { Bell, ChevronDown, ChevronRight, CircleAlert, Command, FolderCode, LayoutGrid, Menu, MessageSquare, Monitor, Plus, Search, Settings, X } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Toaster } from 'sonner'
-import { useShallow } from 'zustand/react/shallow'
 import { AttentionList } from './components/attention'
 import type { AttentionActions } from './components/attention'
 import { FileReader } from './components/files'
@@ -200,8 +199,8 @@ function Workbench({ theme, setTheme }: { theme: Theme; setTheme: (theme: Theme)
   const ready = useData(s => s.connection.phase === 'ready')
   const teams = useData(s => s.teams)
   const activeTeam = teams.find(team => team.name === route.id)
-  const pending = useData(useShallow(s => Object.values(s.attention).filter(item => !item.resolution || Date.now() - Date.parse(item.resolution.at) < 120_000)))
-  const count = pending.filter(item => !item.resolution).length
+  const pending = useData(s => s.visibleAttention)
+  const count = useMemo(() => pending.filter(item => !item.resolution).length, [pending])
   const device = useData(s => s.connection.hello?.device)
   const teamError = useData(s => s.errors.teams)
   const directError = useData(s => s.errors.direct)
