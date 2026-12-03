@@ -164,6 +164,7 @@ python3 script/check-layers.py
 - [交接文档](docs/HANDOFF.md)记录实现进度与验证范围。
 - [banzi 协议](docs/api/README.md)记录任务、请求和客户端接口。
 - [适配器协议](docs/adapter-protocol.md)说明如何接入外置 agent，可用 `banzi adapter-check -- <程序> [参数…]` 自检。
+- [Pi 适配器](docs/pi-adapter.md#6-工程目录结构与运行方式)说明 Pi 边车的构建、配置和验收步骤。
 - [方向](docs/design/banzi-01-方向讨论.md)、[需求](docs/design/banzi-02-需求设计.md)、[方案](docs/design/banzi-03-方案设计与实现.md)和[开发计划](docs/design/banzi-04-开发计划.md)位于 `docs/design/`。
 
 许可证 [GPL-3.0-or-later](LICENSE)。

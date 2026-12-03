@@ -420,7 +420,8 @@ JSON-RPC 错误对象:`{"code":…,"message":"…","data":…}`。`message` 会�
 | 参考程序 `banzi fake-agent` | 已实现 | `src/cli/fake_agent.rs` |
 | 集成测试(握手、普通一轮、权限请求、工具调用、提问、配置、取消、一轮失败、崩溃、续接、原始记录) | 12 个,通过 | `tests/external_adapter.rs` |
 | 一致性检查 `banzi adapter-check -- <命令>` | 已实现 | 握手/启动/文本/关闭;提供触发提示词后验证权限允许与拒绝、工具结果读回、提问回填、取消。未提供场景或未声明能力标 skipped,触发失败标 failed |
-| 自研 agent、各引擎的边车 | 未做 | 各自实现本协议 |
+| Pi SDK 边车 | 已实现，完成模拟模型与真实 daemon 联调 | [Pi 适配器](pi-adapter.md) |
+| 自研 agent 与其他边车 | 待接入 | 各自实现本协议 |
 
 `banzi fake-agent` 不调用模型,按 prompt 开头的指令做事(`/permission <命令>`、`/tool <工具名> <JSON>`、`/question <问题>`、`/config`、`/tools`、`/slow`、`/fail <原因>`、`/crash`,其余原样回声)。写 agent 程序时可以对照它看协议的另一半;也可以把它配置成一个引擎:
 

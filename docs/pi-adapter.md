@@ -1,6 +1,6 @@
 # banzi Pi 适配器方案设计（TS 边车 / 外置适配器协议 v2）
 
-> 草案版本：v0.2（2026-12-01，合入设计评审修订），对应 banzi v0.5.0（banzi 协议 v7、外置适配器协议 v2）、`@earendil-works/pi-coding-agent` `0.76.x`（本机实查版本 `0.76.0`）。
+> 实现基线：`@earendil-works/pi-coding-agent` `0.76.0`，外置适配器协议 v2。Banzi 客户端协议仍为 v9。
 > 上层文档：[方向讨论](design/banzi-01-方向讨论.md)、[需求设计](design/banzi-02-需求设计.md)（`R-ENG-6`、`R-ENG-8`、`R-ENG-9`、`R-ENG-10`、`R-ENG-11`、`R-ENG-14`、`R-SKILL-6`）、[方案设计与实现](design/banzi-03-方案设计与实现.md)、[会话事件模型](design/banzi-05-会话事件模型.md)、[适配器协议](adapter-protocol.md)、[开发交接文档](HANDOFF.md)。
 
 ---
@@ -33,13 +33,13 @@
 2. **原生 `InBand` 工具与动态工具表热更新**：利用 Pi SDK 的内联扩展注册 banzi 工具，调用经 `session/tool_call` 直连，不需要 `banzi mcp` 转接进程和凭据，且 `session/set_tools` 可在不重启会话的情况下生效。
 3. **无侵入接入 banzi 统一授权流**：在 Pi 工具执行前挂一个很薄的 `tool_call` 拦截扩展，将 Pi 内置工具归一为 banzi 的 `ToolAction`，经 `session/permission` 交由 `Orchestrator::authorize` 统一裁决（包括 `worktree`/`read`/`direct` 默认策略、成员覆盖规则、能力委派约束、`AGENTS.md`/`CLAUDE.md` 规则文件编辑拒绝、以及用户待处理项审批）。
 
-### 1.3 与既有设计文档的差异说明（需确认后登记）
+### 1.3 与既有设计文档的差异
 
-> 按 `AGENTS.md` 与 `HANDOFF.md` 约定，本方案相对既有文档有一处有意演进，动手实现前需先确认并登记至 `HANDOFF.md` 第 8 节、同步 `banzi-02`（`R-ENG-11`）与 `banzi-03` 第 2.1 节：
+> SDK 方案已登记在 [HANDOFF 第 8 节](HANDOFF.md#8-骨架对设计文档的解释补充和偏离)，并同步到需求与方案文档。
 
 - **原文档假设（2026-11-13）**：假设对接 `pi --mode rpc`，因 Pi CLI/RPC 本身无权限控制，规定 `permission_requests = false`、"不为它开发权限功能"。
 - **本方案演进**：改用 `@earendil-works/pi-coding-agent` TypeScript SDK 编写外置适配器边车后，Pi 的官方 Extension API 原生提供 `tool_call` 异步拦截钩子（支持 `{ block: true, reason }` 与原地修改 `event.input`）。边车**不在 Pi 内重新发明权限策略引擎**，只做几十行「工具调用 → `ToolAction` 归一 → 发 `session/permission` → 按 banzi 裁决放行/改参/拒绝」的协议透传。全部策略、状态和审批 UI 仍唯一留在 banzi 的 `Orchestrator::authorize`。
-- **兼容退路**：边车提供启动参数 `--no-permissions`；带上该参数时，`initialize` 声明 `permission_requests = false` 且不挂载权限拦截钩子，完全退回到原文档描述的无审批模式。
+- **无审批退路**：带 `--no-permissions` 时声明 `permission_requests = false`。工具钩子仍检查禁用动作和已移除工具。只读范围同时关闭 `bash`，因为此模式没有 banzi 授权流判断命令是否只读。
 
 ---
 
@@ -169,7 +169,7 @@ adapter = "external"
 command = "node"
 args = ["/path/to/banzi-pi/dist/index.js"]
 # 可选退回无权限模式：args = ["/path/to/banzi-pi/dist/index.js", "--no-permissions"]
-version = "0.76.x"
+version = "0.76.0"
 
 [agents.pi-coder]
 engine = "pi"
@@ -246,7 +246,7 @@ banzi 的 `engine/external.rs` 对协议传输有两项硬约束（协议文档�
 
 | `session/start` 字段 | Pi SDK 侧处理 |
 |---|---|
-| `cwd` | 传入 `createAgentSession({ cwd })`、`DefaultResourceLoader({ cwd })`、`SettingsManager.create(cwd, home)`、`SessionManager` |
+| `cwd` | 传入 `createAgentSession({ cwd })`、`DefaultResourceLoader({ cwd })` 和 `SessionManager`。设置只从实例 `home` 读取，以免项目 `.pi/settings.json` 改写工具实际执行的命令 |
 | `add_dirs` | Pi 无原生 `--add-dir` 参数；将其整理为附加目录说明段（区分只读/可写路径）追加至 `appendSystemPrompt`（协议 v2 的 `session/permission` 不含 `add_dirs` 字段，权限判定仍由 banzi `policy.rs` 统一负责） |
 | `system_prompt` | 通过 `DefaultResourceLoader({ appendSystemPrompt: [spec.system_prompt, ...addDirsNote] })` 追加，保留 Pi 内置工具使用规范 |
 | `allow_tools`、`deny_tools` | 与 `deny_actions` 合并计算初始激活内置工具集合（见 5.1 / 5.2） |
@@ -481,12 +481,22 @@ adapters/banzi-pi/
     └── integration.test.ts # Mock streamSimple 驱动完整协议 v2 端到端测试
 ```
 
-**运行时建议**：优先基于 **Node.js（>= 20 LTS，编译输出 `dist/index.js`）** 执行，原因：
-- 与 Linux 生产服务器和 macOS 开发机均广泛可用，无需额外安装 Bun；
-- 编译为 `dist/index.js` 后冷启动快（`initialize` 探测可在 ~150ms 内完成），满足 `teams check` 并发探测要求。
+固定的 Pi SDK 依赖要求 **Node.js 22.19.0 或更新版本**。从 banzi 仓库根目录安装、构建、验证边车：
+
+```sh
+npm --prefix adapters/banzi-pi ci
+npm --prefix adapters/banzi-pi run build
+npm --prefix adapters/banzi-pi test
+cargo build --locked
+npm --prefix adapters/banzi-pi run test:daemon
+```
+
+在 `config.toml` 中按 §3.2 配置绝对的 `dist/index.js` 路径。为 Pi 选择已配置凭据的 `provider/modelId`，再将 agent 定义绑定到需要使用它的项目组位置。可用 `banzi teams check` 验证配置与握手。
+
+`npm test` 使用 Pi SDK 和确定性模拟模型验证协议、工具及会话生命周期。 `test:daemon` 另用本仓库构建的 Rust daemon 验证直接对话授权、superagent 分派和工作树权限，也可用 `BANZI_PI_TEST_BIN` 指定 daemon 路径。两套测试均无需供应商凭据。
 
 **依赖与 `.gitignore` 规范（对齐 `AGENTS.md` 的 `.patch` 协作流）**：
-- `package.json` 声明 `"engines": { "node": ">=20" }` 并提交 lockfile（`package-lock.json`）精确锁定 `@earendil-works/pi-coding-agent`；
+- `package.json` 声明 `"engines": { "node": ">=22.19.0" }` 并通过 `package-lock.json` 锁定 Pi SDK 及其依赖；
 - 在根 `.gitignore` 中显式忽略 `adapters/banzi-pi/node_modules/` 与 `adapters/banzi-pi/dist/`，避免云端 `git add -A` 导出 `.patch` 时把依赖和构建产物打进补丁。
 
 ---
@@ -538,15 +548,7 @@ adapters/banzi-pi/
 
 ---
 
-## 8. 动手前待确认事项
+## 8. 验证状态
 
-请确认以下几点后即可开始编码并同步更新上层文档：
-
-| # | 事项 | 建议选项 | 说明 |
-|---|---|---|---|
-| 1 | 权限演进登记 | 确认将 `R-ENG-11` 从「RPC 无权限」更新为「TS SDK 外置边车，默认开启 `permission_requests` 并提供 `--no-permissions` 退回」 | 需在 `HANDOFF.md` 第 8 节登记并同步 `banzi-02` / `banzi-03` |
-| 2 | 边车代码存放位置 | 放在 `banzi/adapters/banzi-pi/` | 与 banzi 协议 v2 同仓演进、便于 CI 和 `adapter-check` 联测；或独立仓库 |
-| 3 | 默认运行环境 | Node.js（编译 `dist/index.js`） | 跨 macOS / Linux 零额外运行时依赖；也可同时兼容 Bun |
-| 4 | `default` 模式下只读内置工具 | `read`/`grep`/`find`/`ls` 免发 `session/permission`，`edit`/`write`/`bash`/未知工具必发 | 避免 Direct 会话被读操作审批刷屏，同时保留完整写入/执行/规则文件保护；严格需求可用 `mode = "strict"` |
-| 5 | 实测目标模型 | 待指定（如本机 Pi 已配置凭据的 provider/model） | 阶段 P3 真实录制与 `adapter-check` 需固定一款可用模型，沿用 Codex/agy 的脱敏归档规范 |
-| 6 | 构建产物与 `.gitignore` | `package-lock.json` 入库，`node_modules/` 与 `dist/` 加入 `.gitignore` | 由本地 `npm ci && npm run build` 构建，避免污染 GitHub 与云端 `.patch` 通道 |
+- P1、P2 已实现。Node.js 22.19.0 和 26.11.1 通过 13 项测试。Pi SDK 执行过的 7 项 `banzi adapter-check` 检查均通过，原生提问因未声明能力而跳过。
+- P3 已完成模拟模型下的真实 daemon 联调，结果见[方案设计第 13.8 节](design/banzi-03-方案设计与实现.md#138-pi-0760-本地验证记录2026-12-03)。真实供应商模型验收需要先配置 Pi 可用的模型与凭据。

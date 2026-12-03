@@ -233,7 +233,7 @@ superagent 和成员用同一种定义,**差别全部由位置决定、由系统
 | 2a | 真实 Luna 覆盖完整并行编排、会话和任务接管与交还、用户插话、分派轮次限额、命令熔断与失败唤醒，以及构建能力请求往返。历史代分派有 fake 集成覆盖 | 更长任务的免审批稳定性和真实构建成员 |
 | 2b | 记录/清理/恢复/熔断/检查点/端口/费用能力降级/通知/总览/adapter-check、单请求取消与失败升级、协议输入限制 | 任意崩溃点、磁盘写满全矩阵、Linux 后代进程;未知外部效果必须人工核对 |
 | 3 | 两层 Markdown+Git、提议/审阅/整理、原生记忆 v1/v2 canary、恢复和换模式隔离、规则文件审批拒绝 | 仓库规则文件禁写的完整约束(尤其无审批 shell/新目录) |
-| 更多引擎 | agy-headless 已接入，使用 agy 1.5.20 的四组录制做契约测试 | Claude、pi、opencode 仍待接入 |
+| 更多引擎 | agy-headless 已接入，含四组 agy 1.5.20 协议录制。Pi SDK 0.76.0 边车已实现，通过模拟模型与真实 daemon 联调 | Pi 真实供应商模型验收，Claude 与 opencode 接入 |
 
 以下保留原分阶段指南和验收口径,按上表确定剩余工作,不要重新从空骨架实现。
 
@@ -334,11 +334,11 @@ acp-mux 用 smol,banzi 用 tokio;迁移的是逻辑,不是照搬代码。
 
 ### 之后:更多引擎
 
-计划接入 pi、opencode 和我自研的 agent(需求 R-ENG-11…13,阶段"后")。三条已定的原则(2026-11-13):
+[Pi SDK 边车](pi-adapter.md)已通过模拟模型联调。后续还有 opencode 和自研 agent（R-ENG-12、13）。三条已定的原则（2026-11-13）：
 
 1. **优先适配器直连,用不了的回退 MCP。** 控制一律直连;banzi 工具能内带就内带,引擎接收不了时才用 `banzi mcp` 转接。
-2. **每种引擎按实际情况定,差异由适配器盖住。** 引擎没有的能力就在 `Capabilities` 里填否,不补做。例如 pi 本身没有权限控制:不为它开发任何权限相关的功能(不写拦截扩展,不加提示),授权策略对它不起作用就是了。
-3. **适配器协议先出文档再开发。** `docs/adapter-protocol.md` 已实现(协议版本 2)。banzi 一侧的通用外置适配器(`engine/external.rs`)和参考程序 `banzi fake-agent`(`cli/fake_agent.rs`)已经实现,13 个集成测试在 `tests/external_adapter.rs`。`banzi adapter-check` 已实现并有正反例测试;自研 agent 和各引擎边车尚未接入。工具服务、router 和 daemon 接线已实现。
+2. **每种引擎按实际情况声明能力。** Pi SDK 的执行前钩子接入现有授权流。Pi 缺少原生提问和外部 MCP，这两项能力声明为 `false`。
+3. **适配器协议先出文档再开发。** banzi 一侧已实现[外置适配器协议 v2](adapter-protocol.md)，并提供 `banzi fake-agent` 和 `banzi adapter-check` 用于联调。Rust 协议回归在 `tests/external_adapter.rs`，Pi 边车测试在 `adapters/banzi-pi/test/`。
 
 接入方式有两种:内置适配器(`engine/` 下的一个私有子模块,步骤在 `engine/mod.rs` 开头)和外置适配器(独立程序说适配器协议;自研 agent 直接实现,其他引擎可以写边车)。两种方式的工作都限于适配器;如果发现要改 host 或 orchestrator,说明统一模型缺东西,先补模型(并在第 8 节登记)。
 
@@ -354,6 +354,8 @@ acp-mux 用 smol,banzi 用 tokio;迁移的是逻辑,不是照搬代码。
 - 涉及引擎行为的地方先实测再写,不要凭记忆写 Claude Code 的输出格式。
 
 ## 8. 骨架对设计文档的解释、补充和偏离
+
+2026-12-03：Pi 从 RPC 方案改为 [Pi SDK 外置边车](pi-adapter.md)。默认通过 SDK 的执行前钩子接入现有授权流，内带工具通过适配器协议 v2 调用。`--no-permissions` 为显式退路。固定的 Pi 0.76.0 npm 包要求 Node.js ≥22.19.0，按实际依赖约束设置运行时。
 
 Web 首版遵循 `gui-spec.md` v0.15 的五标签与全宽 Agents 布局。`web-backend.md` 的旧四标签和会话分屏验收项以该布局为准。Web 使用现有 v9 协议，新建 worktree 的初始化命令和 Team 成员由 TOML 配置。回复级 Fork 需要补充协议入口；v9 的 `continue_of` 用于续接分派。
 

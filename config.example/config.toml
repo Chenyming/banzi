@@ -18,6 +18,19 @@ adapter = "fake"                  # 测试和 App fake 环境
 # command = "/usr/local/bin/myagent"
 # args = ["--banzi"]
 
+# [engines.pi]                   # 先构建 adapters/banzi-pi，详见 docs/pi-adapter.md
+# adapter = "external"
+# command = "node"
+# args = ["/absolute/path/to/banzi/adapters/banzi-pi/dist/index.js"]
+# version = "0.76.0"
+
+# [agents.pi-coder]
+# engine = "pi"
+# description = "使用 Pi 实现与验证代码"
+# model = "provider/model-id"    # 替换为 Pi 已配置凭据的模型
+# mode = "default"
+# thinking = "medium"
+
 [mcp.context7]
 command = "npx"
 args = ["-y", "@upstash/context7-mcp"]

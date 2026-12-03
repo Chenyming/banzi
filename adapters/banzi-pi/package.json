@@ -1,0 +1,27 @@
+{
+  "name": "banzi-pi",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": { "banzi-pi": "./dist/index.js" },
+  "engines": { "node": ">=22.19.0" },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "npm run build && node --test test/*.test.mjs",
+    "test:daemon": "node test/daemon-e2e.mjs"
+  },
+  "dependencies": {
+    "@earendil-works/pi-ai": "0.76.0",
+    "@earendil-works/pi-coding-agent": "0.76.0",
+    "typebox": "1.1.38"
+  },
+  "overrides": {
+    "@earendil-works/pi-ai": "0.76.0",
+    "@earendil-works/pi-agent-core": "0.76.0",
+    "@earendil-works/pi-tui": "0.76.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.19.0",
+    "typescript": "~5.9.3"
+  }
+}

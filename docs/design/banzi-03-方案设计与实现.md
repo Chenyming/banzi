@@ -128,7 +128,7 @@ flowchart TB
 - **以后的引擎(R-ENG-11…13、15):** 接入前各自实测,在第 13 节加一列。
  - 三条原则:优先适配器直连,用不了的回退 MCP;每种引擎按实际情况定,没有的能力在能力声明里填否,不补做;差异由适配器覆盖,上游不变。
  - agy(Antigravity CLI,优先接入):先实测 `--input-format stream-json --output-format stream-json`,按实测结果定案取消、权限、工具投递和恢复能力,再选内置模块或外置适配器,直接输出 banzi 自研事件模型(不涉及 ACP)。
- - pi:RPC 模式(stdin / stdout 上的 JSON 行)。pi 本身没有权限控制,也不支持 MCP;权限请求这项能力为否,不做权限相关的开发;banzi 工具的送达方式待实测(pi 的扩展可以注册工具)。
+ - Pi：[TypeScript SDK 外置边车](../pi-adapter.md)，通过 SDK 的执行前钩子和内联扩展实现授权透传与内带工具，复用现有外置适配器协议 v2。
  - opencode:`opencode serve` 的 HTTP 接口和事件流;权限请求是服务端事件,用 HTTP 回应;支持 MCP 配置,banzi 工具内带不了时走转接。
  - 自研 agent:直接实现适配器协议,权限请求、提问、banzi 工具都在协议里,全部内带。
 - **外置适配器与适配器协议(R-ENG-8):** 适配器有两种写法。内置适配器是 banzi 里的模块(Claude Code、Codex);外置适配器是一个独立程序,在 stdin / stdout 上说 banzi 适配器协议,banzi 里只有一个通用的 `external` 适配器负责启动和转发(`[engines.<名>] adapter = "external"`,`command`、`args`)。协议就是本节的会话操作、自研[会话事件模型](banzi-05-会话事件模型.md)和能力声明的 JSON 形式(JSON-RPC,一行一帧,一个进程一个会话),定义在 banzi 仓库的 `docs/adapter-protocol.md`(随自研事件模型同步更新;banzi 一侧和参考程序 `banzi fake-agent` 已实现)。自研 agent 直接实现它;其他引擎走内置还是写边车,接入时定。
@@ -1161,3 +1161,12 @@ banzi 处在所有 agent 和客户端中间,引擎的每条原始消息都经过
 **跨进程恢复与 MCP 转接。** 新进程带 `--conversation <conversation_id>` 恢复会话后，模型分块流式输出 `BANZI_RECALL_9081`（`status: "SUCCESS"`），验证 `resume = true`。在 `.agents/mcp_config.json` 配置本地 stdio MCP 并在 `--settings` 放行 `mcp(banzi/*)` 后，实测模型通过 `call_mcp_tool`（`ServerName: "banzi"`, `ToolName: "banzi_probe_echo"`）执行工具并收到 `BANZI_MCP_TOOL_REPLY=BANZI_MCP_PASS_5566`，验证 `external_mcp = true`、`banzi_tools = ToolDelivery::Relay`。
 
 **取消边界与能力声明。** 运行中向进程发送 `SIGINT` 后，`agy` 输出 `status: "ERROR"`、`finished_reason: "interrupted"` 并以退出码 `1` 终止进程，不保持常驻。因此 `agy-headless` 能力声明为：`permission_requests = false`、`questions = false`、`cancel = false`、`set_model/set_mode/set_thinking = false`、`resume = true`、`fork = false`、`external_mcp = true`、`native_skills = true`、`banzi_tools = Relay`、`live_tool_update = false`、`reports_cost = false`。
+
+### 13.8 Pi 0.76.0 本地验证记录（2026-12-03）
+
+macOS arm64，Node.js 22.19.0 和 26.11.1，固定 Pi SDK 0.76.0。边车在同仓 `adapters/banzi-pi/`，通过现有外置适配器协议 v2 接入。
+
+- 真实 SDK 加确定性模拟供应商覆盖握手、文本与思考增量、用量、执行前审批、批准改参、拒绝、内带工具热更新、流与工具取消、技能隔离、附件、续接与分叉。
+- `banzi adapter-check` 通过握手/启动、对话、允许、拒绝、工具调用、取消和关闭。原生提问未声明，检查器按能力跳过。
+- 真实 Rust daemon 通过配置检查、直接会话审批、superagent 的禁写/禁命令与内带分派、worktree 内写入、规则文件拒绝、成员 `report` 完成分派。复测命令见 [Pi 适配器](../pi-adapter.md#6-工程目录结构与运行方式)。
+- 本机 Pi 缺少已配置凭据的供应商模型，真实模型轮次与脱敏录制待验收。

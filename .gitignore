@@ -6,3 +6,5 @@
 /tmp
 /web/node_modules/
 /web/dist/
+/adapters/banzi-pi/node_modules/
+/adapters/banzi-pi/dist/
