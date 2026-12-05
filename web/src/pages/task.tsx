@@ -160,7 +160,7 @@ export function TaskPage({ id, tab, session, branch, pendingRequest, clearReques
   async function mutate(method: string, params: object = {}) {
     if (!ready || busy) return
     setBusy(true)
-    try { await rpc(method, { task: id, ...params }); reloadResource(`task:${id}`) }
+    try { await rpc(method, { task: id, ...params }); reloadResource(`task:${id}`); if (method === "memory/extract") toast.success("记忆提炼已排队") }
     catch (error) { toast.error(explain(error)) } finally { setBusy(false) }
   }
 
@@ -180,6 +180,7 @@ export function TaskPage({ id, tab, session, branch, pendingRequest, clearReques
   const titles = { recover: '恢复任务', cancel: '取消任务', finish: '结束任务', fail: '标记任务失败',
     'cancel-request': '取消请求', 'cancel-assignment': '取消分派' }
   const worktreeActions = <>
+    {end && <Button disabled={!ready || busy} onClick={() => void mutate("memory/extract")}>提炼记忆草稿</Button>}
     {!end && <details className="task-operations">
       <summary className="button button-outline">任务操作</summary>
       <div className="dropdown-menu stack">

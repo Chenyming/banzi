@@ -1,6 +1,6 @@
 //! 配置:TOML 加载、校验、热加载(方案 3;R-TEAM-1…7)。
 //!
-//! - 配置只能在服务器上改文件;系统只读,App 只读展示。
+//! - 在磁盘或 Web 保存配置，手动重载后发布新快照。
 //! - 出错的项目组标红([`TeamEntry::Broken`]),不影响其他项目组(R-TEAM-4)。
 //! - 其他模块拿到的是 `Arc<Config>` 快照;热加载整体替换快照,只影响新的分派和工具请求(方案 3.3)。
 
@@ -36,7 +36,44 @@ pub enum TeamEntry {
     },
 }
 
+#[derive(Debug, Copy, Clone, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PromptScope {
+    Agent,
+    Team,
+}
+
 impl Config {
+    /// 运行中的本机端点由 daemon 登记。配置文件可以正在编辑，监听地址在下次启动时切换。
+    pub fn local_socket(dirs: &Dirs) -> std::path::PathBuf {
+        use std::os::unix::ffi::OsStringExt;
+        use std::os::unix::fs::FileTypeExt;
+        if let Ok(bytes) = std::fs::read(dirs.daemon_lock()) {
+            let path = std::path::PathBuf::from(std::ffi::OsString::from_vec(bytes));
+            if path.is_absolute() && path.metadata().is_ok_and(|m| m.file_type().is_socket()) {
+                return path;
+            }
+        }
+        let gateway = Self::load(dirs, false)
+            .map(|c| c.global.gateway)
+            .unwrap_or_default();
+        crate::paths::expand_tilde(&gateway.socket)
+    }
+
+    pub fn prompt_path(
+        &self,
+        dirs: &Dirs,
+        scope: PromptScope,
+        target: &str,
+    ) -> Result<std::path::PathBuf> {
+        let file = match scope {
+            PromptScope::Agent => self.global.agent(target)?.prompt_file.as_ref(),
+            PromptScope::Team => self.team(&TeamId::from(target))?.rules_file.as_ref(),
+        }
+        .ok_or_else(|| Error::Config(format!("{target} 未登记规则文件")))?;
+        Ok(dirs.config.join(crate::paths::expand_tilde(file)))
+    }
+
     /// 读 `config.toml` 和 `teams/*.toml`。全局配置出错直接返回错误(daemon 起不来,
     /// 热加载时保留旧快照);单个项目组出错只把它标红。
     ///
@@ -54,15 +91,15 @@ impl Config {
         }
         global.validate()?;
         if check_fs {
-            for (name, agent) in &global.agents {
+            for (name, agent) in &mut global.agents {
                 if let Some(file) = &agent.prompt_file {
                     let path = dirs.config.join(crate::paths::expand_tilde(file));
-                    if !path.is_file() {
-                        return Err(Error::Config(format!(
-                            "agent {name} 的 prompt_file 不存在或不是普通文件:{}",
+                    agent.prompt_text = Some(read_rule_text(&path).map_err(|error| {
+                        Error::Config(format!(
+                            "agent {name} 的 prompt_file {}: {error}",
                             path.display()
-                        )));
-                    }
+                        ))
+                    })?);
                 }
             }
         }
@@ -71,7 +108,9 @@ impl Config {
         let teams_dir = dirs.teams_config_dir();
         if teams_dir.is_dir() {
             let mut files: Vec<_> = std::fs::read_dir(&teams_dir)?
-                .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+                .map(|entry| entry.map(|e| e.path()))
+                .collect::<std::io::Result<Vec<_>>>()?
+                .into_iter()
                 .filter(|path| path.extension().is_some_and(|ext| ext == "toml"))
                 .collect();
             files.sort();
@@ -82,38 +121,25 @@ impl Config {
                     .unwrap_or_default();
                 let (name, entry) = match read_toml::<TeamConfig>(&path) {
                     Ok(mut team) => {
+                        team.config_path = path.clone();
                         let mut template_errors = Vec::new();
                         let template_dir = dirs.team_templates_dir(&TeamId(team.name.clone()));
-                        if validate::valid_name(&team.name) && template_dir.is_dir() {
-                            let mut files = std::fs::read_dir(template_dir)?
-                                .collect::<std::io::Result<Vec<_>>>()?;
-                            files.sort_by_key(|e| e.file_name());
-                            for file in files {
-                                if file.path().extension().is_some_and(|ext| ext == "toml") {
-                                    match read_toml::<TemplateConfig>(&file.path()) {
-                                        Ok(template) => {
-                                            if team.template(&template.id).is_some() {
-                                                template_errors
-                                                    .push(format!("模板名称重复:{}", template.id));
-                                            } else {
-                                                team.templates.push(template);
-                                            }
-                                        }
-                                        Err(error) => template_errors.push(error.to_string()),
-                                    }
-                                }
-                            }
+                        if validate::valid_name(&team.name)
+                            && let Err(error) =
+                                load_templates(&template_dir, &mut team, &mut template_errors)
+                        {
+                            template_errors
+                                .push(format!("模板目录 {}: {error}", template_dir.display()));
                         }
 
                         let mut errors = validate_team(&global, &team, check_fs);
                         if check_fs {
                             if let Some(file) = &team.rules_file {
                                 let path = dirs.config.join(crate::paths::expand_tilde(file));
-                                if !path.is_file() {
-                                    errors.push(format!(
-                                        "rules_file 不存在或不是普通文件:{}",
-                                        path.display()
-                                    ));
+                                match read_rule_text(&path) {
+                                    Ok(text) => team.rules_text = text,
+                                    Err(error) => errors
+                                        .push(format!("rules_file {}: {error}", path.display())),
                                 }
                             }
                             let config_path = dirs.config.canonicalize()?;
@@ -226,6 +252,35 @@ impl GlobalConfig {
             })
             .unwrap_or_default()
     }
+}
+
+fn read_rule_text(path: &Path) -> std::io::Result<String> {
+    if !std::fs::metadata(path)?.is_file() {
+        return Err(std::io::Error::other("规则路径必须是普通文件"));
+    }
+    std::fs::read_to_string(path)
+}
+
+fn load_templates(dir: &Path, team: &mut TeamConfig, errors: &mut Vec<String>) -> Result<()> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    let mut entries = entries.collect::<std::io::Result<Vec<_>>>()?;
+    entries.sort_by_key(|entry| entry.file_name());
+    for path in entries.into_iter().map(|entry| entry.path()) {
+        if path.extension().is_some_and(|ext| ext == "toml") {
+            match read_toml::<TemplateConfig>(&path) {
+                Ok(template) if team.template(&template.id).is_some() => {
+                    errors.push(format!("模板名称重复:{}", template.id))
+                }
+                Ok(template) => team.templates.push(template),
+                Err(error) => errors.push(error.to_string()),
+            }
+        }
+    }
+    Ok(())
 }
 
 fn read_toml<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {

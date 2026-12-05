@@ -680,8 +680,7 @@ async fn reconnect(socket: &std::path::Path, deadline: tokio::time::Instant) -> 
 }
 
 pub async fn run(dirs: &Dirs, args: AcpArgs) -> Result<()> {
-    let config = crate::config::Config::load(dirs, false)?;
-    let socket = crate::paths::expand_tilde(&config.global.gateway.socket);
+    let socket = crate::config::Config::local_socket(dirs);
     let client = Client::connect(&socket, "banzi-acp", None).await?;
     let mut bridge = Bridge {
         client,

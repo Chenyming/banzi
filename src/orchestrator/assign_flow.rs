@@ -128,10 +128,10 @@ impl Orchestrator {
         }) {
             return Err(Error::Denied("工具只能收窄".into()));
         }
-        let scope = crate::skills::member_scope(agent, member);
+        let selected = crate::skills::member_selection(agent, member);
         if p.skills
             .as_ref()
-            .is_some_and(|skills| skills.iter().any(|s| !scope.names.contains(s)))
+            .is_some_and(|skills| skills.iter().any(|s| !selected.contains(s)))
         {
             return Err(Error::Denied("预加载技能不在成员范围内".into()));
         }
@@ -357,20 +357,53 @@ impl Orchestrator {
         )?;
         Ok(path.into())
     }
-    pub(super) fn base(&self, task: &TaskInfo, root: &str) -> Result<(String, String)> {
+    fn saved_base(&self, task: &TaskInfo, root: &str) -> Result<Option<(String, String)>> {
         let value: String = self.store.conn().query_row(
             "SELECT base_branches FROM tasks WHERE id=?",
             [id(task.id.as_str(), "t_")?],
             |r| r.get(0),
         )?;
         let value: Value = serde_json::from_str(&value)?;
-        let branch = value[root]["branch"]
-            .as_str()
-            .ok_or_else(|| Error::InvalidState("任务没有此路径的 Git 基准".into()))?;
-        let commit = value[root]["commit"]
-            .as_str()
-            .ok_or_else(|| Error::InvalidState("缺少基准提交".into()))?;
-        Ok((branch.into(), commit.into()))
+        value
+            .get(root)
+            .map(|base| {
+                let branch = base["branch"]
+                    .as_str()
+                    .ok_or_else(|| Error::InvalidState("缺少基准分支".into()))?;
+                let commit = base["commit"]
+                    .as_str()
+                    .ok_or_else(|| Error::InvalidState("缺少基准提交".into()))?;
+                Ok((branch.to_string(), commit.to_string()))
+            })
+            .transpose()
+    }
+
+    pub(super) fn base(&self, task: &TaskInfo, root: &str) -> Result<(String, String)> {
+        self.saved_base(task, root)?
+            .ok_or_else(|| Error::InvalidState("任务没有此路径的 Git 基准".into()))
+    }
+
+    async fn worktree_base(
+        &self,
+        task: &TaskInfo,
+        root: &str,
+        source: &std::path::Path,
+    ) -> Result<String> {
+        if let Some((_, commit)) = self.saved_base(task, root)? {
+            return Ok(commit);
+        }
+        // 调度持有 launching 锁。只补登记这个新仓库，不修改已有分支。
+        let branch = git::current_branch(source).await?;
+        let commit = git::run_ok(source, &["rev-parse", "HEAD"])
+            .await?
+            .trim()
+            .to_owned();
+        let patch = json!({(root): {"branch":branch,"commit":commit}});
+        self.store.conn().execute(
+            "UPDATE tasks SET base_branches=json_patch(base_branches,?) WHERE id=?",
+            params![patch.to_string(), id(task.id.as_str(), "t_")?],
+        )?;
+        Ok(commit)
     }
     async fn start_assignment(&self, task: &TaskInfo, a: &AssignmentInfo) -> Result<()> {
         let config = self.config.current();
@@ -484,7 +517,7 @@ impl Orchestrator {
             .get(root_name)
             .ok_or_else(|| Error::Config("工作目录已删除".into()))?;
         let source = crate::paths::expand_tilde(&root.path);
-        let rules = self.team_rules(team)?;
+        let rules = team.rules_text.clone();
         let (_, agent) = config.global.agent_for(team, a.member.as_str())?;
         let request = p
             .request
@@ -513,7 +546,7 @@ impl Orchestrator {
                     if root.max_access != Access::Write {
                         return Err(Error::Denied("工作目录不可写".into()));
                     }
-                    let (_, base) = self.base(task, root_name)?;
+                    let base = self.worktree_base(task, root_name, &source).await?;
                     let path = if let Some(request) = &request {
                         self.dirs
                             .task(&task.team, &task.id)
@@ -599,14 +632,20 @@ impl Orchestrator {
         if let Some(request) = &request {
             self.verify_checkout_dependency(request, &cwd).await?;
         }
-        let mut skill_names = crate::skills::member_preload(agent, member);
+        let mut skill_names = member.preload.clone();
         for name in p.skills.iter().flatten() {
             if !skill_names.contains(name) {
                 skill_names.push(name.clone());
             }
         }
         let loaded_skills = self
-            .load_skills(&task.team, Some(&task.id), Some(&a.id), skill_names)
+            .load_skills(
+                &task.team,
+                Some(&task.id),
+                Some(&a.id),
+                &a.member,
+                skill_names,
+            )
             .await?;
         let memory = self.memory.injection(&task.team).await?;
         let mut dirs = vec![AddDir {
@@ -707,8 +746,7 @@ impl Orchestrator {
                     extra_deny_tools: vec![],
                     mcp_servers: Default::default(),
                     skills: crate::skills::session_skills(
-                        &config.global.skills,
-                        &crate::skills::member_scope(agent, member),
+                        &self.dirs.member_skills(&task.team, &a.member),
                     )?,
                     max_turns: Some(
                         limits::effective_assignment_limits(
@@ -976,7 +1014,7 @@ impl Orchestrator {
         let team = config.team(&task.team)?;
         Ok(TeamInfo {
             team: task.team.clone(),
-            rules: self.team_rules(team)?,
+            rules: team.rules_text.clone(),
             task: task.id.clone(),
             task_dir: self
                 .dirs

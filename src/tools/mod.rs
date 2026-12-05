@@ -233,26 +233,32 @@ impl ToolService {
                 c::MEMORY_SEARCH => json_of(
                     self.orchestrator
                         .memory
-                        .search(
+                        .search_blocks(
                             &info.team,
                             arguments["query"]
                                 .as_str()
                                 .ok_or_else(|| Error::InvalidParams("缺少 query".into()))?,
+                            arguments["block"].as_str(),
+                            &parse::<Option<Vec<String>>>(arguments["tags"].clone())?
+                                .unwrap_or_default(),
                         )
                         .await?,
                 ),
-                c::MEMORY_READ => json_of(
-                    self.orchestrator
-                        .memory
-                        .read(
-                            &info.team,
-                            parse(arguments["layer"].clone())?,
-                            arguments["path"]
-                                .as_str()
-                                .ok_or_else(|| Error::InvalidParams("缺少 path".into()))?,
+                c::MEMORY_READ => {
+                    let path = arguments["path"]
+                        .as_str()
+                        .ok_or_else(|| Error::InvalidParams("缺少 path".into()))?;
+                    let memory = &self.orchestrator.memory;
+                    if let Some(block) = arguments["block"].as_str() {
+                        json_of(memory.read_block(&info.team, block, path).await?)
+                    } else {
+                        json_of(
+                            memory
+                                .read(&info.team, parse(arguments["layer"].clone())?, path)
+                                .await?,
                         )
-                        .await?,
-                ),
+                    }
+                }
                 _ => json_of(
                     self.orchestrator
                         .propose_memory(session, parse(arguments)?)

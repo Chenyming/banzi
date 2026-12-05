@@ -33,7 +33,7 @@ test('曾成功连接的网络错误可以限频探测，认证错误停止重�
       queueMicrotask(() => this.onmessage?.({ data: JSON.stringify({ id, jsonrpc: '2.0', ...hello }) }))
     }
   }
-  let hello: object = { result: { protocol: 9 } }
+  let hello: object = { result: { protocol: 10 } }
   const original = globalThis.WebSocket
   const document = Object.getOwnPropertyDescriptor(globalThis, 'document')
   const storage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')

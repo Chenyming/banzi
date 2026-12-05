@@ -25,7 +25,7 @@ pub fn build(dirs: Dirs, config: ConfigHandle, store: Store) -> Arc<Services> {
     let host = Arc::new(Host::new(dirs.clone(), config.clone()));
     host.set_store(store.clone());
     let router = Arc::new(Router::new(store.clone(), host.clone()));
-    let memory = Arc::new(Memory::new(dirs.clone()));
+    let memory = Arc::new(Memory::configured(dirs.clone(), config.clone()));
     let orchestrator = Arc::new(Orchestrator::new(
         dirs,
         config.clone(),
@@ -231,13 +231,13 @@ pub async fn serve(dirs: Dirs) -> Result<()> {
     let config = ConfigHandle::load(dirs.clone())?;
     std::fs::create_dir_all(&dirs.data)?;
     use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
-    let lock = std::fs::OpenOptions::new()
+    let mut lock = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .read(true)
         .write(true)
         .mode(0o600)
-        .open(dirs.data.join("daemon.lock"))?;
+        .open(dirs.daemon_lock())?;
     if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
         return Err(crate::Error::InvalidState(
             "同一数据目录已有 daemon 运行".into(),
@@ -265,7 +265,9 @@ pub async fn serve(dirs: Dirs) -> Result<()> {
     }
 
     let global = config.current().global.clone();
-    let socket = expand_tilde(&global.gateway.socket);
+    let socket = std::path::absolute(expand_tilde(&global.gateway.socket))?;
+    lock.set_len(0)?;
+    std::io::Write::write_all(&mut lock, socket.as_os_str().as_encoded_bytes())?;
     let mut socket_task = tokio::spawn({
         let services = services.clone();
         let socket = socket.clone();
@@ -275,26 +277,6 @@ pub async fn serve(dirs: Dirs) -> Result<()> {
         let services = services.clone();
         async move { crate::gateway::serve_websocket(services, &global.gateway.listen).await }
     });
-    let mut config_outcomes = config.subscribe_outcomes();
-    let config_events = tokio::spawn({
-        let services = services.clone();
-        async move {
-            loop {
-                match config_outcomes.recv().await {
-                    Ok(outcome) => {
-                        if let Err(error) = services.orchestrator.config_reloaded(outcome) {
-                            tracing::error!(%error,"配置加载结果记录失败");
-                        }
-                    }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(count)) => {
-                        tracing::warn!(count, "配置加载事件落后")
-                    }
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-                }
-            }
-        }
-    });
-    let watch_task = tokio::spawn(config.clone().watch());
     let maintenance = tokio::spawn({
         let services = services.clone();
         async move {
@@ -331,8 +313,6 @@ pub async fn serve(dirs: Dirs) -> Result<()> {
     }
     socket_task.abort();
     websocket_task.abort();
-    watch_task.abort();
-    config_events.abort();
     maintenance.abort();
     services.orchestrator.shutdown_commands().await?;
     for instance in services.host.instances() {
@@ -354,5 +334,6 @@ pub async fn serve(dirs: Dirs) -> Result<()> {
         .conn()
         .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
     let _ = std::fs::remove_file(&socket);
+    lock.set_len(0)?;
     result
 }

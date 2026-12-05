@@ -104,7 +104,7 @@ mode = "worktree"
   }
   const prompt = (session, text) => rpc('sessions/prompt', { session, content: [{ type: 'text', text }] })
   const history = async session => (await rpc('sessions/history', { session })).entries.map(item => item.event)
-  await rpc('hello', { protocol: 9, client: { name: 'pi-daemon-test', version: '1' } })
+  await rpc('hello', { protocol: 10, client: { name: 'pi-daemon-test', version: '1' } })
   const direct = await rpc('sessions/create', { team: 'demo', member: 'dev' })
   assert(direct.capabilities.permission_requests)
   await prompt(direct.id, 'permission')

@@ -853,7 +853,7 @@ async fn restart_interrupts_and_explicit_recovery_preserves_assignment() {
 }
 
 #[tokio::test]
-async fn memory_curator_runs_after_task_and_review_closes_attention() {
+async fn memory_curator_runs_on_request_and_user_archives_the_draft() {
     let h=setup(json!([{"steps":[{"type":"tool","name":"memory_propose","arguments":{"layer":"team","content":"# 检查约定\n结束前检查状态与事件。","evidence":"此任务的验收记录"}}]}]),"read").await;
     let path = h.s.orchestrator.dirs.teams_config_dir().join("demo.toml");
     let mut text = std::fs::read_to_string(&path).unwrap();
@@ -869,6 +869,17 @@ async fn memory_curator_runs_after_task_and_review_closes_attention() {
         .await
         .unwrap();
     h.s.orchestrator.maintain().await.unwrap();
+    assert_eq!(
+        h.s.store
+            .conn()
+            .query_row("SELECT count(*) FROM curator_runs", [], |r| r
+                .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    h.s.orchestrator.extract_memory(me(), &task).unwrap();
+    assert!(h.s.orchestrator.extract_memory(me(), &task).is_err());
+    h.s.orchestrator.maintain().await.unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             if !h.s.memory.proposals(None).await.unwrap().is_empty() {
@@ -880,7 +891,34 @@ async fn memory_curator_runs_after_task_and_review_closes_attention() {
     .await
     .unwrap();
     let p = h.s.memory.proposals(None).await.unwrap().remove(0);
+    assert!(
+        h.s.orchestrator
+            .dirs
+            .global_memory()
+            .join("_inbox")
+            .join(&p.id)
+            .join("content.md")
+            .is_file()
+    );
+    assert!(
+        h.s.memory
+            .read(
+                &"demo".into(),
+                banzi::memory::Layer::Global,
+                &format!("_inbox/{}/content.md", p.id)
+            )
+            .await
+            .is_err()
+    );
     assert_eq!(p.task, Some(task));
+    assert!(
+        !h.s.router
+            .attention
+            .open_items()
+            .unwrap()
+            .iter()
+            .any(|i| i.payload["id"] == p.id)
+    );
     assert!(
         h.s.memory
             .search(&"demo".into(), "检查约定")
@@ -889,7 +927,16 @@ async fn memory_curator_runs_after_task_and_review_closes_attention() {
             .is_empty()
     );
     h.s.orchestrator
-        .decide_memory(me(), &p.id, true)
+        .review_memory(
+            me(),
+            &p.id,
+            true,
+            Some(&banzi::memory::DraftEdits {
+                content: "# 检查约定\n人工审核过的经验".into(),
+                tags: vec!["后端".into(), "登录".into()],
+                layer: Some(banzi::memory::Layer::Global),
+            }),
+        )
         .await
         .unwrap();
     assert!(
@@ -903,6 +950,45 @@ async fn memory_curator_runs_after_task_and_review_closes_attention() {
     assert!(
         !h.s.memory
             .search(&"demo".into(), "检查约定")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        h.s.orchestrator
+            .dirs
+            .global_memory()
+            .join(&p.path)
+            .is_file()
+    );
+    let receipt: Value = serde_json::from_slice(
+        &std::fs::read(
+            h.s.orchestrator
+                .dirs
+                .data
+                .join("memory-decisions")
+                .join(format!("{}.json", p.id)),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        receipt["proposal"]["diff"]
+            .as_str()
+            .unwrap()
+            .contains("人工审核过的经验")
+    );
+    assert_eq!(
+        h.s.memory
+            .search_blocks(&"demo".into(), "", None, &["后端".into(), "登录".into()])
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(
+        h.s.memory
+            .search_blocks(&"demo".into(), "", None, &["无关".into()])
             .await
             .unwrap()
             .is_empty()
@@ -3150,4 +3236,45 @@ async fn handover_waits_behind_user_turn_and_resets_the_active_source() {
     .await;
     assert_eq!(source(), None);
     orch.cancel_task(me(), task).await.unwrap();
+}
+
+#[tokio::test]
+async fn skill_sync_skips_running_member_and_new_worktree_uses_current_commit() {
+    let h = setup(json!([]), "worktree").await;
+    let task = create(&h, Driver::Me).await;
+    let orch = &h.s.orchestrator;
+    let config_file = orch.dirs.teams_config_dir().join("demo.toml");
+    let config = std::fs::read_to_string(&config_file)
+        .unwrap()
+        .replace("workdir='src'", "workdir='new'");
+    std::fs::write(&config_file,format!("{config}\n[roots.new]\npath={:?}\nmax_access='write'\n[roots.new.commands]\nprint='true'\nslow='true'\n",h.repo)).unwrap();
+    assert!(orch.reload_config().unwrap().broken_teams.is_empty());
+    let git = |args| banzi::workspace::git::run_ok(&h.repo, args);
+    git(&["commit", "--allow-empty", "-m", "later"])
+        .await
+        .unwrap();
+    let head = git(&["rev-parse", "HEAD"])
+        .await
+        .unwrap()
+        .trim()
+        .to_string();
+    orch.assign(me(), assign(&task)).await.unwrap();
+    let bases: String =
+        h.s.store
+            .conn()
+            .query_row(
+                "SELECT base_branches FROM tasks WHERE id=?",
+                [banzi::store::seq_of(task.as_str())],
+                |r| r.get(0),
+            )
+            .unwrap();
+    let bases: Value = serde_json::from_str(&bases).unwrap();
+    assert_eq!(bases["new"]["commit"], head);
+    assert_ne!(bases["src"]["commit"], head);
+    let rows = orch
+        .sync_skills(me(), &"demo".into(), Some(MemberId::superagent()))
+        .await
+        .unwrap();
+    assert_eq!(rows[0]["status"], "skipped");
+    assert_eq!(rows[0]["active"][0]["task"], task.as_str());
 }

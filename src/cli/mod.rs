@@ -17,7 +17,7 @@ use crate::api::methods as m;
 use crate::api::types::*;
 use crate::config::{Config, TeamEntry};
 use crate::error::{Error, Result};
-use crate::paths::{Dirs, expand_tilde};
+use crate::paths::Dirs;
 use clap::{Parser, Subcommand};
 use client::Client;
 use serde_json::{Value, json};
@@ -82,6 +82,9 @@ pub enum Command {
     /// 会话。
     #[command(subcommand)]
     Sessions(SessionsCommand),
+    /// 同步成员技能。
+    #[command(subcommand)]
+    Skills(SkillsCommand),
     /// 记忆审阅。
     #[command(subcommand)]
     Memory(MemoryCommand),
@@ -293,7 +296,17 @@ pub enum SessionsCommand {
 }
 
 #[derive(Subcommand, Debug)]
+pub enum SkillsCommand {
+    Sync {
+        team: String,
+        member: Option<String>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
 pub enum MemoryCommand {
+    /// 从已结束的任务提炼记忆草稿。
+    Extract { task: String },
     /// 待审阅的提议。
     List,
     /// 接受提议并提交到记忆仓库。
@@ -393,17 +406,25 @@ async fn run_command(dirs: Dirs, command: Command, json: bool) -> Result<()> {
                 client.call(method, &params).await?
             };
             println!("{}", output::render(method, &result, json)?);
+            if method == m::DAEMON_RELOAD && result["ok"] == false {
+                return Err(crate::Error::Config(
+                    result["error"].as_str().unwrap_or("配置重载失败").into(),
+                ));
+            }
+            if method == m::SKILLS_SYNC
+                && result
+                    .as_array()
+                    .is_some_and(|rows| rows.iter().any(|r| r["status"] == "failed"))
+            {
+                return Err(crate::Error::Config("部分成员技能同步失败".into()));
+            }
             Ok(())
         }
     }
 }
 
 async fn connect(dirs: &Dirs) -> Result<Client> {
-    // socket 路径在全局配置里;配置读不了时用默认值,保证 daemon 起不来时 CLI 仍能给出清楚的报错。
-    let socket = Config::load(dirs, false)
-        .map(|config| config.global.gateway.socket)
-        .unwrap_or_else(|_| crate::config::GatewayConfig::default().socket);
-    Client::connect(&expand_tilde(&socket), "banzi-cli", None).await
+    Client::connect(&Config::local_socket(dirs), "banzi-cli", None).await
 }
 
 /// 子命令 → (方法名, 参数)。参数用 `api::types` 里的类型构造,保证和服务端一致。
@@ -467,7 +488,11 @@ fn request_for(command: Command) -> Result<(&'static str, Value)> {
                 json!({ "session": session, "limit": 200 }),
             ),
         },
+        Command::Skills(SkillsCommand::Sync { team, member }) => {
+            (m::SKILLS_SYNC, json!({ "team": team, "member": member }))
+        }
         Command::Memory(command) => match command {
+            MemoryCommand::Extract { task } => (m::MEMORY_EXTRACT, json!({ "task": task })),
             MemoryCommand::List => (m::MEMORY_PROPOSALS, json!({})),
             MemoryCommand::Accept { proposal } => (
                 m::MEMORY_DECIDE,

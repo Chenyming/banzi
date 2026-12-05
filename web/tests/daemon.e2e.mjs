@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { execFileSync, spawn } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { dirname, join, resolve } from 'node:path'
@@ -71,7 +71,14 @@ try {
   await writeFile(join(root, 'binary.bin'), Buffer.from([0, 1, 3]))
   git('add', '.')
   git('commit', '-m', 'Create web test repository')
+  const library = join(config, 'skills')
+  await mkdir(join(library, 'demo-skill'), { recursive: true })
+  await writeFile(join(library, 'demo-skill', 'SKILL.md'), '---\nname: demo-skill\ndescription: 测试技能\n---\n内容')
+  await writeFile(join(config, 'rules.md'), '规则一')
   await writeFile(join(config, 'config.toml'), `
+[skills]
+local_library = ${JSON.stringify(library)}
+
 [engines.manager]
 adapter = "fake"
 
@@ -90,6 +97,14 @@ engine = "manager"
 engine = "worker"
 description = "开发测试"
 model = "test-model"
+
+[engines.curator]
+adapter = "fake"
+script = "curator.json"
+
+[agents.curator]
+engine = "curator"
+description = "整理任务记录"
 
 [agents.builder]
 engine = "builder"
@@ -117,12 +132,16 @@ public_url = ${JSON.stringify(endpoint)}
     type: 'update', event: { type: 'tool_call_updated', call_id: 'cmd-1', status: 'completed', exit_code: 0 },
   })
   await writeFile(join(config, 'worker.json'), JSON.stringify(worker))
+  await writeFile(join(config, 'curator.json'), JSON.stringify({ version: 2, turns: [
+    { steps: [{ type: 'tool', name: 'memory_propose', arguments: { content: '自动生成的草稿', evidence: '浏览器验收记录' } }] },
+  ] }))
   await writeFile(join(config, 'builder.json'), JSON.stringify({ version: 2, turns: [
     { steps: [{ type: 'message', text: '成员分派已接收。' }] },
     { steps: [{ type: 'tool', name: 'report', arguments: { status: 'done', summary: '测试改动完成' } }] },
   ] }))
   await writeFile(join(config, 'teams', 'banzi.toml'), `
 name = "banzi"
+rules_file = "rules.md"
 
 [roots.src]
 path = ${JSON.stringify(root)}
@@ -140,6 +159,11 @@ id = "builder"
 agent = "builder"
 workdir = "src"
 mode = "worktree"
+
+[[members]]
+id = "curator"
+agent = "curator"
+role = "memory_curator"
 `)
   run(cliPath, [...cliArgs, 'serve'], { cwd: repo })
   await until(async () => (await fetch(`http://127.0.0.1:${port}/health`)).ok, 'daemon')
@@ -171,6 +195,39 @@ mode = "worktree"
   await page.getByRole('button', { name: '连接工作台' }).click()
   await page.getByRole('heading', { name: 'Teams 状态' }).waitFor()
   await page.getByRole('heading', { name: 'banzi', exact: true }).waitFor()
+  const globalPath = join(config, 'config.toml')
+  const savedGlobal = await readFile(globalPath, 'utf8')
+  await writeFile(globalPath, '[incomplete')
+  const invalidReload = spawnSync(cliPath, [...cliArgs, '--json', 'reload'], { encoding: 'utf8' })
+  assert.equal(invalidReload.status, 1)
+  assert.equal(JSON.parse(invalidReload.stdout).generation, 0)
+  await writeFile(globalPath, savedGlobal.replace(JSON.stringify(socket), JSON.stringify(join(temp, 'next.sock'))))
+  assert.ok(cli('teams', 'list').some(team => team.name === 'banzi'))
+  await writeFile(join(config, 'teams', 'broken.toml'), "name='broken'\nrules_file='missing.md'")
+  await page.getByRole('button', { name: '重载配置' }).click()
+  await page.getByRole('status').filter({ hasText: 'broken' }).waitFor()
+  await rm(join(config, 'teams', 'broken.toml'))
+  await page.getByRole('button', { name: '重载配置' }).click()
+  await page.getByRole('status').filter({ hasText: '第 2 版' }).waitFor()
+  await page.getByRole('button', { name: 'Team 面板' }).click()
+  await page.getByText('编辑提示词与项目规则').click()
+  await page.getByRole('button', { name: '项目组规则' }).click()
+  await page.getByRole('textbox', { name: 'banzi' }).fill('规则二')
+  await page.getByRole('button', { name: '保存规则' }).click()
+  await page.getByRole('status').filter({ hasText: '已保存' }).waitFor()
+  assert.equal(await readFile(join(config, 'rules.md'), 'utf8'), '规则二')
+  await page.getByText('选配成员技能').click()
+  await page.getByRole('button', { name: '读取技能清单' }).click()
+  await page.getByRole('checkbox', { name: 'demo-skill' }).check()
+  await page.getByRole('button', { name: '保存技能选择' }).click()
+  await page.getByRole('status').filter({ hasText: '已保存技能选择' }).waitFor()
+  await page.getByRole('button', { name: '重载配置' }).click()
+  await page.getByRole('status').filter({ hasText: '第 3 版' }).waitFor()
+  await page.getByRole('button', { name: '预览生效提示词' }).click()
+  assert.match(await page.getByLabel('分派提示词预览').innerText(), /规则二/)
+  await page.getByRole('button', { name: '同步技能' }).click()
+  await page.getByRole('status').filter({ hasText: 'superagent：已同步' }).waitFor()
+  await page.getByRole('button', { name: '总览', exact: true }).last().click()
   await shot(page, 'board.png')
 
   await page.getByRole('button', { name: '新建任务' }).click()
@@ -350,6 +407,20 @@ mode = "worktree"
   assert.equal(await page.getByText('批准计划时不要发送此修改意见', { exact: false }).count(), 0)
   await page.getByRole('button', { name: '分派成员', exact: true }).waitFor()
   await until(() => page.getByRole('button', { name: '分派成员', exact: true }).isEnabled(), '批准后允许分派')
+
+  const completed = cli('tasks', 'list').find(task => task.title === '计划审批流程')
+  cli('tasks', 'cancel', completed.id)
+  await page.getByRole('button', { name: '提炼记忆草稿' }).click()
+  await until(() => cli('memory', 'list').some(draft => draft.task === completed.id), '只读整理会话生成草稿')
+  await page.getByRole('main').getByRole('button', { name: 'banzi', exact: true }).click()
+  await page.getByText('记忆草稿箱', { exact: true }).click()
+  await page.getByRole('button', { name: /浏览器验收记录/ }).click()
+  await page.getByLabel('记忆正文').fill('审核后的经验')
+  await page.getByLabel('标签（逗号分隔）').fill('后端，登录')
+  await page.getByLabel('归档位置').selectOption('global')
+  await page.getByRole('button', { name: '审核并归档' }).click()
+  await page.getByText('草稿已归档', { exact: true }).waitFor()
+  assert.equal(cli('memory', 'list').length, 0)
 
   const incompatible = await browser.newPage()
   incompatible.setDefaultTimeout(8000)

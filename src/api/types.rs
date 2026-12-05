@@ -144,6 +144,38 @@ pub struct MemberSummary {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PromptFileParams {
+    pub scope: crate::config::PromptScope,
+    pub target: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PromptSaveParams {
+    #[serde(flatten)]
+    pub file: PromptFileParams,
+    pub content: String,
+    pub previous: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TeamMemberParams {
+    pub team: TeamId,
+    pub member: MemberId,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkillSaveParams {
+    #[serde(flatten)]
+    pub target: TeamMemberParams,
+    pub previous: Vec<String>,
+    pub selected: Vec<String>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkillSyncParams {
+    pub team: TeamId,
+    pub member: Option<MemberId>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TeamRef {
     pub team: TeamId,
 }
@@ -261,6 +293,16 @@ pub struct BreakersResetParams {
     pub target: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DraftRef {
+    pub proposal: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ArchiveDraftParams {
+    pub proposal: String,
+    #[serde(flatten)]
+    pub edits: crate::memory::DraftEdits,
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MemoryDecideParams {
     pub proposal: String,

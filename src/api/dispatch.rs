@@ -356,6 +356,54 @@ pub async fn dispatch(
         m::FILES_READ => super::files::read(services, parse(params)?),
 
         // ---- 记忆 ----
+        m::PROMPTS_PREVIEW => {
+            let p: TeamMemberParams = parse(params)?;
+            json(orch.preview_prompt(&p.team, &p.member)?)
+        }
+        m::PROMPTS_GET => {
+            let p: PromptFileParams = parse(params)?;
+            json(orch.prompt_file(p.scope, &p.target)?)
+        }
+        m::PROMPTS_SAVE => {
+            let p: PromptSaveParams = parse(params)?;
+            json(orch.save_prompt(p.file.scope, &p.file.target, &p.previous, &p.content)?)
+        }
+        m::SKILLS_CATALOG => {
+            let p: TeamMemberParams = parse(params)?;
+            json(orch.skill_catalog(&p.team, &p.member).await?)
+        }
+        m::SKILLS_SAVE => {
+            let p: SkillSaveParams = parse(params)?;
+            json(orch.save_skills(&p.target.team, &p.target.member, &p.previous, &p.selected)?)
+        }
+        m::SKILLS_SYNC => {
+            let params: SkillSyncParams = parse(params)?;
+            json(orch.sync_skills(me(), &params.team, params.member).await?)
+        }
+        m::INBOX_LIST => {
+            let p: TeamRef = parse(params)?;
+            json(services.memory.inbox(&p.team).await?)
+        }
+        m::INBOX_READ => {
+            let p: DraftRef = parse(params)?;
+            let (proposal, content, tags) = services.memory.draft(&p.proposal).await?;
+            json(serde_json::json!({"proposal":proposal,"content":content,"tags":tags}))
+        }
+        m::INBOX_ARCHIVE => {
+            let p: ArchiveDraftParams = parse(params)?;
+            json(
+                orch.review_memory(me(), &p.proposal, true, Some(&p.edits))
+                    .await?,
+            )
+        }
+        m::INBOX_DISCARD => {
+            let p: DraftRef = parse(params)?;
+            json(orch.decide_memory(me(), &p.proposal, false).await?)
+        }
+        m::MEMORY_EXTRACT => {
+            let params: TaskRef = parse(params)?;
+            json(orch.extract_memory(me(), &params.task)?)
+        }
         m::MEMORY_PROPOSALS => json(services.memory.proposals(None).await?),
         m::MEMORY_DECIDE => {
             let params: MemoryDecideParams = parse(params)?;
@@ -394,10 +442,7 @@ pub async fn dispatch(
         }
 
         // ---- 服务管理(本机)----
-        m::DAEMON_RELOAD => {
-            local_only()?;
-            json(services.config.reload()?)
-        }
+        m::DAEMON_RELOAD => json(orch.reload_config()?),
         m::DAEMON_RESTART => {
             local_only()?;
             let params: DaemonRestartParams = parse(params)?;
@@ -457,6 +502,8 @@ fn hello(services: &Services, conn: &mut Conn, params: HelloParams) -> Result<Va
             "memory",
             "files",
             "breakers",
+            "skills",
+            "prompts",
         ]
         .map(str::to_owned)
         .to_vec(),

@@ -77,14 +77,7 @@ pub(super) fn build(
         }
     }
 
-    let mut prompt_parts = Vec::new();
-    if let Some(file) = &agent.prompt_file {
-        prompt_parts.push(std::fs::read_to_string(
-            dirs.config.join(crate::paths::expand_tilde(file)),
-        )?);
-    }
-    prompt_parts.push(request.system_prompt.clone());
-    let system_prompt = Some(prompt_parts.join("\n\n")).filter(|text| !text.trim().is_empty());
+    let system_prompt = agent.system_prompt(&request.system_prompt);
 
     let mut deny_tools = agent.deny_tools.clone();
     for tool in &request.extra_deny_tools {

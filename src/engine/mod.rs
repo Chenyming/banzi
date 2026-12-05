@@ -318,6 +318,46 @@ pub fn build_adapter(config: &EngineConfig) -> Arc<dyn EngineAdapter> {
     }
 }
 
+/// 将实例的原生搜索路径指向该成员已同步的私有副本，清理上一版本的链接。
+fn link_private_skills(root: &std::path::Path, dirs: &[PathBuf]) -> Result<()> {
+    std::fs::create_dir_all(root)?;
+    let libraries = dirs
+        .first()
+        .and_then(|p| p.parent())
+        .map(|p| p.join("_lib"))
+        .filter(|p| p.is_dir());
+    let expected = dirs
+        .iter()
+        .chain(libraries.iter())
+        .map(|path| {
+            let name = path
+                .file_name()
+                .ok_or_else(|| crate::Error::Config("技能目录缺少名称".into()))?;
+            Ok((name, path))
+        })
+        .collect::<Result<std::collections::BTreeMap<_, _>>>()?;
+    for entry in std::fs::read_dir(root)? {
+        let entry = entry?;
+        if entry.file_type()?.is_symlink()
+            && expected
+                .get(entry.file_name().as_os_str())
+                .is_none_or(|target| {
+                    std::fs::read_link(entry.path()).ok().as_ref() != Some(*target)
+                })
+        {
+            std::fs::remove_file(entry.path())?;
+        }
+    }
+    for (name, target) in expected {
+        let link = root.join(name);
+        if link.is_symlink() {
+            continue;
+        }
+        std::os::unix::fs::symlink(target, link)?;
+    }
+    Ok(())
+}
+
 /// 引擎特有的登录目录选择留在适配器边界内。
 pub fn prepare_runtime_home(
     adapter: &dyn EngineAdapter,

@@ -278,11 +278,14 @@ mod tests {
 #[derive(schemars::JsonSchema)]
 struct MemorySearch {
     query: String,
+    block: Option<String>,
+    tags: Option<Vec<String>>,
 }
 #[allow(dead_code)]
 #[derive(schemars::JsonSchema)]
 struct MemoryRead {
-    layer: crate::memory::Layer,
+    layer: Option<crate::memory::Layer>,
+    block: Option<String>,
     path: String,
 }
 pub fn memory_tools() -> Vec<ToolSpec> {

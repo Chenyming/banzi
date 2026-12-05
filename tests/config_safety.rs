@@ -67,7 +67,6 @@ fn missing_prompt_fails_global_reload_and_duplicate_team_is_visible() {
 async fn reload_failure_preserves_snapshot_and_records_both_outcomes() {
     let (_dir, dirs) = files();
     let handle = banzi::config::watch::ConfigHandle::load(dirs.clone()).unwrap();
-    let mut outcomes = handle.subscribe_outcomes();
     let s = banzi::daemon::build(
         dirs.clone(),
         handle.clone(),
@@ -75,22 +74,18 @@ async fn reload_failure_preserves_snapshot_and_records_both_outcomes() {
     );
     let original = std::fs::read_to_string(dirs.global_config()).unwrap();
     std::fs::write(dirs.global_config(), "this is invalid toml").unwrap();
-    assert!(handle.reload().is_err());
+    let failure = s.orchestrator.reload_config().unwrap();
     assert!(handle.current().global.agents.contains_key("dev"));
-    let failure = outcomes.recv().await.unwrap();
     assert_eq!(failure.generation, 0);
     assert!(failure.error.is_some());
-    s.orchestrator.config_reloaded(failure).unwrap();
     std::fs::write(
         dirs.global_config(),
         original.replace("description='测试'", "description='新定义'"),
     )
     .unwrap();
-    handle.reload().unwrap();
-    let success = outcomes.recv().await.unwrap();
+    let success = s.orchestrator.reload_config().unwrap();
     assert_eq!(success.generation, 1);
     assert!(success.error.is_none());
-    s.orchestrator.config_reloaded(success).unwrap();
     assert_eq!(
         handle.current().global.agents["dev"].description.as_deref(),
         Some("新定义")
@@ -113,4 +108,96 @@ async fn reload_failure_preserves_snapshot_and_records_both_outcomes() {
         serde_json::from_str::<serde_json::Value>(&rows[1]).unwrap()["ok"],
         true
     );
+}
+
+#[tokio::test]
+async fn saved_prompts_rules_and_memory_mounts_wait_for_explicit_reload() {
+    use banzi::config::{PromptScope, watch::ConfigHandle};
+    use banzi::ids::TeamId;
+    let (_dir, dirs) = files();
+    let global = std::fs::read_to_string(dirs.global_config())
+        .unwrap()
+        .replace(
+            "description='测试'",
+            "description='测试'\nprompt_file='role.md'",
+        );
+    let external = dirs.data.join("knowledge");
+    std::fs::create_dir_all(&external).unwrap();
+    std::fs::write(external.join("readme.md"), "外部资料").unwrap();
+    std::fs::write(
+        dirs.global_config(),
+        format!("{global}\n[memory.blocks.knowledge]\npath={external:?}"),
+    )
+    .unwrap();
+    std::fs::write(dirs.config.join("role.md"), "角色一").unwrap();
+    std::fs::write(dirs.config.join("team.md"), "规则一").unwrap();
+    let team_path = dirs.teams_config_dir().join("demo.toml");
+    let team_text = "name='demo'\nrules_file='team.md'\n[memory]\nblocks=['knowledge']";
+    std::fs::write(&team_path, team_text).unwrap();
+    let config = ConfigHandle::load(dirs.clone()).unwrap();
+    let services = banzi::daemon::build(
+        dirs.clone(),
+        config.clone(),
+        banzi::store::Store::open(&dirs.sqlite()).unwrap(),
+    );
+    let team = TeamId::from("demo");
+    let before = config.current();
+    services
+        .orchestrator
+        .save_prompt(PromptScope::Agent, "dev", "角色一", "角色二")
+        .unwrap();
+    services
+        .orchestrator
+        .save_prompt(PromptScope::Team, "demo", "规则一", "规则二")
+        .unwrap();
+    assert!(
+        services
+            .orchestrator
+            .save_prompt(PromptScope::Team, "demo", "规则一", "过期编辑")
+            .is_err()
+    );
+    std::fs::write(&team_path, team_text.replace("['knowledge']", "[]")).unwrap();
+    assert_eq!(
+        before.global.agents["dev"].prompt_text.as_deref(),
+        Some("角色一")
+    );
+    assert_eq!(config.current().team(&team).unwrap().rules_text, "规则一");
+    assert_eq!(
+        services
+            .memory
+            .read_block(&team, "knowledge", "readme.md")
+            .await
+            .unwrap(),
+        "外部资料"
+    );
+    std::fs::write(
+        dirs.teams_config_dir().join("bad.toml"),
+        "name='bad'\nrules_file='missing'",
+    )
+    .unwrap();
+    let outcome = services.orchestrator.reload_config().unwrap();
+    assert!(outcome.ok);
+    assert_eq!(outcome.broken_teams.len(), 1);
+    assert_eq!(outcome.broken_teams[0].team.as_str(), "bad");
+    assert_eq!(
+        config.current().global.agents["dev"].prompt_text.as_deref(),
+        Some("角色二")
+    );
+    assert_eq!(config.current().team(&team).unwrap().rules_text, "规则二");
+    assert!(
+        services
+            .memory
+            .read_block(&team, "knowledge", "readme.md")
+            .await
+            .is_err()
+    );
+    assert!(
+        services
+            .memory
+            .search(&team, "外部资料")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(before.team(&team).unwrap().rules_text, "规则一");
 }

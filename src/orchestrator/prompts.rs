@@ -63,6 +63,19 @@ pub fn superagent_system_prompt(team: &TeamConfig, rules: &str) -> String {
     )
 }
 
+pub fn superagent_task_system_prompt(
+    team: &TeamConfig,
+    task: &str,
+    goal: &str,
+    plan: &std::path::Path,
+) -> String {
+    format!(
+        "{}\n当前任务 {task} 的目标：{goal}\n任务计划路径：{}",
+        superagent_system_prompt(team, &team.rules_text),
+        plan.display()
+    )
+}
+
 /// 首条 prompt 的输入。
 pub struct FirstPrompt<'a> {
     pub task_id: &'a str,

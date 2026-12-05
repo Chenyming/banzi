@@ -45,6 +45,16 @@ pub struct GlobalConfig {
 impl GlobalConfig {
     /// 全局层面的引用校验:agent 定义引用的引擎和 MCP 必须存在,默认的 superagent 必须存在。
     pub fn validate(&self) -> Result<()> {
+        for id in self.memory.blocks.keys() {
+            if id.is_empty()
+                || id == "global"
+                || !id.bytes().all(|b| {
+                    b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_')
+                })
+            {
+                return Err(Error::Config(format!("自定义记忆块名称无效: {id}")));
+            }
+        }
         if let Some(url) = &self.gateway.public_url {
             GatewayConfig::connection_url(url).map_err(|e| Error::Config(e.to_string()))?;
         }
@@ -212,7 +222,9 @@ pub struct AgentConfig {
     pub mcp: Vec<String>,
     /// system prompt 文件,相对配置目录。
     pub prompt_file: Option<String>,
-    /// 这个 agent 自带的技能:每次启动都预加载。成员条目只能追加,不能减少(R-SKILL-1)。
+    #[serde(skip)]
+    pub prompt_text: Option<String>,
+    /// 这个 agent 自带的显式技能，手动同步到成员目录。成员条目只能追加,不能减少(R-SKILL-1)。
     #[serde(default)]
     pub skills: Vec<String>,
     /// 这个 agent 可以检索到的技能范围。成员条目只能追加。
@@ -226,6 +238,16 @@ pub struct AgentConfig {
     pub deny_tools: Vec<String>,
 }
 
+impl AgentConfig {
+    pub fn system_prompt(&self, instructions: &str) -> Option<String> {
+        let text = match &self.prompt_text {
+            Some(role) => format!("{role}\n\n{instructions}"),
+            None => instructions.to_owned(),
+        };
+        (!text.trim().is_empty()).then_some(text)
+    }
+}
+
 /// 全局 `[superagent]`:只有一项,默认的 agent 定义。
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -236,10 +258,10 @@ pub struct SuperagentDefaults {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SkillsMode {
-    /// 技能中心可用前:按成员把本地技能库的技能链接进运行目录(方案 6.3)。
+    /// 手动同步时从本地技能库拷贝。
     #[default]
     Native,
-    /// 技能中心可用后:注入 `skit mcp`,分派前 `skit load` 预加载(方案 6.2)。
+    /// 手动同步时从 skit 获取技能。
     Center,
 }
 
@@ -433,12 +455,23 @@ pub struct NotifyConfig {
 pub struct MemoryConfig {
     /// 用独立配置目录隔离 agent 自带记忆(R-MEM-5)。
     pub isolate_native: bool,
+    pub blocks: BTreeMap<String, MemoryBlock>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryBlock {
+    #[serde(default)]
+    pub description: String,
+    pub path: Option<String>,
+    pub inject: Option<String>,
 }
 
 impl Default for MemoryConfig {
     fn default() -> Self {
         Self {
             isolate_native: true,
+            blocks: BTreeMap::new(),
         }
     }
 }

@@ -14,7 +14,7 @@
 | 真实任务 | 用户驱动和 superagent 驱动的并行、审查、续接与合并均通过。会话及任务接管、插话、分派轮次上限和构建请求往返已实测 |
 | ACP | macOS 上 fake 与真实 Codex 均通过空闲重启和活动输出、审批等待、工具等待期间的强杀，以及持续离线的验收。重连期限覆盖握手和恢复，旧 prompt 不重发，迟到审批失效 |
 | 数据库 | 追加迁移 v2–v9，覆盖事件与队列、检查点、attention 通知流、整理队列、resume 签名、能力请求和自研会话快照 |
-| 协议 | banzi v9，外置适配器 v2。接口目录见 [协议文档](api/README.md) |
+| 协议 | banzi v10，外置适配器 v2。接口目录见 [协议文档](api/README.md) |
 | 能力请求 | 已实现手动分派、superagent 分派、默认关闭的任务级历史代分派、检出与构建交接，由 fake 集成测试覆盖。Android 客户端仍使用 acp-mux |
 | 运行辅助 | stderr 轮转、周期清理、配置重载事件、drain、adapter-check 已实现;systemd/launchd/CI 模板已提供,未安装或远端运行 |
 
@@ -436,8 +436,9 @@ Web 首版遵循 `gui-spec.md` v0.15 的五标签与全宽 Agents 布局。`web-
 | 69 | 已实现 | 仓库级 Worktree `setup_hook`：Team `roots` 配置支持可选初始化脚本，创建成员 worktree 时自动执行并输出日志（见 `docs/gui-spec.md` §4.5） |
 | 70 | 已实现 | 结构化审批/提问载荷升级：`permission` 增加可选 `proposed_diff` 预览，`question` 增加可选 `options` 多选决策数组（见 `docs/gui-spec.md` §4.5） |
 | 71 | 已定稿 | GUI 视觉与交互终版定稿为方向 A（One Dark/Light + `shadcn/ui` New York + 非原生 `Select` + 三端统一 Web 架构），终版可交互原型已留存 `docs/prototypes/banzi-gui-direction-a.html`，规格见 `docs/gui-spec.md` v0.15 |
-| 72 | 手动配置重载（R-TEAM-1） | 运行期间由用户通过 CLI `banzi reload` 或 Web UI（`daemon/reload`）显式加载已保存的配置和规则正文。 | 当前 daemon 仍监视配置目录，Prompt 和项目规则仍有直接从磁盘读取的入口。 | 设计已归入[方案设计与实现 第 3.4 节](design/banzi-03-方案设计与实现.md#34-手动配置重载banzi-reload--daemonreload)，运行时调整待实现。 |
+| 72 | 手动配置重载（R-TEAM-1） | 运行期间由用户通过 CLI `banzi reload` 或 Web UI（`daemon/reload`）显式加载已保存的配置和规则正文。 | 启动和手动重载时一起加载规则正文。Web 保存后可继续编辑，重载失败保留上次生效配置。 | 设计已归入[方案设计与实现 第 3.4 节](design/banzi-03-方案设计与实现.md#34-手动配置重载banzi-reload--daemonreload)，已接通 CLI 与已认证的 Web 连接。 |
 | 73 | 仓库规则文件（R-MEM-5） | 允许在仓库规则文件末尾追加项目说明，须保留原文并遵守项目组通用规则。通用规则通过系统提示词送达。 | 当前按文件名拒绝编辑的审批也会拒绝追加，创建 worktree 时还可能生成 `AGENTS.md`。 | 待按[规则文件保护设计](memory-system.md)调整并验证。 |
+| 74 | 手动分发技能与提炼记忆（R-SKILL-3、R-MEM-3） | 通过 CLI 或 Web 手动同步成员私有技能，忙碌成员返回活跃会话。结束任务后可手动提炼草稿，用户审核归档后才进入正式记忆。 | CLI 与 Web 共用协议 v10。 | 已接通，自动化验收使用 fake 引擎。 |
 
 任意回复分叉尚需确定历史截点及引擎能力契约。现行引擎接口可处理会话级恢复与分叉，未提供从指定回复截断后分叉的统一语义。
 
@@ -472,6 +473,11 @@ App 是独立开发线;pi/opencode/自研 agent 和定期记忆整理仍属于�
 - **第 8 节里标"待确认"的各条。**
 
 ## 10. 验证记录
+
+### 2026-12-05 手动重载、技能同步与记忆审核
+
+- CLI 和浏览器均使用协议 v10。浏览器与真实 daemon 的联调覆盖保存规则、预览生效提示词、重载失败时保留旧配置、成员技能选配与同步，以及结束任务后手动提炼、编辑草稿和带标签归档。
+- 使用本机 skit 中心和测试 Git 库执行 `banzi skills sync`，核对了私有目录中的技能正文、`_lib` 脚本和来源提交号。Rust 集成测试覆盖成员忙碌时跳过、同步失败保留旧版本、新增外部仓库首次建树时记录基准，以及重载后撤销记忆块挂载。
 
 ### 2026-12-02 后端审核跟进
 

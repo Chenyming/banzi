@@ -13,12 +13,45 @@ pub(super) fn valid_name(s: &str) -> bool {
 }
 pub fn validate_team(global: &GlobalConfig, team: &TeamConfig, check_fs: bool) -> Vec<String> {
     let mut errors = Vec::new();
+    if let Some(blocks) = &team.memory.blocks {
+        let project = format!("team:{}", team.name);
+        let mut seen = BTreeSet::new();
+        for block in blocks {
+            if !seen.insert(block)
+                || !(block == "global"
+                    || block == &project
+                    || global.memory.blocks.contains_key(block))
+            {
+                errors.push(format!("无效或重复挂载的记忆块: {block}"));
+            }
+        }
+    }
     if !valid_name(&team.name) {
         errors.push("项目组名称必须是普通路径段".into());
     }
     for member in &team.members {
         if !valid_name(&member.id) {
             errors.push(format!("成员 ID 无效:{}", member.id));
+        }
+    }
+    for (id, selected, preload) in team
+        .members
+        .iter()
+        .map(|m| (m.id.as_str(), &m.skills, &m.preload))
+        .chain(std::iter::once((
+            "superagent",
+            &team.superagent.skills,
+            &team.superagent.preload,
+        )))
+    {
+        if let Ok((_, agent)) = global.agent_for(team, id)
+            && let Some(name) = preload
+                .iter()
+                .find(|n| !selected.contains(n) && !agent.skills.contains(n))
+        {
+            errors.push(format!(
+                "成员 {id} 的 preload 技能 {name} 未在 skills 中登记"
+            ));
         }
     }
     // 每个项目组有且只有一个 superagent:位置是固定的,这里只检查放上去的 agent 定义。

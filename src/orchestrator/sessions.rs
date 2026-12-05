@@ -105,18 +105,12 @@ impl Orchestrator {
         let member = team
             .member(info.member.as_str())
             .ok_or_else(|| Error::Config("成员已删除".into()))?;
-        let (_, agent) = config.global.agent_for(team, info.member.as_str())?;
         let loaded = self
-            .load_skills(
-                &info.team,
-                None,
-                None,
-                crate::skills::member_preload(agent, member),
-            )
+            .load_skills(&info.team, None, None, &info.member, member.preload.clone())
             .await?;
         let mut system = format!(
             "{}\n{}",
-            self.team_rules(team)?,
+            team.rules_text.clone(),
             self.memory.injection(&info.team).await?
         );
         for skill in &loaded {
@@ -150,8 +144,7 @@ impl Orchestrator {
                 extra_deny_tools: vec![],
                 mcp_servers: Default::default(),
                 skills: crate::skills::session_skills(
-                    &config.global.skills,
-                    &crate::skills::member_scope(agent, member),
+                    &self.dirs.member_skills(&info.team, &info.member),
                 )?,
                 max_turns: None,
                 resume,

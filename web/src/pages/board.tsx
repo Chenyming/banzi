@@ -1,3 +1,4 @@
+import { ReloadConfig, PromptFiles, SkillPicker, MemoryInbox } from '../components/team-settings'
 import { Activity, ArrowLeft, ChevronRight, FolderCode, LayoutGrid, Radio, Wrench } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AttentionList } from '../components/attention'
@@ -62,7 +63,7 @@ export function BoardPage({ actions, teamPage, taskPage, create, nav }: {
         {board && <div className="row wrap"><span className="badge brand mono"><Activity size={14} /> Slots {board.agents_running}/{board.agents_max}</span>
           <span className="badge muted mono">排队 {queued.length}</span></div>}
       </div>
-      <Button variant="primary" onClick={create} disabled={!ready || !teams.some(team => team.ok)}>＋ 新建任务</Button>
+      <div className="row wrap"><ReloadConfig /><Button variant="primary" onClick={create} disabled={!ready || !teams.some(team => team.ok)}>＋ 新建任务</Button></div>
     </header>
     <div className="page-body board-body stack">
       <section aria-labelledby="board-attention" className="stack">
@@ -115,6 +116,26 @@ export function TeamPage({ team, nav, back, actions, taskPage, create, files }: 
   const [error, setError] = useState<string>()
   const [busy, setBusy] = useState(false)
   const [health, setHealth] = useState<unknown>()
+  const [syncing, setSyncing] = useState(false)
+  const [syncResult, setSyncResult] = useState('')
+  async function syncSkills() {
+    setSyncing(true)
+    try {
+      const results = await rpc<{ member: string; status: string; changes?: { added: string[]; updated: string[]; removed: string[] }; error?: string; active?: { task?: string; session: string }[] }[]>('skills/sync', { team: team.name })
+      setSyncResult(results.map(item => {
+        if (item.status === 'skipped') return item.member + '：有活跃会话，已跳过 ' + item.active?.map(s => s.task ?? s.session).join('、')
+        if (item.status === 'failed') return item.member + '：' + item.error
+        const changes = item.changes
+        const details = changes && [
+          changes.added.length && '新增 ' + changes.added.join('、'),
+          changes.updated.length && '更新 ' + changes.updated.join('、'),
+          changes.removed.length && '移除 ' + changes.removed.join('、'),
+        ].filter(Boolean).join('，')
+        return item.member + '：已同步' + (details ? '（' + details + '）' : '')
+      }).join('。'))
+    } catch (error) { setSyncResult(explain(error)) }
+    finally { setSyncing(false) }
+  }
   const board = useData(s => s.board)
   const ready = useData(s => s.connection.phase === 'ready')
   const running = board?.running.filter(tree => tree.task.team === team.name) ?? []
@@ -171,6 +192,7 @@ export function TeamPage({ team, nav, back, actions, taskPage, create, files }: 
       </section>
       <section className="stack">
         <div className="row spread wrap"><h2 className="section-title"><Wrench size={17} /> Team 配置</h2>
+          <ReloadConfig /><Button disabled={!ready || syncing || !team.ok} onClick={syncSkills}>同步技能</Button>
           <Button disabled={!ready} onClick={async () => {
             try {
               const data = await rpc<{ engines: Record<string, unknown> }>('teams/check')
@@ -179,6 +201,10 @@ export function TeamPage({ team, nav, back, actions, taskPage, create, files }: 
               void refreshTeams()
             } catch (error) { setError(explain(error)) }
           }}>检查配置与引擎</Button></div>
+        <MemoryInbox key={'MemoryInbox-' + team.name} team={team.name} ready={ready} />
+        <SkillPicker key={'SkillPicker-' + team.name} team={team} ready={ready} />
+        <PromptFiles key={'PromptFiles-' + team.name} team={team} ready={ready} />
+        {syncResult && <p role="status">{syncResult}</p>}
         <div className="card padded stack">
           <p className="muted">在服务器的 TOML 文件中修改根目录、初始化命令、成员与权限，保存后由 daemon 热加载。</p>
           {team.errors.map((error, index) => <Problem key={index} message={error} />)}

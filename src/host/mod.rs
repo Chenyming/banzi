@@ -232,7 +232,12 @@ impl Host {
                 .find(|n| !running.values().any(|r| r.slot == *n))
                 .ok_or_else(|| Error::LimitExceeded("没有空闲实例槽位".into()))?
         };
-        let definition = definition(&config, &request.team, request.instance.member.as_str())?;
+        let definition = definition(
+            &self.dirs,
+            &config,
+            &request.team,
+            request.instance.member.as_str(),
+        )?;
         let (engine_name, mut spec) = spec::build(&self.dirs, &config, &request)?;
         spec.env
             .insert("BANZI_PORT_BASE".into(), port_base(slot).to_string());
@@ -522,6 +527,7 @@ impl Host {
             .ok_or_else(|| Error::NotFound("实例不存在".into()))?;
         Ok(entry.restart
             || definition(
+                &self.dirs,
                 &self.config.current(),
                 &entry.team,
                 entry.instance.member.as_str(),
@@ -555,7 +561,7 @@ impl Host {
             return Ok(None);
         };
         let config = self.config.current();
-        if definition(&config, team, member)? != signature
+        if definition(&self.dirs, &config, team, member)? != signature
             || serde_json::to_string(&provider.tools(new)?)? != schema
         {
             return Ok(None);
@@ -621,7 +627,16 @@ impl Host {
     }
 }
 
-fn definition(config: &crate::config::Config, team: &TeamId, member: &str) -> Result<String> {
+fn definition(
+    dirs: &Dirs,
+    config: &crate::config::Config,
+    team: &TeamId,
+    member: &str,
+) -> Result<String> {
+    let installed = crate::skills::read_manifest(
+        &dirs.member_skills(team, &crate::ids::MemberId::from(member)),
+    )?
+    .map(|m| m.skills);
     let team = config.team(team)?;
     let (_, agent) = config.global.agent_for(team, member)?;
     use sha2::{Digest, Sha256};
@@ -641,8 +656,8 @@ fn definition(config: &crate::config::Config, team: &TeamId, member: &str) -> Re
         .collect::<BTreeMap<_, _>>();
     let definition = serde_json::json!({
         "engine":agent.engine,"adapter":config.global.engines.get(&agent.engine),"model":agent.model,"mode":agent.mode,"thinking":agent.thinking,
-        "options":agent.options,"allow_tools":agent.allow_tools,"deny_tools":agent.deny_tools,"mcp":servers,"skills":scope,"skills_config":config.global.skills,
-        "bindings":bindings,"prompt_file":agent.prompt_file,"rules_file":team.rules_file,"extra_rules":member.is_none().then_some(&team.superagent.extra_rules),
+        "options":agent.options,"allow_tools":agent.allow_tools,"deny_tools":agent.deny_tools,"mcp":servers,"skills":scope,"installed_skills":installed,"skills_config":config.global.skills,
+        "bindings":bindings,"prompt":agent.prompt_text,"rules":team.rules_text,"extra_rules":member.is_none().then_some(&team.superagent.extra_rules),
         "auth":config.global.auth,"isolate_native":config.global.memory.isolate_native
     });
     Ok(format!(

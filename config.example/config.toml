@@ -53,7 +53,7 @@ mode = "workspace-write"
 thinking = "high"                 # 思考深度;取值由引擎决定,原样传给适配器
 # mcp = ["context7"]             # 按需启用外部 MCP
 skill_scope = { tags = ["git"] }  # 能检索到的技能范围
-skills = ["git-commit"]           # 每次启动都预加载的技能
+skills = ["git-commit"]           # 角色自带的技能，手动同步后供成员使用
 # options = { … }                 # 其余引擎特有的配置,键值原样传给适配器
 
 [agents.reviewer]
@@ -77,7 +77,7 @@ agent = "orchestrator"
 [skills]
 mode = "native"                          # native | center
 local_library = "~/.config/banzi/skills"
-skit = "skit"                        # 技能中心工具;同一个可执行文件:`skit mcp` 作为本地 MCP 注入,`skit load` 用于预加载
+skit = "skit"                        # 技能中心工具;选配时调用 `skit search`，同步时调用 `skit load`
 cache = "~/.cache/skit"
 
 [auth]

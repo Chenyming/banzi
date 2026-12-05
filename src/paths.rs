@@ -76,6 +76,9 @@ impl Dirs {
     pub fn direct_session(&self, session: &SessionId) -> PathBuf {
         self.data.join("sessions").join(session.as_str())
     }
+    pub fn daemon_lock(&self) -> PathBuf {
+        self.data.join("daemon.lock")
+    }
     pub fn daemon_log(&self) -> PathBuf {
         self.data.join("logs/banzi.log")
     }
@@ -93,6 +96,9 @@ impl Dirs {
     }
     pub fn member_home(&self, team: &TeamId, member: &MemberId) -> PathBuf {
         self.team(team).join("homes").join(member.as_str())
+    }
+    pub fn member_skills(&self, team: &TeamId, member: &MemberId) -> PathBuf {
+        self.member_home(team, member).join("synced-skills")
     }
     pub fn instance_cache(&self, team: &TeamId, instance: &InstanceId) -> PathBuf {
         self.team(team).join("cache").join(instance.to_string())

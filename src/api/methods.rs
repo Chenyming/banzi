@@ -74,6 +74,17 @@ pub const FILES_READ: &str = "files/read";
 
 // ---- 记忆 ----
 pub const MEMORY_PROPOSALS: &str = "memory/proposals";
+pub const INBOX_LIST: &str = "memory/inbox_list";
+pub const INBOX_READ: &str = "memory/inbox_read";
+pub const INBOX_ARCHIVE: &str = "memory/inbox_archive";
+pub const INBOX_DISCARD: &str = "memory/inbox_discard";
+pub const MEMORY_EXTRACT: &str = "memory/extract";
+pub const PROMPTS_PREVIEW: &str = "prompts/preview";
+pub const PROMPTS_GET: &str = "prompts/get";
+pub const PROMPTS_SAVE: &str = "prompts/save";
+pub const SKILLS_CATALOG: &str = "skills/catalog";
+pub const SKILLS_SAVE: &str = "skills/save";
+pub const SKILLS_SYNC: &str = "skills/sync";
 pub const MEMORY_DECIDE: &str = "memory/decide";
 
 // ---- 熔断 ----
@@ -85,10 +96,10 @@ pub const DEVICES_ADD: &str = "devices/add";
 pub const DEVICES_LIST: &str = "devices/list";
 pub const DEVICES_REVOKE: &str = "devices/revoke";
 
-// ---- [补] 服务管理(只允许本机 socket 调用)----
+// ---- 服务管理（重启仅限本机）----
 /// `banzi restart [--drain]`(R-REC0-5)。
 pub const DAEMON_RESTART: &str = "daemon/restart";
-/// 手动触发配置重载(文件监视实现之前的替代)。
+/// CLI 和已授权的 Web 客户端手动加载配置。
 pub const DAEMON_RELOAD: &str = "daemon/reload";
 
 // ---- [补] 工具转接(只允许 `banzi mcp` 转接程序调用;只承载 agent 对 banzi 工具的调用,方案 4.2)----

@@ -8,10 +8,18 @@ use std::collections::BTreeMap;
 #[serde(deny_unknown_fields)]
 pub struct TeamConfig {
     pub name: String,
+    #[serde(skip)]
+    pub config_path: std::path::PathBuf,
     #[serde(default)]
     pub aliases: Vec<String>,
     /// 项目组规则,相对配置目录;写进系统提示词和 worktree 的 AGENTS.md(方案 6.1)。
     pub rules_file: Option<String>,
+    #[serde(skip)]
+    pub rules_text: String,
+    #[serde(default)]
+    pub memory: TeamMemory,
+    #[serde(default)]
+    pub skills: TeamSkills,
     #[serde(default)]
     pub roots: BTreeMap<String, RootConfig>,
     #[serde(default)]
@@ -30,6 +38,23 @@ pub struct TeamConfig {
     pub templates: Vec<TemplateConfig>,
 }
 
+#[derive(Debug, Default, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TeamSkills {
+    pub source: Option<SkillSource>,
+}
+#[derive(Debug, Copy, Clone, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SkillSource {
+    Skit,
+    Local,
+}
+
+#[derive(Debug, Default, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TeamMemory {
+    pub blocks: Option<Vec<String>>,
+}
 impl TeamConfig {
     pub fn member(&self, id: &str) -> Option<&MemberConfig> {
         self.members.iter().find(|member| member.id == id)
@@ -102,6 +127,8 @@ pub struct TeamSuperagentConfig {
     pub extra_rules: Option<String>,
     /// 在 agent 定义的技能之外追加的。
     pub skills: Vec<String>,
+    #[serde(default)]
+    pub preload: Vec<String>,
 }
 
 impl Default for TeamSuperagentConfig {
@@ -113,6 +140,7 @@ impl Default for TeamSuperagentConfig {
             max_workers: 4,
             extra_rules: None,
             skills: Vec::new(),
+            preload: Vec::new(),
         }
     }
 }
@@ -174,6 +202,8 @@ pub struct MemberConfig {
     /// 在 agent 定义的技能之外追加预加载的(项目专属的技能)。只能加,不能减。
     #[serde(default)]
     pub skills: Vec<String>,
+    #[serde(default)]
+    pub preload: Vec<String>,
     /// 在 agent 定义的技能范围之外追加的。
     #[serde(default)]
     pub skill_scope: SkillScope,

@@ -97,25 +97,7 @@ impl EngineAdapter for CodexAppServer {
         if source.exists() && !auth.exists() {
             symlink(&source, &auth)?;
         }
-        let skills = spec.home.join("skills");
-        std::fs::create_dir_all(&skills)?;
-        for path in &spec.skill_dirs {
-            let path = std::fs::canonicalize(path)?;
-            let name = path
-                .file_name()
-                .ok_or_else(|| Error::Config("技能目录没有名称".into()))?;
-            let link = skills.join(name);
-            if link.symlink_metadata().is_ok() {
-                if std::fs::canonicalize(&link)? != path {
-                    return Err(Error::Config(format!(
-                        "技能目录名称冲突:{}",
-                        name.to_string_lossy()
-                    )));
-                }
-            } else {
-                symlink(path, &link)?;
-            }
-        }
+        super::link_private_skills(&spec.home.join("skills"), &spec.skill_dirs)?;
         let config = json!({"features":{"code_mode":false,"multi_agent":false,"plugins":false,"memories":!spec.isolate_native_memory},"skills":{"bundled":{"enabled":false}},"memories":{"generate_memories":!spec.isolate_native_memory,"use_memories":!spec.isolate_native_memory}});
         let config: toml::Value = serde_json::from_value(config)?;
         std::fs::write(

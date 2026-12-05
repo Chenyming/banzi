@@ -250,30 +250,12 @@ impl EngineAdapter for AgyHeadless {
     }
 
     fn prepare_home(&self, spec: &HomeSpec) -> Result<()> {
-        use std::os::unix::fs::{PermissionsExt, symlink};
+        use std::os::unix::fs::PermissionsExt;
 
         std::fs::create_dir_all(&spec.home)?;
         std::fs::set_permissions(&spec.home, std::fs::Permissions::from_mode(0o700))?;
 
-        let skills_root = spec.home.join("runtime").join(".agents").join("skills");
-        std::fs::create_dir_all(&skills_root)?;
-        for path in &spec.skill_dirs {
-            let path = std::fs::canonicalize(path)?;
-            let name = path
-                .file_name()
-                .ok_or_else(|| Error::Config("技能目录没有名称".into()))?;
-            let link = skills_root.join(name);
-            if link.symlink_metadata().is_ok() {
-                if std::fs::canonicalize(&link)? != path {
-                    return Err(Error::Config(format!(
-                        "技能目录名称冲突:{}",
-                        name.to_string_lossy()
-                    )));
-                }
-            } else {
-                symlink(path, &link)?;
-            }
-        }
+        super::link_private_skills(&spec.home.join("runtime/.agents/skills"), &spec.skill_dirs)?;
         Ok(())
     }
 

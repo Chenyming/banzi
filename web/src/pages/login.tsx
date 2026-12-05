@@ -46,7 +46,7 @@ export function Login({ embedded = false }: { embedded?: boolean }) {
 
   if (embedded) return form
   return <div className="login-screen">
-    <div className="login-top"><Brand /><span className="mono badge muted">协议 v9</span></div>
+    <div className="login-top"><Brand /><span className="mono badge muted">协议 v10</span></div>
     <main className="login-card card stack">
       <div className="login-heading">
         <span className="login-icon"><Cable size={24} strokeWidth={1.7} /></span>

@@ -62,7 +62,7 @@ use crate::config::watch::ConfigHandle;
 use crate::error::Result;
 use crate::event::{EngineEvent, PermissionRequest, QuestionRequest};
 use crate::host::Host;
-use crate::ids::{AssignmentId, AttentionId, SessionId, TaskId, TeamId};
+use crate::ids::{AssignmentId, AttentionId, MemberId, SessionId, TaskId, TeamId};
 use crate::memory::Memory;
 use crate::notify::Notifier;
 use crate::paths::Dirs;
@@ -107,7 +107,7 @@ pub struct Orchestrator {
     pub router: Arc<Router>,
     pub memory: Arc<Memory>,
     pub notifier: Notifier,
-    #[allow(dead_code)]
+    reloading: std::sync::Mutex<()>,
     runtime: Mutex<Runtime>,
     pub(crate) self_ref: std::sync::OnceLock<std::sync::Weak<Self>>,
     scheduling: tokio::sync::Mutex<()>,
@@ -119,27 +119,83 @@ pub struct Orchestrator {
 }
 
 impl Orchestrator {
-    pub fn config_reloaded(&self, outcome: crate::config::watch::ReloadOutcome) -> Result<()> {
+    pub fn preview_prompt(&self, team: &TeamId, member: &MemberId) -> Result<String> {
         let config = self.config.current();
-        if outcome.error.is_none() {
-            self.notifier.reload(&config.global.notify);
+        let team = config.team(team)?;
+        let (_, agent) = config.global.agent_for(team, member.as_str())?;
+        let instructions = match team.member(member.as_str()) {
+            Some(m) => prompts::member_system_prompt(
+                team,
+                m,
+                config.global.description_of(m),
+                &team.rules_text,
+            ),
+            None => prompts::superagent_task_system_prompt(
+                team,
+                "<任务 ID>",
+                "<任务目标>",
+                std::path::Path::new("<任务计划路径>"),
+            ),
+        };
+        Ok(agent.system_prompt(&instructions).unwrap_or_default())
+    }
+    pub fn prompt_file(&self, scope: crate::config::PromptScope, target: &str) -> Result<String> {
+        Ok(std::fs::read_to_string(
+            self.config
+                .current()
+                .prompt_path(&self.dirs, scope, target)?,
+        )?)
+    }
+
+    pub fn save_prompt(
+        &self,
+        scope: crate::config::PromptScope,
+        target: &str,
+        previous: &str,
+        content: &str,
+    ) -> Result<()> {
+        use std::io::Write;
+        let _guard = self
+            .reloading
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let path = self
+            .config
+            .current()
+            .prompt_path(&self.dirs, scope, target)?
+            .canonicalize()?;
+        if std::fs::read_to_string(&path)? != previous {
+            return Err(crate::Error::InvalidState(
+                "规则已被修改，请重新读取后保存".into(),
+            ));
         }
-        let broken: Vec<_> = config
-            .teams
-            .iter()
-            .filter_map(|(team, entry)| match entry {
-                crate::config::TeamEntry::Broken { errors } => {
-                    Some(serde_json::json!({"team":team,"errors":errors}))
-                }
-                _ => None,
-            })
-            .collect();
+        let mut file = tempfile::NamedTempFile::new_in(
+            path.parent()
+                .ok_or_else(|| crate::Error::Config("规则文件缺少父目录".into()))?,
+        )?;
+        file.as_file()
+            .set_permissions(path.metadata()?.permissions())?;
+        file.write_all(content.as_bytes())?;
+        file.as_file().sync_all()?;
+        file.persist(path).map_err(|e| e.error)?;
+        Ok(())
+    }
+    pub fn reload_config(&self) -> Result<crate::config::watch::ReloadOutcome> {
+        let _guard = self
+            .reloading
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let outcome = self.config.reload_report();
+        if outcome.ok {
+            self.notifier.reload(&self.config.current().global.notify);
+        }
         let mut event = crate::store::events::BusinessEvent::new(
             crate::store::events::EventKind::ConfigChanged,
             crate::store::events::Actor::System,
         );
-        event.data = serde_json::json!({"generation":outcome.generation,"ok":outcome.error.is_none(),"error":outcome.error,"broken_teams":broken});
-        self.mutate(event, |_| Ok(()))
+        event.data = serde_json::to_value(&outcome)?;
+        self.mutate(event, |_| Ok(()))?;
+        Ok(outcome)
     }
 
     pub fn new(
@@ -162,6 +218,7 @@ impl Orchestrator {
             runtime: Mutex::new(Runtime::default()),
             self_ref: std::sync::OnceLock::new(),
             scheduling: tokio::sync::Mutex::new(()),
+            reloading: std::sync::Mutex::new(()),
             launching: tokio::sync::Mutex::new(()),
             merging: tokio::sync::Mutex::new(()),
             memory_decisions: tokio::sync::Mutex::new(()),
