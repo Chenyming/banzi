@@ -436,7 +436,7 @@ Web 首版遵循 `gui-spec.md` v0.15 的五标签与全宽 Agents 布局。`web-
 | 69 | 已实现 | 仓库级 Worktree `setup_hook`：Team `roots` 配置支持可选初始化脚本，创建成员 worktree 时自动执行并输出日志（见 `docs/gui-spec.md` §4.5） |
 | 70 | 已实现 | 结构化审批/提问载荷升级：`permission` 增加可选 `proposed_diff` 预览，`question` 增加可选 `options` 多选决策数组（见 `docs/gui-spec.md` §4.5） |
 | 71 | 已定稿 | GUI 视觉与交互终版定稿为方向 A（One Dark/Light + `shadcn/ui` New York + 非原生 `Select` + 三端统一 Web 架构），终版可交互原型已留存 `docs/prototypes/banzi-gui-direction-a.html`，规格见 `docs/gui-spec.md` v0.15 |
-| 72 | 手动配置重载（R-TEAM-1） | 运行期间由用户显式执行 `banzi reload` 加载已保存的配置和规则正文。 | 当前 daemon 仍监视配置目录，Prompt 和项目规则仍有直接从磁盘读取的入口。 | 设计已更新，运行时调整待实现。见[配置重载与已有任务](agent-data-exchange.md)。 |
+| 72 | 手动配置重载（R-TEAM-1） | 运行期间由用户通过 CLI `banzi reload` 或 Web UI（`daemon/reload`）显式加载已保存的配置和规则正文。 | 当前 daemon 仍监视配置目录，Prompt 和项目规则仍有直接从磁盘读取的入口。 | 设计已归入[方案设计与实现 第 3.4 节](design/banzi-03-方案设计与实现.md#34-手动配置重载banzi-reload--daemonreload)，运行时调整待实现。 |
 | 73 | 仓库规则文件（R-MEM-5） | 允许在仓库规则文件末尾追加项目说明，须保留原文并遵守项目组通用规则。通用规则通过系统提示词送达。 | 当前按文件名拒绝编辑的审批也会拒绝追加，创建 worktree 时还可能生成 `AGENTS.md`。 | 待按[规则文件保护设计](memory-system.md)调整并验证。 |
 
 任意回复分叉尚需确定历史截点及引擎能力契约。现行引擎接口可处理会话级恢复与分叉，未提供从指定回复截断后分叉的统一语义。

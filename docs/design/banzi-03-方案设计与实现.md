@@ -445,11 +445,31 @@ prompt = "审查 {版本} 相对上一个 tag 的改动，按需请求构建已�
 - **superagent 位置有且只有一个:** 项目组的 `[superagent] agent` 指定放哪个定义,不写用全局 `[superagent] agent`,两处都没有时配置无效。superagent 和成员用同一种定义;编排工具、禁改文件、禁执行命令、禁起子 agent 由系统按位置加上(第 4.1 节),不写在定义里,定义也不能叫 `superagent`。
 - **分层覆盖:** 全局 → 项目组 → 任务模板 → 这一次任务的临时修改。
 - **权限取最严:** `max_access = "read"` 的路径只允许 `read` 模式;`direct_write = "off"` 的路径不允许 `direct`;`worktree` 要求路径是 Git 仓库。每个成员只有一个工作目录(`workdirs` 的通用成员在分派时确定),`read` 中列出的其他路径只读。
-- **校验:** `banzi teams check` 和热加载时都校验:引用不存在的路径、agent 定义、成员或工具;模式与路径冲突;路径不存在;工具引用的命令在对应路径中不存在;`read` 模式的成员配置了命令工具(它的 cwd 是源码路径本身,不能在那里跑编译);schema 无效。出错的项目组标红并说明原因,不影响其他项目组。
+- **校验:** `banzi teams check` 和手动重载（`banzi reload` / `daemon/reload`）时都校验:引用不存在的路径、agent 定义、成员或工具;模式与路径冲突;路径不存在;工具引用的命令在对应路径中不存在;`read` 模式的成员配置了命令工具(它的 cwd 是源码路径本身,不能在那里跑编译);schema 无效。出错的项目组标红并说明原因,不影响其他项目组。
 - **能力目录校验。** `teams check` 校验能力 ID 和生成的工具名是否唯一，检查输入与结果 schema、请求方名单和成员声明的能力是否已登记。`history_match_fields` 中的字段须在输入 schema 中声明。成员声明能力表明它可以被分派该类工作，任务范围、工作目录及工具权限仍在分派时校验。需委派能力的请求方直接执行权限按第 4.7 节约束。
-- **手动重载。** 用户执行 `banzi reload` 后，新分派和工具请求使用新配置。成员的进程级设置在实例空闲后重启生效。各配置项的具体生效时机见[配置重载与已有任务](../agent-data-exchange.md)。
+- **手动重载。** 用户通过 CLI `banzi reload` 或 Web UI（`daemon/reload` RPC）手动触发重载后，新分派和工具请求使用新配置。成员的进程级设置在实例空闲后重启生效。各配置项的完整生效时机见第 3.4 节。
 - **配置不能被 agent 修改:** 配置目录不在任何成员可写的路径下。
 - **密钥不写进配置:** 只写环境变量名。
+
+### 3.4 手动配置重载（`banzi reload` / `daemon/reload`）
+
+daemon 启动时加载配置。运行期间，用户可以先编辑并保存多份文件（或在 Web UI 保存 Prompt / 项目组配置），全部准备好后手动执行 `banzi reload` 或在 Web UI 触发 `daemon/reload` RPC，重新读取全局配置、项目组、模板和引用的 Prompt 规则正文。保存到磁盘后、手动重载前，运行时继续使用上次加载的配置。
+
+全局加载失败时继续使用上一份快照。单个项目组校验失败时，该组标记为不可用，其余有效项目组采用新配置。重载事件包含配置代数、结果和出错项目组。[加载器](../../src/config/mod.rs) · [重载事件](../../src/orchestrator/mod.rs)
+
+**实现差异。** 当前 daemon 仍会启动配置目录监视器，创建会话和读取项目规则时也会直接读 Markdown 文件。落实本设计时，应移除后台配置重载入口，并让这些运行时读取使用启动或手动 reload 时加载的正文。[配置监视入口](../../src/daemon.rs) · [角色 Prompt 读取](../../src/host/spec.rs) · [项目规则读取](../../src/orchestrator/task_flow.rs)
+
+| 生效点 | 配置及对已有工作的影响 |
+| --- | --- |
+| 下一次通知、设备链接或配置查询 | `notify.ntfy_url` 在成功重载后更新；新设备链接使用最新的 `gateway.public_url`。项目组列表、别名、成员及路径查询读取当前配置。 |
+| 下一次分派、工具或授权请求 | 成员与工作目录绑定、`roots` 的访问与直接写入条件、命令工具、能力目录及其参数和调用额度、成员授权覆盖和全局 `policies` 在对应操作中读取。登记命令使用本次调用的定义，`setup_hook` 在需要初始化工作树时使用。执行中的命令继续使用启动时的参数。 |
+| 工具表送达引擎 | daemon 在每次 banzi 工具调用前校验当前可用工具。引擎侧工具列表在启动或分派续接时刷新；支持 `live_tool_update` 的适配器可在刷新时更新列表，其余适配器在可安全重启时加载。reload 本身完成配置替换后，不会向所有活跃会话广播新工具表。[调用校验](../../src/tools/mod.rs) · [续接处理](../../src/orchestrator/assign_flow.rs) |
+| 下一次调度、熔断判断或周期维护 | `limits`、成员实例与任务并发上限、`breakers`、空闲回收、`records.raw_retention_days` 和 `workspace.cache_disk_limit_gb` 按各自检查时机生效。调低任务限额或分派墙钟上限可能让正在运行的任务挂起或分派超时。传给引擎的 `max_turns` 则在会话启动时设置。[周期维护](../../src/orchestrator/recovery.rs) |
+| 创建任务或会话 | 任务创建时记录模板生成的目标、驱动方、计划审批开关和代分派模板快照；后续分派仍按当前模板的成员范围校验。新会话按当前位置解析 Agent 或默认 superagent 定义，加载引擎命令及参数、模型、模式、思考深度、引擎选项、MCP、原生工具范围、实例环境、技能配置和原生记忆隔离配置。凭据来源路径在准备实例 home 时读取，已有凭据链接的处理取决于适配器。[任务创建](../../src/orchestrator/task_flow.rs) · [实例启动](../../src/host/mod.rs) |
+| Prompt 与规则正文 | 新会话从生效配置中拼装 `prompt_file`、`rules_file` 和适用的 `extra_rules`。已有会话保留启动时的系统提示词，运行中成员可用 `team_info` 读取最近一次成功加载的项目规则。 |
+| daemon 启动与恢复 | `gateway.listen` 和 `gateway.socket` 在 daemon 启动时绑定，变更监听地址须重启 daemon。`recovery.auto_resume` 在下次启动恢复时读取。[监听绑定](../../src/daemon.rs) · [启动恢复](../../src/orchestrator/recovery.rs) |
+
+**专题方案的生效点。** v2 技能清单在手动 reload 后生效，私有技能副本由用户手动同步，随后启动的实例加载已同步版本。v2 记忆工具按最近一次手动加载的挂载清单校验每次调用，已卸载的 Block 从下一次调用起停止提供内容，已经进入会话的文本仍保留在上下文中；已有任务的外部路径处理见[已有任务的外部路径](../agent-data-exchange.md)。[技能同步设计](../skills-integration.md) · [记忆挂载设计](../memory-system.md)
 
 ## 4. 编排
 

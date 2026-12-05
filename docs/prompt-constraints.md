@@ -70,7 +70,7 @@ L1 `system_prompt` 在上下文压缩（compaction）时不会丢失，但 L2 �
 2. **Web UI 在线修改与拼装预览**：
    - **可编辑对象**：支持在 Web UI 直接编辑并保存各 Agent 角色定义（`prompt_file` Markdown）以及项目组规则（`team rules` / `superagent.extra_rules`）；
    - **平台硬协议只读保护**：顶层的「平台通用团队协作协议」在 UI 中以**只读区块**展示，防止误删 `report` / 禁私聊等基础约束导致编排失效；
-   - **完整拼装预览与生效时机**：提供单成员完整 System Prompt 预览与估算字符/token 数。保存将修改写回对应文件；用户手动执行 `banzi reload` 后，新启动的会话采用更新后的规则。已有会话保留启动时的系统提示词。
+   - **完整拼装预览与生效时机**：提供单成员完整 System Prompt 预览与估算字符/token 数。保存将修改写回对应文件；用户在 Web UI 点击重载（`daemon/reload`）或执行 `banzi reload` 后，新启动的会话采用更新后的规则。已有会话保留启动时的系统提示词。
 
 ---
 

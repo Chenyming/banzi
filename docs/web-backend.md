@@ -248,6 +248,8 @@ stateDiagram-v2
      - `prompts/get { team?, agent? }`（读取平台通用协作协议只读文本、指定 Agent 的 `prompt_file` 与项目组 `rules` / `extra_rules`）；
      - `prompts/save { scope, target, content }`（仅写回登记的 `prompt_file` 或项目组规则文件，平台硬协议只读。用户手动执行 `banzi reload` 后，新会话使用新规则）；
      - `prompts/preview { team, member }`（返回该成员启动时最终拼装的完整 `system_prompt` 与估算长度）。
+   - **配置手动重载接口（`daemon/reload`，对 Web 开放，对齐 `banzi-03 §3.4`）**：
+     - `daemon/reload`（无参数；与 CLI `banzi reload` 共用同一后端重载流程，重新加载全局配置、项目组、模板与 Prompt/规则正文，返回配置代数、重载结果及校验失败的项目组列表）。
 3. **明确不纳入协议的非目标（对齐 `banzi-01` 与 `AGENTS.md`）**：
    - 不引入多用户/RBAC、不在服务端持久化 UI 个人偏好（主题/抽屉宽度放浏览器 `localStorage`）、不引入双向 PTY 终端流。
 4. **前端并发节流**：
