@@ -1,6 +1,6 @@
 # banzi Web 端后端与接入架构设计（协议 v9 / 同仓 `web/`）
 
-> 版本：v0.5（2026-12-01，明确 Web 1:1 同源与桌面/移动端多服务器边界），基于 banzi v0.5.0（首版 W1+W2 对接协议 v9；会话事件模型 `banzi-05`）。
+> 版本：v0.6（2026-12-05，补充 W3 记忆工作台 `memory/*`、项目组技能选配/空闲同步 `skills/*` 与提示词编辑 `prompts/*` 协议扩展规划），基于 banzi v0.5.0（首版 W1+W2 对接协议 v9；会话事件模型 `banzi-05`）。
 > 已确认前提：① 静态托管采用**反向代理**（Nginx / Caddy / frp）；② 前端代码**同仓演进**（`banzi/web/`）；③ 首版范围 **W1 + W2**（总览 + 待处理 + 会话 + 任务指挥台 + 工作区文件浏览）。
 > 配套文档：面向 UI/UX 设计师的独立需求与原语规范见 [banzi GUI 产品需求与设计原语规范（三端合一）](gui-spec.md)。
 
@@ -234,6 +234,20 @@ stateDiagram-v2
 2. **未来功能的独立扩展点（首版不实现，保持命名空间清晰）**：
    - **代码/文件名搜索**：后续可在 `workspace/*` 下新增 `workspace/search { root, query, limit? }`，不改动 `workspace/browse`。
    - **浏览器图片/文件附件**：避免把大文件 base64 塞进 16MiB JSON-RPC 帧；后续如需 Web 端发图，建议通过反代受令牌保护的上传端点或 `files/stage` 落盘至受控临时目录，再将返回的路径/ID 传入 `PromptBlock::Attachment`。
+   - **记忆工作台专用接口（`memory/*`，W3 规划，对齐 `docs/memory-system.md`）**：
+     - `memory/blocks`（列出已注册及项目组挂载的 Block 清单、优先级、描述与是否外部只读目录）；
+     - `memory/browse`、`memory/read`、`memory/search`。检索走 SQLite FTS5，`tags` 可传多个标签，匹配同时具备这些标签的条目。空查询按更新时间倒序。
+     - `memory/write`、`memory/delete`（仅限托管 Block 人工编辑/删除，提交落入 Git 历史）；
+     - `memory/inbox_list`、`memory/inbox_archive`、`memory/inbox_discard` 供用户审核草稿，归档时可保存正文和自定义 `tags` 列表。`memory/extract { task }` 供用户手动触发任务记忆提炼。
+     - 记忆目录继续保持不进入通用 `files/read` 白名单。
+   - **项目组技能选配与空闲同步接口（`skills/*`，W3 规划，对齐 `docs/skills-integration.md`）**：
+     - `skills/catalog { query?, tag? }`（调用 `skit` 返回可用技能列表与元信息供配置页勾选）；
+     - `skills/status { team }`（读取各成员私有技能目录 `.manifest.json` 版本快照及当前是否处于空闲态）；
+     - `skills/sync { team, member? }`（用户手动触发：仅对无活跃会话的成员原子拷贝更新私有技能目录，忙碌成员返回跳过原因与活跃任务 ID）。
+   - **System Prompt 编辑与拼装预览接口（`prompts/*`，W3 规划，对齐 `docs/prompt-constraints.md`）**：
+     - `prompts/get { team?, agent? }`（读取平台通用协作协议只读文本、指定 Agent 的 `prompt_file` 与项目组 `rules` / `extra_rules`）；
+     - `prompts/save { scope, target, content }`（仅写回登记的 `prompt_file` 或项目组规则文件，平台硬协议只读。用户手动执行 `banzi reload` 后，新会话使用新规则）；
+     - `prompts/preview { team, member }`（返回该成员启动时最终拼装的完整 `system_prompt` 与估算长度）。
 3. **明确不纳入协议的非目标（对齐 `banzi-01` 与 `AGENTS.md`）**：
    - 不引入多用户/RBAC、不在服务端持久化 UI 个人偏好（主题/抽屉宽度放浏览器 `localStorage`）、不引入双向 PTY 终端流。
 4. **前端并发节流**：

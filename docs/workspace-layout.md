@@ -79,8 +79,8 @@
 | `direct` | 源码目录本身 | `max_access = "write"` 且 `direct_write = "exclusive"` | 跨任务独占租约（同一目录同时仅 1 个分派写入）；Git 仓库用临时索引打检查点 |
 
 - **辅助只读路径**：成员配置中的 `read = [...]` 会以只读方式附加到会话的 `add_dirs`，用于跨仓库查阅接口或文档。
-- **`setup_hook` 初始化**：管理员可在 `[roots.<名称>]` 配置 `setup_hook`。首次新建成员 worktree 并写入规则后执行一次（超时 10 分钟），日志落盘到 `tasks/<任务>/records/tools/setup-<分派>.log`。
-- **受保护规则文件**：审批路径归一化后命中 `AGENTS.md` / `CLAUDE.md`（含嵌套、大小写变体及符号链接目标）时，系统优先拒绝写入，防止 agent 篡改项目级规则。
+- **`setup_hook` 初始化**：管理员可在 `[roots.<名称>]` 配置 `setup_hook`。首次新建成员 worktree 后执行一次（超时 10 分钟），日志落盘到 `tasks/<任务>/records/tools/setup-<分派>.log`。
+- **仓库规则文件。** 有写入职责的成员可在 `AGENTS.md` / `CLAUDE.md` 末尾追加符合项目组通用规则的说明，原文须完整保留。worktree 与直接写入模式的检查方式见[记忆系统设计第 3.5 节](memory-system.md)。
 
 ---
 
