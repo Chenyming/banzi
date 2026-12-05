@@ -3278,3 +3278,91 @@ async fn skill_sync_skips_running_member_and_new_worktree_uses_current_commit() 
     assert_eq!(rows[0]["status"], "skipped");
     assert_eq!(rows[0]["active"][0]["task"], task.as_str());
 }
+
+#[tokio::test]
+async fn concurrent_skill_sync_waits_for_the_same_member_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = setup(json!([]), "read").await;
+    let orch = &h.s.orchestrator;
+    let cache = h._dir.path().join("skit");
+    std::fs::create_dir(&cache).unwrap();
+    for version in ["older", "newer"] {
+        let path = cache.join(version);
+        std::fs::create_dir(&path).unwrap();
+        std::fs::write(
+            path.join("SKILL.md"),
+            format!("---\nname: demo\n---\n{version}"),
+        )
+        .unwrap();
+        std::fs::write(
+            cache.join(format!("{version}.json")),
+            json!({"path": path, "content":version, "digest":version, "commit":version})
+                .to_string(),
+        )
+        .unwrap();
+    }
+    let skit = cache.join("load");
+    std::fs::write(
+        &skit,
+        r#"#!/bin/sh
+set -eu
+cd "$SKIT_CACHE"
+if mkdir first 2>/dev/null; then
+    while [ ! -f release ]; do sleep 0.02; done
+    cat older.json
+else
+    cat newer.json
+fi
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&skit, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let global_path = orch.dirs.global_config();
+    let global = std::fs::read_to_string(&global_path).unwrap();
+    std::fs::write(
+        global_path,
+        format!("{global}\n[skills]\nmode='center'\nskit={skit:?}\ncache={cache:?}\n"),
+    )
+    .unwrap();
+    let path = orch.dirs.teams_config_dir().join("demo.toml");
+    let team_config = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("[superagent]", "[superagent]\nskills=['demo']");
+    std::fs::write(path, team_config).unwrap();
+    assert!(orch.reload_config().unwrap().broken_teams.is_empty());
+
+    let team = "demo".into();
+    let sync = |member| orch.sync_skills(me(), &team, Some(member));
+    let mut first = Box::pin(sync(MemberId::superagent()));
+    assert!(futures_util::poll!(&mut first).is_pending());
+    let limit = Duration::from_secs(5);
+    tokio::time::timeout(limit, async {
+        while !cache.join("first").exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let other = tokio::time::timeout(limit, sync("dev".into()))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(other[0]["status"], "synced");
+    let mut second = Box::pin(sync(MemberId::superagent()));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(150), &mut second)
+            .await
+            .is_err()
+    );
+    std::fs::write(cache.join("release"), "").unwrap();
+    let older = tokio::time::timeout(limit, first).await.unwrap().unwrap();
+    let newer = tokio::time::timeout(limit, second).await.unwrap().unwrap();
+    assert_eq!(older[0]["changes"]["added"], json!(["demo"]));
+    assert_eq!(newer[0]["changes"]["updated"], json!(["demo"]));
+    let manifest = orch
+        .dirs
+        .member_skills(&team, &MemberId::superagent())
+        .join("current/.manifest.json");
+    let installed: Value = serde_json::from_slice(&std::fs::read(manifest).unwrap()).unwrap();
+    assert_eq!(installed["skills"][0]["commit"], "newer");
+}

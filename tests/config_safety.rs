@@ -201,3 +201,93 @@ async fn saved_prompts_rules_and_memory_mounts_wait_for_explicit_reload() {
     );
     assert_eq!(before.team(&team).unwrap().rules_text, "规则一");
 }
+
+#[tokio::test]
+async fn published_memory_blocks_preserve_external_directories_and_summarize_the_body() {
+    use banzi::{config::watch::ConfigHandle, memory::Memory};
+    let (_dir, dirs) = files();
+    let team = "demo".into();
+    let external = dirs.data.join("wiki");
+    let global = dirs.global_memory();
+    let header =
+        "---\r\ntags: [design, review]\r\n---\r\n\r\n# 标题\r\n\r\n正文一\r\n正文二\r\n正文三";
+    for folder in ["proposals", "blocks", "_inbox", ".hidden"] {
+        std::fs::create_dir_all(external.join(folder)).unwrap();
+        std::fs::write(external.join(folder).join("published.md"), header).unwrap();
+    }
+    std::fs::write(external.join("plain.md"), "第一行\n\n第二行").unwrap();
+    std::fs::write(external.join("separator.md"), "---\n\n第一段\n---\n第二段").unwrap();
+    for folder in ["_inbox", "proposals", "blocks/local"] {
+        std::fs::create_dir_all(global.join(folder)).unwrap();
+        std::fs::write(global.join(folder).join("note.md"), "条目").unwrap();
+    }
+    symlink(global.join("_inbox"), dirs.data.join("inbox-alias")).unwrap();
+    let mut config = std::fs::read_to_string(dirs.global_config()).unwrap();
+    for (name, path) in [
+        ("wiki", &external),
+        ("alias", &dirs.data.join("inbox-alias")),
+        ("parent", &dirs.data),
+    ] {
+        config.push_str(&format!("\n[memory.blocks.{name}]\npath={path:?}\n"));
+    }
+    config.push_str("\n[memory.blocks.local]\n");
+    std::fs::write(dirs.global_config(), config).unwrap();
+    std::fs::write(
+        dirs.teams_config_dir().join("demo.toml"),
+        "name='demo'\n[memory]\nblocks=['wiki','global','local','alias','parent']",
+    )
+    .unwrap();
+    let handle = ConfigHandle::load(dirs.clone()).unwrap();
+    let memory = Memory::configured(dirs, handle);
+
+    let hits = memory
+        .search_blocks(
+            &team,
+            "  ",
+            Some("wiki"),
+            &["design".into(), "review".into()],
+        )
+        .await
+        .unwrap();
+    assert_eq!(hits.len(), 3);
+    for folder in ["proposals", "blocks", "_inbox"] {
+        let path = format!("{folder}/published.md");
+        let hit = hits.iter().find(|h| h.path == path).unwrap();
+        assert_eq!(hit.snippet, "# 标题\n正文一\n正文二");
+        assert_eq!(
+            memory.read_block(&team, "wiki", &path).await.unwrap(),
+            header
+        );
+    }
+    let all = memory
+        .search_blocks(&team, "", Some("wiki"), &[])
+        .await
+        .unwrap();
+    for (file, snippet) in [
+        ("plain.md", "第一行\n第二行"),
+        ("separator.md", "---\n第一段\n---"),
+    ] {
+        assert_eq!(
+            all.iter().find(|h| h.path == file).unwrap().snippet,
+            snippet
+        );
+    }
+    for (block, path) in [
+        ("wiki", ".hidden/published.md"),
+        ("global", "_inbox/note.md"),
+        ("global", "blocks/local/note.md"),
+        ("alias", "note.md"),
+        ("parent", "memory/proposals/note.md"),
+    ] {
+        assert!(memory.read_block(&team, block, path).await.is_err());
+        let hits = memory
+            .search_blocks(&team, "", Some(block), &[])
+            .await
+            .unwrap();
+        assert!(hits.iter().all(|h| h.path != path));
+    }
+    assert_eq!(
+        memory.read_block(&team, "local", "note.md").await.unwrap(),
+        "条目"
+    );
+}

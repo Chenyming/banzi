@@ -206,7 +206,7 @@ export function TeamPage({ team, nav, back, actions, taskPage, create, files }: 
         <PromptFiles key={'PromptFiles-' + team.name} team={team} ready={ready} />
         {syncResult && <p role="status">{syncResult}</p>}
         <div className="card padded stack">
-          <p className="muted">在服务器的 TOML 文件中修改根目录、初始化命令、成员与权限，保存后由 daemon 热加载。</p>
+          <p className="muted">在服务器的 TOML 文件中修改根目录、初始化命令、成员与权限。保存后点击「重载配置」或执行 <code>banzi reload</code> 生效。</p>
           {team.errors.map((error, index) => <Problem key={index} message={error} />)}
           {health !== undefined && <pre className="payload">{display(health)}</pre>}
           <div className="config-grid">

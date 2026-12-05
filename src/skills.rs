@@ -263,7 +263,7 @@ pub fn private_preload(root: &std::path::Path, names: &[String]) -> Result<Vec<L
                 .iter()
                 .find(|skill| &skill.name == name)
                 .ok_or_else(|| crate::Error::Config(format!("技能 {name} 尚未同步到成员目录")))?;
-            let path = std::path::absolute(root)?.join("current").join(name);
+            let path = root.canonicalize()?.join("current").join(name);
             Ok(LoadedSkill {
                 name: name.clone(),
                 content: std::fs::read_to_string(path.join("SKILL.md"))?,
@@ -699,6 +699,15 @@ mod tests {
         let root = temp.path().join("private");
         let names = vec!["test".to_string()];
         let first = sync(&config, &names, &root).await.unwrap();
+        let alias = temp.path().join("private-alias");
+        std::os::unix::fs::symlink(&root, &alias).unwrap();
+        let native = session_skills(&alias).unwrap();
+        let preloaded = private_preload(&alias, &names).unwrap();
+        assert_eq!(
+            native.dirs,
+            [root.canonicalize().unwrap().join("current/test")]
+        );
+        assert_eq!(preloaded[0].path, native.dirs[0]);
         let copied = root.join("current/_lib/common/asset");
         assert_eq!(std::fs::read_to_string(&copied).unwrap(), "dependency");
         assert!(!copied.is_symlink());

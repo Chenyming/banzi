@@ -72,8 +72,10 @@ try {
   git('add', '.')
   git('commit', '-m', 'Create web test repository')
   const library = join(config, 'skills')
-  await mkdir(join(library, 'demo-skill'), { recursive: true })
-  await writeFile(join(library, 'demo-skill', 'SKILL.md'), '---\nname: demo-skill\ndescription: 测试技能\n---\n内容')
+  for (const name of ['demo-skill', 'other-skill']) {
+    await mkdir(join(library, name), { recursive: true })
+    await writeFile(join(library, name, 'SKILL.md'), `---\nname: ${name}\ndescription: 测试技能\n---\n内容`)
+  }
   await writeFile(join(config, 'rules.md'), '规则一')
   await writeFile(join(config, 'config.toml'), `
 [skills]
@@ -218,9 +220,16 @@ role = "memory_curator"
   assert.equal(await readFile(join(config, 'rules.md'), 'utf8'), '规则二')
   await page.getByText('选配成员技能').click()
   await page.getByRole('button', { name: '读取技能清单' }).click()
-  await page.getByRole('checkbox', { name: 'demo-skill' }).check()
-  await page.getByRole('button', { name: '保存技能选择' }).click()
+  const demoSkill = page.getByRole('checkbox', { name: 'demo-skill' })
+  const saveSkills = page.getByRole('button', { name: '保存技能选择' })
+  await demoSkill.check()
+  await page.getByRole('checkbox', { name: 'other-skill' }).check()
+  await saveSkills.click()
   await page.getByRole('status').filter({ hasText: '已保存技能选择' }).waitFor()
+  await demoSkill.uncheck()
+  assert.ok(await saveSkills.isEnabled())
+  await demoSkill.check()
+  assert.ok(await saveSkills.isDisabled())
   await page.getByRole('button', { name: '重载配置' }).click()
   await page.getByRole('status').filter({ hasText: '第 3 版' }).waitFor()
   await page.getByRole('button', { name: '预览生效提示词' }).click()

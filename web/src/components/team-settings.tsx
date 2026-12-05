@@ -102,6 +102,8 @@ export function SkillPicker({ team, ready }: { team: Team; ready: boolean }) {
     } catch (error) { setMessage(explain(error)) } finally { setBusy(false) }
   }
   const names = [...new Set([...(catalog?.items.map(s => s.name) ?? []), ...(catalog?.inherited ?? []), ...selected])]
+  const saved = new Set(catalog?.selected)
+  const changed = new Set(selected).size !== saved.size || selected.some(name => !saved.has(name))
   return <details className="card padded stack"><summary>选配成员技能</summary>
     <div className="row wrap"><label>成员 <select value={member} disabled={!ready || busy} onChange={e => void load(e.target.value)}>
       {['superagent', ...team.members.map(m => m.id)].map(id => <option key={id}>{id}</option>)}</select></label>
@@ -111,7 +113,7 @@ export function SkillPicker({ team, ready }: { team: Team; ready: boolean }) {
         <label className="row" key={name}><input type="checkbox" checked={selected.includes(name) || catalog.inherited.includes(name)}
           disabled={busy || catalog.inherited.includes(name)} onChange={e => setSelected(e.target.checked ? [...selected, name] : selected.filter(s => s !== name))} />
           {name}{catalog.inherited.includes(name) ? '（角色自带）' : ''}</label>)}
-      <Button disabled={!ready || busy || JSON.stringify(selected) === JSON.stringify(catalog.selected)} onClick={save}>保存技能选择</Button></>}
+      <Button disabled={!ready || busy || !changed} onClick={save}>保存技能选择</Button></>}
     {message && <p role="status">{message}</p>}
   </details>
 }

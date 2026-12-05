@@ -414,6 +414,7 @@ impl Orchestrator {
         let mut results = Vec::new();
         for member in members {
             let (_, agent) = config.global.agent_for(team, member.as_str())?;
+            let _sync = self.member_skill_sync(team_id, &member).lock_owned().await;
             if let Some(skip) = self.busy_skill_member(team_id, &member)? {
                 results.push(skip);
                 continue;
@@ -429,6 +430,10 @@ impl Orchestrator {
                 results.push(skip);
                 continue;
             }
+            let _reload = self
+                .reloading
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if !std::sync::Arc::ptr_eq(&config, &self.config.current()) {
                 results.push(json!({"member":member,"status":"failed","error":"准备技能时配置已重载，请再次同步"}));
                 continue;
@@ -442,6 +447,22 @@ impl Orchestrator {
             }
         }
         Ok(results)
+    }
+
+    fn member_skill_sync(&self, team: &TeamId, member: &MemberId) -> Arc<tokio::sync::Mutex<()>> {
+        let mut runtime = self
+            .runtime
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // 等待者和持锁者都持有 Arc，只有表本身还持有的条目可以清理。
+        runtime
+            .skill_syncs
+            .retain(|_, lock| Arc::strong_count(lock) > 1);
+        runtime
+            .skill_syncs
+            .entry((team.clone(), member.clone()))
+            .or_default()
+            .clone()
     }
 
     fn busy_skill_member(&self, team: &TeamId, member: &MemberId) -> Result<Option<Value>> {

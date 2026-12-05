@@ -78,6 +78,7 @@ use std::sync::{Arc, Mutex};
 #[derive(Default)]
 pub struct Runtime {
     commands_stopping: bool,
+    skill_syncs: std::collections::HashMap<(TeamId, MemberId), Arc<tokio::sync::Mutex<()>>>,
     pending_permissions: std::collections::HashMap<
         AttentionId,
         (
