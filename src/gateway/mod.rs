@@ -8,6 +8,7 @@
 //! 认证判断在 `hello` 里(`api::dispatch`),这里只负责 WebSocket 的全局失败限流。
 
 mod remote;
+mod web;
 
 use crate::api::dispatch::{Conn, Origin, Services, dispatch, notification_for};
 use crate::api::{Incoming, Outgoing};
@@ -135,7 +136,7 @@ async fn handle_frame(services: &Services, conn: &mut Conn, frame: &str) -> Opti
 /// 监听 WebSocket(App)。
 ///
 /// 使用 `tokio-tungstenite`;实现见 remote 模块:
-/// - 只绑定配置的本机地址;`GET /health` 返回 200(HTTP 只用于健康检查);
+/// - 只绑定配置的本机地址；HTTP 提供内置 Web 资源和 `/health` 健康检查；
 /// - 第一帧必须是 `hello`,若干秒内没有则断开;
 /// - 全局失败限流:令牌校验失败累计到阈值后,一段时间内拒绝所有新连接(N-SEC-1);
 /// - 设备被吊销时断开它的现有连接;

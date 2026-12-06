@@ -34,12 +34,9 @@ pub(super) async fn serve(services: Arc<Services>, listen: &str) -> Result<()> {
         };
         let (services, failures) = (services.clone(), failures.clone());
         tokio::spawn(async move {
-            let handshake =
-                tokio::time::timeout(Duration::from_secs(10), authenticate(&services, stream))
-                    .await;
-            let connection = match handshake {
-                Ok(Ok(connection)) => connection,
-                _ => {
+            let connection = match accept(&services, stream).await {
+                Ok(connection) => connection,
+                Err(_) => {
                     failures
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -62,18 +59,25 @@ type Transport = tokio::io::Join<
 >;
 type Socket = tokio_tungstenite::WebSocketStream<Transport>;
 
-async fn authenticate(
+async fn accept(
     services: &Services,
     mut stream: tokio::net::TcpStream,
 ) -> Result<Option<(Socket, Conn)>> {
     use tokio::io::AsyncReadExt;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     let mut header = [0u8; 8192];
     let mut size = 0;
     loop {
         if size == header.len() {
             return Err(Error::InvalidParams("HTTP 请求头过长".into()));
         }
-        let n = stream.read(&mut header[size..]).await?;
+        let n = tokio::time::timeout_at(deadline, stream.read(&mut header[size..]))
+            .await
+            .map_err(|_| Error::InvalidParams("HTTP 请求头读取超时".into()))??;
+        if n == 0 && size == 0 {
+            // 浏览器可以在发送请求前关闭预连接。
+            return Ok(None);
+        }
         if n == 0 {
             return Err(Error::InvalidParams("HTTP 请求头不完整".into()));
         }
@@ -83,8 +87,12 @@ async fn authenticate(
             break;
         }
     }
-    if header[..size].starts_with(b"GET /health ") {
-        stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").await?;
+    if let Some(response) = super::web::response(&header[..size])? {
+        // 浏览器离开页面或下载超时都不计入设备认证失败次数。
+        if let Ok(Err(error)) = tokio::time::timeout_at(deadline, response.send(&mut stream)).await
+        {
+            tracing::debug!(%error, "HTTP 应答中断");
+        }
         return Ok(None);
     }
     let (read, write) = stream.into_split();
@@ -92,6 +100,13 @@ async fn authenticate(
         std::io::Cursor::new(header[..size].to_vec()).chain(read),
         write,
     );
+    tokio::time::timeout_at(deadline, authenticate(services, transport))
+        .await
+        .map_err(|_| Error::Unauthorized)?
+        .map(Some)
+}
+
+async fn authenticate(services: &Services, transport: Transport) -> Result<(Socket, Conn)> {
     let mut socket = tokio_tungstenite::accept_async_with_config(
         transport,
         Some(
@@ -119,7 +134,7 @@ async fn authenticate(
     if conn.identity.is_none() {
         return Err(Error::Unauthorized);
     }
-    Ok(Some((socket, conn)))
+    Ok((socket, conn))
 }
 
 async fn serve_authenticated(

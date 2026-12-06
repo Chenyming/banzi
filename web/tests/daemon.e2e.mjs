@@ -49,7 +49,8 @@ async function shot(page, filename) {
 try {
   if (screenshotDir) await mkdir(screenshotDir, { recursive: true })
   const port = await freePort()
-  const webPort = await freePort()
+  const preview = Boolean(process.env.BANZI_WEB_PREVIEW)
+  const webPort = preview ? await freePort() : port
   const origin = `http://127.0.0.1:${webPort}`
   const endpoint = `ws://127.0.0.1:${webPort}/ws`
   const config = join(temp, 'config')
@@ -167,17 +168,18 @@ id = "curator"
 agent = "curator"
 role = "memory_curator"
 `)
-  run(cliPath, [...cliArgs, 'serve'], { cwd: repo })
+  run(cliPath, [...cliArgs, 'serve'], { cwd: temp })
   await until(async () => (await fetch(`http://127.0.0.1:${port}/health`)).ok, 'daemon')
   const teams = cli('teams', 'list')
   assert(teams[0]?.ok, JSON.stringify(teams))
   const device = cli('devices', 'add', 'web-e2e', '--url', endpoint)
   const secondDevice = cli('devices', 'add', 'web-e2e-second', '--url', endpoint)
-  const command = process.env.BANZI_WEB_PREVIEW ? ['preview'] : []
-  run(process.execPath, [join(web, 'node_modules/vite/bin/vite.js'), ...command, '--port', String(webPort), '--strictPort'], {
-    cwd: web, env: { ...process.env, BANZI_WS_TARGET: `ws://127.0.0.1:${port}` },
-  })
-  await until(async () => (await fetch(origin)).ok, 'Vite')
+  if (preview) {
+    run(process.execPath, [join(web, 'node_modules/vite/bin/vite.js'), 'preview', '--port', String(webPort), '--strictPort'], {
+      cwd: web, env: { ...process.env, BANZI_WS_TARGET: `ws://127.0.0.1:${port}` },
+    })
+    await until(async () => (await fetch(origin)).ok, 'Vite preview')
+  }
 
   browser = await chromium.launch({ executablePath: process.env.BANZI_WEB_CHROMIUM || undefined })
   const page = await browser.newPage({ viewport: { width: 1440, height: 940 }, colorScheme: 'dark' })

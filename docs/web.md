@@ -1,33 +1,27 @@
 # Banzi Web
 
-Web 指挥台实现 [GUI 规范 v0.15](gui-spec.md) 的总览、待处理、实时会话、任务控制面板和文件浏览。浏览器通过同源 `/ws` 直接连接 daemon 的 [v9 协议](api/README.md)。
+Web 指挥台实现 [GUI 规范 v0.15](gui-spec.md) 的总览、待处理、实时会话、任务控制面板和文件浏览。浏览器通过同源 `/ws` 直接连接 daemon 的 [banzi 协议](api/README.md)。
 
-## 本地启动
+## 使用内置 Web
 
-需要 Node.js 20.19+（20.x）或 22.12+。从 Banzi 仓库根目录运行：
+部署时复制 `banzi` 可执行文件并准备项目配置。启动 `banzi serve` 后，在本机打开 `http://127.0.0.1:8765/`。用以下命令生成设备链接并粘贴到页面，浏览器会连接同一端口的 `/ws`。
 
 ```sh
-cargo build
+banzi devices add web --url ws://127.0.0.1:8765/ws
+```
+
+通过 HTTPS 域名访问时，反向代理将页面、资源和 WebSocket 转发到同一个 daemon 端口，设备链接使用该域名的 `wss://…/ws` 地址。[代理配置](web-backend.md#2-反向代理与安全部署设计)
+
+## 构建与本地开发
+
+从仓库根目录运行。构建机需要 Node.js 20.19+（20.x）或 22.12+ 和 npm。Cargo 在自己的构建目录内运行 Vite，将产物嵌入二进制。修改页面后重新编译即可得到新版。
+
+```sh
 npm --prefix web ci
-npm --prefix web run dev
+cargo build --locked
 ```
 
-在另一终端启动已配置 Team 的 daemon，生成浏览器设备链接：
-
-```sh
-target/debug/banzi serve
-target/debug/banzi devices add web --url ws://127.0.0.1:5173/ws
-```
-
-打开 Vite 打印的地址，粘贴 `banzi://add?…`，也可在手动输入区填写设备令牌。设备链接的地址须与页面的域名、端口和 `/ws` 路径一致。若 Vite 使用了其他端口，生成链接时使用该端口。Vite 默认将 `/ws` 转发至 `127.0.0.1:8765`，可通过 `BANZI_WS_TARGET` 环境变量指定 daemon 的监听地址。
-
-## 构建与部署
-
-```sh
-npm --prefix web run build
-```
-
-反向代理托管 `web/dist/`，同一域名的 `/ws` 转发至 daemon 的回环监听地址。浏览器从 HTTPS 页面自动使用 WSS。Nginx、Caddy、Origin 校验与长连接配置见 [接入架构](web-backend.md#2-反向代理与安全部署设计)。
+开发时可另开终端运行 `npm --prefix web run dev` 使用 Vite 热更新。在 daemon 端执行 `banzi devices add web-dev --url ws://127.0.0.1:5173/ws`，端口与 Vite 打印的地址一致。`BANZI_WS_TARGET` 可覆盖 Vite 的代理目标，默认值是 `ws://127.0.0.1:8765`。
 
 Web 支持桌面、窄屏与折叠屏布局，提供添加至主屏幕的应用清单。每个浏览器标签页连接当前站点的 daemon。
 
@@ -46,11 +40,11 @@ npm --prefix web test
 npm --prefix web run build
 ```
 
-端到端测试启动独立的 daemon、fake 引擎和 Vite。先运行 `cargo build`，再执行：
+端到端测试用浏览器访问独立 daemon 提供的内置页面，并通过 fake 引擎运行任务。先运行 `cargo build`，再执行以下命令。
 
 ```sh
 npm --prefix web exec -- playwright install chromium
 npm --prefix web run test:e2e
 ```
 
-可用 `BANZI_WEB_CHROMIUM` 指定已安装的 Chromium，`BANZI_WEB_TEST_BIN` 指定 daemon，`BANZI_WEB_TEST_TMP` 指定临时目录，`BANZI_WEB_SCREENSHOTS` 指定截图目录。设置 `BANZI_WEB_PREVIEW=1` 可测试已构建的静态产物。测试会创建并清理自己的隔离数据目录。
+可用 `BANZI_WEB_CHROMIUM` 指定已安装的 Chromium，`BANZI_WEB_TEST_BIN` 指定 daemon，`BANZI_WEB_TEST_TMP` 指定临时目录，`BANZI_WEB_SCREENSHOTS` 指定截图目录。另行运行 `npm --prefix web run build` 后，设置 `BANZI_WEB_PREVIEW=1` 可测试 Vite 提供的 `web/dist/`。测试会创建并清理自己的隔离数据目录。

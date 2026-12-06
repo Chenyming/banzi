@@ -340,6 +340,50 @@ async fn websocket_auth_health_and_revocation() {
     let mut health = String::new();
     tcp.read_to_string(&mut health).await.unwrap();
     assert!(health.starts_with("HTTP/1.1 200"));
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let origin = format!("http://{addr}");
+    let page = http
+        .get(format!("{origin}/?device=web"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(page.headers()["content-type"], "text/html");
+    let html = page.text().await.unwrap();
+    let script = html
+        .split('"')
+        .find(|s| s.starts_with("/assets/") && s.ends_with(".js"))
+        .unwrap();
+    let asset = http.head(format!("{origin}{script}")).send().await.unwrap();
+    assert_eq!(asset.status(), 200);
+    assert!(
+        asset.headers()["content-type"]
+            .to_str()
+            .unwrap()
+            .contains("javascript")
+    );
+    assert!(
+        asset.headers()["content-length"]
+            .to_str()
+            .unwrap()
+            .parse::<usize>()
+            .unwrap()
+            > 0
+    );
+    assert!(asset.bytes().await.unwrap().is_empty());
+    let missing = http
+        .get(format!("{origin}/missing.js"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing.status(), 404);
+    assert_eq!(
+        http.get(format!("{origin}/ws"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        426
+    );
     let token = h.services.store.add_device("test-phone").unwrap();
     let (mut socket, _) = tokio_tungstenite::connect_async(format!("ws://{addr}"))
         .await

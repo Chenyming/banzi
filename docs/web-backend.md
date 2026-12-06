@@ -1,35 +1,36 @@
-# banzi Web 端后端与接入架构设计（协议 v9 / 同仓 `web/`）
+# banzi Web 端后端与接入架构设计
 
 > 版本：v0.6（2026-12-05，补充 W3 记忆工作台 `memory/*`、项目组技能选配/空闲同步 `skills/*` 与提示词编辑 `prompts/*` 协议扩展规划），基于 banzi v0.5.0（首版 W1+W2 对接协议 v9；会话事件模型 `banzi-05`）。
-> 已确认前提：① 静态托管采用**反向代理**（Nginx / Caddy / frp）；② 前端代码**同仓演进**（`banzi/web/`）；③ 首版范围 **W1 + W2**（总览 + 待处理 + 会话 + 任务指挥台 + 工作区文件浏览）。
+> 已确认前提：① Web 构建产物随 banzi 二进制分发，由 daemon 提供；远程 HTTPS 可使用反向代理；② 前端代码**同仓演进**（`banzi/web/`）；③ 首版范围 **W1 + W2**（总览 + 待处理 + 会话 + 任务指挥台 + 工作区文件浏览）。
 > 配套文档：面向 UI/UX 设计师的独立需求与原语规范见 [banzi GUI 产品需求与设计原语规范（三端合一）](gui-spec.md)。
 
 ---
 
 ## 1. 架构总览与边界原则
 
-banzi 后端已通过 `src/gateway/remote.rs` 与 `src/api/dispatch.rs` 提供完整的 **banzi 协议 over WebSocket**（当前 v9，含 JSON-RPC 2.0 文本帧、设备令牌认证、四条独立游标订阅流、16MiB 帧上限、心跳与吊销检查）。
+banzi 后端已通过 `src/gateway/remote.rs` 与 `src/api/dispatch.rs` 提供完整的 **banzi 协议 over WebSocket**（当前 v10，含 JSON-RPC 2.0 文本帧、设备令牌认证、四条独立游标订阅流、16MiB 帧上限、心跳与吊销检查）。
 
-浏览器通过反向代理直连 banzi 协议 v9。
+本机浏览器直接访问 daemon，远程浏览器可通过反向代理访问同一个端口。
 
 ```mermaid
 flowchart LR
     browser["浏览器 SPA (banzi/web)<br/>React 19 + TS + Zustand"]
-    proxy["反向代理 (Nginx / Caddy / frp)<br/>HTTPS 终止 · 静态托管 dist/ · Origin 校验"]
-    gw["banzi daemon (127.0.0.1:port)<br/>gateway::remote (WebSocket + /health)"]
+    proxy["反向代理 (Nginx / Caddy / frp)<br/>HTTPS 终止 · 请求转发 · Origin 校验"]
+    gw["banzi daemon (127.0.0.1:port)<br/>内置页面与资源 · WebSocket · /health"]
     core["api::dispatch → Router / Orchestrator / Host / Store"]
 
     browser -- "HTTPS GET / (静态资源)" --> proxy
-    browser <-- "WSS /ws (banzi 协议 v9 JSON-RPC 2.0)" --> proxy
-    proxy <-- "WS 127.0.0.1 (回环地址)" --> gw
+    browser <-- "WSS /ws (banzi 协议 JSON-RPC 2.0)" --> proxy
+    proxy <-- "HTTP / WS (回环地址)" --> gw
+    browser <-- "本机 HTTP / WS" --> gw
     gw <--> core
 ```
 
 核心边界：
-1. **无中间业务层**：浏览器直接说 banzi 协议（v9），与 Android App、CLI 共享同一套方法与错误码，不引入独立 Node/Go BFF。
+1. **无中间业务层**：浏览器直接说 banzi 协议，与 Android App、CLI 共享同一套方法与错误码，不引入独立 Node/Go BFF。
 2. **协议层与 UI 解耦**：在 `web/src/protocol/` 封装独立的连接、认证、游标同步与状态归约模块，未来如衍生桌面壳（Tauri / Electron）可直接复用。
 3. **只靠一道门（`N-SEC-1`）**：`src/gateway/remote.rs:14-18` 强制仅绑定回环地址；公网/内网访问统一经由 VPN 或反向代理（HTTPS/WSS）+ 设备令牌，门内不细分多用户权限。
-4. **Web 端 1:1 同源、多服下沉到桌面/移动端**：每台服务器的反向代理各自托管一份 `web/`，浏览器通过多标签页天然隔离多台服务器，Web 网页版**不内置**多服务器连接池或切换器；多服务器档案与跨服轻量保活仅在单一入口的独立桌面版（Tauri 2）与移动端（App / PWA）中按特性开关启用。
+4. **Web 端 1:1 同源、多服下沉到桌面/移动端**：每台服务器的 daemon 提供对应版本的 Web 界面，浏览器通过多标签页天然隔离多台服务器，Web 网页版**不内置**多服务器连接池或切换器；多服务器档案与跨服轻量保活仅在单一入口的独立桌面版（Tauri 2）与移动端（App / PWA）中按特性开关启用。
 
 ---
 
@@ -42,7 +43,7 @@ flowchart LR
 | 网关行为 | 源码位置与实值 | 反向代理 / Web 端适配要求 |
 |---|---|---|
 | 监听限制 | `remote.rs:14` 强制 loopback | 反代必须在本机（或经 VPN/frp 隧道）转发至 `127.0.0.1:<port>` |
-| 路由分发 | `remote.rs:86` 仅 `GET /health ` 返回 `200 ok`，其余路径全部执行 WebSocket 升级 | 反代将 `/ws` 转发到网关、`/health` 可选转发用于探活，其余路径回落到 SPA `index.html` |
+| 路由分发 | `gateway/web.rs` 提供内置页面和资源，`/health` 返回 `200 ok`，`/ws` 使用 WebSocket | 代理转发整个站点，在 `/ws` 上保留升级头 |
 | HTTP 请求头上限 | `remote.rs:70` 固定 8192 字节 | 避免在反代或同域 Cookie 中携带超大头导致握手被拒 |
 | 帧与消息上限 | `remote.rs:99-100` `max_message_size = max_frame_size = 16MiB` | 浏览器端与反代均不得发送超 16MiB 文本帧；大文件/长历史走分页接口 |
 | 握手超时 | `remote.rs:38` 10 秒内必须完成 WS 升级 + 首帧 `hello` | 浏览器 `onopen` 后立即发 `hello`，不得等待用户交互 |
@@ -57,10 +58,6 @@ flowchart LR
 server {
     listen 443 ssl http2;
     server_name banzi.example.com;
-
-    # 静态 SPA 产物（来自 web/dist）
-    root /var/www/banzi-web;
-    index index.html;
 
     # 基础安全头
     add_header X-Content-Type-Options nosniff always;
@@ -83,22 +80,9 @@ server {
         proxy_buffering off;
     }
 
-    # 2. 网关健康检查（可选）
-    location = /health {
-        proxy_pass http://127.0.0.1:8765/health;
-    }
-
-    # 3. 静态资源缓存 + SPA History 回落
-    # 注意：Nginx 子块出现 add_header 会覆盖 server 级 add_header，此处需重复保留安全头
-    location /assets/ {
-        expires 30d;
-        add_header Cache-Control "public, immutable" always;
-        add_header X-Content-Type-Options nosniff always;
-        add_header X-Frame-Options DENY always;
-        add_header Referrer-Policy no-referrer always;
-    }
+    # 页面、资源和健康检查由同一 daemon 提供
     location / {
-        try_files $uri $uri/ /index.html;
+        proxy_pass http://127.0.0.1:8765;
     }
 }
 ```
@@ -113,14 +97,8 @@ banzi.example.com {
         reverse_proxy 127.0.0.1:8765
     }
 
-    handle /health {
-        reverse_proxy 127.0.0.1:8765
-    }
-
     handle {
-        root * /var/www/banzi-web
-        try_files {path} /index.html
-        file_server
+        reverse_proxy 127.0.0.1:8765
     }
 }
 ```
@@ -266,13 +244,13 @@ stateDiagram-v2
 
 ```text
 banzi/
-├── src/                    # Rust daemon（提供协议 v9）
+├── src/                    # Rust daemon，提供内置 Web 和 banzi 协议
 ├── docs/
 └── web/                    # 同仓 Web 前端（Node >= 20, Vite + React 19 + TS）
     ├── package.json        # 声明 engines.node >= 20，提交 package-lock.json
     ├── vite.config.ts      # dev server 内置 /ws 代理指向本机 banzi fake/daemon
     ├── src/
-    │   ├── protocol/       # 独立协议 v9 客户端：WS、hello、防雪崩重连、四类游标订阅、类型定义
+    │   ├── protocol/       # banzi 协议客户端：WS、hello、重连、游标订阅、类型定义
     │   ├── store/          # Zustand 状态切片（connection / board / attention / tasks / sessions）
     │   ├── components/     # 按 GUI 原语文档实现的原子与业务组件
     │   ├── pages/          # Login / Board / TaskWorkbench / SessionView
@@ -282,7 +260,7 @@ banzi/
 
 **`.gitignore` 与 `.patch` 通道防污染（对齐 `AGENTS.md`）**：
 - 动手初始化 `web/` 时，第一时间在根 `.gitignore` 加入 `web/node_modules/` 与 `web/dist/`；
-- `web/package-lock.json` 入库锁定依赖，构建产物 `web/dist/` 由部署机或 CI 执行 `npm ci && npm run build` 生成，严禁进入 Git 或云端 `.patch`。
+- `web/package-lock.json` 入库锁定依赖，构建机执行 `npm --prefix web ci` 安装依赖，Cargo 构建时把页面编译到 `OUT_DIR/web` 并嵌入二进制。生成的资源不进入 Git 或云端 `.patch`。
 - **多端复用与多服务器边界**：`web/` 业务视图与协议层完全共享；Web 网页模式（`multiServer = false`）坚持 1:1 同源直连；独立桌面版（Tauri 2，打包 `web/dist/` + 本机 Unix Socket 桥接与系统托盘）及移动端（App / PWA）开启 `multiServer = true`，按 `serverId` 分片隔离状态，对非当前聚焦的辅服仅保活 `hello` + `subscribe("attention")` + `subscribe("board")` 驱动跨服待处理红点，后端无需任何中心化改造。
 
 ---
