@@ -41,12 +41,14 @@ pub struct TeamConfig {
 #[derive(Debug, Default, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TeamSkills {
-    pub source: Option<SkillSource>,
+    #[serde(default)]
+    pub source: SkillSource,
 }
-#[derive(Debug, Copy, Clone, Deserialize)]
+#[derive(Debug, Copy, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SkillSource {
     Skit,
+    #[default]
     Local,
 }
 
@@ -164,17 +166,6 @@ pub enum MemberRole {
     MemoryCurator,
 }
 
-/// 技能范围,字段对应技能 frontmatter 的 `metadata.tags` / `project`(需求设计第 5 节第 6 点)。
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct SkillScope {
-    #[serde(default)]
-    pub tags: Vec<String>,
-    pub project: Option<String>,
-    #[serde(default)]
-    pub names: Vec<String>,
-}
-
 /// 成员(`[[members]]`):名单中的一个岗位(R-TEAM-3)= 一个 agent 定义 + 只属于本项目的绑定
 /// (工作目录、写入模式、命令工具、并发上限、放行规则)。同一个 agent 定义可以被多个成员引用。
 #[derive(Debug, Clone, Deserialize)]
@@ -204,9 +195,6 @@ pub struct MemberConfig {
     pub skills: Vec<String>,
     #[serde(default)]
     pub preload: Vec<String>,
-    /// 在 agent 定义的技能范围之外追加的。
-    #[serde(default)]
-    pub skill_scope: SkillScope,
     #[serde(default = "one")]
     pub max_instances: u32,
     /// 进程级环境变量;`{cache}` 替换为该实例的缓存目录(方案第 2 节)。

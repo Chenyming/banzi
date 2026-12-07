@@ -95,14 +95,13 @@ Linux 和 macOS 使用相同的默认目录。全局选项可放在子命令前�
 | --- | --- | --- |
 | `engine` | 必填 | 引用已登记的引擎名，例如 `"demo"`。agent 定义的名称不能取 `superagent`。 |
 | `description` | 省略 | 默认职责，例如 `"开发和验证 Rust 代码"`。普通成员与其引用的定义至少一处要写，成员条目优先。 |
-| `model` | 省略 | 使用引擎默认模型，或填该引擎可访问的模型 ID。Pi 可写 `"provider/model-id"`。 |
-| `mode` | 依适配器 | 引擎权限模式。Codex 默认 `"read-only"`，另有 `"workspace-write"`、`"danger-full-access"`。agy 可填 `"accept-edits"`、`"auto"`、`"plan"`，省略时沿用 agy 默认。Pi 可用 `"default"`（默认）、`"strict"`、`"read-only"`。 |
-| `thinking` | 省略 | 推理强度，例如 `"high"`。Codex 和 agy 将字符串交给引擎。Pi 接受 `"off"`、`"minimal"`、`"low"`、`"medium"`、`"high"`、`"xhigh"`。 |
+| `model` | 省略时使用引擎默认值 | 新会话的模型 ID。Pi 可写 `"provider/model-id"`。 |
+| `mode` | 普通执行成员为 `"full-access"` | Codex、agy、Pi 默认开放全部原生工具。Codex 另支持 `"danger-full-access"`（同义）、`"workspace-write"`、`"read-only"`。agy 可显式选 `"accept-edits"`、`"auto"`、`"plan"`。Pi 可显式选 `"default"`（写入、命令请求授权）、`"strict"`、`"read-only"`。 |
+| `thinking` | 省略时使用引擎默认值 | 新会话的思考强度。Codex 接受当前模型支持的推理强度。agy 接受 `low / medium / high / xhigh / max`。Pi 接受 `off / minimal / low / medium / high / xhigh`，实际等级取决于所选模型。 |
 | `options` | `{}` | 适配器专属设置，可用内联表或 `[agents.<名称>.options]`。见下表。 |
 | `mcp` | `[]` | 可用的外部 MCP 服务名，例如 `["docs"]`。每项须在全局 `[mcp.<名称>]` 登记，且适配器支持外部 MCP。 |
 | `prompt_file` | 省略 | 角色提示词 UTF-8 文件，例如 `"prompts/reviewer.md"`。相对**全局配置目录**解析，也支持绝对路径和 `~/`。成员和带队人可引用不同定义、分别编写提示词。 |
 | `skills` | `[]` | 角色自带的显式技能，例如 `["code-review"]`。项目组可追加，手动同步后供会话使用。 |
-| `skill_scope` | 空范围 | 技能范围表，包含下文的 `names`、`tags`、`project`。例如 `{ tags = ["rust"] }`。 |
 | `allow_tools`、`deny_tools` | 各为 `[]` | 引擎原生工具名列表。Pi 可写 `deny_tools = ["bash"]`。Codex 和 agy 会拒绝非空 `allow_tools`。Codex 的 `deny_tools` 支持 `shell`、`exec_command`、`shell_command`。项目组登记的命令工具在成员的 `tools` 中选择。 |
 
 全局 `[superagent]` 只有 `agent` 一个字段，值为 agent 定义名，例如 `agent = "lead"`。全局可省略，但每个项目组必须能从自己的 `[superagent].agent` 或这个全局默认值解析出一位带队人。
@@ -116,7 +115,7 @@ Linux 和 macOS 使用相同的默认目录。全局选项可放在子命令前�
 | Pi（`external`） | `auth_home` 指定凭据与模型配置的来源，默认取 `PI_CODING_AGENT_DIR` 或 `~/.pi/agent`。`auto_compaction = true`、`auto_retry = false`、`no_context_files = false` 分别为自动压缩、模型请求自动重试、跳过上下文文件的默认开关。`builtin_tools` 默认为 `["read","bash","edit","write","grep","find","ls"]`，可取其子集。Pi 会拒绝未知选项和外部 MCP 服务。 [Pi 边车安装与配置](pi-adapter.md) |
 | 其他外置适配器 | 整个 `options` 表作为 `session/start.options` 交给对应程序，允许的键由该程序定义。 [外置适配器协议](adapter-protocol.md) |
 
-例如，在最小示例的全局文件末尾追加以下两个表，再将项目成员的 `agent` 改为 `"developer"`，即可选用已安装、已登录的 Codex。需要工作区写权限的执行成员可选 `workspace-write`。选择 `danger-full-access` 时，任务目录的使用约定通过提示词传达，外部路径的实际写入权限取决于宿主进程权限。
+例如，在最小示例的全局文件末尾追加以下两个表，再将项目成员的 `agent` 改为 `"developer"`，即可选用已安装、已登录的 Codex。普通执行成员使用全权限，任务目录约定通过提示词传达，外部路径按宿主进程权限访问。superagent、只读成员、记忆管理员和只读的直接对话仍执行各自的工具限制。显式配置的原生工具限制仍生效。
 
 ```toml
 [engines.codex]
@@ -126,7 +125,7 @@ command = "codex"
 [agents.developer]
 engine = "codex"
 description = "修改代码并运行验证"
-mode = "workspace-write"
+mode = "full-access"
 thinking = "high"
 ```
 
@@ -138,7 +137,7 @@ adapter = "agy-headless"
 [agents.agy-dev]
 engine = "agy"
 description = "使用 agy 开发"
-mode = "accept-edits"
+mode = "full-access"
 
 [engines.pi]
 adapter = "external"
@@ -147,10 +146,21 @@ args = ["/opt/banzi-pi/dist/index.js"]
 [agents.pi-dev]
 engine = "pi"
 description = "使用 Pi 开发"
-mode = "default"
+mode = "full-access"
 thinking = "medium"
-options = { builtin_tools = ["read", "edit", "write", "bash"], auto_retry = false }
+options = { auto_retry = false }
 ```
+
+### 修改当前会话的模型或思考强度
+
+在 Web 会话页点击当前模型或思考强度，输入该引擎支持的值并保存。也可以用 CLI 修改同一个会话。
+
+```sh
+banzi sessions set-model s_1 gpt-5.6-luna
+banzi sessions set-thinking s_1 high
+```
+
+设置在运行中的会话处于空闲时修改，下一轮使用新值。同一会话的实例回收并重新启动后仍沿用已保存的选择。其他会话及以后新建的会话继续使用配置文件的默认值。Codex 和 Pi 直接更新会话，agy 用相同的原生会话 ID 续接历史。
 
 ### 外部服务、技能库和凭据
 
@@ -159,7 +169,6 @@ options = { builtin_tools = ["read", "edit", "write", "bash"], auto_retry = fals
 | `[mcp.<名称>].command` | 必填 | 外部 MCP 服务的可执行程序，例如 `"/opt/tools/docs-mcp"`。 |
 | `[mcp.<名称>].args` | `[]` | 逐个传给程序的参数，例如 `["--stdio"]`。 |
 | `[mcp.<名称>].env` | `{}` | 键是子进程变量名，值是 daemon 环境中的变量名。例如 `{ API_KEY = "DOCS_API_TOKEN" }`。源变量未设置时跳过该项。 |
-| `[skills].mode` | `"native"` | `"native"` 从本地技能库复制，`"center"` 通过 skit 获取。项目组可用 `[skills].source` 覆盖。 |
 | `[skills].local_library` | `"~/.config/banzi/skills"` | 本地库路径，库中每个技能有独立目录和 `SKILL.md`。配置目录改址时可在这里另外指定。 |
 | `[skills].skit` | `"skit"` | skit 可执行文件名或绝对路径。选择技能时调用 `search`，同步时调用 `load`。 |
 | `[skills].cache` | `"~/.cache/skit"` | skit 缓存目录，作为子进程的 `SKIT_CACHE`。 |
@@ -187,7 +196,7 @@ options = { builtin_tools = ["read", "edit", "write", "bash"], auto_retry = fals
 | `[policies.worktree]` | `["read", "search", "edit", "registered_commands"]` | `["git push", "network_write", "delete_outside_workdir"]` |
 | `[policies.direct]` | `["read", "search", "edit"]` | `[]` |
 
-显式写出某个模式表时，表中省略的数组取 `[]`。要保留原有放行项，应把它们一并列出。例如只给 worktree 增加一种自动放行类别时，写出完整的 `allow`。类别包括读取 `read`、搜索 `search`、工作目录内编辑 `edit`、登记命令 `registered_commands`、推送 `git push`、网络写操作 `network_write`、越界文件操作 `delete_outside_workdir` 和其他操作 `other`。类别 `banzi` 由编排工具自身校验，策略层始终放行。
+这些策略处理引擎实际提交的权限请求。普通执行成员的全权限模式直接执行原生工具。显式写出某个模式表时，表中省略的数组取 `[]`。要保留原有放行项，应把它们一并列出。例如只给 worktree 增加一种自动放行类别时，写出完整的 `allow`。类别包括读取 `read`、搜索 `search`、工作目录内编辑 `edit`、登记命令 `registered_commands`、推送 `git push`、网络写操作 `network_write`、越界文件操作 `delete_outside_workdir` 和其他操作 `other`。类别 `banzi` 由编排工具自身校验，策略层始终放行。
 
 | 表与字段 | 默认值 | 用法与示例 |
 | --- | --- | --- |
@@ -227,7 +236,7 @@ inject = "search_only"
 | 顶层 `aliases` | `[]` | 供客户端展示的别名，例如 `["示例项目", "演示"]`。 |
 | 顶层 `rules_file` | 省略 | 项目组通用规则的 UTF-8 文件，例如 `"rules/demo.md"`。相对全局配置目录解析。规则进入角色提示词，并用于新建的 worktree。已有通用规则应完整保留，可以按需追加说明。 |
 | `[memory].blocks` | `["team:<当前项目组名>", "global"]` | 按列出的顺序挂载。`["team:demo", "global", "release"]` 会把前例的资料块一起挂载。显式数组替换默认清单，`[]` 表示不挂载。名称不可重复，自定义块须先在全局登记。 |
-| `[skills].source` | 继承全局 `skills.mode` | `"local"` 使用本地库，`"skit"` 使用技能中心。注意这里的枚举拼写与全局不同。 |
+| `[skills].source` | `"local"` | 每个项目组独立选源。`"local"` 使用全局登记的本地库，`"skit"` 在项目组选配和手动同步时调用 skit。 |
 | `[workspace].cache_disk_limit_gb` | 省略，不设上限 | 项目组的实例缓存容量，例如 `20`，每单位为 1024³ 字节。清理时从最久未修改的非占用实例缓存开始回收。 |
 | `[superagent].agent` | 继承全局默认 | 指定本项目的带队人，如 `"lead"`。必须引用已登记的 agent 定义。 |
 | `[superagent].plan_approval` | `true` | 新任务默认需要用户批准计划。单次创建可传 `--no-plan-approval`。 |
@@ -263,20 +272,11 @@ inject = "search_only"
 | `capabilities` | `[]` | 本成员能**承接**的能力 ID，如 `["inspect"]`。能**发起**请求的成员在能力的 `requesters` 中指定。 |
 | `skills` | `[]` | 项目专属技能，追加到 agent 的显式技能清单。执行 `banzi skills sync demo reviewer` 同步该成员。 |
 | `preload` | `[]` | 从 agent 和成员已选择、已同步的技能中挑选要预读正文的项，如 `["code-review"]`。 |
-| `skill_scope` | 空范围 | 追加角色的技能范围。见下表。手动同步按显式 `skills` 清单发布。 |
 | `max_instances` | `1` | 该成员可同时占用的实例数，最小为 `1`。多个实例各有运行 home 和缓存。例如设 `2` 可让两次独立分派并发。 |
 | `cache_env` | `{}` | 给实例配置环境变量，值中的 `{cache}` 替换为该实例缓存目录。例如 `{ CARGO_TARGET_DIR = "{cache}/target" }`。 |
 | `role` | 省略，普通成员 | 可选 `"memory_curator"`，供 `banzi memory extract <任务ID>` 从已结束任务提炼待审核的记忆。记忆管理员省略 `workdir`、`workdirs`、`mode`、`tools`。 |
 | `auto_approve` | `[]` | 在模式策略之外自动放行的类别名，例如 `["registered_commands"]`。可选类别见“限额、授权、熔断和恢复”。 |
 | `auto_approve_commands` | `[]` | 在模式策略之外放行的命令前缀，如 `["cargo check"]`。按整条命令或带参数边界的前缀匹配，追加的复杂 shell 表达式不能靠普通前缀放行。 |
-
-**`skill_scope` 子字段**同时适用于全局 agent 和项目成员。名称和标签合并去重。两个层级都写 `project` 时，优先采用 agent 定义中的值。
-
-| 字段 | 默认值 | 示例和含义 |
-| --- | --- | --- |
-| `names` | `[]` | `["release-check"]`，按技能名称匹配。 |
-| `tags` | `[]` | `["rust", "review"]`，匹配 `SKILL.md` 元数据 `metadata.tags` 中的任一标签。 |
-| `project` | 省略 | `"demo"`，匹配技能元数据 `metadata.project`。 |
 
 程序向成员实例注入 `BANZI_TEAM`（项目组名）、`BANZI_MEMBER`（成员 ID）、`BANZI_INSTANCE`（如 `reviewer-1`）、`BANZI_PORT_BASE`（该实例 100 个端口的起点，从 20000 起按槽位分配）。例如在构建脚本中用 `"$BANZI_INSTANCE"` 区分日志。
 
@@ -299,7 +299,7 @@ inject = "search_only"
 | --- | --- | --- |
 | `id` | 必填 | 唯一 ID，限英文字母、数字、短横线、下划线，保留 `access`。例如 `"inspect"` 会生成工具 `request_inspect`。 |
 | `description` | 必填 | 给请求方的用途说明，宜写清需要提供什么以及能收到什么。 |
-| `requesters` | 必填 | 允许发起请求的成员 ID 数组，如 `["reviewer"]`。列入请求方的执行成员会话还会限制引擎原生的命令执行。 |
+| `requesters` | 必填 | 允许发起请求的成员 ID 数组，如 `["reviewer"]`。只读请求方额外禁用原生命令执行。 |
 | `input_schema` | 必填 | 对请求参数的 JSON Schema，顶层必须为 `object`。 |
 | `result_schema` | 必填 | 对执行成员上报的 `result` 的 JSON Schema。例如要求返回 `files` 字符串数组。 |
 | `history_match_fields` | 省略，比对完整参数 | 开启历史代分派时，可只比较指定的输入属性，例如 `["path"]`。属性必须在 `input_schema.properties` 声明。`[]` 会跳过参数字段比较，仍须匹配能力、请求方并得出唯一选择。 |

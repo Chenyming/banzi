@@ -49,7 +49,7 @@
 
 use super::{
     ActionKind, Capabilities, EngineAdapter, EngineHealth, EngineSession, HomeSpec,
-    MCP_SERVER_NAME, SKILLS_MCP_NAME, SessionSpec, ToolDelivery,
+    MCP_SERVER_NAME, SessionSpec, ToolDelivery,
 };
 use crate::config::{AdapterKind, EngineConfig};
 use crate::error::{Result, nyi};
@@ -127,10 +127,7 @@ pub(super) fn build_args(spec: &SessionSpec) -> Vec<String> {
         .iter()
         .map(|(name, server)| (name.clone(), stdio_server(server)))
         .collect();
-    // 技能中心的本地 MCP。原生技能目录不在这里:`prepare_home` 把它们链接进运行目录。
-    if let Some(skills) = &spec.skills.mcp {
-        servers.insert(SKILLS_MCP_NAME.to_owned(), stdio_server(skills));
-    }
+    // 原生技能由 prepare_home 链接进运行目录。
     // banzi 工具:默认内带(帧走控制消息);只有实测走不通改用转接时 `relay` 才有值。
     servers.insert(
         MCP_SERVER_NAME.to_owned(),

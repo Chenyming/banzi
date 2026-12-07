@@ -13,6 +13,10 @@ use tokio::sync::{Notify, oneshot};
 pub(super) struct Link {
     sender: Mutex<Option<mpsc::UnboundedSender<Value>>>,
     events: mpsc::UnboundedSender<EngineEvent>,
+    // 主动续接会话时，旧进程退出不代表 banzi 会话结束。
+    pub report_exit: AtomicBool,
+    pub turn_active: AtomicBool,
+    pub conversation: Mutex<Option<String>>,
     pub exited: AtomicBool,
     pub exit: Notify,
 }
@@ -54,6 +58,9 @@ pub(super) async fn spawn(
     let link = Arc::new(Link {
         sender: Mutex::new(Some(sender)),
         events: events.clone(),
+        report_exit: AtomicBool::new(true),
+        turn_active: AtomicBool::new(false),
+        conversation: Mutex::new(spec.resume.as_ref().map(|r| r.engine_session_id.clone())),
         exited: AtomicBool::new(false),
         exit: Notify::new(),
     });
@@ -96,6 +103,16 @@ pub(super) async fn spawn(
             match translator.frame(&frame) {
                 Ok(translated) => {
                     for event in translated {
+                        if let EngineEvent::EngineSessionId(id) = &event {
+                            *reader_link
+                                .conversation
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                                Some(id.clone());
+                        }
+                        if matches!(event, EngineEvent::TurnEnded { .. }) {
+                            reader_link.turn_active.store(false, Ordering::Release);
+                        }
                         let _ = reader_link.events.send(event);
                     }
                 }
@@ -123,10 +140,12 @@ pub(super) async fn spawn(
             let _ = stderr.await;
         }
         writer.abort();
-        let _ = supervisor.events.send(EngineEvent::Exited {
-            code: status.ok().and_then(|s| s.code()),
-        });
-        supervisor.exited.store(true, Ordering::Release);
+        supervisor.exited.store(true, Ordering::SeqCst);
+        if supervisor.report_exit.swap(false, Ordering::AcqRel) {
+            let _ = supervisor.events.send(EngineEvent::Exited {
+                code: status.ok().and_then(|s| s.code()),
+            });
+        }
         supervisor.exit.notify_waiters();
     });
 

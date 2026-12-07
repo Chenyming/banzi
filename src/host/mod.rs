@@ -248,6 +248,16 @@ impl Host {
                 .get(&engine_name)
                 .ok_or_else(|| Error::Config(format!("引擎 {engine_name} 未配置")))?,
         );
+        if let Some(store) = self.store.get() {
+            let saved: String = store.conn().query_row(
+                "SELECT setting_overrides FROM sessions WHERE id=?",
+                [crate::store::seq_of(request.session.as_str())],
+                |row| row.get(0),
+            )?;
+            let overrides: crate::event::Settings = serde_json::from_str(&saved)?;
+            spec.model = overrides.model.or(spec.model);
+            spec.thinking = overrides.thinking.or(spec.thinking);
+        }
         let capabilities = adapter.capabilities().await?;
 
         // banzi 工具:工具表向 ToolProvider 取,送达方式看引擎的能力。
@@ -266,12 +276,9 @@ impl Host {
                 ToolDelivery::None => spec.banzi_tools.tools.clear(),
             }
         }
-        // 技能:引擎用不了的形式不给它;两样都用不了时只剩首条 prompt 里预加载的正文。
+        // 会话只接收已同步的私有技能目录。
         if !capabilities.native_skills {
             spec.skills.dirs.clear();
-        }
-        if !capabilities.external_mcp {
-            spec.skills.mcp = None;
         }
         if !capabilities.external_mcp && !spec.mcp_servers.is_empty() {
             return Err(Error::Config("此引擎不支持配置的外部 MCP".into()));
@@ -397,33 +404,44 @@ impl Host {
         self.session(session)?.lock().await.cancel().await
     }
 
-    pub async fn set_model(&self, session: &SessionId, model: &str) -> Result<()> {
-        if !self.capabilities(session)?.set_model {
-            return Err(Error::InvalidState("这种引擎不能在会话中途换模型".into()));
+    pub async fn set_config(&self, id: &SessionId, changes: &crate::event::Settings) -> Result<()> {
+        let caps = self.capabilities(id)?;
+        let handle = self.session(id)?;
+        let mut session = handle.lock().await;
+        let old_pid = session.pid();
+        match (&changes.model, &changes.mode, &changes.thinking) {
+            (Some(value), None, None) if caps.set_model => session.set_model(value).await?,
+            (None, Some(value), None) if caps.set_mode => session.set_mode(value).await?,
+            (None, None, Some(value)) if caps.set_thinking => session.set_thinking(value).await?,
+            _ => {
+                return Err(Error::InvalidParams(
+                    "此会话不支持所选设置，每次可设置一项".into(),
+                ));
+            }
         }
-        self.session(session)?.lock().await.set_model(model).await
-    }
-
-    pub async fn set_mode(&self, session: &SessionId, mode: &str) -> Result<()> {
-        if !self.capabilities(session)?.set_mode {
-            return Err(Error::InvalidState(
-                "这种引擎不能在会话中途换权限模式".into(),
-            ));
+        let pid = session.pid();
+        if pid != old_pid {
+            let started = match pid {
+                Some(pid) => process_identity(pid).await?,
+                None => None,
+            };
+            let mut running = self
+                .running
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let entry = running
+                .get_mut(id)
+                .filter(|entry| Arc::ptr_eq(&entry.session, &handle))
+                .ok_or_else(|| Error::InvalidState("切换设置期间会话已退出".into()))?;
+            entry.pid = pid;
+            if let Some(store) = self.store.get() {
+                store.conn().execute(
+                    "UPDATE instances SET pid=?,started_at=? WHERE session_id=?",
+                    rusqlite::params![pid, started, crate::store::seq_of(id.as_str())],
+                )?;
+            }
         }
-        self.session(session)?.lock().await.set_mode(mode).await
-    }
-
-    pub async fn set_thinking(&self, session: &SessionId, level: &str) -> Result<()> {
-        if !self.capabilities(session)?.set_thinking {
-            return Err(Error::InvalidState(
-                "这种引擎不能在会话中途换思考深度".into(),
-            ));
-        }
-        self.session(session)?
-            .lock()
-            .await
-            .set_thinking(level)
-            .await
+        Ok(())
     }
 
     /// 重新取该会话的 banzi 工具表并交给引擎。分派开始(工具被收窄、审查类分派)和
@@ -641,10 +659,6 @@ fn definition(
     let (_, agent) = config.global.agent_for(team, member)?;
     use sha2::{Digest, Sha256};
     let member = team.member(member);
-    let scope = match member {
-        Some(m) => crate::skills::member_scope(agent, m),
-        None => crate::skills::superagent_scope(&config.global, team),
-    };
     let bindings=member.map(|m|{
         let paths=m.candidate_workdirs().chain(m.read.iter().map(String::as_str)).map(|n|(n,team.roots.get(n).map(|r|(&r.path,r.max_access)))).collect::<BTreeMap<_,_>>();
         serde_json::json!({"workdir":m.workdir,"workdirs":m.workdirs,"read":m.read,"paths":paths,"mode":m.mode,"role":m.role,"env":m.cache_env,"worker":team.capabilities.iter().any(|c|c.allows(m))})
@@ -656,7 +670,7 @@ fn definition(
         .collect::<BTreeMap<_, _>>();
     let definition = serde_json::json!({
         "engine":agent.engine,"adapter":config.global.engines.get(&agent.engine),"model":agent.model,"mode":agent.mode,"thinking":agent.thinking,
-        "options":agent.options,"allow_tools":agent.allow_tools,"deny_tools":agent.deny_tools,"mcp":servers,"skills":scope,"installed_skills":installed,"skills_config":config.global.skills,
+        "options":agent.options,"allow_tools":agent.allow_tools,"deny_tools":agent.deny_tools,"mcp":servers,"installed_skills":installed,
         "bindings":bindings,"prompt":agent.prompt_text,"rules":team.rules_text,"extra_rules":member.is_none().then_some(&team.superagent.extra_rules),
         "auth":config.global.auth,"isolate_native":config.global.memory.isolate_native
     });

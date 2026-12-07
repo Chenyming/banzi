@@ -21,7 +21,7 @@
 
 use super::{
     Capabilities, EngineAdapter, EngineHealth, EngineSession, HomeSpec, MCP_SERVER_NAME,
-    SKILLS_MCP_NAME, SessionSpec, ToolDelivery, ToolSpec,
+    SessionSpec, ToolDelivery, ToolSpec,
 };
 use crate::config::{AdapterKind, EngineConfig};
 use crate::error::{Error, Result};
@@ -144,10 +144,6 @@ fn start_params(spec: &SessionSpec) -> Value {
         .iter()
         .map(|(name, spec)| (name.clone(), server(spec)))
         .collect();
-    // 技能中心的本地 MCP 和其他外部 MCP 一样挂;原生技能目录在 `skill_dirs` 里。
-    if let Some(skills) = &spec.skills.mcp {
-        mcp_servers.insert(SKILLS_MCP_NAME.to_owned(), server(skills));
-    }
     // 做不到内带的 agent 程序:banzi 工具作为一个普通的 MCP 服务挂上去。
     if let Some(relay) = &spec.banzi_tools.relay {
         mcp_servers.insert(MCP_SERVER_NAME.to_owned(), server(relay));

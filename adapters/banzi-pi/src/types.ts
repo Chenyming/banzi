@@ -28,7 +28,7 @@ export type ToolAction =
   | { kind: 'execute'; command: string }
   | { kind: 'search' | 'banzi_tool' | 'other' }
 
-export type Mode = 'default' | 'strict' | 'read-only'
+export type Mode = 'full-access' | 'default' | 'strict' | 'read-only'
 export type Thinking = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh'
 export type ToolStatus = 'running' | 'completed' | 'failed' | 'declined' | 'cancelled'
 export type ToolKind = 'read' | 'edit' | 'command' | 'search' | 'banzi_tool' | 'other'

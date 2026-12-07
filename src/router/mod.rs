@@ -291,6 +291,20 @@ impl Router {
         self.push(Push::SessionEvent(Arc::new(event)));
         Ok(())
     }
+    pub(crate) async fn publish_engine_event(
+        &self,
+        session: &SessionId,
+        payload: EventPayload,
+    ) -> Result<()> {
+        // 引擎可在确认切换后立即报告实际值（例如模型支持的思考强度）。
+        // 等设置操作提交后再发布，避免请求值覆盖引擎的校正值。
+        let _guard = if matches!(payload, EventPayload::SettingsChanged(_)) {
+            Some(self.operation(session).lock_owned().await)
+        } else {
+            None
+        };
+        self.publish(session, Source::Agent, None, payload)
+    }
     pub(crate) fn append_event(
         tx: &rusqlite::Connection,
         session: &SessionId,
@@ -478,18 +492,43 @@ impl Router {
     ) -> Result<()> {
         let operation = self.operation(session);
         let _guard = operation.lock().await;
-        match (&changes.model, &changes.mode, &changes.thinking) {
-            (Some(model), None, None) => self.host.set_model(session, model).await?,
-            (None, Some(mode), None) => self.host.set_mode(session, mode).await?,
-            (None, None, Some(thinking)) => self.host.set_thinking(session, thinking).await?,
-            _ => return Err(Error::InvalidParams("每次设置一个会话选项".into())),
+        if (changes.model.is_some() || changes.thinking.is_some())
+            && self.turn_state(session) != TurnState::Idle
+        {
+            return Err(Error::InvalidState("请等待当前轮次结束再切换设置".into()));
         }
-        self.publish(
-            session,
-            Source::System,
-            None,
-            EventPayload::SettingsChanged(changes),
-        )
+        if [&changes.model, &changes.mode, &changes.thinking]
+            .into_iter()
+            .flatten()
+            .any(|v| v.trim().is_empty())
+        {
+            return Err(Error::InvalidParams("会话设置不能为空".into()));
+        }
+        self.host.set_config(session, &changes).await?;
+        let event = {
+            let conn = self.store.conn();
+            let tx = conn.unchecked_transaction()?;
+            let overrides = crate::event::Settings {
+                model: changes.model.clone(),
+                thinking: changes.thinking.clone(),
+                ..Default::default()
+            };
+            tx.execute(
+                "UPDATE sessions SET setting_overrides=json_patch(setting_overrides,?) WHERE id=?",
+                params![serde_json::to_string(&overrides)?, seq_of(session.as_str())],
+            )?;
+            let event = Self::append_event(
+                &tx,
+                session,
+                Source::System,
+                None,
+                EventPayload::SettingsChanged(changes),
+            )?;
+            tx.commit()?;
+            event
+        };
+        self.push(Push::SessionEvent(Arc::new(event)));
+        Ok(())
     }
     pub async fn cancel(&self, session: &SessionId) -> Result<()> {
         let op = self.operation(session);

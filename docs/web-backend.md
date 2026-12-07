@@ -8,7 +8,7 @@
 
 ## 1. 架构总览与边界原则
 
-banzi 后端已通过 `src/gateway/remote.rs` 与 `src/api/dispatch.rs` 提供完整的 **banzi 协议 over WebSocket**（当前 v10，含 JSON-RPC 2.0 文本帧、设备令牌认证、四条独立游标订阅流、16MiB 帧上限、心跳与吊销检查）。
+banzi 后端已通过 `src/gateway/remote.rs` 与 `src/api/dispatch.rs` 提供完整的 **banzi 协议 over WebSocket**（当前 v11，含 JSON-RPC 2.0 文本帧、设备令牌认证、四条独立游标订阅流、16MiB 帧上限、心跳与吊销检查）。
 
 本机浏览器直接访问 daemon，远程浏览器可通过反向代理访问同一个端口。
 
@@ -176,7 +176,7 @@ stateDiagram-v2
 | 待处理（W1） | 审批/回答/确认 | `attention/answer` | 注意参数**平铺** `{ id, option?, text?, updated_input? }`；先答生效，后到遇 `-32004` 提示“已由其他端处理” |
 | 会话（W1） | 直接对话创建/列表/重命名 | `sessions/list`、`sessions/create`、`sessions/rename` | 仅直接对话走 `sessions/create` |
 | 会话（W1） | 会话流、历史、发消息、取消 | `sessions/get`、`sessions/history`、`sessions/prompt`、`sessions/cancel` | 首版 `content` 发送 `PromptBlock::Text` |
-| 会话（W1） | 切换模型/模式/思考深度 | `sessions/set_model`、`sessions/set_mode`、`sessions/set_thinking` | 按 v8 `SessionInfo.capabilities` 显隐控件，不支持时接口报错降级 |
+| 会话（W1） | 切换模型/模式/思考深度 | `sessions/set_model`、`sessions/set_mode`、`sessions/set_thinking` | 依 `SessionInfo.capabilities` 展示操作，空闲时可输入模型 ID 或思考强度，保存后对当前会话生效 |
 | 会话（W1） | 会话级接管/交回 | `sessions/take_over`、`sessions/hand_back` | — |
 | 任务（W2） | 新建/列表/详情/取消/恢复/结束/失败 | `tasks/create`、`tasks/list`、`tasks/get`、`tasks/cancel`、`tasks/recover`、`tasks/finish`、`tasks/fail` | — |
 | 任务（W2） | 驱动权切换、计划审批、代分派开关 | `tasks/take_over`、`tasks/hand_over`、`tasks/approve_plan`、`tasks/set_assignment_replay` | — |
@@ -219,7 +219,7 @@ stateDiagram-v2
      - `memory/inbox_list`、`memory/inbox_archive`、`memory/inbox_discard` 供用户审核草稿，归档时可保存正文和自定义 `tags` 列表。`memory/extract { task }` 供用户手动触发任务记忆提炼。
      - 记忆目录继续保持不进入通用 `files/read` 白名单。
    - **项目组技能选配与空闲同步接口（`skills/*`，W3 规划，对齐 `docs/skills-integration.md`）**：
-     - `skills/catalog { query?, tag? }`（调用 `skit` 返回可用技能列表与元信息供配置页勾选）；
+     - `skills/catalog { team, member }`（查询项目组配置的来源，返回可用技能和成员已选择的名称供筛选、勾选）；
      - `skills/status { team }`（读取各成员私有技能目录 `.manifest.json` 版本快照及当前是否处于空闲态）；
      - `skills/sync { team, member? }`（用户手动触发：仅对无活跃会话的成员原子拷贝更新私有技能目录，忙碌成员返回跳过原因与活跃任务 ID）。
    - **System Prompt 编辑与拼装预览接口（`prompts/*`，W3 规划，对齐 `docs/prompt-constraints.md`）**：

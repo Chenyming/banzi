@@ -21,7 +21,7 @@
 ```text
 <外部宿主机目录>
 ├─ <roots.<名称>.path>                           登记的项目目录（源码仓库/文档目录）
-└─ ~/.cache/skit/                                技能中心本地缓存（center 模式，agent 只读）
+└─ ~/.cache/skit/                                项目组手动同步 skit 技能的源缓存
 
 <配置目录>  ~/.config/banzi/                     权威配置，任何 agent 不可写
 ├─ config.toml                                   全局配置（引擎、agent 定义、限制、MCP、技能）
@@ -166,7 +166,7 @@ banzi 将“成员角色”与“运行实例”分离：同一成员可配置 `
 | `tasks/<任务>/worktrees/<请求>/` | 能力委派的临时 detached worktree | banzi（`assign_flow`） | 依赖请求与命令结束后清理；异常中断时按恢复流程核对 |
 | `<数据目录>/tmp/checkpoints/*.index` | `direct` 模式记录工作区快照用的临时 `GIT_INDEX_FILE` | banzi（`workspace::direct`） | `IndexFile::drop` 在函数返回时立即删除索引文件；对应 Git ref `refs/banzi/checkpoints/*` 保留 **7 天** 后由 `purge` 清理 |
 | `teams/<项目组>/cache/<成员>-<实例>/` | 跨任务构建缓存 | 构建工具（经 `cache_env`） | 长期保留；超过 `cache_disk_limit_gb` 时按 mtime 从最久未用开始淘汰**非活跃实例**缓存 |
-| `~/.cache/skit/` | 技能中心本地缓存（`center` 模式） | `skit` | 由 `skit` 管理；banzi 仅以只读附加目录挂载，不写入 |
+| `~/.cache/skit/` | 项目组 skit 来源的缓存 | `skit` | 由 skit 管理，banzi 在同步时从缓存复制到成员私有目录 |
 | `<cwd>/tmp/adapter-check-*` | `banzi adapter-check` 适配器自检临时沙箱与报告 | CLI 自检命令 | 仅用于离线自检排查，不进入 daemon 数据目录 |
 
 ---

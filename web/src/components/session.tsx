@@ -131,7 +131,7 @@ const EventRow = memo(function EventRow({ row, cwd, taskDir, actions, attached, 
   }
 })
 
-const settingsLabels: Record<keyof Settings, string> = { model: '模型', mode: '权限模式', thinking: '思考深度' }
+const settingsLabels: Record<keyof Settings, string> = { model: '模型', mode: '权限模式', thinking: '思考强度' }
 
 export const SessionPanel = memo(function SessionPanel({ id, title, assignment, task, actions, expanded, focus }: {
   id: string; title?: string; assignment?: Assignment; task?: Task; actions: AttentionActions
@@ -289,8 +289,16 @@ export const SessionPanel = memo(function SessionPanel({ id, title, assignment, 
   function setting(k: keyof Settings) {
     const current = info?.settings[k]
     if (info?.capabilities?.[`set_${k}`]) {
+      const disabled = !connected || busy
+      if (k === 'model' || k === 'thinking') {
+        return <Button key={k} disabled={disabled || info.turn !== 'idle'} aria-label={`修改${settingsLabels[k]}`}
+          title={info.turn === 'idle' ? '对本会话的下一轮生效' : '等待当前轮次结束后修改'}
+          onClick={() => { setEditSetting(k); setValue(current ?? '') }}>
+          {settingsLabels[k]} · {current || '引擎默认'}
+        </Button>
+      }
       const choices = [...new Set([...(current ? [current] : []), ...(modelChoices.current[k] ?? [])])]
-      return <Picker key={k} label={settingsLabels[k]} value={current ?? ''} disabled={!connected || busy}
+      return <Picker key={k} label={settingsLabels[k]} value={current ?? ''} disabled={disabled}
         options={[...choices.map(value => ({ value, label: value })), { value: '__custom__', label: `输入${settingsLabels[k]}…` }]}
         change={value => {
           if (value === '__custom__') { setEditSetting(k); setValue('') }
@@ -391,8 +399,11 @@ export const SessionPanel = memo(function SessionPanel({ id, title, assignment, 
           try { if (await control('sessions/rename', { title: value.trim() })) setRenaming(false) } finally { setBusy(false) }
         }
       }}>
-        <label>{renaming ? '对话名称' : settingsLabels[editSetting!]}<input value={value} onChange={event => setValue(event.target.value)} required autoFocus /></label>
-        <div className="row actions"><Button type="submit" variant="primary" disabled={!value.trim() || !connected || busy}>保存</Button></div>
+        <label>{renaming ? '对话名称' : settingsLabels[editSetting!]}<input value={value} list={editSetting ? `settings-${id}` : undefined} onChange={event => setValue(event.target.value)} required autoFocus /></label>
+        {editSetting && <><small>仅对当前会话生效，从下一轮开始使用。</small>
+          <datalist id={`settings-${id}`}>{[...(modelChoices.current[editSetting] ?? [])].map(item =>
+            <option key={item} value={item} />)}</datalist></>}
+        <div className="row actions"><Button type="submit" variant="primary" disabled={!value.trim() || !connected || busy || (!!editSetting && editSetting !== 'mode' && info?.turn !== 'idle')}>保存</Button></div>
       </form>
     </Modal>}
   </section>

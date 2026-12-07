@@ -53,7 +53,7 @@ pub(super) fn build_settings(spec: &SessionSpec, mcp_names: &[String]) -> Result
     let mut allow = extract_string_set(perms.get("allow"))?;
     let mut deny = extract_string_set(perms.get("deny"))?;
 
-    // 预放行 banzi / skills / 外部 MCP 服务,避免 headless 模式被默认 Ask 软拒绝。
+    // 预放行 banzi 和外部 MCP 服务,避免 headless 模式被默认 Ask 软拒绝。
     for name in mcp_names {
         allow.insert(format!("mcp({name}/*)"));
     }
@@ -159,14 +159,27 @@ pub(super) fn build_args(
         args.push("--effort".to_owned());
         args.push(thinking.clone());
     }
-    if let Some(mode) = &spec.permission_mode {
-        if !matches!(mode.as_str(), "accept-edits" | "auto" | "plan") {
+    let full = matches!(spec.permission_mode.as_deref(), None | Some("full-access"));
+    if full
+        && spec.deny_actions.is_empty()
+        && spec.deny_tools.is_empty()
+        && !spec.options.contains_key("permissions")
+        && !spec.options.contains_key("toolPermission")
+    {
+        args.push("--dangerously-skip-permissions".into());
+    }
+    if let Some(mode) = spec
+        .permission_mode
+        .as_deref()
+        .filter(|m| *m != "full-access")
+    {
+        if !matches!(mode, "accept-edits" | "auto" | "plan") {
             return Err(Error::Config(format!(
-                "不支持的 agy 权限模式 {mode}(仅支持 accept-edits / auto / plan)"
+                "不支持的 agy 权限模式 {mode}(支持 full-access / accept-edits / auto / plan)"
             )));
         }
         args.push("--mode".to_owned());
-        args.push(mode.clone());
+        args.push(mode.into());
     }
     if let Some(resume) = &spec.resume {
         if resume.fork {
@@ -190,9 +203,9 @@ impl EngineAdapter for AgyHeadless {
             permission_requests: false,
             questions: false,
             cancel: false,
-            set_model: false,
+            set_model: true,
             set_mode: false,
-            set_thinking: false,
+            set_thinking: true,
             resume: true,
             fork: false,
             external_mcp: true,
@@ -282,7 +295,7 @@ impl EngineAdapter for AgyHeadless {
         let agents_dir = runtime_dir.join(".agents");
         std::fs::create_dir_all(&agents_dir)?;
 
-        // 写入 MCP 配置(外部 MCP + 技能中心本地 MCP + banzi mcp 转接)。
+        // 写入 MCP 配置(外部 MCP + banzi mcp 转接)。
         let mut servers = Map::new();
         let mut mcp_names = Vec::new();
         let to_mcp_entry = |server: &McpServerSpec| {
@@ -295,10 +308,6 @@ impl EngineAdapter for AgyHeadless {
         for (name, server) in &spec.mcp_servers {
             servers.insert(name.clone(), to_mcp_entry(server));
             mcp_names.push(name.clone());
-        }
-        if let Some(skills) = &spec.skills.mcp {
-            servers.insert(SKILLS_MCP_NAME.to_owned(), to_mcp_entry(skills));
-            mcp_names.push(SKILLS_MCP_NAME.to_owned());
         }
         if let Some(relay) = &spec.banzi_tools.relay {
             servers.insert(MCP_SERVER_NAME.to_owned(), to_mcp_entry(relay));
@@ -331,8 +340,13 @@ impl EngineAdapter for AgyHeadless {
         std::fs::write(&settings_path, serde_json::to_string_pretty(&settings)?)?;
 
         let args = build_args(&spec, &settings_path, &runtime_dir)?;
-        let (link, pid, stop) = transport::spawn(&self.command, &args, &spec, events).await?;
+        let (link, pid, stop) =
+            transport::spawn(&self.command, &args, &spec, events.clone()).await?;
         Ok(Box::new(Session {
+            command: self.command.clone(),
+            events,
+            spec,
+            prompted: false,
             link,
             pid,
             stop: Some(stop),
@@ -341,9 +355,79 @@ impl EngineAdapter for AgyHeadless {
 }
 
 struct Session {
+    command: String,
+    events: mpsc::UnboundedSender<EngineEvent>,
+    spec: SessionSpec,
+    prompted: bool,
     link: Arc<transport::Link>,
     pid: u32,
     stop: Option<tokio::sync::oneshot::Sender<()>>,
+}
+
+impl Session {
+    async fn reconfigure(&mut self, mut spec: SessionSpec) -> Result<()> {
+        if self.link.turn_active.load(Ordering::Acquire) {
+            return Err(Error::InvalidState("请等待当前轮次结束再切换设置".into()));
+        }
+        let conversation = self
+            .link
+            .conversation
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if self.prompted && conversation.is_none() {
+            return Err(Error::InvalidState("agy 尚未返回可续接的会话 ID".into()));
+        }
+        spec.resume = conversation.map(|engine_session_id| Resume {
+            engine_session_id,
+            fork: false,
+        });
+        let args = build_args(
+            &spec,
+            &spec.home.join("settings.json"),
+            &spec.home.join("runtime"),
+        )?;
+        // 新进程收到下一条 prompt 才开始生成。先暂存事件，启动失败时旧会话仍可用。
+        let (sender, mut receiver) = mpsc::unbounded_channel();
+        let (link, pid, stop) = transport::spawn(&self.command, &args, &spec, sender).await?;
+        if !self.link.report_exit.swap(false, Ordering::AcqRel) {
+            let _ = stop.send(());
+            return Err(Error::InvalidState("agy 会话已退出".into()));
+        }
+        if let Some(old) = self.stop.replace(stop) {
+            let _ = old.send(());
+        }
+        if self.wait_exit().await.is_err() {
+            crate::engine::process::kill_process_group(self.pid);
+        }
+        let events = self.events.clone();
+        tokio::spawn(async move {
+            while let Some(event) = receiver.recv().await {
+                if events.send(event).is_err() {
+                    break;
+                }
+            }
+        });
+        self.link = link;
+        self.pid = pid;
+        self.spec = spec;
+        Ok(())
+    }
+
+    async fn wait_exit(&self) -> Result<()> {
+        let wait = async {
+            loop {
+                let notified = self.link.exit.notified();
+                if self.link.exited.load(Ordering::Acquire) {
+                    break;
+                }
+                notified.await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), wait)
+            .await
+            .map_err(|_| Error::Other(anyhow::anyhow!("agy 退出超时")))
+    }
 }
 
 #[async_trait]
@@ -366,8 +450,17 @@ impl EngineSession for Session {
                 }
             }
         }
-        self.link
-            .send(json!({ "event": "user", "message": { "content": blocks } }))?;
+        if self.link.turn_active.swap(true, Ordering::AcqRel) {
+            return Err(Error::InvalidState("agy 上一轮尚未结束".into()));
+        }
+        if let Err(error) = self
+            .link
+            .send(json!({ "event": "user", "message": { "content": blocks } }))
+        {
+            self.link.turn_active.store(false, Ordering::Release);
+            return Err(error);
+        }
+        self.prompted = true;
         Ok(())
     }
 
@@ -377,10 +470,13 @@ impl EngineSession for Session {
         ))
     }
 
-    async fn set_model(&mut self, _model: &str) -> Result<()> {
-        Err(Error::InvalidState(
-            "agy headless 不支持会话中途切换模型".into(),
-        ))
+    async fn set_model(&mut self, model: &str) -> Result<()> {
+        if model.trim().is_empty() {
+            return Err(Error::InvalidParams("模型不能为空".into()));
+        }
+        let mut spec = self.spec.clone();
+        spec.model = Some(model.into());
+        self.reconfigure(spec).await
     }
 
     async fn set_mode(&mut self, _mode: &str) -> Result<()> {
@@ -389,10 +485,15 @@ impl EngineSession for Session {
         ))
     }
 
-    async fn set_thinking(&mut self, _level: &str) -> Result<()> {
-        Err(Error::InvalidState(
-            "agy headless 不支持会话中途切换思考深度".into(),
-        ))
+    async fn set_thinking(&mut self, level: &str) -> Result<()> {
+        if !matches!(level, "low" | "medium" | "high" | "xhigh" | "max") {
+            return Err(Error::InvalidParams(
+                "agy 思考强度可选 low、medium、high、xhigh、max".into(),
+            ));
+        }
+        let mut spec = self.spec.clone();
+        spec.thinking = Some(level.into());
+        self.reconfigure(spec).await
     }
 
     async fn set_tools(&mut self, _tools: Vec<ToolSpec>) -> Result<()> {
@@ -405,19 +506,7 @@ impl EngineSession for Session {
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());
         }
-        let wait = async {
-            while !self.link.exited.load(Ordering::Acquire) {
-                let notified = self.link.exit.notified();
-                if self.link.exited.load(Ordering::Acquire) {
-                    break;
-                }
-                notified.await;
-            }
-        };
-        tokio::time::timeout(Duration::from_secs(5), wait)
-            .await
-            .map_err(|_| Error::Other(anyhow::anyhow!("agy 退出超时")))?;
-        Ok(())
+        self.wait_exit().await
     }
 }
 
@@ -514,6 +603,24 @@ mod tests {
         spec.resume = None;
         spec.permission_mode = Some("invalid-mode".into());
         assert!(build_args(&spec, Path::new("/s"), Path::new("/r")).is_err());
+    }
+
+    #[test]
+    fn only_unrestricted_members_skip_permissions() {
+        let args = |spec: &SessionSpec| {
+            build_args(spec, Path::new("settings.json"), Path::new("runtime")).unwrap()
+        };
+        let mut spec = SessionSpec::default();
+        let bypass = String::from("--dangerously-skip-permissions");
+        assert!(args(&spec).contains(&bypass));
+        spec.permission_mode = Some("full-access".into());
+        assert!(args(&spec).contains(&bypass));
+        spec.deny_actions.push(ActionKind::Edit);
+        assert!(!args(&spec).contains(&bypass));
+        spec.deny_actions.clear();
+        spec.options
+            .insert("permissions".into(), json!({"deny":["command(*)"]}));
+        assert!(!args(&spec).contains(&bypass));
     }
 
     #[test]

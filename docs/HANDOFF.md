@@ -14,11 +14,11 @@
 | 真实任务 | 用户驱动和 superagent 驱动的并行、审查、续接与合并均通过。会话及任务接管、插话、分派轮次上限和构建请求往返已实测 |
 | ACP | macOS 上 fake 与真实 Codex 均通过空闲重启和活动输出、审批等待、工具等待期间的强杀，以及持续离线的验收。重连期限覆盖握手和恢复，旧 prompt 不重发，迟到审批失效 |
 | 数据库 | 追加迁移 v2–v9，覆盖事件与队列、检查点、attention 通知流、整理队列、resume 签名、能力请求和自研会话快照 |
-| 协议 | banzi v10，外置适配器 v2。接口目录见 [协议文档](api/README.md) |
+| 协议 | banzi v11，外置适配器 v2。接口目录见 [协议文档](api/README.md) |
 | 能力请求 | 已实现手动分派、superagent 分派、默认关闭的任务级历史代分派、检出与构建交接，由 fake 集成测试覆盖。Android 客户端仍使用 acp-mux |
 | 运行辅助 | stderr 轮转、周期清理、配置重载事件、drain、adapter-check 已实现;systemd/launchd/CI 模板已提供,未安装或远端运行 |
 
-**已实现并有测试覆盖:** socket/WebSocket、设备认证与吊销、会话历史与续传、权限与问题先答生效、任务/分派/计划审批、名额排队、命令工具与单请求取消/失败升级、worktree/直接写入检查点/合并、模板、接管、恢复分派、技能范围与预加载、记忆检索/新增与修改提议/审阅、任务结束后的只读整理、16MiB 协议输入限制、设备完整连接链接和常用 CLI 可读输出。Host 使用每实例 home、进程组、PID 启动时间核验、配置变更后的空闲重启和 resume 签名。关闭直接会话后再次 prompt,先排空旧事件,能 resume 就恢复线程,否则带历史摘要启动并保留原始日志。daemon 有单实例锁、drain、命令回收、事件落盘和 WAL checkpoint。
+**已实现并有测试覆盖:** socket/WebSocket、设备认证与吊销、会话历史与续传、权限与问题先答生效、任务/分派/计划审批、名额排队、命令工具与单请求取消/失败升级、worktree/直接写入检查点/合并、模板、接管、恢复分派、成员技能清单与预加载、记忆检索/新增与修改提议/审阅、任务结束后的只读整理、16MiB 协议输入限制、设备完整连接链接和常用 CLI 可读输出。Host 使用每实例 home、进程组、PID 启动时间核验、配置变更后的空闲重启和 resume 签名。关闭直接会话后再次 prompt,先排空旧事件,能 resume 就恢复线程,否则带历史摘要启动并保留原始日志。daemon 有单实例锁、drain、命令回收、事件落盘和 WAL checkpoint。
 
 **真实验收边界:** 完整工作流测试已验证两个独立 Python 实现并行、异步 check 唤醒、只读审查、continue_of 修改、两分支合并与独立断言,一次全程通过为 61.04 秒。后续复测的只读命令形式发生变化,严格测试在权限处停下;保留失败证据,不手工批准来制造成功。系统提示词补“每次读取一项、使用准确路径”的操作说明,授权仍由代码决定。补操作说明后两项任务测试均通过(116.40秒)。方案 A 继续验证,不能由这些成功推出复杂任务可靠。
 
@@ -151,7 +151,7 @@ banzi 给 agent 的工具(编排、上报、命令工具)也由适配器负责�
 
 **(7) 上游不认识引擎,只认能力(R-ENG-10)。** 每个适配器用 `engine::Capabilities` 如实声明:发不发权限请求和提问、能否取消 / 中途换模型 / 换模式、能否 resume / fork、能否挂外部 MCP、banzi 工具怎么送达、报不报费用。host 和 orchestrator 按能力降级(调用前拒绝并说明原因、`teams check` 提示 agent 定义用不了的功能),不写 `if 引擎 == …`。新增引擎(pi、opencode、自研 agent)的步骤在 `engine/mod.rs` 开头;做完那五步之后不应该需要改任何上游模块。
 
-**(8) agent 定义和位置分开;superagent 是一个位置(R-TEAM-8、9)。** 全局 `[agents.<名>]` 定义"一个 agent 是谁"(引擎、模型、思考深度、system prompt、技能),不含项目相关的内容;项目组里 `[[members]]` 的条目和 `[superagent]` 是位置,各引用一个定义,成员再加上只属于本项目的绑定。解析位置用 `GlobalConfig::agent_for` / `superagent_agent` / `description_of`,技能的合并用 `skills::member_scope` 等,不要在别处自己拼。
+**(8) agent 定义和位置分开;superagent 是一个位置(R-TEAM-8、9)。** 全局 `[agents.<名>]` 定义"一个 agent 是谁"(引擎、模型、思考深度、system prompt、技能),不含项目相关的内容;项目组里 `[[members]]` 的条目和 `[superagent]` 是位置,各引用一个定义,成员再加上只属于本项目的绑定。解析位置用 `GlobalConfig::agent_for` / `superagent_agent` / `description_of`,显式技能名的合并用 `skills::member_selection` 和 `skills::superagent_selection`,不要在别处自己拼。
 
 superagent 和成员用同一种定义,**差别全部由位置决定、由系统强制**,代码里对应三处:工具表按 `SessionRole` 生成(`tools::catalog::tools_for`);`host/spec.rs` 给 superagent 位置的会话加 `SessionSpec::deny_actions`(禁改文件、禁执行命令、禁起子 agent,适配器映射成引擎的工具名);`Orchestrator::authorize` 对 superagent 位置的这类权限请求直接拒绝(给禁不掉工具的引擎兜底)。不要通过在 agent 定义里写 `deny_tools`、或者靠提示词来实现这些约束。
 
@@ -298,7 +298,7 @@ acp-mux 用 smol,banzi 用 tokio;迁移的是逻辑,不是照搬代码。
 10. 到这里,用 CLI 完成开发计划里的 3 个真实任务(单成员实现、双成员并行、审查后修改)。
 11. 接 superagent:`hand_over_task`(我驱动的任务让它接入,要生成"到目前为止的情况")和 `take_over_task`;`create_task`(driver = collab / superagent,或模板指定)启动 superagent 会话;`wake` 队列和投递;`shared_write` 与计划审批;`propose_merge`;`ask_me`;问题路由;协作时告知(R-TASK-13);插话(R-AUTH-5)。
 12. `banzi acp --task --member`。
-13. 技能:`skills::native_skill_dirs`(列出范围内的本地技能目录)→ `skills::session_skills` 算出 `SkillsSpec` 放进 `LaunchRequest::skills` → 适配器送达(Claude Code 在 `prepare_home` 里链接进运行目录)。范围用 `skills::member_scope` / `superagent_scope`,不要自己合并。
+13. 技能由 `skills::member_selection`、`skills::superagent_selection` 解析显式选择，手动同步生成成员私有清单。`skills::session_skills` 为每个会话从清单读取原生目录。
 14. **方案 A 验证**,书面结论记在本文第 10 节。
 
 **注意:**
@@ -324,7 +324,7 @@ acp-mux 用 smol,banzi 用 tokio;迁移的是逻辑,不是照搬代码。
 | 端口段 | `host/spec.rs` 的 `slot` 分配 |
 | 费用 | `on_engine_event(TurnEnded { cost_usd })`、`limits::task_exceeded` |
 | 通知 | `notify.rs` |
-| 技能 center 模式 | `skills.rs`(`skit` 的命令行参数对照 `../skit/src/cli.rs`) |
+| 项目组 skit 来源 | `skills.rs`(`skit` 的命令行参数对照 `../skit/src/cli.rs`) |
 | Claude Code(顺延) | `engine/claude.rs`;先补测方案第 13 节 Claude Code 一列。工具能内带就内带,否则走转接:`ToolService::issue_token / verify`、`cli/relay.rs` |
 | 总览 | `Orchestrator::board`、`BoardUpdated` 限速推送、`status --watch` |
 
@@ -392,10 +392,10 @@ Web 首版遵循 `gui-spec.md` v0.15 的五标签与全宽 Agents 布局。`web-
 | 25 | 思考深度等 agent 配置 | agent 定义加 `thinking`(思考深度)和 `options`(其余引擎特有的配置,原样传给适配器);`SessionSpec` 带上它们;`EngineSession::set_thinking` 和能力 `set_thinking` 支持会话中途修改;协议补了 `sessions/set_thinking`;Claude Code 启动时映射为 `--effort`,会话中途的做法待实测 | 用户 2026-11-13 要求。取值和模型名、权限模式名一样不做归一,agent 定义写什么传什么 | 已定;线上格式有新增,接口文档第一版时写入 |
 | 26 | 一轮因引擎故障没有正常完成 | `EngineEvent::TurnEnded` 加了 `error` 字段;进程退出仍然是 `Exited` | 实现外置适配器时发现统一模型里没有地方表示"这一轮失败但会话还在"(接口报错、限流);Claude 适配器也会用到 | 实现细节 |
 | 27 | 适配器能力的获取 | `EngineAdapter::capabilities` 改为异步、可失败:内置适配器返回常量,外置适配器第一次调用时探测并缓存 | 外置适配器的能力来自握手,不启动程序就不知道 | 实现细节 |
-| 28 | 组织方式(用户 2026-11-13 提出并确认) | 全局 `[agents.<名>]` 是独立的 agent 定义(原 `[profiles.*]`,并入 `description`、`skills`、`skill_scope`);项目组里 `[[members]]`(原 `[[agents]]`)引用它,`description` 可省;`[superagent] agent` 指定 superagent 位置的定义,全局给默认;每个项目组有且只有一个 superagent,缺了校验报错 | 见 3.3 节第 8 条 | 已定 |
+| 28 | 组织方式(用户 2026-11-13 提出并确认) | 全局 `[agents.<名>]` 是独立的 agent 定义(原 `[profiles.*]`,并入 `description`、`skills`);项目组里 `[[members]]`(原 `[[agents]]`)引用它,`description` 可省;`[superagent] agent` 指定 superagent 位置的定义,全局给默认;每个项目组有且只有一个 superagent,缺了校验报错 | 见 3.3 节第 8 条 | 已定 |
 | 29 | superagent 的禁写 | 不再写在定义的 `deny_tools` 里,由系统按位置加:`SessionSpec::deny_actions` + 适配器映射 + 权限请求层兜底 | 用户确认"差别由位置决定";否则把别的定义放到 superagent 位置就没有约束了 | 已定 |
 | 30 | 驱动方 | 默认 `me`;`CreateTaskParams.driver` 可省(模板的 `driver` 优先于默认);新增 `tasks/hand_over`(原 `tasks/hand_back`)带 `driver` 参数;去掉任务上单独的"接管"标志,接管 = 驱动方改成我;阶段从 2b 提前到 2a | 用户:我和 superagent 同级,一般我主控,需要时让它接入,流程固定时直接交给它 | 已定 |
-| 31 | 技能 | 技能跟着 agent 定义走,成员只能追加;送达方式由适配器决定:`SessionSpec::skills`(目录列表 + 技能中心 MCP),能力 `native_skills` 和 `external_mcp` 决定用哪种 | 用户:适配器实现技能的推送(MCP 或原生目录) | 已定 |
+| 31 | 技能 | 项目组选择来源，手动发布至成员私有目录。适配器通过 `native_skills` 和 `SessionSpec::skills.dirs` 提供原生技能。 | 成员与 superagent 各自选择技能 | 已实现 |
 | 32 | "成员"的命名 | 凡是指项目组里某个成员的参数都叫 `member`:`AssignParams.member`、工具 `list_members`、`banzi acp --member`、环境变量 `BANZI_MEMBER`、模板的 `members` | 我的延伸:配置里 agent 指定义、member 指位置,参数沿用同一套叫法才不混 | 待确认 |
 | 33 | 阶段 1 首个引擎及实测顺序 | 按用户本轮要求改为先实测 Codex app-server,指定 `gpt-5.6-luna`;先验证权限请求、取消、内带工具的真实控制消息,再实现适配器。Claude Code 验证顺延 | 用户 2026-11-13 指令覆盖原“Claude 先行、Codex 2b”的顺序;只调整顺序,不改变适配器边界 | 已定;首批实测完成,见方案第 13 节 |
 | 34 | Codex 内带工具与能力占位 | 0.156.0 实测支持 `thread/start.dynamicTools` → `item/tool/call` → `contentItems/success`;实现时应把 `banzi_tools` 从 `Relay` 改成 `InBand`。`thread/settings/update` 可改审批策略;Plan 模式 `requestUserInput` 已验证,`questions: false` 也需调整;其余能力逐项按实测收敛 | 原 `engine/codex.rs` 是未经实测的预期值;后续已实现 Rust 能力声明和真实端到端测试 | 已实现,真实适配器验收通过 |
@@ -410,7 +410,7 @@ Web 首版遵循 `gui-spec.md` v0.15 的五标签与全宽 Agents 布局。`web-
 | 43 | 待处理项续传游标 | attention 增加独立持久通知流,包含新增、应答、轮次结束失效的完整快照;不借用业务事件表游标。task/board 仍用业务游标,通知表示需重取快照,允许合并 | 失效也必须能续传;不能用当前对象伪造历史新增事件。协议提升为 3,同步 API 文档 | 已实现;验收边界见第 6/10 节 |
 | 44 | ACP 首版边界 | 共用 socket 客户端移至 api/client(避免 acp_bridge 反向依赖 cli);ACP v1 投影直接连接本机协议,权限走 request_permission,提问先文本回显并由下一条 prompt 回答;不声明不支持的 elicitation、subagents 或文件/终端客户端能力 | 只声明实际实现能力;恢复连接按会话 seq 续传,不重发可能已送达的 prompt | 已实现;验收边界见第 6/10 节 |
 | 45 | 记忆整理运行 | 任务结束后以持久队列启动配置中的 memory_curator;一轮只读整理会话关联原任务,仅开放 memory 工具,不作为已结束任务的新分派;失败不自动重试 | 终态任务不能接受普通分派;沿用 direct 会话类型,用角色配置强制禁写和禁命令。所有提议仍需我审阅 | 已实现;验收边界见第 6/10 节 |
-| 46 | 只读成员与技能空范围 | 只读成员保留引擎原生 shell 以便执行 cat/rg 等读取,按只读沙箱与动作策略处理,不开放 banzi 命令工具;superagent/记忆管理员仍关闭 shell。技能空范围在 native/center 均表示没有可检索技能 | 纠正先前把只读成员和 superagent 的禁命令混为一谈;方案 4.3 的“只读也可调命令工具”与 R-TOOL-2 冲突,按需求禁止 | 已实现;验收边界见第 6/10 节 |
+| 46 | 只读成员与空技能清单 | 只读成员保留引擎原生 shell 以便执行 cat/rg 等读取,按只读沙箱与动作策略处理,不开放 banzi 命令工具;superagent/记忆管理员仍关闭 shell。显式清单为空时没有分发给该成员的技能 | 纠正先前把只读成员和 superagent 的禁命令混为一谈;方案 4.3 的“只读也可调命令工具”与 R-TOOL-2 冲突,按需求禁止 | 已实现;验收边界见第 6/10 节 |
 | 47 | 保守识别复合只读命令 | 实测组合读取被引擎归为 unknown;编排策略仅识别 pwd、cat、数字行号 sed -n、带明确列举参数的 rg --files。拒绝未引用的 glob/brace 展开、重定向、替换、后台和未知命令 | 双成员后续复测又触发 rg 列目录,需补相同只读子集;不能放行整个未知 shell 程序或以人工批准伪装免批准验收 | 已实现,保留每次失败证据并复测 |
 | 48 | 同成员多实例的运行目录 | 运行目录改为 homes/成员/实例,避免并发进程改写同一个引擎配置。resume 复用相同实例索引;旧版父目录中的线程不自动搬移 | 旧设计的单成员目录无法隔离不同实例的 MCP/模型设置;认证仍只软链接既有文件 | 已实现并有回归 |
 | 49 | 本地副作用恢复 | 自动提交意图携带完整 report,与分派终态同事务删除;记忆审阅另存持久结果凭据,补齐 Git/文件与 SQLite 之间的崩溃窗口。只补已批准的本地动作,不重发未知 prompt 或外部命令 | 原实现先删意图再写状态,会丢失恢复依据;内存里的待答对象不能作为持久完成证明 | 已实现并有回归 |
@@ -439,6 +439,7 @@ Web 首版遵循 `gui-spec.md` v0.15 的五标签与全宽 Agents 布局。`web-
 | 72 | 手动配置重载（R-TEAM-1） | 运行期间由用户通过 CLI `banzi reload` 或 Web UI（`daemon/reload`）显式加载已保存的配置和规则正文。 | 启动和手动重载时一起加载规则正文。Web 保存后可继续编辑，重载失败保留上次生效配置。 | 设计已归入[方案设计与实现 第 3.4 节](design/banzi-03-方案设计与实现.md#34-手动配置重载banzi-reload--daemonreload)，已接通 CLI 与已认证的 Web 连接。 |
 | 73 | 仓库规则文件（R-MEM-5） | 允许在仓库规则文件末尾追加项目说明，须保留原文并遵守项目组通用规则。通用规则通过系统提示词送达。 | 当前按文件名拒绝编辑的审批也会拒绝追加，创建 worktree 时还可能生成 `AGENTS.md`。 | 待按[规则文件保护设计](memory-system.md)调整并验证。 |
 | 74 | 手动分发技能与提炼记忆（R-SKILL-3、R-MEM-3） | 通过 CLI 或 Web 手动同步成员私有技能，忙碌成员返回活跃会话。结束任务后可手动提炼草稿，用户审核归档后才进入正式记忆。 | CLI 与 Web 共用协议 v10。 | 已接通，自动化验收使用 fake 引擎。 |
+| 75 | 会话默认值与工具开放范围 | Codex、agy 和 Pi 的普通执行成员默认全权限。特殊角色按位置限权。Web 或 CLI 在空闲时修改会话模型和思考强度，同一会话重启后保留覆盖值。 | 客户端协议 v11 | 已实现 |
 
 任意回复分叉尚需确定历史截点及引擎能力契约。现行引擎接口可处理会话级恢复与分叉，未提供从指定回复截断后分叉的统一语义。
 
@@ -475,6 +476,12 @@ App 是独立开发线;pi/opencode/自研 agent 和定期记忆整理仍属于�
 - **第 8 节里标"待确认"的各条。**
 
 ## 10. 验证记录
+
+### 2026-12-07 执行权限与会话设置
+
+- Codex app-server 在普通成员启动时返回 `dangerFullAccess` 和 `never`，只读角色返回 `readOnly` 并拒绝放宽权限。模型与思考强度设置请求由真实 app-server 确认。
+- 真实 agy 切换模型和强度后续接同一原生会话，并在下一轮回忆首轮内容。
+- Pi 使用真实 SDK 和离线模型验证原生工具、实例设置隔离及强度回报。浏览器与 daemon 联调覆盖通过 Web 修改模型和强度。
 
 ### 2026-12-05 手动重载、技能同步与记忆审核
 

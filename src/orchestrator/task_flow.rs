@@ -366,8 +366,7 @@ impl Orchestrator {
                 .ok_or_else(|| Error::NotFound(member.to_string()))?
                 .skills
         };
-        let catalog =
-            crate::skills::catalog(&crate::skills::source(&config.global.skills, team)).await?;
+        let catalog = crate::skills::catalog(&config.global.skills, team.skills.source).await?;
         Ok(json!({"items":catalog,"selected":selected,"inherited":agent.skills}))
     }
 
@@ -403,7 +402,6 @@ impl Orchestrator {
         Self::require_me(&caller)?;
         let config = self.config.current();
         let team = config.team(team_id)?;
-        let source = crate::skills::source(&config.global.skills, team);
         let members = member.map(|m| vec![m]).unwrap_or_else(|| {
             team.members
                 .iter()
@@ -424,7 +422,13 @@ impl Orchestrator {
                 None => crate::skills::superagent_selection(&config.global, team),
             };
             let root = self.dirs.member_skills(team_id, &member);
-            let prepared = crate::skills::prepare_sync(&source, &names, &root).await;
+            let prepared = crate::skills::prepare_sync(
+                &config.global.skills,
+                team.skills.source,
+                &names,
+                &root,
+            )
+            .await;
             let _launch = self.launching.lock().await;
             if let Some(skip) = self.busy_skill_member(team_id, &member)? {
                 results.push(skip);
@@ -1234,7 +1238,7 @@ impl Orchestrator {
         let config = self.config.current();
         let team = config.team(&task.team)?;
         let roots:serde_json::Map<String,Value>=team.roots.iter().map(|(name,root)|(name.clone(),json!({"path":root.path,"max_access":root.max_access,"direct_write":root.direct_write}))).collect();
-        let members:Vec<Value>=team.members.iter().map(|m|json!({"member":m.id,"description":config.global.description_of(m),"mode":m.mode,"tools":m.tools,"capabilities":m.capabilities,"max_instances":m.max_instances,"skills":config.global.agents.get(&m.agent).map(|a|crate::skills::member_scope(a,m)),"instances":self.host.instances().into_iter().filter(|i|i.team==task.team&&i.instance.member.as_str()==m.id).collect::<Vec<_>>()})).collect();
+        let members:Vec<Value>=team.members.iter().map(|m|json!({"member":m.id,"description":config.global.description_of(m),"mode":m.mode,"tools":m.tools,"capabilities":m.capabilities,"max_instances":m.max_instances,"skills":config.global.agents.get(&m.agent).map(|a|crate::skills::member_selection(a,m)),"instances":self.host.instances().into_iter().filter(|i|i.team==task.team&&i.instance.member.as_str()==m.id).collect::<Vec<_>>()})).collect();
         Ok(
             json!({"team":task.team,"task":task.id,"driver":task.driver,"rules":team.rules_text.clone(),"task_dir":self.dirs.task(&task.team,&task.id),"roots":roots,"members":members}),
         )

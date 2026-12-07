@@ -86,7 +86,9 @@ export class ToolBridge {
     if (!this.builtins.has(name)) return { block: true, reason: '当前会话不允许此工具' }
     const action = actionFor(name, input, this.spec.cwd)
     if (action.kind === 'other') return { block: true, reason: '无法识别内置工具的动作或输入' }
-    if (!this.permissions || (this.currentMode !== 'strict' && (action.kind === 'read' || action.kind === 'search'))) return
+    const unrestricted = this.currentMode === 'full-access' && !this.spec.deny_actions.includes('edit')
+    const readAllowed = this.currentMode !== 'strict' && (action.kind === 'read' || action.kind === 'search')
+    if (unrestricted || !this.permissions || readAllowed) return
     const call = turn.calls.get(id)
     try {
       const decision = await this.peer.request('session/permission', {

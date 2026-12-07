@@ -143,7 +143,18 @@ export class PiSession {
     const model = spec.model ? resolveModel(modelRegistry, spec.model) : undefined
     const sessionManager = await openSession(sdk, spec, home)
     // 项目设置可改变 shell 前缀，从而使实际执行与已批准命令不同。设置只从实例目录加载。
-    const settings = sdk.SettingsManager.create(home, home)
+    const defaults = sdk.SettingsManager.create(home, home)
+    // Pi 切换模型时会保存默认值。让 SDK 在会话内读写，避免影响复用此 home 的下一次分派。
+    const contents = {
+      global: JSON.stringify(defaults.getGlobalSettings()),
+      project: JSON.stringify(defaults.getProjectSettings()),
+    }
+    const settings = sdk.SettingsManager.fromStorage({
+      withLock(scope, update) {
+        const changed = update(contents[scope])
+        if (changed !== undefined) contents[scope] = changed
+      },
+    })
     let controller: PiSession | undefined
     const tools = new ToolBridge(spec, permissions, peer, () => controller?.turn, model => {
       if (controller && !controller.explicitSettings) peer.update({ type: 'settings_changed', model })

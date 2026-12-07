@@ -2,6 +2,9 @@ name = "zed"
 aliases = ["编辑器"]
 rules_file = "rules/zed.md"
 
+[skills]
+source = "local"                    # local 或 skit，供项目组选配与手动同步
+
 # ---- 路径 ----
 [roots.server]
 path = "/home/me/src/zed-editor"
@@ -48,7 +51,6 @@ skills = ["zed-team-conventions"]   # 在 agent 定义的技能之外追加
 id = "server-dev"
 agent = "coder"
 description = "acp-mux 服务端的 Rust 开发"   # 不写用 agent 定义的
-skill_scope = { tags = ["rust", "acp"] }     # 技能只能追加,不能减少
 workdir = "server"
 mode = "worktree"
 read = ["acp-spec"]
@@ -79,7 +81,6 @@ tools = ["checkout"]
 id = "android-dev"
 agent = "coder"                  # 同一个 agent 定义,绑到另一个目录
 description = "Android 客户端开发"
-skill_scope = { tags = ["android"] }
 workdir = "app"
 mode = "worktree"
 read = ["server", "acp-spec"]

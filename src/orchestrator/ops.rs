@@ -130,7 +130,7 @@ pub struct AssignParams {
     pub workdir: Option<String>,
     /// 收窄本次分派可用的命令工具;只能是成员已有工具的子集。
     pub tools: Option<Vec<String>>,
-    /// 本次分派额外预加载的技能;只能在成员的技能范围内。
+    /// 本次分派额外预加载的技能;只能在成员选定的技能清单内。
     pub skills: Option<Vec<String>>,
     /// 续接本任务中同一成员的上一次分派(已完成或失败),保留它的会话上下文和分支。
     pub continue_of: Option<AssignmentId>,

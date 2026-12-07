@@ -78,7 +78,7 @@ pub fn superagent_tools() -> Vec<ToolSpec> {
         no_args(GET_TEAM, "本项目组的路径、规则和任务目录。"),
         no_args(
             LIST_MEMBERS,
-            "成员名单:职责、写入模式、可用的命令工具、技能范围、当前是否空闲。只能从这份名单里选人。",
+            "成员名单:职责、写入模式、可用的命令工具、显式技能清单、当前是否空闲。只能从这份名单里选人。",
         ),
         tool::<AssignParams>(
             ASSIGN,

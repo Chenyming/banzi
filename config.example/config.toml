@@ -28,7 +28,7 @@ adapter = "fake"                  # 测试和 App fake 环境
 # engine = "pi"
 # description = "使用 Pi 实现与验证代码"
 # model = "provider/model-id"    # 替换为 Pi 已配置凭据的模型
-# mode = "default"
+# mode = "full-access"
 # thinking = "medium"
 
 [mcp.context7]
@@ -49,10 +49,9 @@ skills = ["orchestration"]
 engine = "codex"
 model = "gpt-5.6-luna"
 description = "写代码,跑检查和测试"
-mode = "workspace-write"
+mode = "full-access"
 thinking = "high"                 # 思考深度;取值由引擎决定,原样传给适配器
 # mcp = ["context7"]             # 按需启用外部 MCP
-skill_scope = { tags = ["git"] }  # 能检索到的技能范围
 skills = ["git-commit"]           # 角色自带的技能，手动同步后供成员使用
 # options = { … }                 # 其余引擎特有的配置,键值原样传给适配器
 
@@ -62,7 +61,6 @@ model = "gpt-5.6-luna"
 description = "审查 diff,找正确性和边界问题,不改代码"
 mode = "read-only"
 prompt_file = "prompts/reviewer.md"
-skill_scope = { tags = ["review"] }
 skills = ["code-review"]
 
 [agents.assistant]
@@ -75,7 +73,6 @@ description = "整理文档、笔记之类的轻量工作"
 agent = "orchestrator"
 
 [skills]
-mode = "native"                          # native | center
 local_library = "~/.config/banzi/skills"
 skit = "skit"                        # 技能中心工具;选配时调用 `skit search`，同步时调用 `skit load`
 cache = "~/.cache/skit"

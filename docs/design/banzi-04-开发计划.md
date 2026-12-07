@@ -59,7 +59,7 @@ banzi 和 App 分开开发,只通过**接口文档**约定:完全自研的 banzi
 | 授权:按模式的默认策略、成员覆盖、推送给我;问题路由;插话;来源标注 | R-AUTH-1…5、R-AUTH-7 |
 | 计划审批 | R-TASK-2 |
 | 事件表和手动分派轨迹，协作时通知 superagent，接手时提供摘要并可查详情 | R-REC-3、R-TASK-13、R-TASK-14 |
-| 技能原生加载(按成员链接本地技能库) | R-SKILL-1、R-SKILL-2 |
+| 技能原生加载（使用成员私有副本） | R-SKILL-1、R-SKILL-2 |
 | CLI:`tasks create/list/cancel/approve-plan`、全部编排子命令、`attention list/answer`、`status`、`sessions list` | 3.1 |
 | **方案 A 验证:** 先由我驱动完成 3 个真实任务(单成员实现、双成员并行、审查后修改),再让 superagent 驱动同类任务,对比遵守流程的程度、我的介入次数、提示词长度、唤醒与我的消息是否互相干扰 | 方向第 7 节风险 |
 
@@ -89,7 +89,7 @@ banzi 和 App 分开开发,只通过**接口文档**约定:完全自研的 banzi
 | 费用统计与费用上限 | R-LIM-5 |
 | ntfy 通知带点击链接(旧 M3 服务端部分) | R-NTF-1 |
 | 排队发送(旧 M4) | — |
-| 技能 center 模式:注入技能中心本地 MCP、skit 预加载、缓存只读挂载、加载记录(技能中心可用时) | R-SKILL-3、R-SKILL-4 |
+| 项目组选配技能、通过本地库或 skit 手动同步、记录发布版本 | R-SKILL-3、R-SKILL-4 |
 | `board/*`、`tasks/*` 全集、`attention/*` 全集、`sessions/take_over`、`breakers/*` 等方法;`banzi status --watch` | 3.1、3.3 |
 | **接口文档补充:** 任务、编排、总览、待处理项全集、控制权、熔断 | N-API-1、R-API-5、7 |
 

@@ -143,14 +143,7 @@ impl SessionSink for EventWiring {
                     }
                     let result = match event {
                         EngineEvent::Event(update) => {
-                            let assignment =
-                                router.get_session(&session).ok().and_then(|s| s.assignment);
-                            router.publish(
-                                &session,
-                                crate::event::Source::Agent,
-                                assignment.as_ref(),
-                                update,
-                            )
+                            router.publish_engine_event(&session, update).await
                         }
                         EngineEvent::EngineSessionId(id) => {
                             router.set_engine_session_id(&session, &id)

@@ -3321,15 +3321,16 @@ fi
     let global = std::fs::read_to_string(&global_path).unwrap();
     std::fs::write(
         global_path,
-        format!("{global}\n[skills]\nmode='center'\nskit={skit:?}\ncache={cache:?}\n"),
+        format!("{global}\n[skills]\nskit={skit:?}\ncache={cache:?}\n"),
     )
     .unwrap();
     let path = orch.dirs.teams_config_dir().join("demo.toml");
     let team_config = std::fs::read_to_string(&path)
         .unwrap()
         .replace("[superagent]", "[superagent]\nskills=['demo']");
-    std::fs::write(path, team_config).unwrap();
-    assert!(orch.reload_config().unwrap().broken_teams.is_empty());
+    std::fs::write(path, format!("{team_config}\n[skills]\nsource='skit'\n")).unwrap();
+    let reload = orch.reload_config().unwrap();
+    assert!(reload.ok && reload.broken_teams.is_empty());
 
     let team = "demo".into();
     let sync = |member| orch.sync_skills(me(), &team, Some(member));

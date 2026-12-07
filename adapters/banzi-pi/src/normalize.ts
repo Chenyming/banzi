@@ -6,7 +6,7 @@ import type { Mode, Options, PromptBlock, RecordValue, StartSpec, Thinking, Tool
 
 export const BUILTINS = ['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls'] as const
 const BUILTIN_NAMES = new Set<string>(BUILTINS)
-const modes = new Set<unknown>(['default', 'strict', 'read-only'])
+const modes = new Set<unknown>(['full-access', 'default', 'strict', 'read-only'])
 const thinkingLevels = new Set<unknown>(['off', 'minimal', 'low', 'medium', 'high', 'xhigh'])
 
 export function stringField(value: unknown, field: string): string {
@@ -29,7 +29,7 @@ function strings(value: unknown, field: string): string[] {
 }
 
 export function mode(value: unknown): Mode {
-  if (!modes.has(value)) throw new RpcError(codes.invalid, 'mode 必须是 default、strict 或 read-only')
+  if (!modes.has(value)) throw new RpcError(codes.invalid, 'mode 必须是 full-access、default、strict 或 read-only')
   return value as Mode
 }
 
@@ -107,7 +107,7 @@ export function parseStart(value: unknown): StartSpec {
     allow_tools: strings(input.allow_tools ?? [], 'allow_tools'),
     deny_tools: strings(input.deny_tools ?? [], 'deny_tools'),
     deny_actions: strings(input.deny_actions ?? [], 'deny_actions'),
-    permission_mode: input.permission_mode == null ? 'default' : mode(input.permission_mode),
+    permission_mode: input.permission_mode == null ? 'full-access' : mode(input.permission_mode),
     model: input.model == null ? undefined : stringField(input.model, 'model'),
     thinking: input.thinking == null ? undefined : thinking(input.thinking),
     options: parseOptions(input.options ?? {}), max_turns: max_turns ?? undefined, skill_dirs,

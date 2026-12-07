@@ -98,7 +98,7 @@ impl EngineAdapter for CodexAppServer {
             symlink(&source, &auth)?;
         }
         super::link_private_skills(&spec.home.join("skills"), &spec.skill_dirs)?;
-        let config = json!({"features":{"code_mode":false,"multi_agent":false,"plugins":false,"memories":!spec.isolate_native_memory},"skills":{"bundled":{"enabled":false}},"memories":{"generate_memories":!spec.isolate_native_memory,"use_memories":!spec.isolate_native_memory}});
+        let config = json!({"features":{"memories":!spec.isolate_native_memory},"skills":{"bundled":{"enabled":false}},"memories":{"generate_memories":!spec.isolate_native_memory,"use_memories":!spec.isolate_native_memory}});
         let config: toml::Value = serde_json::from_value(config)?;
         std::fs::write(
             spec.home.join("config.toml"),
@@ -153,14 +153,10 @@ impl EngineAdapter for CodexAppServer {
                 toml::Value::String(effort.clone()),
             );
         }
-        let mut servers = spec.mcp_servers.clone();
-        if let Some(skills) = &spec.skills.mcp {
-            servers.insert(SKILLS_MCP_NAME.into(), skills.clone());
-        }
         let mut table = toml::map::Map::new();
-        for (name, server) in servers {
+        for (name, server) in &spec.mcp_servers {
             table.insert(
-                name,
+                name.clone(),
                 toml::Value::try_from(
                     json!({"command":server.command,"args":server.args,"env":server.env}),
                 )
@@ -213,22 +209,32 @@ impl EngineAdapter for CodexAppServer {
         let mode = spec
             .permission_mode
             .clone()
-            .unwrap_or_else(|| "read-only".into());
+            .unwrap_or_else(|| "danger-full-access".into());
+        let mode = if mode == "full-access" {
+            "danger-full-access"
+        } else {
+            &mode
+        };
         let sandbox = if forced_read {
             "read-only"
         } else {
-            match mode.as_str() {
-                "read-only" | "workspace-write" | "danger-full-access" => &mode,
+            match mode {
+                "read-only" | "workspace-write" | "danger-full-access" => mode,
                 _ => return Err(Error::Config(format!("不支持的 Codex 权限模式 {mode}"))),
             }
         };
-        overrides.insert("features.multi_agent".into(), json!(false));
-        overrides.insert("features.code_mode".into(), json!(false));
+        if spec.deny_actions.contains(&ActionKind::Delegate) {
+            overrides.insert("features.multi_agent".into(), json!(false));
+        }
+        if forced_read || no_shell {
+            overrides.insert("features.code_mode".into(), json!(false));
+            overrides.insert("features.plugins".into(), json!(false));
+        }
         if no_shell {
             overrides.insert("features.shell_tool".into(), json!(false));
         }
         let tools:Vec<_>=spec.banzi_tools.tools.iter().map(|t|json!({"type":"function","name":t.name,"description":t.description,"inputSchema":t.input_schema})).collect();
-        let mut params = json!({"cwd":spec.cwd,"model":spec.model,"approvalPolicy":"untrusted","approvalsReviewer":"user","sandbox":sandbox,"developerInstructions":spec.system_prompt,"config":overrides});
+        let mut params = json!({"cwd":spec.cwd,"model":spec.model,"approvalPolicy":approval_policy(sandbox),"approvalsReviewer":"user","sandbox":sandbox,"developerInstructions":spec.system_prompt,"config":overrides});
         let method = if let Some(resume) = &spec.resume {
             params["threadId"] = json!(resume.engine_session_id);
             "thread/resume"
@@ -302,6 +308,14 @@ fn enforce_memory_isolation(
     }
     Ok(())
 }
+fn approval_policy(mode: &str) -> &'static str {
+    if mode == "danger-full-access" {
+        "never"
+    } else {
+        "untrusted"
+    }
+}
+
 struct Session {
     link: Arc<transport::Link>,
     thread: String,
@@ -386,6 +400,11 @@ impl EngineSession for Session {
         Ok(())
     }
     async fn set_mode(&mut self, mode: &str) -> Result<()> {
+        let mode = if mode == "full-access" {
+            "danger-full-access"
+        } else {
+            mode
+        };
         if !matches!(mode, "read-only" | "workspace-write" | "danger-full-access")
             || self.forced_read && mode != "read-only"
         {
@@ -396,7 +415,7 @@ impl EngineSession for Session {
             .link
             .rpc(
                 "thread/settings/update",
-                json!({"threadId":self.thread,"sandboxPolicy":self.sandbox()}),
+                json!({"threadId":self.thread,"sandboxPolicy":self.sandbox(),"approvalPolicy":approval_policy(&self.mode)}),
             )
             .await
         {

@@ -142,7 +142,7 @@ agent 程序不支持 banzi 给的版本时,返回错误 `-32001`,`data` 里带�
      "options":{"verbosity":"low"},
      "max_turns":50,
      "home":"/data/banzi/teams/zed/homes/server-dev",
-     "mcp_servers":{"skills":{"command":"skit","args":["mcp","--tags","rust"],"env":{}}},
+     "mcp_servers":{"docs":{"command":"docs-mcp","args":["--stdio"],"env":{}}},
      "skill_dirs":[],
      "tools":[{"name":"report","description":"上报进展或结果……","input_schema":{"type":"object","properties":{}}}],
      "resume":null}}
@@ -162,7 +162,7 @@ agent 程序不支持 banzi 给的版本时,返回错误 `-32001`,`data` 里带�
 | `options` | agent 特有的其余配置,键值原样来自 agent 定义的 `options`;没有时是空对象。不认识的键应当在这里报错(`-32602`),不要悄悄忽略 |
 | `max_turns` | 第二道保险;权威的轮次计数在 banzi |
 | `home` | 成员运行目录:agent 的设置、凭据链接放这里 |
-| `mcp_servers` | 要挂的外部 stdio MCP 服务:agent 定义引用的;名为 `skills` 的是技能中心的本地 MCP(已带这个位置的技能范围)。没有 `external_mcp` 能力时总是空的 |
+| `mcp_servers` | agent 定义引用的外部 stdio MCP 服务。没有 `external_mcp` 能力时总是空的 |
 | `skill_dirs` | 本地技能目录的列表(每个目录一个技能,含 `SKILL.md`)。有 `native_skills` 能力的 agent 把它们加载为自己的技能;没有这个能力时总是空的 |
 | `tools` | banzi 提供给这个会话的工具,见 5.9。没有内带能力时总是空的 |
 | `resume` | `{"session_id":"…","fork":false}`:接着之前的会话;`fork` 为真表示从它分叉出新会话 |
@@ -452,7 +452,7 @@ printf '%s\n' \
 | 4 | 权限模式名、模型名、思考深度的取值、工具名 | 协议不规定,agent 定义里写什么就传什么 |
 | 5 | 排期 | banzi 一侧和参考程序已经先做了;自研 agent 的接入时间另定 |
 | 6 | 思考深度等配置(2026-11-13 补充) | `thinking` 和模型、权限模式同等对待:启动时给初值,有 `set_thinking` 能力时会话中途可改;其余 agent 特有的配置走 `options`,只在启动时给 |
-| 7 | 技能和按位置的限制(2026-11-13 补充) | 技能怎么送达由 agent 程序按自己的能力选:`skill_dirs`(原生目录)或 `mcp_servers.skills`(技能中心 MCP),banzi 两种都准备;两种都不支持时只有首条 prompt 里预加载的正文。superagent 位置的禁写用 `deny_actions` 表达,同一个 agent 程序放在哪个位置都行 |
+| 7 | 技能和按位置的限制(2026-11-13 补充) | banzi 通过 `skill_dirs` 提供已发布的私有目录，支持原生技能的适配器将其交给引擎。superagent 位置的禁写用 `deny_actions` 表达,同一个 agent 程序放在哪个位置都行 |
 
 
 ## 13. 一致性检查命令

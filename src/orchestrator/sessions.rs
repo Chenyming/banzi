@@ -332,7 +332,8 @@ impl Orchestrator {
                 ToolAction::Execute { command } => Some(command.as_str()),
                 _ => None,
             };
-            if command.is_some()
+            if a.mode == Some(crate::config::WriteMode::Read)
+                && command.is_some()
                 && category != policy::Category::Read
                 && let Some(member) = member
                 && let Some(capability) = team

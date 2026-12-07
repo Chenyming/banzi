@@ -274,6 +274,10 @@ pub enum AttentionCommand {
 
 #[derive(Subcommand, Debug)]
 pub enum SessionsCommand {
+    /// 设置会话后续轮次使用的模型。
+    SetModel { session: String, model: String },
+    /// 设置会话后续轮次使用的思考强度。
+    SetThinking { session: String, thinking: String },
     /// 列出会话。
     List {
         #[arg(long)]
@@ -482,6 +486,14 @@ fn request_for(command: Command) -> Result<(&'static str, Value)> {
                     team: team.map(Into::into),
                     task: task.map(Into::into),
                 })?,
+            ),
+            SessionsCommand::SetModel { session, model } => (
+                m::SESSIONS_SET_MODEL,
+                json!({ "session": session, "model": model }),
+            ),
+            SessionsCommand::SetThinking { session, thinking } => (
+                m::SESSIONS_SET_THINKING,
+                json!({ "session": session, "thinking": thinking }),
             ),
             SessionsCommand::Log { session, .. } => (
                 m::SESSIONS_HISTORY,

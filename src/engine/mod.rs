@@ -87,7 +87,7 @@ pub struct SessionSpec {
     pub deny_actions: Vec<ActionKind>,
     /// 引擎的权限模式,原样来自 agent 定义的 `mode`。
     pub permission_mode: Option<String>,
-    /// 外部的 stdio MCP 服务:agent 定义引用的、center 模式下的 `skit mcp`。
+    /// 外部的 stdio MCP 服务:agent 定义引用的服务。
     /// banzi 自己的工具不在这里,见 `banzi_tools`。
     pub mcp_servers: BTreeMap<String, McpServerSpec>,
     /// banzi 提供给这个会话的工具,由适配器按 [`Capabilities::banzi_tools`] 的方式送达。
@@ -137,24 +137,11 @@ pub enum ActionKind {
     Delegate,
 }
 
-/// 技能怎么送到 agent 手里由适配器决定:上游只说“有哪些”,两种形式都准备好,
-/// 适配器用引擎支持的那一种。
-///
-/// - `dirs`:本地的技能目录(每个目录一个技能,含 SKILL.md)。能原生加载技能的引擎
-///   ([`Capabilities::native_skills`])把它们放进自己的技能目录;内置适配器在
-///   `prepare_home` 里用 [`HomeSpec::skill_dirs`] 建链接,外置适配器把路径交给 agent 程序。
-/// - `mcp`:技能中心的本地 MCP 服务(`skit mcp`,已带范围)。能挂外部 MCP 的引擎
-///   ([`Capabilities::external_mcp`])把它挂上。
-///
-/// 两样都用不了的引擎拿不到可检索的技能,只剩首条 prompt 里预加载的正文。
+/// 引擎原生加载的私有技能目录，每项都含 SKILL.md。
 #[derive(Debug, Clone, Default)]
 pub struct SkillsSpec {
     pub dirs: Vec<PathBuf>,
-    pub mcp: Option<McpServerSpec>,
 }
-
-/// 技能中心的本地 MCP 在引擎那边的服务名。
-pub const SKILLS_MCP_NAME: &str = "skills";
 
 /// 一个 banzi 工具的定义:名字、给模型看的说明、参数的 JSON Schema。
 /// 内容由 `tools::catalog` 按会话角色生成;适配器只负责把它登记给引擎。
@@ -208,7 +195,7 @@ pub struct Capabilities {
     /// 进程结束后能按引擎会话 ID 接着工作(R-TASK-5 的续接、重启后恢复依赖它)。
     pub resume: bool,
     pub fork: bool,
-    /// 能挂外部 MCP 服务(agent 定义引用的、技能中心的)。
+    /// 能挂 agent 定义引用的外部 MCP 服务。
     pub external_mcp: bool,
     /// 能从目录原生加载技能([`SkillsSpec::dirs`])。
     #[serde(default)]

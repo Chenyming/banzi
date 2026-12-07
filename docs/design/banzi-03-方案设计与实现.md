@@ -27,7 +27,6 @@ flowchart TB
  end
 
  subgraph external["技能中心(独立项目)"]
- skillmcp["技能中心本地 MCP<br/>每个会话一个,由 banzi 注入"]
  center["技能中心服务"]
  end
 
@@ -51,10 +50,7 @@ flowchart TB
  host -- "agent 对 banzi 工具的调用" --> mcp
  members -. "仅接收不了内带工具的引擎:MCP 转接程序" .-> mcp
  mcp --> orch
- sa -. "MCP(按范围)" .-> skillmcp
- members -. "MCP(按范围)" .-> skillmcp
- skillmcp -- "HTTP" --> center
- orch -- "skit:分派前预加载" --> center
+ orch -- "项目组目录查询与手动同步" --> center
 ```
 
 **模块与 crate 划分(从 acp-mux 迁出):**
@@ -82,7 +78,7 @@ flowchart TB
 - 任务级信息(任务 ID、任务目录、分派说明)不走环境变量,写进首条 prompt,并可通过 `team_info` 工具随时读取。
 - 一个实例同一时间只服务一个分派;续接(R-TASK-5)复用同一实例的同一会话。
 - superagent 每个任务一个会话;superagent 进程也按实例管理,`max_concurrent_tasks` 即其实例上限。
-- banzi 工具默认由适配器内带送达,不启动额外进程;只有接收不了内带工具的引擎,会话才多一个 `banzi mcp` 转接进程(带该会话专属的凭据)。center 模式下每个会话另有一个技能中心本地 MCP 进程。
+- banzi 工具默认由适配器内带送达,不启动额外进程;只有接收不了内带工具的引擎,会话才多一个 `banzi mcp` 转接进程(带该会话专属的凭据)。
 
 ### 2.1 引擎适配器
 
@@ -92,11 +88,11 @@ flowchart TB
 
 | 操作 | 参数 | Claude Code(headless) | Codex(app-server) |
 |---|---|---|---|
-| 启动会话 | cwd、附加目录、系统提示词、允许 / 禁止的工具、按位置禁用的动作、权限模式、外部 MCP 服务、技能(目录或技能中心 MCP)、banzi 工具表、模型、思考深度、引擎特有的配置、轮次上限、配置目录、环境变量 | `claude -p --input-format stream-json --output-format stream-json --append-system-prompt … --allowedTools / --disallowedTools --add-dir … --mcp-config … --model … --effort … --max-turns … --permission-prompt-tool stdio`,`CLAUDE_CONFIG_DIR`;随后发 `initialize` 控制请求 | `codex app-server`,`thread/start` 带 cwd、沙箱策略、审批策略、MCP 配置、模型;`CODEX_HOME` |
+| 启动会话 | cwd、附加目录、系统提示词、允许 / 禁止的工具、按位置禁用的动作、权限模式、外部 MCP 服务、原生技能目录、banzi 工具表、模型、思考深度、引擎特有的配置、轮次上限、配置目录、环境变量 | `claude -p --input-format stream-json --output-format stream-json --append-system-prompt … --allowedTools / --disallowedTools --add-dir … --mcp-config … --model … --effort … --max-turns … --permission-prompt-tool stdio`,`CLAUDE_CONFIG_DIR`;随后发 `initialize` 控制请求 | `codex app-server`,`thread/start` 带 cwd、沙箱策略、审批策略、MCP 配置、模型;`CODEX_HOME` |
 | prompt | 文本和附件 | stdin 写入 user 消息 | `turn/start` |
 | 取消 | — | 控制请求 `interrupt` | `turn/interrupt` |
 | resume / fork | 会话 ID | `--resume <id>`、`--fork-session` | `thread/resume` |
-| 设置模型、权限模式、思考深度 | 取值由引擎决定,原样来自 agent 定义或客户端 | 启动参数(思考深度是 `--effort`);会话中控制请求 `set_model`、`set_permission_mode`,思考深度的会话中修改待实测 | `turn/start` 参数(思考深度是推理强度) |
+| 设置模型、权限模式、思考深度 | 引擎定义取值。新会话使用 agent 配置，空闲时 CLI 或 Web 可修改当前会话的模型与强度，同一会话重启后保留覆盖值 | 启动参数(思考深度是 `--effort`);会话中控制请求 `set_model`、`set_permission_mode`,思考深度的会话中修改待实测 | `thread/settings/update` 更新线程，后续 `turn/start` 使用新模型和推理强度 |
 | 权限请求 / 提问及其回答 | 工具名、完整输入、归一后的动作;决定(允许 / 拒绝 / 修改后输入) | claude 在 stdout 发控制请求 `can_use_tool`,适配器在 stdin 回 `control_response` | 回应服务端发来的审批请求 |
 | banzi 工具的调用 | 工具名、参数;结果 | 内带:banzi 登记为 `type: "sdk"` 的 MCP 服务,帧走控制请求 `mcp_message` | 待实测:客户端登记工具(内带),否则 MCP 配置挂转接程序 |
 | 更新 banzi 工具表 | 工具表 | 经 `mcp_message` 发 `tools/list_changed` | 待实测 |
@@ -114,8 +110,8 @@ flowchart TB
 | 取消 | 能取消一轮而不结束进程 | 取消 = 结束进程后 resume |
 | 中途换模型 / 换模式 / 换思考深度 | 三项各自声明 | 只在启动时生效,会话中调用返回错误 |
 | resume / fork | 进程结束后能接着工作 | 续接和恢复改为新建会话并附上次结果 |
-| 外部 MCP | 能挂 agent 定义引用的 MCP、技能中心本地 MCP | agent 定义引用 MCP 时报配置错误;技能不能经 MCP 送达 |
-| 原生技能 | 能从目录原生加载技能 | 技能不能经目录送达;两种都不行时只有首条 prompt 里预加载的正文 |
+| 外部 MCP | 能挂 agent 定义引用的 MCP | agent 定义引用 MCP 时报配置错误;技能由原生目录单独提供 |
+| 原生技能 | 能从目录原生加载技能 | 会话仅可使用分派明确预读的正文 |
 | banzi 工具的送达 | 内带 / 转接 / 不能 | 不能:只能用于直接对话,不能当 superagent 或成员 |
 | 工具表中途更新 | 分派收窄工具后立即生效 | 空闲时重启实例 |
 | 报告费用 | 轮次结束带费用 | 费用上限对这种引擎不生效 |
@@ -177,13 +173,12 @@ skills = ["orchestration"]
 # 不用写 deny_tools:放在 superagent 位置上时,系统按位置禁改文件、禁执行命令
 
 [agents.coder]
-engine = "claude"
+engine = "codex"
 description = "写代码,跑检查和测试"
-mode = "acceptEdits"
+mode = "full-access"
 thinking = "high" # 思考深度;取值由引擎决定,原样传给适配器
 mcp = ["context7"]
-skill_scope = { tags = ["git"] } # 能检索到的技能范围
-skills = ["git-commit"] # 每次启动都预加载的技能
+skills = ["git-commit"] # 角色技能名称，手动同步后供引擎发现
 # options = { … } # 其余引擎特有的配置,键值原样传给适配器
 
 [agents.reviewer]
@@ -191,7 +186,6 @@ engine = "codex"
 description = "审查 diff,找正确性和边界问题,不改代码"
 mode = "read-only"
 prompt_file = "prompts/reviewer.md"
-skill_scope = { tags = ["review"] }
 skills = ["code-review"]
 
 [agents.assistant]
@@ -204,9 +198,8 @@ description = "整理文档、笔记之类的轻量工作"
 agent = "orchestrator"
 
 [skills]
-mode = "native" # native | center
 local_library = "~/.config/banzi/skills"
-skit = "skit" # 技能中心工具;同一个可执行文件:`skit mcp` 作为本地 MCP 注入,`skit load` 用于预加载
+skit = "skit" # 项目组选择 skit 时，用于查询目录和手动同步
 cache = "~/.cache/skit"
 
 [auth]
@@ -303,7 +296,6 @@ skills = ["zed-team-conventions"] # 在 agent 定义的技能之外追加
 id = "server-dev"
 agent = "coder"
 description = "acp-mux 服务端的 Rust 开发" # 不写用 agent 定义的
-skill_scope = { tags = ["rust", "acp"] } # 技能只能追加,不能减少
 workdir = "server"
 mode = "worktree"
 read = ["acp-spec"]
@@ -335,7 +327,6 @@ max_instances = 1
 id = "android-dev"
 agent = "coder" # 同一个 agent 定义,绑到另一个目录
 description = "Android 客户端开发"
-skill_scope = { tags = ["android"] }
 workdir = "app"
 mode = "worktree"
 read = ["server", "acp-spec"]
@@ -508,7 +499,7 @@ CLI 与已认证的 Web 设备共用 `daemon/reload`。响应和配置变更事�
 
 | 工具 | 作用 |
 |---|---|
-| `get_team`、`list_members` | 本项目组的路径、规则、名单(职责、已声明能力、工具、技能范围、当前占用) |
+| `get_team`、`list_members` | 本项目组的路径、规则、名单(职责、已声明能力、工具、显式技能清单、当前占用) |
 | `assign(成员, 任务说明, 完成标准, 结果格式, workdir?, tools?, skills?, continue_of?, request?)` | 分派子任务，立即返回分派 ID。`request` 关联本任务中待分派的能力请求，由驱动方指定执行成员。`tools`、`skills` 只能收窄，`tools` 包含已授权的命令工具和能力请求工具。`continue_of` 指定本任务中同一成员实例的上一次分派,复用其会话和分支(R-TASK-5) |
 | `status`、`get_result` | 分派、命令工具请求和能力请求的状态与结果。`status` 提供本任务的手动分派摘要，`get_result` 可按请求或分派 ID 查阅详情 |
 | `read_transcript(分派, 范围)` | 读取成员的部分记录 |
@@ -522,7 +513,6 @@ CLI 与已认证的 Web 设备共用 `daemon/reload`。响应和配置变更事�
 | `propose_merge(分派列表)` | 按列表顺序提出合并,由我确认 |
 | `finish_task(总结)`、`fail_task(原因)` | 结束任务(R-TASK-6)。有未终态的分派或能力请求时返回错误 |
 | `memory_search`、`memory_propose` | 第 7 节 |
-| `search_skills`、`load_skill`、`resolve_rule` | 技能中心本地 MCP 提供,范围为各成员范围的合集 |
 
 **给成员:**
 
@@ -533,7 +523,6 @@ CLI 与已认证的 Web 设备共用 `daemon/reload`。响应和配置变更事�
 | 该成员获准的命令工具 | 在执行成员的工作目录运行，第 4.3 节 |
 | `team_info` | 项目组规则、当前分派可请求的能力、任务 ID、任务目录、分派说明、`PLAN.md` 路径，可在上下文压缩后重新读取 |
 | `memory_search`、`memory_read`、`memory_propose` | 第 7 节 |
-| `search_skills`、`load_skill`、`resolve_rule` | 技能中心本地 MCP 提供,限成员范围 |
 | `diff(分派)` | 只给审查类成员 |
 
 **投递与调用方身份:** 工具的实现只有一份,按会话列出可用工具;送到 agent 手里有两条路,由适配器的能力决定(第 2.1 节)。
@@ -721,7 +710,7 @@ stateDiagram-v2
 
 默认策略中的类别由引擎适配器映射到各引擎的权限请求:`registered_commands` 指路径 `commands` 中登记的命令(权限请求都带完整命令:Claude Code 的 `can_use_tool` 控制请求,Codex 的审批请求;适配器把引擎的工具名和输入归一成统一的动作,策略不认识引擎的工具名);`network_write` 和 `delete_outside_workdir` 靠命令前缀和路径匹配,只防误操作。
 
-需委派能力的执行限制优先于 `registered_commands`、成员覆盖和通常的审批路径。请求方保留工作所需的读写、搜索及受约束的版本控制能力。适配器须通过工具白名单和权限 profile 约束 shell、脚本及可执行命令的外部工具。仅匹配 `cargo` 等命令名无法满足此约束。被拒绝的编译操作提示使用 `request_build`。配置校验和会话启动检查引擎可提供的控制能力，隔离级别见第 12 节。
+Codex、agy 和 Pi 的普通执行成员默认启用全权限原生工具。提示词说明任务目录和能力委派约定。只读的能力请求方额外禁用原生命令执行，superagent 和记忆管理员按角色禁写、禁执行。显式收紧权限的成员可按上表处理引擎提交的审批。
 
 ### 4.8 控制权与介入
 
@@ -776,7 +765,7 @@ stateDiagram-v2
  └─ manifest.json
 ```
 
-**对应到适配器参数:** 会话 `cwd` 在 worktree 模式下是该实例的 worktree,直接写入和只读模式下是源码路径本身;附加目录(Claude Code `--add-dir`,Codex 的沙箱可写 / 可读路径)包含任务共享目录、成员 `read` 中的路径、技能缓存目录(center 模式)、审查类分派指定的被审 worktree。记忆目录不挂载(第 7 节)。
+**对应到适配器参数:** 会话 `cwd` 在 worktree 模式下是该实例的 worktree,直接写入和只读模式下是源码路径本身;附加目录(Claude Code `--add-dir`,Codex 的沙箱可写 / 可读路径)包含任务共享目录、成员 `read` 中的路径、审查类分派指定的被审 worktree。记忆目录不挂载(第 7 节)。
 
 ### 5.2 任务共享文件
 
@@ -866,7 +855,7 @@ git -C <源码路径> worktree add \
 
 **封装层次:** 引擎(经适配器封装)→ agent 定义(全局、独立:引擎、模型、思考深度、system prompt、技能)→ 位置(项目组里的成员或 superagent:引用一个定义,加项目绑定)。下面说的"成员的 X"都是"定义的 X 加上成员条目追加的部分"。
 
-**技能跟着 agent 定义走,由适配器送达(R-SKILL-1、6):** agent 定义有预加载列表 `skills` 和可检索范围 `skill_scope`,成员条目只能追加。系统算出一个会话"有哪些技能",两种形式都准备好交给适配器:本地技能目录的列表,和技能中心本地 MCP 的配置。适配器用引擎支持的那一种:能原生加载技能的放进引擎自己的技能目录(第 6.3 节),能挂外部 MCP 的挂上技能中心本地 MCP(第 6.2 节)。两种都用不了的引擎,只有首条 prompt 里预加载的正文。
+角色定义的 `skills` 是显式技能名称，项目组可为每个成员和 superagent 单独追加。适配器接收该位置已经发布的私有技能目录，并通过引擎原生机制加载。
 
 ### 6.1 注入层次
 
@@ -881,26 +870,13 @@ git -C <源码路径> worktree add \
 - 引擎适配器负责:配置目录生成、权限规则映射(第 4.7 节的类别)、工具关闭、原生记忆隔离、能力自检(第 13 节)。核心验收使用 Codex，随后接入 agy，Claude Code 排在后续。
 - 凭据:`[auth]` 中的登录目录内凭据文件以符号链接方式放入每个成员运行目录;多个进程共享一个刷新令牌的行为是实测项。
 
-### 6.2 技能:技能中心可用时(center 模式)
+### 6.2 项目组选配与同步
 
-- 适配器的 MCP 配置中加入技能中心本地 MCP(`skit mcp --tags … --project … --names …`),参数带该成员的技能范围(agent 定义的 `skill_scope` 加成员条目追加的);superagent 的范围为各成员范围的合集加它自己的。
-- 预加载:agent 定义和成员条目的 `skills`,以及 `assign(..., skills)` 指定的技能,分派前调用 `skit load <名称> --json`,把 SKILL.md 正文和本地路径写进首条 prompt。
-- 缓存目录(`[skills] cache`)由 banzi 传给本地 MCP 和 skit,并以只读方式加入每个会话的附加目录;banzi 不写这个目录。
-- 范围只管检索和加载,不是保密。
-- 每次分派实际加载的技能从消息流识别(`load_skill` 返回的内容摘要和技能库提交号),写进事件。技能中心没有语义化版本。
-- 入口提示三处:技能中心 MCP 的 instructions、首条 prompt、项目组规则。
+项目组 `[skills].source` 默认为 `"local"`，也可设为 `"skit"`。用户在项目组中按名称选配技能，手动同步时将完整目录复制到成员私有位置并记录版本。成员有活跃会话时跳过同步，发布失败时保留上次内容。superagent 使用自己的清单。[分发流程及示例](../skills-integration.md)
 
-### 6.3 技能:技能中心可用前(native 模式)
+### 6.3 会话原生加载
 
-- 成员运行目录的原生技能目录只链接本地技能库中名称在 `skills` 中、或 `metadata.tags` 匹配 `skill_scope` 的技能(标签字段按需求设计第 5 节第 6 点)。
-- 只能按成员控制,不能按分派调整;修改后在该成员空闲时重启实例生效。
-- 无 `resolve_rule`。
-- 切换到 center 模式只改 `[skills] mode`。
-
-### 6.4 两种模式都要注意
-
-- 仓库内的原生技能(如 `.claude/skills/`)会被所有在该仓库工作的成员加载;banzi 管理的仓库不放技能;能否关闭需实测。
-- 通过 MCP 获取技能的触发效果是实测项;不足时对个别关键技能同时原生加载。
+会话启动时从成员的发布清单构造 `SkillsSpec.dirs`，由支持 `native_skills` 的适配器送入原生加载器。分派可用 `preload` 将选定技能的正文加入首条消息，正文和附属文件均来自同一成员副本。
 
 ## 7. 记忆
 
@@ -976,8 +952,7 @@ banzi 处在所有 agent 和客户端中间,引擎的每条原始消息都经过
 | ACP 编辑器 ↔ 系统 | `banzi acp [--team] [--member] [--task]` 桥接:编辑器侧为标准 ACP v1(stdio),桥接内部用 banzi 协议连 daemon,只投影会话子集(第 11.3 节);忽略编辑器的 cwd;带 `--task` 时新建会话由桥接调用 `tasks/assign` |
 | 系统 ↔ superagent、成员 | 引擎适配器:Claude Code 为 headless stream-json(stdio),Codex 为 app-server JSON-RPC(stdio),agy 为 headless stream-json(stdio);不经过 ACP |
 | superagent、成员 ↔ 系统 | 引擎适配器的官方通道:prompt、取消、权限请求、提问、banzi 工具调用;仅接收不了内带工具的引擎,工具调用另经 `banzi mcp` 转接程序 |
-| superagent、成员 → 技能中心本地 MCP | MCP(stdio),由 banzi 注入 |
-| 系统 → 技能中心 | `skit load --json` |
+| 项目组选配与同步 → 技能中心 | `skit search "" --json`、`skit load <名称> --json --verify` |
 
 ### 11.2 banzi 协议
 
@@ -1053,7 +1028,7 @@ banzi 处在所有 agent 和客户端中间,引擎的每条原始消息都经过
 | banzi 工具内带:`--mcp-config` 里 `type: "sdk"` 的写法、`initialize` 里的登记、`mcp_message` 的应答格式、`tools/list_changed` 是否生效 | 待测;走不通时该项改用转接 | 已测:开启 experimental API,`thread/start.dynamicTools` 登记函数,收到 `item/tool/call`;返回 `contentItems` + `success`,模型读到测试口令。不需要 MCP 转接;实时增删工具待测 |
 | `--disallowedTools` 对 Bash、Edit、Write、Task 生效(superagent 用) | 待测 | 部分已测:`read-only` + `never` 拒绝 apply_patch,文件未产生。不能据此认定能禁所有命令或子 agent;superagent 完整禁用策略待测 |
 | `--add-dir` 的读写语义;沙箱是否限制越出 cwd 和附加目录的写入 | 待测 | 已测:workspaceWrite.writableRoots 附加目录可写;readOnly 越界 apply_patch 发 item/fileChange/requestApproval,accept 后落盘 |
-| `--mcp-config` 同时注入内带的 banzi 服务和 stdio MCP(技能中心、agent 定义引用的);MCP instructions 是否进入上下文 | 待测 | 已验证 stdio MCP 的发现、调用和结果。两次启动说明口令试验未在模型答案中观察到该口令，仍需核验 `initialize.instructions` 的传递范围 |
+| `--mcp-config` 同时注入内带的 banzi 服务和 agent 定义引用的 stdio MCP;MCP instructions 是否进入上下文 | 待测 | 已验证 stdio MCP 的发现、调用和结果。两次启动说明口令试验未在模型答案中观察到该口令，仍需核验 `initialize.instructions` 的传递范围 |
 | `--resume` 在进程被结束后能否保留上下文接着工作;`--fork-session` | 待测 | 正常关闭和 macOS daemon 强杀场景已验收。ACP 桥接保留同一 banzi 会话，重连后可接收新 prompt。fork 待测 |
 | 思考深度:`--effort` 的取值;会话中途能否修改(`apply_flag_settings` 或 `set_max_thinking_tokens` 控制请求) | 待测 | 已测:`model/list` 列出 low / medium / high / xhigh / max;实际运行 low、medium,`turn/start.effort` 可逐轮指定;`thread/settings/update.effort` 也会发设置通知 |
 | 用量和费用在输出事件中的位置和粒度 | 待测 | 已测:`thread/tokenUsage/updated` 含 `total`、`last` 和输入/输出/缓存/推理 token。录制事件未见每轮美元费用;账户余额不能当作本轮费用 |
@@ -1062,7 +1037,6 @@ banzi 处在所有 agent 和客户端中间,引擎的每条原始消息都经过
 | daemon 退出(管道断开)后进程是否随之退出;崩溃时的退出码 | 待测 | 已测空闲和活动轮次关闭 stdin 后 10 秒内退出码 0;活动测试的子进程 PID 随后不存在。强杀、任意后台后代和 Linux 待测 |
 | `CLAUDE_CONFIG_DIR` 下:hooks、settings、凭据符号链接(Linux、macOS);多进程共享刷新令牌 | 待测 | 部分已测:独立 CODEX_HOME + 指向现有 auth.json 的符号链接可启动并对话;未复制凭据内容。刷新令牌竞争、Linux 和完整配置隔离待测 |
 | 原生记忆隔离;原生技能只从配置目录加载;仓库内技能能否关闭 | 待测 | 已测:独立 CODEX_HOME 和 include_instructions=false 仍发现用户技能;逐路径 disabled 后启用列表为空,Luna 回复 NONE。原生记忆配置已禁用,canary 验证待测 |
-| 通过 MCP 获取技能能否主动检索并使用;缓存目录只读时能否读依赖、运行脚本 | 待测 | 测试 MCP 返回只读缓存中的脚本路径。Luna 经命令审批执行脚本，并读回同目录依赖口令。实际技能中心的检索与加载仍待验收 |
 | 一个进程一个会话的内存占用(决定 `max_agents_total` 默认值) | 待测 | 待测 |
 | 升级引擎版本时输出格式的变化(建立契约测试) | 待测 | 对比 0.146.0 和 0.156.0 的实验 schema。计划、推理摘要增量和内带工具调用顶层字段一致。命令审批新增 `kind`，部分线程与轮次请求字段有增量。真实验收固定 0.156.0 |
 
@@ -1180,7 +1154,9 @@ banzi 处在所有 agent 和客户端中间,引擎的每条原始消息都经过
 
 **跨进程恢复与 MCP 转接。** 新进程带 `--conversation <conversation_id>` 恢复会话后，模型分块流式输出 `BANZI_RECALL_9081`（`status: "SUCCESS"`），验证 `resume = true`。在 `.agents/mcp_config.json` 配置本地 stdio MCP 并在 `--settings` 放行 `mcp(banzi/*)` 后，实测模型通过 `call_mcp_tool`（`ServerName: "banzi"`, `ToolName: "banzi_probe_echo"`）执行工具并收到 `BANZI_MCP_TOOL_REPLY=BANZI_MCP_PASS_5566`，验证 `external_mcp = true`、`banzi_tools = ToolDelivery::Relay`。
 
-**取消边界与能力声明。** 运行中向进程发送 `SIGINT` 后，`agy` 输出 `status: "ERROR"`、`finished_reason: "interrupted"` 并以退出码 `1` 终止进程，不保持常驻。因此 `agy-headless` 能力声明为：`permission_requests = false`、`questions = false`、`cancel = false`、`set_model/set_mode/set_thinking = false`、`resume = true`、`fork = false`、`external_mcp = true`、`native_skills = true`、`banzi_tools = Relay`、`live_tool_update = false`、`reports_cost = false`。
+**会话设置。** 模型和思考强度来自 `--model` 和 `--effort`。空闲轮次之间修改时，适配器启动新进程，通过 `--conversation` 续接同一原生会话。
+
+**取消边界与能力声明。** 运行中向进程发送 `SIGINT` 后，`agy` 输出 `status: "ERROR"`、`finished_reason: "interrupted"` 并以退出码 `1` 终止进程，不保持常驻。因此 `agy-headless` 能力声明为：`permission_requests = false`、`questions = false`、`cancel = false`、`set_model = true`、`set_thinking = true`、`set_mode = false`、`resume = true`、`fork = false`、`external_mcp = true`、`native_skills = true`、`banzi_tools = Relay`、`live_tool_update = false`、`reports_cost = false`。
 
 ### 13.8 Pi 0.76.0 本地验证记录（2026-12-03）
 

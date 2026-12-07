@@ -47,6 +47,7 @@ pub(super) fn build(
         };
 
     if request.role == SessionRole::Member
+        && deny_actions.contains(&ActionKind::Edit)
         && member.is_some_and(|member| {
             team.capabilities
                 .iter()

@@ -1,14 +1,14 @@
 //! 技能选择、从源加载及成员私有副本的手动同步。
 
 use crate::config::{
-    AgentConfig, GlobalConfig, MemberConfig, SkillScope, SkillsConfig, SkillsMode, TeamConfig,
+    AgentConfig, GlobalConfig, MemberConfig, SkillSource, SkillsConfig, TeamConfig,
 };
 use crate::engine::SkillsSpec;
 use crate::error::Result;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-/// `skit load --json` / `load_skill` 的返回里 banzi 用到的部分(需求设计第 5 节第 2 点)。
+/// 项目组同步技能和成员预读私有正文时使用的内容及版本信息。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LoadedSkill {
     pub name: String,
@@ -21,22 +21,6 @@ pub struct LoadedSkill {
     pub commit: String,
 }
 
-fn merge(into: &mut SkillScope, from: &SkillScope) {
-    for tag in &from.tags {
-        if !into.tags.contains(tag) {
-            into.tags.push(tag.clone());
-        }
-    }
-    for name in &from.names {
-        if !into.names.contains(name) {
-            into.names.push(name.clone());
-        }
-    }
-    if into.project.is_none() {
-        into.project = from.project.clone();
-    }
-}
-
 fn add_names(into: &mut Vec<String>, names: &[String]) {
     for name in names {
         if !into.contains(name) {
@@ -45,37 +29,11 @@ fn add_names(into: &mut Vec<String>, names: &[String]) {
     }
 }
 
-/// 成员可以检索到的技能范围:agent 定义的范围 + 成员条目追加的 + 两处的预加载列表。
-/// 成员条目只能加,不能减。
-pub fn member_scope(agent: &AgentConfig, member: &MemberConfig) -> SkillScope {
-    let mut scope = agent.skill_scope.clone();
-    merge(&mut scope, &member.skill_scope);
-    add_names(&mut scope.names, &agent.skills);
-    add_names(&mut scope.names, &member.skills);
-    scope
-}
-
 /// 手动同步时使用的显式技能名，含角色定义与项目组追加项。
 pub fn member_selection(agent: &AgentConfig, member: &MemberConfig) -> Vec<String> {
     let mut names = agent.skills.clone();
     add_names(&mut names, &member.skills);
     names
-}
-
-/// superagent 的技能范围:各成员范围的合集 + 它自己的 agent 定义的 + 项目组追加的。
-pub fn superagent_scope(global: &GlobalConfig, team: &TeamConfig) -> SkillScope {
-    let mut scope = SkillScope::default();
-    for member in &team.members {
-        if let Some(agent) = global.agents.get(&member.agent) {
-            merge(&mut scope, &member_scope(agent, member));
-        }
-    }
-    if let Ok((_, agent)) = global.superagent_agent(team) {
-        merge(&mut scope, &agent.skill_scope);
-        add_names(&mut scope.names, &agent.skills);
-    }
-    add_names(&mut scope.names, &team.superagent.skills);
-    scope
 }
 
 /// superagent 自己的显式技能清单。
@@ -88,65 +46,36 @@ pub fn superagent_selection(global: &GlobalConfig, team: &TeamConfig) -> Vec<Str
     names
 }
 
-/// 本地技能库里在范围内的技能目录:名称在 `scope.names` 里,或 frontmatter 的
-/// `metadata.tags` / `metadata.project` 匹配。内置适配器把它们链接进成员运行目录
-/// (`engine::HomeSpec::skill_dirs`),修改后在该成员空闲时重启实例生效。
-pub fn native_skill_dirs(_config: &SkillsConfig, _scope: &SkillScope) -> Result<Vec<PathBuf>> {
-    let library = crate::paths::expand_tilde(&_config.local_library);
-    if !library.exists()
-        && _scope.names.is_empty()
-        && _scope.tags.is_empty()
-        && _scope.project.is_none()
-    {
-        return Ok(vec![]);
-    }
-    let mut dirs = Vec::new();
-    let mut entries = std::fs::read_dir(&library)?.collect::<std::io::Result<Vec<_>>>()?;
-    entries.sort_by_key(|e| e.file_name());
-    for entry in entries {
-        let path = entry.path();
-        if !path.is_dir() || !path.join("SKILL.md").is_file() {
-            continue;
-        }
-        let content = std::fs::read_to_string(path.join("SKILL.md"))?;
-        let metadata = skill_metadata(&content)?;
-        let name = metadata
-            .get("name")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or_default();
-        let tags = metadata
-            .pointer("/metadata/tags")
-            .and_then(serde_json::Value::as_array);
-        let project = metadata
-            .pointer("/metadata/project")
-            .and_then(serde_json::Value::as_str);
-        if _scope.names.iter().any(|n| n == name)
-            || tags.is_some_and(|tags| {
-                tags.iter().any(|t| {
-                    t.as_str()
-                        .is_some_and(|s| _scope.tags.iter().any(|v| v == s))
-                })
-            })
-            || _scope
-                .project
-                .as_deref()
-                .is_some_and(|s| Some(s) == project)
-        {
-            dirs.push(std::fs::canonicalize(path)?);
-        }
-    }
-    Ok(dirs)
-}
-
 /// 手动同步时从已配置的源读取选定技能。
-pub async fn preload(_config: &SkillsConfig, _names: &[String]) -> Result<Vec<LoadedSkill>> {
+async fn load_selected(
+    config: &SkillsConfig,
+    source: SkillSource,
+    names: &[String],
+) -> Result<Vec<LoadedSkill>> {
     use sha2::{Digest, Sha256};
     let mut loaded = Vec::new();
-    for name in _names {
-        if _config.mode == SkillsMode::Center {
-            let result = tokio::process::Command::new(&_config.skit)
+    let mut local = std::collections::BTreeMap::new();
+    if source == SkillSource::Local && !names.is_empty() {
+        for entry in std::fs::read_dir(crate::paths::expand_tilde(&config.local_library))? {
+            let path = entry?.path();
+            if !path.join("SKILL.md").is_file() {
+                continue;
+            }
+            let content = std::fs::read_to_string(path.join("SKILL.md"))?;
+            let meta = skill_metadata(&content)?;
+            if let Some(name) = meta["name"].as_str()
+                && names.iter().any(|n| n == name)
+                && local.insert(name.to_owned(), (path, content)).is_some()
+            {
+                return Err(crate::Error::Config(format!("技能 {name} 名称重复")));
+            }
+        }
+    }
+    for name in names {
+        if source == SkillSource::Skit {
+            let result = tokio::process::Command::new(&config.skit)
                 .args(["load", name, "--json", "--verify"])
-                .env("SKIT_CACHE", crate::paths::expand_tilde(&_config.cache))
+                .env("SKIT_CACHE", crate::paths::expand_tilde(&config.cache))
                 .kill_on_drop(true)
                 .output()
                 .await?;
@@ -161,18 +90,9 @@ pub async fn preload(_config: &SkillsConfig, _names: &[String]) -> Result<Vec<Lo
             value["name"] = serde_json::json!(name);
             loaded.push(serde_json::from_value(value)?);
         } else {
-            let scope = SkillScope {
-                names: vec![name.clone()],
-                ..Default::default()
-            };
-            let paths = native_skill_dirs(_config, &scope)?;
-            if paths.len() != 1 {
-                return Err(crate::Error::Config(format!(
-                    "技能 {name} 不存在或名称重复"
-                )));
-            }
-            let path = paths[0].clone();
-            let content = std::fs::read_to_string(path.join("SKILL.md"))?;
+            let (path, content) = local
+                .remove(name)
+                .ok_or_else(|| crate::Error::Config(format!("找不到技能 {name}")))?;
             loaded.push(LoadedSkill {
                 name: name.clone(),
                 digest: format!("{:x}", Sha256::digest(content.as_bytes())),
@@ -251,7 +171,7 @@ pub fn session_skills(root: &std::path::Path) -> Result<SkillsSpec> {
             dirs.push(root.join("current").join(skill.name));
         }
     }
-    Ok(SkillsSpec { dirs, mcp: None })
+    Ok(SkillsSpec { dirs })
 }
 
 pub fn private_preload(root: &std::path::Path, names: &[String]) -> Result<Vec<LoadedSkill>> {
@@ -316,17 +236,6 @@ fn copy_tree(
     Ok(())
 }
 
-pub fn source(config: &SkillsConfig, team: &TeamConfig) -> SkillsConfig {
-    let mut source = config.clone();
-    if let Some(selection) = team.skills.source {
-        source.mode = match selection {
-            crate::config::SkillSource::Skit => SkillsMode::Center,
-            crate::config::SkillSource::Local => SkillsMode::Native,
-        };
-    }
-    source
-}
-
 #[derive(Debug, Serialize, Deserialize)]
 pub struct CatalogItem {
     name: String,
@@ -336,8 +245,8 @@ pub struct CatalogItem {
     tags: Vec<String>,
 }
 
-pub async fn catalog(config: &SkillsConfig) -> Result<Vec<CatalogItem>> {
-    if config.mode == SkillsMode::Center {
+pub async fn catalog(config: &SkillsConfig, source: SkillSource) -> Result<Vec<CatalogItem>> {
+    if source == SkillSource::Skit {
         let output = tokio::process::Command::new(&config.skit)
             .args(["search", "", "--json"])
             .env("SKIT_CACHE", crate::paths::expand_tilde(&config.cache))
@@ -455,6 +364,7 @@ pub fn save_selection(
 /// 在同一文件系统准备完整副本，通过一次 rename 发布目录指针。失败时保留原版本。
 pub(crate) async fn prepare_sync(
     config: &SkillsConfig,
+    source: SkillSource,
     names: &[String],
     root: &std::path::Path,
 ) -> Result<PreparedSkills> {
@@ -462,7 +372,7 @@ pub(crate) async fn prepare_sync(
     for name in names {
         checked_name(name)?;
     }
-    let loaded = preload(config, names).await?;
+    let loaded = load_selected(config, source, names).await?;
     std::fs::create_dir_all(root)?;
     let stage = tempfile::Builder::new()
         .prefix("version-")
@@ -594,7 +504,10 @@ mod tests {
         names: &[String],
         root: &std::path::Path,
     ) -> Result<Manifest> {
-        Ok(prepare_sync(config, names, root).await?.publish()?.0)
+        Ok(prepare_sync(config, SkillSource::Local, names, root)
+            .await?
+            .publish()?
+            .0)
     }
 
     fn configs() -> (GlobalConfig, TeamConfig) {
@@ -609,7 +522,6 @@ mod tests {
             engine = "fake"
             description = "写代码"
             skills = ["git-commit"]
-            skill_scope = { tags = ["git"] }
             [superagent]
             agent = "lead"
             "#,
@@ -624,15 +536,38 @@ mod tests {
             id = "server-dev"
             agent = "coder"
             skills = ["release-notes"]
-            skill_scope = { tags = ["rust", "git"], project = "zed" }
             [[members]]
             id = "android-dev"
             agent = "coder"
-            skill_scope = { tags = ["android"] }
             "#,
         )
         .unwrap();
         (global, team)
+    }
+
+    #[test]
+    fn project_selects_source_and_roles_accept_only_explicit_skills() {
+        let (_, team) = configs();
+        assert_eq!(team.skills.source, SkillSource::Local);
+        for text in [
+            "[agents.dev]\nengine='fake'\nskill_scope={tags=['rust']}",
+            "[skills]\nmode='center'",
+        ] {
+            assert!(
+                toml::from_str::<GlobalConfig>(text)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("unknown field")
+            );
+        }
+        let team =
+            "name='demo'\n[[members]]\nid='dev'\nagent='coder'\nskill_scope={names=['rust']}";
+        assert!(
+            toml::from_str::<TeamConfig>(team)
+                .unwrap_err()
+                .to_string()
+                .contains("unknown field")
+        );
     }
 
     /// 成员条目只能在 agent 定义的基础上追加:定义里的技能一个都不会少。
@@ -641,10 +576,6 @@ mod tests {
         let (global, team) = configs();
         let coder = &global.agents["coder"];
         let server = team.member("server-dev").unwrap();
-        let scope = member_scope(coder, server);
-        assert_eq!(scope.tags, ["git", "rust"]);
-        assert_eq!(scope.project.as_deref(), Some("zed"));
-        assert_eq!(scope.names, ["git-commit", "release-notes"]);
         assert_eq!(
             member_selection(coder, server),
             ["git-commit", "release-notes"]
@@ -652,24 +583,12 @@ mod tests {
 
         // 同一个定义的另一个成员不受影响。
         let android = team.member("android-dev").unwrap();
-        assert_eq!(member_scope(coder, android).tags, ["git", "android"]);
         assert_eq!(member_selection(coder, android), ["git-commit"]);
     }
 
     #[test]
-    fn superagent_sees_the_union_plus_its_own() {
+    fn superagent_syncs_only_its_own_selection() {
         let (global, team) = configs();
-        let scope = superagent_scope(&global, &team);
-        assert_eq!(scope.tags, ["git", "rust", "android"]);
-        assert_eq!(
-            scope.names,
-            [
-                "git-commit",
-                "release-notes",
-                "orchestration",
-                "team-conventions"
-            ]
-        );
         assert_eq!(
             superagent_selection(&global, &team),
             ["orchestration", "team-conventions"]
@@ -726,7 +645,7 @@ mod tests {
         let second = sync(&config, &names, &root).await.unwrap();
         assert_ne!(first.skills[0].digest, second.skills[0].digest);
         assert_eq!(std::fs::read(&private).unwrap(), b"second");
-        let (_, changes) = prepare_sync(&config, &[], &root)
+        let (_, changes) = prepare_sync(&config, SkillSource::Local, &[], &root)
             .await
             .unwrap()
             .publish()

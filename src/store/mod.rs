@@ -28,6 +28,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("requests-v7.sql"),
     include_str!("session-model-v8.sql"),
     include_str!("turn-source-v9.sql"),
+    include_str!("session-overrides-v10.sql"),
 ];
 
 #[derive(Clone)]

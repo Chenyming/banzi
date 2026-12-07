@@ -31,7 +31,7 @@
 
 1. **零改动 banzi 核心**：不修改 `host`、`orchestrator`、`router`、`store`、`api` 及 `engine` 任何 Rust 代码，完全通过已验证的 `adapter = "external"`（协议 v2）接入。
 2. **原生 `InBand` 工具与动态工具表热更新**：利用 Pi SDK 的内联扩展注册 banzi 工具，调用经 `session/tool_call` 直连，不需要 `banzi mcp` 转接进程和凭据，且 `session/set_tools` 可在不重启会话的情况下生效。
-3. **无侵入接入 banzi 统一授权流**：在 Pi 工具执行前挂一个很薄的 `tool_call` 拦截扩展，将 Pi 内置工具归一为 banzi 的 `ToolAction`，经 `session/permission` 交由 `Orchestrator::authorize` 统一裁决（包括 `worktree`/`read`/`direct` 默认策略、成员覆盖规则、能力委派约束、`AGENTS.md`/`CLAUDE.md` 规则文件编辑拒绝、以及用户待处理项审批）。
+3. **按模式和角色应用工具权限**：在 Pi 工具执行前挂一个很薄的 `tool_call` 拦截扩展，普通执行成员默认以 `full-access` 使用全部内置工具。需要授权时，将 Pi 内置工具归一为 banzi 的 `ToolAction`，经 `session/permission` 交由 `Orchestrator::authorize` 统一裁决（包括 `worktree`/`read`/`direct` 默认策略、成员覆盖规则、能力委派约束、`AGENTS.md`/`CLAUDE.md` 规则文件编辑拒绝、以及用户待处理项审批）。
 
 ### 1.3 与既有设计文档的差异
 
@@ -145,11 +145,11 @@ sequenceDiagram
 
 | 字段 | 默认取值 | Pi SDK 对应机制 | 说明与降级边界 |
 |---|---|---|---|
-| `permission_requests` | `true`（`--no-permissions` 时为 `false`） | `pi.on("tool_call", ...)` 异步拦截 | 默认开启；不发权限请求的纯只读/banzi 工具不触发审批弹窗 |
+| `permission_requests` | `true`（`--no-permissions` 时为 `false`） | `pi.on("tool_call", ...)` 异步拦截 | 钩子默认开启。普通执行成员使用 full-access 时，原生工具直接执行。显式审批模式和特殊角色按各自规则处理 |
 | `questions` | `false` | Pi 无原生 `AskUserQuestion` 工具 | 遵循「不伪造引擎缺失能力」；成员受阻通过 `report(status="blocked")` 走现有编排链路 |
 | `cancel` | `true` | `session.abort()` | 立即应答 `session/cancel`，中断当前流/工具/挂起的权限等待，本轮返回 `cancelled` |
 | `set_model` | `true` | `session.setModel(model)` | 查 `ModelRegistry` 解析 `provider/modelId` 或唯一 `modelId`，不认识或无凭据返回 `-32602` |
-| `set_mode` | `true` | 边车维护会话级 `permission_mode` 状态 | 支持 `default` / `strict` / `read-only`（见 5.2 节）；不认识的模式返回 `-32602` |
+| `set_mode` | `true` | 边车维护会话级 `permission_mode` 状态 | 支持 `full-access` / `default` / `strict` / `read-only`（见 5.2 节）；不认识的模式返回 `-32602` |
 | `set_thinking` | `true` | `session.setThinkingLevel(level)` | 支持 `off` / `minimal` / `low` / `medium` / `high` / `xhigh`，非法值返回 `-32602` |
 | `resume` | `true` | `SessionManager.open(file, sessionDir, cwd)` | 会话文件存于 `<home>/sessions/`，找不到返回 `-32003` |
 | `fork` | `true` | `SessionManager.forkFrom(file, cwd, sessionDir)` | 创建新会话文件并复制完整历史，返回新 `session_id` |
@@ -175,9 +175,8 @@ version = "0.76.0"
 engine = "pi"
 model = "anthropic/claude-sonnet-4-5"   # 或已唯一配置凭据的 modelId
 thinking = "high"                       # off | minimal | low | medium | high | xhigh
-mode = "default"                        # default | strict | read-only
+mode = "full-access"                    # full-access | default | strict | read-only
 description = "使用 Pi 执行代码实现与检查"
-skill_scope = { tags = ["rust"] }
 skills = ["git-commit"]
 # 可选引擎特有配置（严格白名单，未知键返回 -32602）
 options = { auth_home = "~/.pi/agent", auto_compaction = true }
@@ -246,12 +245,12 @@ banzi 的 `engine/external.rs` 对协议传输有两项硬约束（协议文档�
 
 | `session/start` 字段 | Pi SDK 侧处理 |
 |---|---|
-| `cwd` | 传入 `createAgentSession({ cwd })`、`DefaultResourceLoader({ cwd })` 和 `SessionManager`。设置只从实例 `home` 读取，以免项目 `.pi/settings.json` 改写工具实际执行的命令 |
+| `cwd` | 传入 `createAgentSession({ cwd })`、`DefaultResourceLoader({ cwd })` 和 `SessionManager`。设置只从实例 `home` 读取，SDK 对模型和思考强度的修改保存在本会话内存及会话历史中，以免项目 `.pi/settings.json` 改写工具实际执行的命令 |
 | `add_dirs` | Pi 无原生 `--add-dir` 参数；将其整理为附加目录说明段（区分只读/可写路径）追加至 `appendSystemPrompt`（协议 v2 的 `session/permission` 不含 `add_dirs` 字段，权限判定仍由 banzi `policy.rs` 统一负责） |
 | `system_prompt` | 通过 `DefaultResourceLoader({ appendSystemPrompt: [spec.system_prompt, ...addDirsNote] })` 追加，保留 Pi 内置工具使用规范 |
 | `allow_tools`、`deny_tools` | 与 `deny_actions` 合并计算初始激活内置工具集合（见 5.1 / 5.2） |
 | `deny_actions` | 确定性映射为需禁用的 Pi 内置工具：`edit` → `["edit", "write"]`、`execute` → `["bash"]`、`delegate` → 无内置子 agent 工具（空集）；作为会话级不可变硬上限强制剔除，**不允许被 `allow_tools`、`session/set_mode` 或 `session/set_tools` 复活** |
-| `permission_mode` | 校验并记录为会话当前模式（`null` → `"default"`；支持 `"default"` / `"strict"` / `"read-only"`），非法值返回 `-32602` |
+| `permission_mode` | 校验并记录为会话当前模式（`null` → `"full-access"`；支持 `"full-access"` / `"default"` / `"strict"` / `"read-only"`），非法值返回 `-32602` |
 | `model` | 通过 `ModelRegistry` 解析；`null` 时使用 Pi 默认模型（resume 时优先恢复原会话模型）；不认识返回 `-32602` |
 | `thinking` | 校验属于 `ThinkingLevel` 枚举；`null` 时沿用会话/默认设置；非法值返回 `-32602` |
 | `options` | 白名单校验（见 3.3 节），未知键或非法类型返回 `-32602` |
@@ -338,7 +337,7 @@ function toPiToolDefinition(spec: BanziToolSpec, bridge: BanziBridge): ToolDefin
 
 #### 工具名与 `deny_actions` / `ToolAction` 双向归一表
 
-| Pi 工具名 | 受哪个 `deny_actions` 禁用 | 归一后的 `ToolAction` | `EventPayload` 的 `ToolKind` | 默认模式（`default`）是否发 `session/permission` |
+| Pi 工具名 | 受哪个 `deny_actions` 禁用 | 归一后的 `ToolAction` | `EventPayload` 的 `ToolKind` | 显式选择 `default` 时是否发 `session/permission` |
 |---|---|---|---|---|
 | `read` | — | `{ kind: "read", paths: [resolvePiPath(cwd, input.path)] }` | `read` | 否（`strict` 模式下发） |
 | `grep` | — | `{ kind: "search" }` | `search` | 否（`strict` 模式下发） |

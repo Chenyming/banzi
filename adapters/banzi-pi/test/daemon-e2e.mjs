@@ -104,9 +104,14 @@ mode = "worktree"
   }
   const prompt = (session, text) => rpc('sessions/prompt', { session, content: [{ type: 'text', text }] })
   const history = async session => (await rpc('sessions/history', { session })).entries.map(item => item.event)
-  await rpc('hello', { protocol: 10, client: { name: 'pi-daemon-test', version: '1' } })
+  await rpc('hello', { protocol: 11, client: { name: 'pi-daemon-test', version: '1' } })
   const direct = await rpc('sessions/create', { team: 'demo', member: 'dev' })
   assert(direct.capabilities.permission_requests)
+  const settings = async () => (await rpc('sessions/get', { session: direct.id })).settings
+  await rpc('sessions/set_model', { session: direct.id, model: 'plain' })
+  await until('Pi 模型全名', async () => (await settings()).model === 'offline/plain')
+  await rpc('sessions/set_thinking', { session: direct.id, thinking: 'high' })
+  await until('Pi 模型实际思考强度', async () => (await settings()).thinking === 'off')
   await prompt(direct.id, 'permission')
   const ask = await until('直接对话请求', async () => (await rpc('attention/list')).find(item => item.kind === 'permission' && item.session === direct.id))
   await rpc('attention/answer', { id: ask.id, option: 'allow' })

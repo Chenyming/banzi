@@ -329,6 +329,13 @@ role = "memory_curator"
     await composer.fill(text)
     await page.getByRole('button', { name: '发送', exact: true }).click()
   }
+  for (const [field, value] of [['模型', 'web-demo-model'], ['思考强度', 'high']]) {
+    await page.getByRole('button', { name: '修改' + field, exact: true }).click()
+    const dialog = page.getByRole('dialog')
+    await dialog.getByLabel(field, { exact: true }).fill(value)
+    await dialog.getByRole('button', { name: '保存', exact: true }).click()
+    await page.getByRole('button', { name: '修改' + field }).filter({ hasText: value }).waitFor()
+  }
   await send('演示')
   await page.getByText('检查完成。', { exact: true }).waitFor()
   await page.reload()

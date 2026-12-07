@@ -1,7 +1,6 @@
 //! 全局配置 `~/.config/banzi/config.toml`(方案 3.1)。字段名与文档逐一对应;
 //! `deny_unknown_fields` 让写错的键在加载时报错,而不是被悄悄忽略。
 
-use super::team::SkillScope;
 use crate::error::{Error, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -227,9 +226,6 @@ pub struct AgentConfig {
     /// 这个 agent 自带的显式技能，手动同步到成员目录。成员条目只能追加,不能减少(R-SKILL-1)。
     #[serde(default)]
     pub skills: Vec<String>,
-    /// 这个 agent 可以检索到的技能范围。成员条目只能追加。
-    #[serde(default)]
-    pub skill_scope: SkillScope,
     /// 引擎自带工具的白名单 / 黑名单,名字是引擎自己的工具名。
     /// superagent 的禁写不靠这里:系统按位置加(`SessionSpec::deny_actions`)。
     #[serde(default)]
@@ -255,21 +251,9 @@ pub struct SuperagentDefaults {
     pub agent: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum SkillsMode {
-    /// 手动同步时从本地技能库拷贝。
-    #[default]
-    Native,
-    /// 手动同步时从 skit 获取技能。
-    Center,
-}
-
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SkillsConfig {
-    #[serde(default)]
-    pub mode: SkillsMode,
     #[serde(default = "default_skill_library")]
     pub local_library: String,
     #[serde(default = "default_skit")]
@@ -281,7 +265,6 @@ pub struct SkillsConfig {
 impl Default for SkillsConfig {
     fn default() -> Self {
         Self {
-            mode: SkillsMode::default(),
             local_library: default_skill_library(),
             skit: default_skit(),
             cache: default_skit_cache(),

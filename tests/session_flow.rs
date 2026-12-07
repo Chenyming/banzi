@@ -1049,6 +1049,18 @@ async fn daemon_drain_rejects_new_rounds_accepts_answer_and_flushes_before_exit(
 async fn stopped_direct_session_restarts_on_prompt_without_losing_history() {
     let mut h = harness(json!([{"steps":[{"type":"message","text":"持续对话"}]}])).await;
     let session = create(&mut h).await;
+    call(
+        &mut h.client,
+        m::SESSIONS_SET_MODEL,
+        json!({"session":session, "model":"test-model"}),
+    )
+    .await;
+    call(
+        &mut h.client,
+        m::SESSIONS_SET_THINKING,
+        json!({"session":session, "thinking":"high"}),
+    )
+    .await;
     prompt(&mut h, &session, "第一轮").await;
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
@@ -1092,6 +1104,9 @@ async fn stopped_direct_session_restarts_on_prompt_without_losing_history() {
     .await
     .unwrap();
     assert!(h.services.host.is_running(&session.as_str().into()));
+    let info = call(&mut h.client, m::SESSIONS_GET, json!({"session":session})).await;
+    assert_eq!(info["settings"]["model"], "test-model");
+    assert_eq!(info["settings"]["thinking"], "high");
     h.services
         .host
         .stop(&session.as_str().into())

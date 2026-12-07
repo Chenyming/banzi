@@ -94,6 +94,9 @@ test('真实 SDK 的协议校验、模型设置、用量、技能和图片', opt
   await assert.rejects(client.start({ ...spec, thinking: 'invalid' }), { code: -32602 })
   await assert.rejects(client.start({ ...spec, options: { unknown: true } }), { code: -32602 })
 
+  const instanceSettings = JSON.stringify({ defaultProvider: 'offline', defaultModel: 'local', defaultThinkingLevel: 'low' })
+  await mkdir(spec.home, { recursive: true })
+  await writeFile(join(spec.home, 'settings.json'), instanceSettings)
   const allowed = join(dir, 'allowed')
   const disallowed = join(cwd, '.pi', 'skills', 'disallowed')
   const extension = join(cwd, '.pi', 'extensions')
@@ -122,6 +125,13 @@ test('真实 SDK 的协议校验、模型设置、用量、技能和图片', opt
   assert.match(client.stderr(), /offline provider loaded/)
   await client.call('shutdown')
   assert.equal(await client.closed, 0)
+  assert.equal(await readFile(join(spec.home, 'settings.json'), 'utf8'), instanceSettings)
+  const next = peer(t)
+  await next.init()
+  await next.start({ ...spec, model: null })
+  await until(() => events(next, 'settings_changed').some(event => event.model === 'offline/local' && event.thinking === 'low'))
+  await next.call('shutdown')
+  assert.equal(await next.closed, 0)
 })
 
 test('授权、批准改参、工作区写入、补丁与工具表热更新', options, async t => {
@@ -132,6 +142,9 @@ test('授权、批准改参、工作区写入、补丁与工具表热更新', op
   await client.init()
   await client.start({ ...spec, tools: [tool('probe')] })
   await writeFile(join(cwd, 'original.txt'), 'before\n')
+  await client.prompt(invocation('write', { path: 'full.txt', content: 'full-access' }))
+  assert.equal(await readFile(join(cwd, 'full.txt'), 'utf8'), 'full-access')
+  assert.equal(client.requests.length, 0)
   await client.prompt(invocation('read', { path: 'original.txt' }))
   assert.equal(client.requests.length, 0)
   await client.call('session/set_mode', { mode: 'strict' })
@@ -174,7 +187,7 @@ test('取消挂起的权限、内带工具、已启动命令和早取消', optio
   let permit = false
   const client = peer(t, { handle(frame, reply) { if (permit) reply(frame, { decision: 'allow' }) } })
   await client.init()
-  await client.start({ ...spec, tools: [tool('probe')] })
+  await client.start({ ...spec, permission_mode: 'default', tools: [tool('probe')] })
   for (const [prompt, method] of [['permission', 'session/permission'], ['probe', 'session/tool_call']]) {
     const start = client.requests.length
     const turn = client.prompt(prompt)

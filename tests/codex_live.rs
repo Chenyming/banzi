@@ -71,6 +71,71 @@ async fn turn(
 }
 
 #[tokio::test]
+#[ignore = "需要本机 Codex app-server，无需发起模型请求"]
+async fn codex_default_permissions_and_per_session_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = toml::from_str("adapter='codex-app-server'").unwrap();
+    let adapter = engine::build_adapter(&config);
+    for (role, restrictions, sandbox, approval) in [
+        ("developer", vec![], "dangerFullAccess", "never"),
+        (
+            "reviewer",
+            vec![engine::ActionKind::Edit],
+            "readOnly",
+            "untrusted",
+        ),
+    ] {
+        let home = dir.path().join(role);
+        adapter
+            .prepare_home(&HomeSpec {
+                home: home.clone(),
+                auth_home: dir.path().into(),
+                skill_dirs: vec![],
+                isolate_native_memory: true,
+            })
+            .unwrap();
+        let (sender, mut events) = mpsc::unbounded_channel();
+        let mut session = adapter
+            .start(
+                SessionSpec {
+                    cwd: dir.path().into(),
+                    home,
+                    deny_actions: restrictions,
+                    ..Default::default()
+                },
+                sender,
+            )
+            .await
+            .unwrap();
+        let result = tokio::time::timeout(Duration::from_secs(10), async {
+            while let Some(event) = events.recv().await {
+                if let EngineEvent::Raw {
+                    dir: banzi::event::RawDir::In,
+                    message,
+                } = event
+                {
+                    let frame: serde_json::Value = serde_json::from_str(&message).unwrap();
+                    if frame["result"]["thread"]["id"].is_string() {
+                        return frame["result"].clone();
+                    }
+                }
+            }
+            panic!("缺少 thread/start 应答");
+        })
+        .await
+        .unwrap();
+        assert_eq!(result["sandbox"]["type"], sandbox);
+        assert_eq!(result["approvalPolicy"], approval);
+        session.set_model("gpt-5.6-luna").await.unwrap();
+        session.set_thinking("high").await.unwrap();
+        if role == "reviewer" {
+            assert!(session.set_mode("full-access").await.is_err());
+        }
+        session.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
 #[ignore = "需要已登录的 Codex 0.156.0 和 gpt-5.6-luna;显式运行"]
 async fn luna_real_adapter_tools_settings_resume_and_cancel() {
     let dir = tempfile::tempdir().unwrap();
