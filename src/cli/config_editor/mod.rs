@@ -4,7 +4,8 @@ mod files;
 
 use crate::{
     Error, Result,
-    config::{GlobalConfig, TeamConfig, TemplateConfig},
+    config::{EngineConfig, GlobalConfig, TeamConfig, TemplateConfig},
+    engine::ModelQuery,
     paths::Dirs,
 };
 use serde::Deserialize;
@@ -12,6 +13,7 @@ use serde_json::{Value, json};
 use std::{
     io::Read,
     process::{Command, Stdio},
+    sync::Arc,
 };
 use tiny_http::{Header, Method, Request, Response, Server};
 
@@ -21,6 +23,10 @@ enum Operation {
     Index,
     Schema,
     Check,
+    Models {
+        engine: EngineConfig,
+        auth_home: Option<String>,
+    },
     Read {
         file: String,
     },
@@ -36,7 +42,7 @@ enum Operation {
     },
 }
 
-fn execute(dirs: &Dirs, op: Operation) -> Result<Value> {
+fn execute(dirs: &Dirs, runtime: &tokio::runtime::Handle, op: Operation) -> Result<Value> {
     match op {
         Operation::Index => Ok(serde_json::to_value(files::index(dirs)?)?),
         Operation::Schema => Ok(json!({
@@ -44,6 +50,22 @@ fn execute(dirs: &Dirs, op: Operation) -> Result<Value> {
             "team":schemars::schema_for!(TeamConfig),
             "template":schemars::schema_for!(TemplateConfig)
         })),
+        Operation::Models { engine, auth_home } => {
+            let adapter = crate::engine::build_adapter_in(&engine, Some(dirs));
+            let query = ModelQuery {
+                auth_home: auth_home
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(crate::paths::expand_tilde),
+            };
+            let (supported, models) = runtime.block_on(async {
+                let models = adapter.list_models(&query).await?;
+                let supported = adapter.capabilities().await?.list_models;
+                Ok::<_, Error>((supported, models))
+            })?;
+            Ok(json!({ "supported": supported, "models": models }))
+        }
         Operation::Read { file } => files::read(dirs, &file),
         Operation::Render { text, changes } => {
             Ok(document::preview(document::render(&text, changes)?))
@@ -81,7 +103,7 @@ fn respond(req: Request, status: u16, mime: &str, body: Vec<u8>) -> std::io::Res
         ("X-Content-Type-Options", "nosniff"),
         (
             "Content-Security-Policy",
-            "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+            "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
         ),
     ] {
         if let Ok(h) = Header::from_bytes(k, v) {
@@ -91,36 +113,26 @@ fn respond(req: Request, status: u16, mime: &str, body: Vec<u8>) -> std::io::Res
     req.respond(response)
 }
 
-fn handle(dirs: &Dirs, auth: &str, mut req: Request) -> std::io::Result<()> {
+fn handle(
+    dirs: &Dirs,
+    runtime: &tokio::runtime::Handle,
+    auth: &str,
+    mut req: Request,
+) -> std::io::Result<()> {
     if req.method() == &Method::Get {
-        let (mime, content) = match req.url() {
-            "/" => (
-                "text/html; charset=utf-8",
-                include_str!("../../../web/config/index.html"),
-            ),
-            "/editor.js" => (
-                "text/javascript; charset=utf-8",
-                include_str!("../../../web/config/editor.js"),
-            ),
-            "/fields.js" => (
-                "text/javascript; charset=utf-8",
-                include_str!("../../../web/config/fields.js"),
-            ),
-            "/style.css" => (
-                "text/css; charset=utf-8",
-                include_str!("../../../web/config/style.css"),
-            ),
-            "/app.css" => (
-                "text/css; charset=utf-8",
-                include_str!("../../../web/src/styles/app.css"),
-            ),
-            "/banzi.svg" => (
-                "image/svg+xml",
-                include_str!("../../../web/public/banzi.svg"),
-            ),
-            _ => return respond(req, 404, "text/plain", vec![]),
+        let raw_path = req.url().split_once('?').map_or(req.url(), |(p, _)| p);
+        let name = if raw_path == "/" {
+            "config.html"
+        } else {
+            raw_path.strip_prefix('/').unwrap_or("")
         };
-        return respond(req, 200, mime, content.as_bytes().to_owned());
+        if matches!(name, "index.html" | "manifest.webmanifest") {
+            return respond(req, 404, "text/plain", vec![]);
+        }
+        let Some((mime, content)) = crate::gateway::web::asset(name) else {
+            return respond(req, 404, "text/plain", vec![]);
+        };
+        return respond(req, 200, mime, content.to_vec());
     }
     if req.method() != &Method::Post || req.url() != "/api" {
         return respond(req, 404, "text/plain", vec![]);
@@ -149,7 +161,7 @@ fn handle(dirs: &Dirs, auth: &str, mut req: Request) -> std::io::Result<()> {
     }
     let result = serde_json::from_slice(&bytes)
         .map_err(Error::from)
-        .and_then(|op| execute(dirs, op));
+        .and_then(|op| execute(dirs, runtime, op));
     let (status, data) = match result {
         Ok(data) => (200, data),
         Err(e @ Error::InvalidState(_)) => (409, json!({"error":e.to_string()})),
@@ -188,11 +200,18 @@ pub(super) fn serve(dirs: Dirs, port: u16, no_open: bool) -> Result<()> {
             });
         }
     }
-    let auth = format!("Bearer {token}");
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()?;
+    let state = Arc::new((dirs, format!("Bearer {token}"), runtime));
     for req in server.incoming_requests() {
-        if let Err(e) = handle(&dirs, &auth, req) {
-            tracing::debug!(%e,"配置编辑器连接断开");
-        }
+        let state = state.clone();
+        std::thread::spawn(move || {
+            if let Err(e) = handle(&state.0, state.2.handle(), &state.1, req) {
+                tracing::debug!(%e,"配置编辑器连接断开");
+            }
+        });
     }
     Ok(())
 }

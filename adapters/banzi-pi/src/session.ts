@@ -25,6 +25,50 @@ const registryName = (model: Model<Api>) => `${model.provider}/${model.id}`
 const IMAGE_LIMIT = 20 * 1024 * 1024
 const imageTypes: Record<string, string> = { '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.gif': 'image/gif', '.webp': 'image/webp' }
 
+const PI_THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh'] as const
+
+export interface ListedModel {
+  id: string
+  label?: string
+  thinking_levels?: string[]
+}
+
+export async function listPiModels(
+  authHomeParam?: string,
+  configureRegistry?: ConfigureRegistry,
+): Promise<ListedModel[]> {
+  const sdk = await import('@earendil-works/pi-coding-agent')
+  const authHome = resolvePiPath(
+    process.cwd(),
+    authHomeParam ?? process.env.PI_CODING_AGENT_DIR ?? join(homedir(), '.pi', 'agent'),
+  )
+  const authStorage = sdk.AuthStorage.create(join(authHome, 'auth.json'))
+  const modelRegistry = sdk.ModelRegistry.create(authStorage, join(authHome, 'models.json'))
+  configureRegistry?.(modelRegistry)
+  const seen = new Set<string>()
+  const models: ListedModel[] = []
+  for (const model of modelRegistry.getAll()) {
+    if (!modelRegistry.hasConfiguredAuth(model)) continue
+    const id = registryName(model)
+    if (seen.has(id)) continue
+    seen.add(id)
+    const label = model.name && model.name !== model.id && model.name !== id ? model.name : undefined
+    const levels = model.reasoning
+      ? PI_THINKING_LEVELS.filter(level => {
+          const map = model.thinkingLevelMap as Record<string, unknown> | undefined
+          return !map || map[level] !== null
+        })
+      : []
+    models.push({
+      id,
+      ...(label ? { label } : {}),
+      ...(levels.length ? { thinking_levels: [...levels] } : {}),
+    })
+  }
+  models.sort((a, b) => a.id.localeCompare(b.id))
+  return models
+}
+
 function resolveModel(registry: ModelRegistry, requested: string): Model<Api> {
   const models = registry.getAll()
   const exact = models.find(model => registryName(model) === requested)

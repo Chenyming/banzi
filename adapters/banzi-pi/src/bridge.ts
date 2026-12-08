@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
-import { parsePrompt, parseStart } from './normalize.js'
+import { parsePrompt, parseStart, stringField } from './normalize.js'
 import { Peer } from './protocol.js'
-import { PiSession } from './session.js'
+import { listPiModels, PiSession } from './session.js'
 import type { ConfigureRegistry } from './session.js'
 import { codes, requireRecord, PROTOCOL, RpcError } from './types.js'
 import type { Id } from './types.js'
@@ -63,10 +63,18 @@ export async function serve(permissions: boolean, configureRegistry?: ConfigureR
         permission_requests: permissions, questions: false, cancel: true,
         set_model: true, set_mode: true, set_thinking: true, resume: true, fork: true,
         external_mcp: false, native_skills: true, banzi_tools: 'in_band', live_tool_update: true, reports_cost: true,
+        list_models: true,
       } })
       return
     }
     if (!initialized) throw new RpcError(codes.state, '请先 initialize')
+    if (method === 'models/list') {
+      const input = params == null ? {} : requireRecord(params, 'models/list 参数')
+      const authHome = input.auth_home == null ? undefined : stringField(input.auth_home, 'auth_home')
+      const models = await listPiModels(authHome, configureRegistry)
+      peer.result(id, { models })
+      return
+    }
     if (method === 'session/start') {
       if (opening || session) throw new RpcError(codes.state, '此进程已有 Pi 会话')
       opening = PiSession.start(parseStart(params), peer, permissions, configureRegistry)

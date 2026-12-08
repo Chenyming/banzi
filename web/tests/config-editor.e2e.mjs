@@ -34,54 +34,105 @@ try {
   assert.equal((await api('index', {}, { Authorization: '' })).status, 403)
   assert.equal((await api('index', {}, { Origin: 'https://unrelated.example' })).status, 403)
   assert.equal((await api('read', { file: '../config.toml' })).status, 400)
+  const listed = await (
+    await api('models', {
+      engine: { adapter: 'external', command: binary, args: ['fake-agent'] },
+    })
+  ).json()
+  assert.equal(listed.supported, true)
+  assert.deepEqual(
+    listed.models.map((m) => m.id),
+    ['fake-small', 'fake-large'],
+  )
+
   browser = await chromium.launch({ executablePath: process.env.BANZI_WEB_CHROMIUM || undefined })
   const page = await browser.newPage()
   page.setDefaultTimeout(7000)
   const errors = []
   page.on('pageerror', (e) => errors.push(e.message))
   await page.goto(url)
-  const selectField = (n, key) => page.locator('#fields .selectors select').nth(n).selectOption(key)
+
+  // 0. 桌面布局断言：侧栏居左、主舞台居右且占据剩余宽度
+  const layout = await page.evaluate(() => {
+    const sidebar = document.querySelector('#file-nav')?.getBoundingClientRect()
+    const stage = document.querySelector('main.stage')?.getBoundingClientRect()
+    return { sidebar, stage }
+  })
+  assert.ok(layout.sidebar && layout.stage)
+  assert.ok(layout.sidebar.left <= 1 && layout.sidebar.width >= 200 && layout.sidebar.width <= 260)
+  assert.ok(layout.stage.left >= layout.sidebar.right - 1 && layout.stage.top <= 1 && layout.stage.width >= 800)
+
+  const pickOption = async (comboboxName, optionText) => {
+    await page.getByRole('combobox', { name: comboboxName, exact: true }).click()
+    await page.getByRole('option', { name: optionText }).click()
+  }
   const save = async () => {
     await page.getByRole('button', { name: '保存文件', exact: true }).click()
-    await page.waitForFunction(() => document.querySelector('#status').textContent === '已保存')
+    await page.waitForFunction(() => document.querySelector('#status')?.textContent === '已保存')
   }
-  await selectField(0, 'engines')
-  await page.getByLabel('新条目的名称').fill('test')
-  await page.getByRole('button', { name: '添加名称' }).click()
-  await selectField(2, 'adapter')
-  await page.getByLabel('适配器 · adapter', { exact: true }).selectOption('fake')
-  await selectField(0, 'agents')
-  await page.getByLabel('新条目的名称').fill('lead')
-  await page.getByRole('button', { name: '添加名称' }).click()
-  await selectField(2, 'engine')
-  await page.getByLabel('引擎 · engine', { exact: true }).fill('test')
-  await selectField(0, 'superagent')
-  await selectField(1, 'agent')
-  await page.getByLabel('Agent · agent', { exact: true }).fill('lead')
+
+  // 1. 全局配置表单：新增引擎 test(fake) + ext(fake-agent 外置适配器)、Agent lead/worker、默认带队人 lead
+  await page.getByRole('tab', { name: /^引擎/ }).click()
+  await page.getByPlaceholder('新引擎名称（如 pi、codex、demo）').fill('test')
+  await page.getByRole('button', { name: '添加引擎' }).click()
+  await pickOption('适配器 · adapter', /fake/)
+
+  await page.getByPlaceholder('新引擎名称（如 pi、codex、demo）').fill('ext')
+  await page.getByRole('button', { name: '添加引擎' }).click()
+  await page.getByRole('combobox', { name: '适配器 · adapter', exact: true }).last().click()
+  await page.getByRole('option', { name: /external/ }).click()
+  await page.getByLabel('可执行命令 · command', { exact: true }).last().fill(binary)
+  const extArgs = page.getByLabel('启动参数 · args', { exact: true }).last()
+  await extArgs.fill('fake-agent')
+  await extArgs.press('Enter')
+
+  await page.getByRole('tab', { name: /^Agent 与带队人/ }).click()
+  await page.getByPlaceholder('新 Agent 定义名称（如 lead、coder、reviewer）').fill('lead')
+  await page.getByRole('button', { name: '添加 Agent' }).click()
+  await page.getByPlaceholder('新 Agent 定义名称（如 lead、coder、reviewer）').fill('worker')
+  await page.getByRole('button', { name: '添加 Agent' }).click()
+  // 切换 worker 引擎为 ext，确认自动从适配器拉取模型并可下拉选择 fake-large
+  await page.getByRole('combobox', { name: '引擎 · engine', exact: true }).last().click()
+  await page.getByRole('option', { name: /ext/ }).click()
+  await page.getByRole('combobox', { name: '选择模型 · model', exact: true }).waitFor()
+  await pickOption('选择模型 · model', /fake-large/)
+  assert.equal(await page.getByLabel('模型 · model', { exact: true }).last().inputValue(), 'fake-large')
+  await pickOption('默认带队人 Agent · superagent.agent', 'lead')
+  // 再次点开带队人下拉框，确认所有已定义 Agent（lead、worker）均完整显示而非被当前值过滤
+  await page.getByRole('combobox', { name: '默认带队人 Agent · superagent.agent', exact: true }).click()
+  await page.getByRole('option', { name: 'lead', exact: true }).waitFor()
+  await page.getByRole('option', { name: 'worker', exact: true }).waitFor()
+  await page.getByRole('option', { name: 'lead', exact: true }).click()
   await save()
-  const newDoc = async (kind, id, source) => {
-    await page.getByRole('button', { name: '＋ 新建' }).click()
-    await page.selectOption('#kind', kind)
-    if (source) await page.selectOption('#source', source)
-    await page.fill('#name', id)
-    await page.getByRole('button', { name: '创建草稿' }).click()
-    await page.waitForFunction(() => !document.querySelector('dialog').open)
+
+  // 2. 新建项目组 first，在表单中直接填写别名
+  const newDoc = async (kindLabel, id, sourcePattern) => {
+    await page.getByRole('button', { name: '新建', exact: true }).click()
+    await pickOption('类型', new RegExp(`^${kindLabel}$`))
+    if (sourcePattern) await pickOption('复制配置自', sourcePattern)
+    await page.getByLabel('标识', { exact: true }).fill(id)
+    await page.getByRole('button', { name: '创建草稿', exact: true }).click()
+    await page.getByRole('dialog').waitFor({ state: 'detached' })
   }
-  await newDoc('team', 'first')
-  await selectField(0, 'aliases')
-  await page.getByRole('button', { name: '添加条目' }).click()
-  await page.getByLabel('条目值', { exact: true }).fill('alpha')
+
+  await newDoc('项目组', 'first')
+  const aliasInput = page.getByLabel('展示别名 · aliases', { exact: true })
+  await aliasInput.fill('alpha')
+  await aliasInput.press('Enter')
   await save()
-  await newDoc('template', 'deploy')
-  await selectField(0, 'driver')
-  await page.getByLabel('驱动方 · driver', { exact: true }).selectOption('collab')
-  await selectField(0, 'prompt')
-  await page.getByLabel('提示词 · prompt', { exact: true }).fill('检查发布结果')
+
+  // 3. 新建独立任务模板 deploy，在表单中设置 driver 与 prompt
+  await newDoc('任务模板', 'deploy')
+  await pickOption('默认驱动方 · driver', /collab/)
+  await page.getByLabel('任务提示词 · prompt', { exact: true }).fill('检查发布结果')
   await save()
-  await newDoc('blueprint', 'standard', 'teams/first.toml')
+
+  // 4. 从项目组 first 创建项目组模板 standard，再基于 standard 创建项目组 second
+  await newDoc('项目组模板', 'standard', /项目组 · first/)
   await save()
-  await newDoc('team', 'second', 'team-templates/standard.toml')
+  await newDoc('项目组', 'second', /项目组模板 · standard/)
   await save()
+
   const copied = await readFile(join(config, 'teams/second.toml'), 'utf8')
   assert.match(copied, /检查发布结果/)
   assert.match(copied, /alpha/)
@@ -89,41 +140,45 @@ try {
   assert.equal(report.ok, true)
   assert.equal(report.teams.length, 2)
   assert.equal(report.teams.find((t) => t.name === 'second').templates, 1)
+
+  // 5. 外部修改冲突保护、破损 TOML 自动切源码修复与注释保留
   const file = join(config, 'config.toml'),
     original = await readFile(file, 'utf8')
   await page.locator('nav button', { hasText: 'config.toml' }).click()
-  await selectField(0, 'limits')
-  await selectField(1, 'max_agents_total')
+  await page.getByRole('tab', { name: '限额与策略' }).click()
   await page.getByLabel('实例总数上限 · max_agents_total', { exact: true }).fill('12')
   await writeFile(file, '# 外部修改\n' + original)
   await page.getByRole('button', { name: '保存文件', exact: true }).click()
   await page.getByRole('alert').filter({ hasText: '已被修改' }).waitFor()
   assert.equal(await readFile(file, 'utf8'), '# 外部修改\n' + original)
+
   await writeFile(file, '[broken')
   page.once('dialog', (d) => d.accept())
   await page.getByRole('button', { name: '从磁盘重读' }).click()
   await page.locator('#raw').waitFor()
   await page.fill('#raw', '# 保留注释\n' + original)
   await save()
-  await page.getByRole('button', { name: '字段编辑' }).click()
-  await selectField(0, 'records')
-  await selectField(1, 'raw_retention_days')
+
+  await page.getByRole('button', { name: '表单编辑' }).click()
+  await page.getByRole('tab', { name: '基础与服务' }).click()
   await page.getByLabel('原始记录保留天数 · raw_retention_days', { exact: true }).fill('17')
   await save()
   assert.match(await readFile(file, 'utf8'), /^# 保留注释/)
-  const theme = page.getByRole('combobox', { name: '主题', exact: true })
+
+  // 6. 主题切换与持久化（复用主界面 Radix Picker 与 banzi.theme）
   const expectTheme = (mode) =>
     page.waitForFunction((value) => document.documentElement.dataset.theme === value, mode)
   await page.emulateMedia({ colorScheme: 'dark' })
   await expectTheme('dark')
-  await theme.selectOption('light')
+  await pickOption('主题', 'One Light')
   await page.reload()
   await expectTheme('light')
-  await theme.selectOption('system')
+  await pickOption('主题', '跟随系统')
   await expectTheme('dark')
   await page.emulateMedia({ colorScheme: 'light' })
   await expectTheme('light')
 
+  // 7. 移动端导航抽屉与零横向溢出
   await page.setViewportSize({ width: 390, height: 844 })
   const menu = page.getByRole('button', { name: '打开导航' })
   await menu.click()
@@ -133,6 +188,8 @@ try {
   await page.getByRole('button', { name: '关闭导航' }).click()
   assert.equal(await menu.getAttribute('aria-expanded'), 'false')
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+
+  // 8. 破损项目组模板校验与零写入 data 目录
   await writeFile(join(config, 'team-templates/bad.toml'), 'name = [')
   const diskCheck = await (await api('check')).json()
   assert.equal(diskCheck.ok, false)
@@ -146,7 +203,7 @@ try {
   assert.deepEqual(errors, [])
   await assert.rejects(access(data))
   console.log(
-    '独立配置页验证通过：空目录、字段下拉、项目组与两种模板、外部修改冲突、TOML 修复和配置校验。',
+    '独立配置页验证通过：表单编辑（全局/项目组/模板）、项目组模板复制、外部修改冲突、TOML 修复与注释保留、主题同步和移动适配。',
   )
 } finally {
   await browser?.close()

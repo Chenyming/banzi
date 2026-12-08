@@ -80,6 +80,7 @@ sequenceDiagram
 | 方法 | 类型 | 需要的能力 | 说明 |
 |---|---|---|---|
 | `initialize` | 请求 | — | 握手:版本、能力 |
+| `models/list` | 请求 | `list_models` | 枚举当前可用模型（可在 `initialize` 后直接调用，无需 `session/start`） |
 | `session/start` | 请求 | — | 建立会话;带 `resume` 时需要 `resume` |
 | `session/prompt` | 请求 | — | 开始一轮;应答即本轮结束 |
 | `session/cancel` | 请求 | `cancel` | 取消当前一轮 |
@@ -118,12 +119,24 @@ sequenceDiagram
        "cancel":true,"set_model":true,"set_mode":false,"set_thinking":true,
        "resume":true,"fork":false,
        "external_mcp":false,"banzi_tools":"in_band","live_tool_update":true,
-       "reports_cost":true}}}
+       "reports_cost":true,"list_models":false}}}
 ```
 
 agent 程序不支持 banzi 给的版本时,返回错误 `-32001`,`data` 里带它支持的版本:`{"agent_protocol_version":1}`。banzi 把这个引擎标红并说明原因,不影响其他引擎。
 
-`agent.version` 用于和配置里固定的 `version` 比对(R-ENG-5)。
+`agent.version` 用于和配置里固定的 `version` 比对(R-ENG-5)。`list_models` 可省略，默认为 `false`。
+
+### 5.1b `models/list`（需要 `list_models = true`）
+
+```json
+→ {"id":2,"method":"models/list","params":{"auth_home":"/path/to/auth"}}
+← {"id":2,"result":{"models":[
+     {"id":"openai/gpt-5","label":"GPT-5","thinking_levels":["low","medium","high"]}]}}
+```
+
+- 可在 `initialize` 之后直接调用（不需要先建立会话），用于配置编辑器或客户端获取可用模型下拉候选。
+- `params.auth_home` 可选，表示此次查询参考的凭据/模型目录。
+- `models` 数组中每项含必填 `id`，以及可选 `label`（展示名）与 `thinking_levels`（该模型支持的思考强度列表）。
 
 ### 5.2 `session/start`
 

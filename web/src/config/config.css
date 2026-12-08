@@ -1,0 +1,222 @@
+.config-page-heading,
+.config-directory {
+  gap: 2px;
+  min-width: 0;
+}
+.config-directory code {
+  font-size: 12px;
+  color: var(--secondary);
+}
+.nav-row .file-label {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.config-body {
+  max-width: 1080px;
+  width: 100%;
+}
+.config-card {
+  gap: 14px;
+}
+.config-card-head {
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+}
+.config-card-title {
+  gap: 3px;
+  min-width: 0;
+}
+.config-item-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  min-width: 0;
+}
+.config-item-head {
+  padding: 11px 14px;
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--raised) 55%, var(--surface));
+  border-radius: var(--radius) var(--radius) 0 0;
+}
+.config-item-body {
+  padding: 14px;
+  gap: 12px;
+}
+.config-item-card.collapsed .config-item-head {
+  border-bottom: 0;
+  border-radius: var(--radius);
+}
+.config-item-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  min-height: var(--hit);
+}
+.form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  align-items: start;
+}
+.form-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  align-items: start;
+}
+.config-body .field,
+.dialog .field {
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+}
+.config-body .select-trigger,
+.dialog .select-trigger {
+  min-width: 0;
+}
+.select-content {
+  overflow: auto;
+}
+.field-label {
+  font-size: 13px;
+  font-weight: 580;
+  color: var(--secondary);
+}
+.field-label.required::after {
+  content: " *";
+  color: var(--danger);
+}
+.field-help {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+}
+.field-error {
+  color: var(--danger);
+  font-size: 12px;
+}
+.field input[aria-invalid="true"],
+.field textarea[aria-invalid="true"] {
+  border-color: var(--danger);
+}
+.reset-inline {
+  font-size: 12px;
+  --hit: 26px;
+  padding: 2px 6px;
+}
+.chip-list {
+  gap: 6px;
+}
+.chip-toggle {
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  padding: 2px 9px;
+  border: 1px solid var(--strong-border);
+  border-radius: 5px;
+  font-size: 12px;
+  color: var(--secondary);
+  background: var(--canvas);
+}
+.chip-toggle:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.chip-toggle.active {
+  border-color: color-mix(in srgb, var(--brand) 48%, var(--border));
+  background: color-mix(in srgb, var(--brand) 14%, var(--surface));
+  color: var(--brand);
+}
+.chip-value {
+  gap: 6px;
+  padding-inline-end: 4px;
+}
+.chip-remove {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  color: var(--muted);
+}
+.chip-remove:hover {
+  background: var(--hover);
+  color: var(--danger);
+}
+.inline-add {
+  gap: 8px;
+  align-items: stretch;
+}
+.inline-add > input {
+  flex: 1 1 180px;
+}
+.add-named-bar {
+  max-width: 480px;
+}
+.kv-list {
+  gap: 8px;
+}
+.kv-row,
+.kv-add {
+  display: grid;
+  grid-template-columns: minmax(110px, 0.7fr) minmax(0, 1.3fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+.kv-key {
+  font-size: 12px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--canvas);
+  color: var(--secondary);
+  overflow-wrap: anywhere;
+}
+.raw-editor {
+  flex: 1;
+  min-height: 360px;
+  font-size: 13px;
+  tab-size: 2;
+}
+.validation-banner {
+  white-space: pre-wrap;
+  --tone: var(--success);
+}
+.validation-banner.failed {
+  --tone: var(--warning);
+}
+.sub-card {
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--canvas) 60%, var(--surface));
+}
+.sub-card h3 {
+  font-size: 14px;
+}
+.config-tabs-bar {
+  gap: 10px;
+}
+@media (max-width: 799px) {
+  .form-grid,
+  .form-grid-3 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .kv-row,
+  .kv-add {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (pointer: coarse) {
+  .chip-toggle {
+    min-height: 38px;
+    padding: 4px 11px;
+  }
+  .chip-remove {
+    width: 28px;
+    height: 28px;
+  }
+}

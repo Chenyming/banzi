@@ -6,6 +6,7 @@ fn main() {
         "public",
         "tests",
         "index.html",
+        "config.html",
         "package.json",
         "package-lock.json",
         "tsconfig.json",

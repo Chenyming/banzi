@@ -1,12 +1,10 @@
-import { Cable, PanelsTopLeft, ShieldCheck } from 'lucide-react'
+import { Cable, ShieldCheck } from 'lucide-react'
 import { useState } from 'react'
 import { parseDeviceLink, socketUrl } from '../protocol/connection'
 import { connect, useData } from '../store'
-import { Button, explain, Problem } from '../components/ui'
+import { Brand, Button, explain, Problem } from '../components/ui'
 
-export function Brand() {
-  return <span className="brand-lockup"><span className="brand-mark"><PanelsTopLeft size={19} strokeWidth={1.8} /></span><strong>banzi</strong></span>
-}
+export { Brand }
 
 export function Login({ embedded = false }: { embedded?: boolean }) {
   const status = useData(s => s.connection)

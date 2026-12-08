@@ -5,6 +5,14 @@ use tokio::{io::AsyncWriteExt, net::TcpStream};
 
 static DIST: Dir<'_> = include_dir!("$OUT_DIR/web");
 
+pub(crate) fn asset(name: &str) -> Option<(&'static str, &'static [u8])> {
+    let file = DIST.get_file(name)?;
+    let mime = mime_guess::from_path(file.path())
+        .first_raw()
+        .unwrap_or("application/octet-stream");
+    Some((mime, file.contents()))
+}
+
 pub(super) struct Response {
     header: String,
     body: &'static [u8],
@@ -53,15 +61,8 @@ pub(super) fn response(header: &[u8]) -> Result<Option<Response>> {
             } else {
                 path.strip_prefix('/').unwrap_or("")
             };
-            match DIST.get_file(name) {
-                Some(file) => (
-                    "200 OK",
-                    mime_guess::from_path(file.path())
-                        .first_raw()
-                        .unwrap_or("application/octet-stream"),
-                    file.contents(),
-                    "",
-                ),
+            match (name != "config.html").then(|| asset(name)).flatten() {
+                Some((mime, contents)) => ("200 OK", mime, contents, ""),
                 None => ("404 Not Found", "text/plain", b"", ""),
             }
         }

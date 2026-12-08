@@ -206,6 +206,26 @@ pub struct Capabilities {
     pub live_tool_update: bool,
     /// 轮次结束时报告费用(R-LIM-5);为假时费用上限对这种引擎不生效。
     pub reports_cost: bool,
+    /// 能枚举当前可用模型([`EngineAdapter::list_models`] / 外置协议 `models/list`)。
+    #[serde(default)]
+    pub list_models: bool,
+}
+
+/// 适配器返回的可用模型元数据。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelInfo {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub thinking_levels: Vec<String>,
+}
+
+/// 枚举可用模型时的上下文参数。
+#[derive(Debug, Clone, Default)]
+pub struct ModelQuery {
+    /// 可选凭据目录(如 Codex 的 `auth.codex_home`、Pi 的 `options.auth_home`)。
+    pub auth_home: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone)]
@@ -247,6 +267,11 @@ pub trait EngineAdapter: Send + Sync {
 
     /// 检查版本和关键参数是否被接受。daemon 启动和 `teams check` 时调用。
     async fn self_check(&self) -> EngineHealth;
+
+    /// 枚举当前可用的模型列表。不支持的适配器返回空列表。
+    async fn list_models(&self, _query: &ModelQuery) -> Result<Vec<ModelInfo>> {
+        Ok(Vec::new())
+    }
 
     /// 生成 / 更新成员运行目录:设置、hooks、凭据链接、原生记忆隔离、原生技能链接。
     /// 幂等;成员空闲重启前调用。

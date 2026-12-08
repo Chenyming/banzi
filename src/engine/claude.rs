@@ -212,6 +212,7 @@ impl EngineAdapter for ClaudeHeadless {
             banzi_tools: ToolDelivery::InBand,
             live_tool_update: true,
             reports_cost: true,
+            list_models: false,
         })
     }
 

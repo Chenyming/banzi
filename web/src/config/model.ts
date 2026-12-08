@@ -1,0 +1,287 @@
+export type PathPart = string | number
+
+export interface ConfigChange {
+  path: PathPart[]
+  literal: string | null
+}
+
+export type FileKind = 'global' | 'team' | 'blueprint' | 'template'
+
+export interface Catalog {
+  directory: string
+  files: string[]
+  team_files: Record<string, string>
+}
+
+export interface CheckResult {
+  ok: boolean
+  errors: string[]
+}
+
+export interface ModelInfo {
+  id: string
+  label?: string
+  thinking_levels?: string[]
+}
+
+export interface ModelCacheEntry {
+  status: 'idle' | 'loading' | 'ready' | 'error'
+  supported: boolean
+  models: ModelInfo[]
+  error?: string
+}
+
+export function modelCacheKey(engine: Record<string, unknown>, authHome?: string): string {
+  return JSON.stringify({
+    adapter: typeof engine.adapter === 'string' ? engine.adapter : '',
+    command: typeof engine.command === 'string' ? engine.command : null,
+    args: Array.isArray(engine.args) ? engine.args : [],
+    version: typeof engine.version === 'string' ? engine.version : null,
+    authHome: authHome?.trim() || null,
+  })
+}
+
+export const ADAPTERS_WITH_MODEL_QUERY = new Set([
+  'pi',
+  'codex-app-server',
+  'agy-headless',
+  'external',
+])
+
+export interface DocResponse {
+  text: string
+  data?: Record<string, unknown>
+  error?: string
+  exists?: boolean
+  check?: CheckResult
+}
+
+export const FILE_TYPE_NAMES: Record<FileKind, string> = {
+  global: '全局配置',
+  team: '项目组',
+  blueprint: '项目组模板',
+  template: '任务模板',
+}
+
+export const ADAPTER_OPTIONS = [
+  { value: 'pi', label: 'pi · 内置 Pi 运行环境' },
+  { value: 'codex-app-server', label: 'codex-app-server · Codex' },
+  { value: 'agy-headless', label: 'agy-headless · Antigravity CLI' },
+  { value: 'fake', label: 'fake · 内置演示/测试引擎' },
+  { value: 'external', label: 'external · 自定义外置适配器' },
+  { value: 'claude-headless', label: 'claude-headless · Claude（预留）' },
+]
+
+export const MODE_SUGGESTIONS: Record<string, string[]> = {
+  pi: ['full-access', 'default', 'strict', 'read-only'],
+  'agy-headless': ['full-access', 'accept-edits', 'auto', 'plan'],
+  'codex-app-server': ['full-access', 'workspace-write', 'read-only'],
+}
+
+export const THINKING_SUGGESTIONS: Record<string, string[]> = {
+  pi: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh'],
+  default: ['low', 'medium', 'high', 'xhigh', 'max'],
+}
+
+export const PI_BUILTIN_TOOLS = ['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls']
+
+export const POLICY_CATEGORIES = [
+  'read',
+  'search',
+  'edit',
+  'registered_commands',
+  'git push',
+  'network_write',
+  'delete_outside_workdir',
+  'other',
+]
+
+export const DEFAULT_POLICIES: Record<'worktree' | 'read' | 'direct', { allow: string[]; ask: string[] }> = {
+  worktree: {
+    allow: ['read', 'search', 'edit', 'registered_commands'],
+    ask: ['git push', 'network_write', 'delete_outside_workdir'],
+  },
+  read: {
+    allow: ['read', 'search'],
+    ask: [],
+  },
+  direct: {
+    allow: ['read', 'search', 'edit'],
+    ask: [],
+  },
+}
+
+export const DEFAULT_BREAKERS = {
+  member_crash: { count: 3, window_minutes: 10 },
+  tool_failures: { count: 3, window_minutes: 30 },
+}
+
+export const DEFAULT_LIMITS = {
+  max_agents_total: 8,
+  idle_timeout_minutes: 30,
+  default_assignment_max_turns: 50,
+  default_assignment_max_minutes: 120,
+  default_task_max_wakeups: 30,
+  default_task_max_assignments: 20,
+  default_task_max_failed: 5,
+}
+
+export function typeOfFile(file: string): FileKind {
+  if (file === 'config.toml') return 'global'
+  if (file.startsWith('team-templates/')) return 'blueprint'
+  if (file.includes('.templates.d/')) return 'template'
+  return 'team'
+}
+
+export function fileStem(file: string): string {
+  const name = file.split('/').at(-1) ?? file
+  return name.endsWith('.toml') ? name.slice(0, -5) : name
+}
+
+export function fileLabel(file: string): string {
+  const kind = typeOfFile(file)
+  if (kind === 'global') return 'config.toml'
+  if (kind === 'template') return `${file.split('/')[1].slice(0, -12)} / ${fileStem(file)}`
+  return fileStem(file)
+}
+
+export function templateOwner(file: string): string {
+  return file.split('/')[1]?.slice(0, -12) ?? ''
+}
+
+export function tomlLiteral(value: unknown): string {
+  if (value === null || value === undefined) {
+    throw new Error('TOML 值不能为空，可移除字段以使用默认值')
+  }
+  if (typeof value === 'number' && !Number.isFinite(value)) {
+    throw new Error('TOML 数字必须是有限数值')
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map(tomlLiteral).join(', ')}]`
+  }
+  if (typeof value === 'object') {
+    const entries = Object.entries(value as Record<string, unknown>).map(
+      ([k, v]) => `${JSON.stringify(k)} = ${tomlLiteral(v)}`,
+    )
+    return `{${entries.join(', ')}}`
+  }
+  return JSON.stringify(value)
+}
+
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+export function asRecord(value: unknown): Record<string, unknown> {
+  return isRecord(value) ? value : {}
+}
+
+export function asString(value: unknown): string {
+  return typeof value === 'string' ? value : ''
+}
+
+export function asStringArray(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : []
+}
+
+export function asNumberArray(value: unknown): number[] {
+  return Array.isArray(value) ? value.filter((item): item is number => typeof item === 'number') : []
+}
+
+export function hasOwnPath(root: unknown, path: PathPart[]): boolean {
+  let cursor: unknown = root
+  for (const part of path) {
+    if (typeof part === 'number') {
+      if (!Array.isArray(cursor) || part < 0 || part >= cursor.length) return false
+      cursor = cursor[part]
+    } else {
+      if (!isRecord(cursor) || !Object.hasOwn(cursor, part)) return false
+      cursor = cursor[part]
+    }
+  }
+  return true
+}
+
+export function getAtPath(root: unknown, path: PathPart[]): unknown {
+  let cursor: unknown = root
+  for (const part of path) {
+    if (typeof part === 'number') {
+      if (!Array.isArray(cursor)) return undefined
+      cursor = cursor[part]
+    } else {
+      if (!isRecord(cursor) || !Object.hasOwn(cursor, part)) return undefined
+      cursor = cursor[part]
+    }
+  }
+  return cursor
+}
+
+function samePath(a: PathPart[], b: PathPart[]): boolean {
+  return a.length === b.length && a.every((part, i) => part === b[i])
+}
+
+export function setAtPath(
+  root: Record<string, unknown>,
+  path: PathPart[],
+  value: unknown,
+  remove: boolean,
+): Record<string, unknown> {
+  if (!path.length) return root
+  const update = (node: unknown, depth: number): unknown => {
+    const part = path[depth]
+    const last = depth === path.length - 1
+    if (typeof part === 'number') {
+      const next = Array.isArray(node) ? [...node] : []
+      if (last) {
+        if (remove) next.splice(part, 1)
+        else next[part] = value
+      } else {
+        next[part] = update(next[part], depth + 1)
+      }
+      return next
+    }
+    const next: Record<string, unknown> = isRecord(node) ? { ...node } : {}
+    if (last) {
+      if (remove) delete next[part]
+      else next[part] = value
+    } else {
+      const child = Object.hasOwn(next, part) ? next[part] : undefined
+      next[part] = update(child, depth + 1)
+    }
+    return next
+  }
+  return update(root, 0) as Record<string, unknown>
+}
+
+export interface DraftEdit {
+  path: PathPart[]
+  value: unknown
+  literal: string | null
+}
+
+export function applyDraftEdit(
+  data: Record<string, unknown>,
+  changes: ConfigChange[],
+  edit: DraftEdit,
+): { data: Record<string, unknown>; changes: ConfigChange[] } {
+  const nextData = setAtPath(data, edit.path, edit.value, edit.literal === null)
+  const nextChanges = [...changes]
+  const last = nextChanges.at(-1)
+  if (edit.literal !== null && last && last.literal !== null && samePath(last.path, edit.path)) {
+    nextChanges[nextChanges.length - 1] = { path: [...edit.path], literal: edit.literal }
+  } else {
+    nextChanges.push({ path: [...edit.path], literal: edit.literal })
+  }
+  return { data: nextData, changes: nextChanges }
+}
+
+export function applyDraftBatch(
+  data: Record<string, unknown>,
+  changes: ConfigChange[],
+  edits: DraftEdit[],
+): { data: Record<string, unknown>; changes: ConfigChange[] } {
+  return edits.reduce((acc, edit) => applyDraftEdit(acc.data, acc.changes, edit), { data, changes })
+}
+
+export type ChangeFn = (path: PathPart[], value: unknown, rawLiteral: string | null) => void
+export type BatchChangeFn = (edits: DraftEdit[]) => void

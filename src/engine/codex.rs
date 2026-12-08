@@ -41,6 +41,7 @@ impl EngineAdapter for CodexAppServer {
             banzi_tools: ToolDelivery::InBand,
             live_tool_update: false,
             reports_cost: false,
+            list_models: true,
         })
     }
     async fn self_check(&self) -> EngineHealth {
@@ -88,6 +89,61 @@ impl EngineAdapter for CodexAppServer {
             },
         }
     }
+    async fn list_models(&self, query: &ModelQuery) -> Result<Vec<ModelInfo>> {
+        let temp = tempfile::tempdir()?;
+        let auth_home = query
+            .auth_home
+            .clone()
+            .unwrap_or_else(|| crate::paths::expand_tilde("~/.codex"));
+        self.prepare_home(&HomeSpec {
+            home: temp.path().to_path_buf(),
+            auth_home,
+            isolate_native_memory: true,
+            skill_dirs: Vec::new(),
+        })?;
+        let spec = SessionSpec {
+            cwd: temp.path().to_path_buf(),
+            home: temp.path().to_path_buf(),
+            ..SessionSpec::default()
+        };
+        let (events, _rx) = mpsc::unbounded_channel();
+        let (link, _pid, stop) = transport::spawn(&self.command, &spec, events).await?;
+        let result = tokio::time::timeout(Duration::from_secs(15), async {
+            link.rpc(
+                "initialize",
+                json!({
+                    "clientInfo": { "name": "banzi", "version": env!("CARGO_PKG_VERSION") },
+                    "capabilities": { "experimentalApi": true }
+                }),
+            )
+            .await?;
+            link.send(json!({ "method": "initialized" }))?;
+            let mut models = Vec::new();
+            let mut cursor: Option<String> = None;
+            for _ in 0..10 {
+                let mut params = json!({ "limit": 100, "includeHidden": false });
+                if let Some(next) = &cursor {
+                    params["cursor"] = json!(next);
+                }
+                let page = link.rpc("model/list", params).await?;
+                let (items, next) = parse_model_list(&page);
+                models.extend(items);
+                match next {
+                    Some(next) if !next.is_empty() => cursor = Some(next),
+                    _ => break,
+                }
+            }
+            Ok::<_, Error>(models)
+        })
+        .await;
+        link.close();
+        let _ = stop.send(());
+        match result {
+            Ok(inner) => inner,
+            Err(_) => Err(Error::Other(anyhow::anyhow!("Codex model/list 查询超时"))),
+        }
+    }
+
     fn prepare_home(&self, spec: &HomeSpec) -> Result<()> {
         use std::os::unix::fs::{PermissionsExt, symlink};
         std::fs::create_dir_all(&spec.home)?;
@@ -469,6 +525,52 @@ impl Drop for Session {
     }
 }
 
+fn parse_model_list(value: &Value) -> (Vec<ModelInfo>, Option<String>) {
+    let mut models = Vec::new();
+    if let Some(items) = value.get("data").and_then(Value::as_array) {
+        for item in items {
+            if item.get("hidden").and_then(Value::as_bool).unwrap_or(false) {
+                continue;
+            }
+            let Some(id) = item
+                .get("model")
+                .and_then(Value::as_str)
+                .or_else(|| item.get("id").and_then(Value::as_str))
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let label = item
+                .get("displayName")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && *s != id)
+                .map(str::to_owned);
+            let thinking_levels = item
+                .get("supportedReasoningEfforts")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|e| e.get("reasoningEffort").and_then(Value::as_str))
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default();
+            models.push(ModelInfo {
+                id: id.to_owned(),
+                label,
+                thinking_levels,
+            });
+        }
+    }
+    let next = value
+        .get("nextCursor")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    (models, next)
+}
+
 fn matches_version(pinned: &str, actual: &str) -> bool {
     let mut actual = actual.split('.');
     pinned.split('.').all(|want| {
@@ -512,5 +614,41 @@ mod version_tests {
         assert_eq!(options["features.memories"], false);
         assert_eq!(options["memories.use_memories"], false);
         assert_eq!(options["memories.generate_memories"], false);
+    }
+
+    #[test]
+    fn parses_codex_model_list_response() {
+        let resp = json!({
+            "data": [
+                {
+                    "id": "gpt-5.6-luna",
+                    "model": "gpt-5.6-luna",
+                    "displayName": "GPT-5.6 Luna",
+                    "hidden": false,
+                    "supportedReasoningEfforts": [
+                        {"reasoningEffort": "low", "description": ""},
+                        {"reasoningEffort": "high", "description": ""}
+                    ]
+                },
+                {
+                    "id": "internal-hidden",
+                    "model": "internal-hidden",
+                    "displayName": "Hidden",
+                    "hidden": true,
+                    "supportedReasoningEfforts": []
+                }
+            ],
+            "nextCursor": "c2"
+        });
+        let (models, next) = parse_model_list(&resp);
+        assert_eq!(next.as_deref(), Some("c2"));
+        assert_eq!(
+            models,
+            vec![ModelInfo {
+                id: "gpt-5.6-luna".into(),
+                label: Some("GPT-5.6 Luna".into()),
+                thinking_levels: vec!["low".into(), "high".into()],
+            }]
+        );
     }
 }

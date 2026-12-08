@@ -1,8 +1,12 @@
 import * as Dialog from '@radix-ui/react-dialog'
 import * as Select from '@radix-ui/react-select'
-import { Check, ChevronDown, X } from 'lucide-react'
+import { Check, ChevronDown, PanelsTopLeft, X } from 'lucide-react'
 import type { ButtonHTMLAttributes, ReactNode } from 'react'
 import { toast } from 'sonner'
+
+export function Brand() {
+  return <span className="brand-lockup"><span className="brand-mark"><PanelsTopLeft size={19} strokeWidth={1.8} /></span><strong>banzi</strong></span>
+}
 
 export function Button({ variant = 'outline', className = '', ...props }: ButtonHTMLAttributes<HTMLButtonElement> & {
   variant?: 'outline' | 'primary' | 'ghost' | 'danger'

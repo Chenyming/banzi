@@ -501,3 +501,15 @@ async fn bundled_pi_processes_share_a_cold_cache_without_node_on_path() {
     assert_eq!(installed.len(), 1);
     assert!(installed[0].join("bin/node").is_file());
 }
+
+#[tokio::test]
+async fn lists_models_via_adapter_protocol() {
+    let models = adapter()
+        .list_models(&engine::ModelQuery::default())
+        .await
+        .unwrap();
+    assert_eq!(models.len(), 2);
+    assert_eq!(models[0].id, "fake-small");
+    assert_eq!(models[1].id, "fake-large");
+    assert_eq!(models[1].thinking_levels, vec!["low", "medium", "high"]);
+}

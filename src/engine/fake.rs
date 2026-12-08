@@ -57,6 +57,7 @@ impl EngineAdapter for FakeAdapter {
             banzi_tools: ToolDelivery::InBand,
             live_tool_update: true,
             reports_cost: true,
+            list_models: false,
         })
     }
     async fn self_check(&self) -> EngineHealth {

@@ -20,8 +20,8 @@
 //!   权限请求可能挂很久,读循环不能被它堵住。
 
 use super::{
-    Capabilities, EngineAdapter, EngineHealth, EngineSession, HomeSpec, MCP_SERVER_NAME,
-    SessionSpec, ToolDelivery, ToolSpec,
+    Capabilities, EngineAdapter, EngineHealth, EngineSession, HomeSpec, MCP_SERVER_NAME, ModelInfo,
+    ModelQuery, SessionSpec, ToolDelivery, ToolSpec,
 };
 use crate::config::{AdapterKind, EngineConfig};
 use crate::error::{Error, Result};
@@ -649,6 +649,39 @@ impl EngineAdapter for External {
         }
     }
 
+    async fn list_models(&self, query: &ModelQuery) -> Result<Vec<ModelInfo>> {
+        let mut process = spawn(Launch {
+            command: self.command()?,
+            cwd: None,
+            env: None,
+            stderr_log: None,
+            raw: None,
+        })?;
+        let result = async {
+            let handshake = self.initialize(&process.link).await?;
+            if !handshake.capabilities.list_models {
+                return Ok(Vec::new());
+            }
+            let mut params = serde_json::Map::new();
+            if let Some(auth_home) = &query.auth_home {
+                params.insert("auth_home".into(), json!(auth_home));
+            }
+            let reply = process
+                .link
+                .request("models/list", Value::Object(params), CONTROL_TIMEOUT)
+                .await?;
+            let list = reply
+                .get("models")
+                .cloned()
+                .ok_or_else(|| Error::Config("models/list 应答缺少 models 字段".into()))?;
+            serde_json::from_value::<Vec<ModelInfo>>(list)
+                .map_err(|error| Error::Config(format!("models/list 应答格式无效:{error}")))
+        }
+        .await;
+        stop(&process.link, &process.kill, &mut process.exit).await;
+        result
+    }
+
     fn prepare_home(&self, spec: &HomeSpec) -> Result<()> {
         // 运行目录里放什么由 agent 程序自己决定;banzi 只保证目录存在。
         std::fs::create_dir_all(&spec.home)?;
@@ -1018,11 +1051,12 @@ mod tests {
             "resume": true, "fork": false,
             "external_mcp": false, "native_skills": true,
             "banzi_tools": "in_band", "live_tool_update": true,
-            "reports_cost": true
+            "reports_cost": true, "list_models": true
         }))
         .unwrap();
         assert_eq!(capabilities.banzi_tools, ToolDelivery::InBand);
         assert!(capabilities.native_skills);
+        assert!(capabilities.list_models);
         assert_eq!(serde_json::to_value(ToolDelivery::Relay).unwrap(), "relay");
 
         let action: ToolAction =

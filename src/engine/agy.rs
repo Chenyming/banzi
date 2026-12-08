@@ -213,6 +213,7 @@ impl EngineAdapter for AgyHeadless {
             banzi_tools: ToolDelivery::Relay,
             live_tool_update: false,
             reports_cost: false,
+            list_models: true,
         })
     }
 
@@ -260,6 +261,29 @@ impl EngineAdapter for AgyHeadless {
                 problems: vec!["agy 版本自检超时".into()],
             },
         }
+    }
+
+    async fn list_models(&self, _query: &ModelQuery) -> Result<Vec<ModelInfo>> {
+        let output = tokio::time::timeout(
+            Duration::from_secs(15),
+            tokio::process::Command::new(&self.command)
+                .arg("models")
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .map_err(|_| Error::Other(anyhow::anyhow!("agy models 查询超时")))??;
+        if !output.status.success() {
+            let err = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+            return Err(Error::Other(anyhow::anyhow!(if err.is_empty() {
+                format!("agy models 退出码 {:?}", output.status.code())
+            } else {
+                err
+            })));
+        }
+        Ok(parse_models_output(&String::from_utf8_lossy(
+            &output.stdout,
+        )))
     }
 
     fn prepare_home(&self, spec: &HomeSpec) -> Result<()> {
@@ -533,6 +557,26 @@ fn matches_version(pinned: &str, actual: &str) -> bool {
     })
 }
 
+fn parse_models_output(stdout: &str) -> Vec<ModelInfo> {
+    let mut models = Vec::new();
+    for line in stdout.lines() {
+        let Some((id, label)) = line.split_once('\t') else {
+            continue;
+        };
+        let id = id.trim();
+        if id.is_empty() {
+            continue;
+        }
+        let label = label.trim();
+        models.push(ModelInfo {
+            id: id.to_owned(),
+            label: (!label.is_empty() && label != id).then(|| label.to_owned()),
+            thinking_levels: Vec::new(),
+        });
+    }
+    models
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -634,5 +678,26 @@ mod tests {
         assert!(matches_version("1.5.x", "1.5.20"));
         assert!(!matches_version("1.5.20", "1.5.15"));
         assert!(!matches_version("1.5.x", "11.5.0"));
+    }
+
+    #[test]
+    fn parses_agy_models_stdout() {
+        let out = "Fetching available models...\ngemini-4-neon-high\tGemini 4 Neon (High)\nclaude-sonnet-5-5-medium\tClaude Sonnet 5.5 (Medium)\n";
+        let models = parse_models_output(out);
+        assert_eq!(
+            models,
+            vec![
+                ModelInfo {
+                    id: "gemini-4-neon-high".into(),
+                    label: Some("Gemini 4 Neon (High)".into()),
+                    thinking_levels: vec![],
+                },
+                ModelInfo {
+                    id: "claude-sonnet-5-5-medium".into(),
+                    label: Some("Claude Sonnet 5.5 (Medium)".into()),
+                    thinking_levels: vec![],
+                },
+            ]
+        );
     }
 }

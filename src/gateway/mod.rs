@@ -8,7 +8,7 @@
 //! 认证判断在 `hello` 里(`api::dispatch`),这里只负责 WebSocket 的全局失败限流。
 
 mod remote;
-mod web;
+pub(crate) mod web;
 
 use crate::api::dispatch::{Conn, Origin, Services, dispatch, notification_for};
 use crate::api::{Incoming, Outgoing};

@@ -91,6 +91,15 @@ pub async fn run() -> Result<()> {
         };
         match method {
             "initialize" => agent.initialize(id, &params),
+            "models/list" => agent.reply(
+                id,
+                json!({
+                    "models": [
+                        { "id": "fake-small", "label": "Fake Small", "thinking_levels": ["low", "medium"] },
+                        { "id": "fake-large", "label": "Fake Large", "thinking_levels": ["low", "medium", "high"] },
+                    ]
+                }),
+            ),
             "session/start" => agent.start(id, params),
             // 一轮要等很久,另起任务;主循环继续读,才能收到 session/cancel。
             "session/prompt" => {
@@ -222,7 +231,7 @@ impl Agent {
                     "resume": true, "fork": false,
                     "external_mcp": false, "native_skills": true,
                     "banzi_tools": "in_band", "live_tool_update": true,
-                    "reports_cost": true,
+                    "reports_cost": true, "list_models": true,
                 },
             }),
         );

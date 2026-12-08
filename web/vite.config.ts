@@ -1,3 +1,4 @@
+import { resolve } from 'node:path'
 import tailwindcss from '@tailwindcss/vite'
 import { defineConfig } from 'vite'
 
@@ -11,6 +12,10 @@ export default defineConfig({
   preview: { host: '127.0.0.1', proxy },
   build: {
     rollupOptions: {
+      input: {
+        main: resolve(import.meta.dirname, 'index.html'),
+        config: resolve(import.meta.dirname, 'config.html'),
+      },
       output: {
         manualChunks(id) {
           if (id.includes('/node_modules/highlight.js/')) return 'syntax'
