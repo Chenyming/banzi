@@ -4,7 +4,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TeamConfig {
     pub name: String,
@@ -38,13 +38,13 @@ pub struct TeamConfig {
     pub templates: Vec<TemplateConfig>,
 }
 
-#[derive(Debug, Default, Clone, Deserialize)]
+#[derive(Debug, Default, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TeamSkills {
     #[serde(default)]
     pub source: SkillSource,
 }
-#[derive(Debug, Copy, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Copy, Clone, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum SkillSource {
     Skit,
@@ -52,7 +52,7 @@ pub enum SkillSource {
     Local,
 }
 
-#[derive(Debug, Default, Clone, Deserialize)]
+#[derive(Debug, Default, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TeamMemory {
     pub blocks: Option<Vec<String>>,
@@ -75,14 +75,14 @@ impl TeamConfig {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Access {
     Read,
     Write,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum DirectWrite {
     #[default]
@@ -92,7 +92,7 @@ pub enum DirectWrite {
 }
 
 /// 登记并命名的路径(R-TEAM-2)。
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RootConfig {
     pub path: String,
@@ -109,13 +109,13 @@ pub struct RootConfig {
     pub setup_hook: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WorkspaceConfig {
     pub cache_disk_limit_gb: Option<u64>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct TeamSuperagentConfig {
     /// 放在 superagent 位置上的 agent 定义;不写用全局 `[superagent] agent`(R-TEAM-6)。
@@ -159,7 +159,7 @@ pub enum WriteMode {
     Direct,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum MemberRole {
     /// 记忆管理员:任务结束后整理记忆提议(R-MEM-3)。没有工作目录。
@@ -168,7 +168,7 @@ pub enum MemberRole {
 
 /// 成员(`[[members]]`):名单中的一个岗位(R-TEAM-3)= 一个 agent 定义 + 只属于本项目的绑定
 /// (工作目录、写入模式、命令工具、并发上限、放行规则)。同一个 agent 定义可以被多个成员引用。
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MemberConfig {
     pub id: String,
@@ -224,7 +224,7 @@ fn one() -> u32 {
 }
 
 /// 命令工具:登记过的命令由系统在调用方自己的工作目录里执行,不经过模型(方案 4.3)。
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CommandToolConfig {
     pub name: String,
@@ -254,7 +254,7 @@ fn default_max_calls() -> u32 {
     20
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CapabilityConfig {
     pub id: String,
@@ -279,7 +279,7 @@ impl CapabilityConfig {
 }
 
 /// 任务模板(R-TASK-8、16、17)。`reference_flow` 是给 superagent 的参考流程,系统不解释执行。
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TemplateConfig {
     pub id: String,
@@ -295,7 +295,7 @@ pub struct TemplateConfig {
     pub reference_flow: Vec<FlowStep>,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FlowStep {
     pub member: String,
@@ -310,7 +310,7 @@ pub struct FlowStep {
 }
 
 /// 模板中由驱动方明确分派并完成的请求，可用作代分派依据。
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FlowRequest {
     pub capability: String,

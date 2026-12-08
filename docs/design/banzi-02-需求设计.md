@@ -54,7 +54,7 @@
 | R-TEAM-1 | 用 TOML 文件定义引擎、agent 定义、项目组、路径、成员、工具、任务模板。在服务器上编辑后由用户手动重载配置 | 1 | 保存文件后，新会话仍使用上次加载的配置；用户执行 `banzi reload` 成功后，新会话使用更新后的配置 |
 | R-TEAM-2 | 路径在项目组中登记并命名,带最高权限、是否允许直接写入、常用命令;成员按名称引用 | 1 | 成员配置引用未登记的路径时校验报错 |
 | R-TEAM-3 | 成员 = 引用一个 agent 定义 + 只属于本项目的绑定(职责说明、已声明能力、工作目录和可读路径、写入模式、命令工具、并发上限、追加的技能);同一个 agent 定义可以被多个成员引用;权限取最严(模式不能超过路径允许的范围) | 1 | 冲突配置被 `teams check` 拒绝并说明原因 |
-| R-TEAM-4 | 配置校验:引用不存在的对象、模式与路径冲突、路径不存在、工具 schema 无效时报错;出错的项目组不影响其他项目组 | 1 | 一个项目组出错时其他项目组仍可用 |
+| R-TEAM-4 | 配置校验:引用不存在的对象、模式与路径冲突、路径不存在、工具 schema 无效时报错;出错的项目组不影响其他项目组 | 1 | `banzi config check` 可在 daemon 启动前校验配置，任一项目组无效时返回非零并列出错误。运行中的其他有效项目组仍可用 |
 | R-TEAM-5 | 配置文件不放在任何成员可写的路径下;密钥只写环境变量名 | 1 | 成员工作目录中不存在配置文件 |
 | R-TEAM-6 | 配置分层覆盖:全局 → 项目组 → 任务模板 → 本次任务的临时修改 | 2a | 项目组覆盖 superagent 设置生效 |
 | R-TEAM-7 | 修改 agent 定义或成员配置后,对应成员的进程在空闲时重启生效;正在运行的会话不受影响 | 2a | 运行中的分派不中断 |
@@ -214,7 +214,7 @@
 | R-ENG-8 | 适配器协议(外置适配器):把适配器接口(会话参数、会话操作、banzi 自研会话事件、能力声明)定义成 stdio 上的协议,外部程序实现它就能作为引擎接入。用途:自研 agent 直接实现;边车(Node 程序调 Claude Agent SDK,作为 Claude Code 适配器的备选;pi、opencode 也可以用边车)。协议定义在 banzi 仓库 `docs/adapter-protocol.md`(需同步至自研事件模型);banzi 一侧的通用适配器和参考程序 `banzi fake-agent` 已实现,一致性检查 `banzi adapter-check` 待做 | 后(协议和 banzi 一侧已完成) | 一个说该协议的示例程序能作为成员完成一次分派 |
 | R-ENG-9 | 对 agent 的控制全部直连:发 prompt、取消、换模型、换权限模式、权限请求及其回答、提问及其回答,都走适配器与引擎之间的官方通道,不经 MCP 转发。banzi 提供给 agent 的工具也由适配器送达:能走同一条通道就走同一条通道,只有引擎接收不了时才用 `banzi mcp` 转接(优先直连,用不了的回退 MCP) | 1 | Codex 权限请求经适配器进入统一待处理流程，新增支持权限请求的引擎复用同一流程 |
 | R-ENG-10 | 适配器声明能力:是否发权限请求和提问、能否取消、能否中途换模型、权限模式和思考深度、resume / fork、能否挂外部 MCP、banzi 工具的送达方式、是否报告费用。托管和编排按能力降级(调用前拒绝并说明原因),不按引擎名分支;`teams check` 报告配置用到了引擎不支持的能力。引擎没有的能力不补做:例如没有权限控制的引擎,不为它开发权限相关的功能 | 1 | 新增一种引擎不需要修改适配器以外的模块 |
-| R-ENG-11 | Pi 通过 TypeScript SDK 边车接入外置适配器协议 v2。默认使用 SDK 执行前钩子接入 banzi 授权流，支持显式关闭；banzi 工具内带，外部 MCP 不支持。详见 [Pi 适配器设计](../pi-adapter.md) | 后 | 通过协议 v2 验证流式对话、授权、内带工具、取消及会话续接 |
+| R-ENG-11 | Pi 的 SDK 和运行环境随 banzi 分发，由 `banzi pi` 子进程使用适配器协议 v3。默认使用 SDK 执行前钩子接入 banzi 授权流，支持显式关闭；banzi 工具内带，外部 MCP 不支持。详见 [Pi 适配器设计](../pi-adapter.md) | 后 | 通过协议 v3 验证流式对话、授权、内带工具、取消及会话续接 |
 | R-ENG-12 | opencode 适配器(`opencode serve` 的 HTTP 接口和事件流;内置还是边车接入时定) | 后 | — |
 | R-ENG-13 | 自研 agent 接入:agent 直接实现 R-ENG-8 的适配器协议 | 后 | — |
 | R-ENG-14 | 配置中的模型和思考强度是新会话默认值。用户可通过 Web 或 CLI 为单个空闲会话修改任一项，适配器在下一轮使用该值，恢复同一会话保留已保存的选择 | 1 | 同一项目组的两个会话可以使用不同的模型和强度 |
@@ -238,7 +238,7 @@
 
 ### 3.1 CLI
 
-- 服务与设备:`serve`、`acp [--team] [--member] [--task]`(stdio 桥接)、`mcp`(工具转接程序,只给接收不了内带工具的引擎,R-ENG-9)、`restart [--drain]`、`recover <任务>`、`breakers list/reset`、`status [--watch]`、`devices add/list/revoke`、`teams check`。
+- 服务与设备:`serve`、`acp [--team] [--member] [--task]`(stdio 桥接)、`mcp`(工具转接程序,只给接收不了内带工具的引擎,R-ENG-9)、`restart [--drain]`、`recover <任务>`、`breakers list/reset`、`status [--watch]`、`devices add/list/revoke`、`config check`、`teams check`。
 - 任务管理:`tasks create [--driver me|collab|superagent] [--template]`(默认 `me`;用模板时按模板的)、`tasks list/trace/cancel/archive/export`、`tasks approve-plan`、`tasks take-over`、`tasks hand-over [--driver collab|superagent]`、`tasks assignment-replay <任务> on|off`、`tasks save-template`。
 - **编排(与 superagent 的 MCP 工具一一对应):** `tasks assign <任务> <成员> --brief … [--continue-of] [--request <请求 ID>]`、`tasks msg <分派> …`、`tasks cancel-assignment <分派>`、`tasks status <任务>`、`tasks result <分派>`、`tasks transcript <分派>`、`tasks diff <分派>`、`tasks plan-write <任务>`、`tasks merge <任务> <分派…>`(直接执行)、`tasks finish/fail <任务>`。
 - 待处理项:`attention list`、`attention answer <项>`(权限请求、提问、计划审批、合并确认、追加目录、记忆提议的统一应答;`tasks approve-plan`、`memory accept/reject` 是其中几类的快捷方式)。

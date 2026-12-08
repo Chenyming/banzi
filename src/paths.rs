@@ -61,12 +61,18 @@ impl Dirs {
     pub fn teams_config_dir(&self) -> PathBuf {
         self.config.join("teams")
     }
+    pub fn team_blueprints_dir(&self) -> PathBuf {
+        self.config.join("team-templates")
+    }
     pub fn team_templates_dir(&self, team: &TeamId) -> PathBuf {
         self.teams_config_dir().join(format!("{team}.templates.d"))
     }
 
     // ---- 数据目录:全局 ----
 
+    pub fn pi_runtime_cache(&self) -> PathBuf {
+        self.data.join("runtime/pi")
+    }
     pub fn sqlite(&self) -> PathBuf {
         self.data.join("state.sqlite")
     }

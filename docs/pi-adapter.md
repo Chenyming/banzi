@@ -1,6 +1,7 @@
-# banzi Pi 适配器方案设计（TS 边车 / 外置适配器协议 v2）
+# banzi Pi 适配器方案设计（TS 边车 / 外置适配器协议 v3）
 
-> 实现基线：`@earendil-works/pi-coding-agent` `0.76.0`，外置适配器协议 v2。Banzi 客户端协议仍为 v9。
+> 内置入口为 `banzi pi`，引擎配置为 `adapter = "pi"`。
+> 实现基线：`@earendil-works/pi-coding-agent` `0.76.0`，外置适配器协议 v3。banzi 客户端协议为 v11。
 > 上层文档：[方向讨论](design/banzi-01-方向讨论.md)、[需求设计](design/banzi-02-需求设计.md)（`R-ENG-6`、`R-ENG-8`、`R-ENG-9`、`R-ENG-10`、`R-ENG-11`、`R-ENG-14`、`R-SKILL-6`）、[方案设计与实现](design/banzi-03-方案设计与实现.md)、[会话事件模型](design/banzi-05-会话事件模型.md)、[适配器协议](adapter-protocol.md)、[开发交接文档](HANDOFF.md)。
 
 ---
@@ -9,15 +10,15 @@
 
 ### 1.1 banzi 当前进度基线
 
-截至 2026-11-30（v0.5.0），banzi 的引擎接入与核心基础设施现状如下：
+banzi 的引擎接入与核心基础设施现状如下：
 
 - **统一会话事件模型（`banzi-05`）与协议迁移已完成**：内核、存储（SQLite v8）、banzi 协议 v7 与外置适配器协议 v2 已彻底脱离 ACP schema；ACP 仅保留在 `acp_bridge` 中做单向投影。
 - **外置适配器通道已完备并有回归覆盖**：
-  - banzi 侧通用外置适配器 `src/engine/external.rs`（`adapter = "external"`，协议版本 `ADAPTER_PROTOCOL_VERSION = 2`）已实现，覆盖 16MiB 帧限制、双向异步 JSON-RPC、权限/提问/工具并发等待与取消作废、stderr 轮转与进程组清理。
+  - banzi 侧通用外置适配器 `src/engine/external.rs`（`adapter = "external"`，协议版本 `ADAPTER_PROTOCOL_VERSION = 3`）已实现，覆盖 16MiB 帧限制、双向异步 JSON-RPC、权限/提问/工具并发等待与取消作废、stderr 轮转与进程组清理。
   - 参考实现 `banzi fake-agent`（`src/cli/fake_agent.rs`）与 8 项一致性检查工具 `banzi adapter-check`（`src/cli/adapter_check.rs`）均已实现并通过回归。
-- **现有引擎状态**：`codex-app-server`、`agy-headless`、`fake`、`external` 已接入；`claude-headless` 顺延；`pi`（`R-ENG-11`）尚未接入。
+- **现有引擎状态**：`codex-app-server`、`agy-headless`、`fake`、`pi` 和 `external` 已接入。
 
-### 1.2 为什么选择「TS 边车 + Pi SDK + `adapter = "external"` 协议 v2」
+### 1.2 为什么选择内置 Pi 子命令和 SDK 边车
 
 接入 Pi 有三条备选路径：
 
@@ -25,11 +26,11 @@
 |---|---|---|---|---|
 | Rust 内置适配器调 `pi --mode rpc` | Pi RPC 模式无原生审批协议，只能声明 `permission_requests = false` | 需额外部署/维护独立扩展文件并通过 RPC 转发 | 需改 `config`、`engine/mod.rs` 并维护 Rust 翻译层 | 权限缺失，无法纳入 banzi 统一授权与规则文件保护 |
 | Rust 内置适配器 + 自定义扩展桥 | 仍需在 TS 扩展与 Rust 进程间二次设计私有通道 | 同上，多一跳进程/协议 | 高 | 复杂且重复造轮子 |
-| **TS 薄边车（Pi SDK）走 `adapter = "external"` 协议 v2（本方案）** | **扩展 API `pi.on("tool_call")` 原生拦截，直接转发 `session/permission` 到 banzi 统一授权流** | **扩展 API `pi.registerTool` + `setActiveToolsByName`，原生 `InBand` 且支持 `live_tool_update`** | **零改动 banzi Rust 核心** | **薄封装，直接复用 Pi 官方 TypeScript SDK 类型与升级节奏，用 `banzi adapter-check` 直接验收** |
+| **TS 薄边车（Pi SDK）通过 `banzi pi` 使用适配器协议 v3（本方案）** | **扩展 API `pi.on("tool_call")` 原生拦截，直接转发 `session/permission` 到 banzi 统一授权流** | **扩展 API `pi.registerTool` + `setActiveToolsByName`，原生 `InBand` 且支持 `live_tool_update`** | 复用现有适配器传输 | **薄封装，直接复用 Pi 官方 TypeScript SDK 类型与升级节奏，用 `banzi adapter-check` 直接验收** |
 
 本方案的核心价值在于：
 
-1. **零改动 banzi 核心**：不修改 `host`、`orchestrator`、`router`、`store`、`api` 及 `engine` 任何 Rust 代码，完全通过已验证的 `adapter = "external"`（协议 v2）接入。
+1. daemon 启动自身的 `pi` 子命令，通过既有的适配器协议 v3 与每个实例通信。
 2. **原生 `InBand` 工具与动态工具表热更新**：利用 Pi SDK 的内联扩展注册 banzi 工具，调用经 `session/tool_call` 直连，不需要 `banzi mcp` 转接进程和凭据，且 `session/set_tools` 可在不重启会话的情况下生效。
 3. **按模式和角色应用工具权限**：在 Pi 工具执行前挂一个很薄的 `tool_call` 拦截扩展，普通执行成员默认以 `full-access` 使用全部内置工具。需要授权时，将 Pi 内置工具归一为 banzi 的 `ToolAction`，经 `session/permission` 交由 `Orchestrator::authorize` 统一裁决（包括 `worktree`/`read`/`direct` 默认策略、成员覆盖规则、能力委派约束、`AGENTS.md`/`CLAUDE.md` 规则文件编辑拒绝、以及用户待处理项审批）。
 
@@ -49,15 +50,15 @@
 
 ```mermaid
 flowchart LR
-    subgraph banzi["banzi daemon (Rust, 零改动)"]
+    subgraph banzi["banzi daemon (Rust)"]
         orch["Orchestrator<br/>授权策略 / 编排状态机 / 唤醒"]
         tools["tools::ToolService<br/>编排 / report / 命令 / 记忆工具"]
         router["Router<br/>会话流 / 快照 / 待处理项"]
         host["Host<br/>实例托管 / home / env"]
-        ext["engine::external<br/>协议 v2 通用外置适配器"]
+        ext["engine::external<br/>协议 v3 通用外置适配器"]
     end
 
-    subgraph sidecar["banzi-pi (Node/TS 边车进程, 每实例一个)"]
+    subgraph sidecar["banzi pi (内置 Node.js 与 SDK，每实例一个进程)"]
         rpc["JSON-RPC 2.0 传输层<br/>stdin/stdout NDJSON (≤16MiB)<br/>双向并发请求表 + stdout 隔离"]
         ctrl["会话控制器<br/>initialize / start / prompt / cancel<br/>set_model / set_thinking / set_tools / shutdown"]
         trans["事件翻译器 (纯函数)<br/>Pi AgentSessionEvent → banzi EventPayload"]
@@ -67,7 +68,7 @@ flowchart LR
     end
 
     orch & tools & router <--> host <--> ext
-    ext <-- "stdin / stdout<br/>banzi 适配器协议 v2" --> rpc
+    ext <-- "stdin / stdout<br/>banzi 适配器协议 v3" --> rpc
     rpc <--> ctrl
     ctrl --> pisdk
     pisdk -- "AgentSessionEvent" --> trans --> rpc
@@ -85,8 +86,8 @@ sequenceDiagram
     participant S as banzi-pi 边车
     participant P as Pi AgentSession + Extension
 
-    B->>S: initialize (protocol_version=2)
-    S-->>B: protocol_version=2, agent.version, capabilities
+    B->>S: initialize (protocol_version=3)
+    S-->>B: protocol_version=3, agent.version, capabilities
     B->>S: session/start (cwd, system_prompt, deny_actions, tools, skill_dirs, home, resume...)
     S->>P: DefaultResourceLoader + SessionManager + createAgentSession + bindExtensions
     S-->>B: { session_id }
@@ -151,7 +152,7 @@ sequenceDiagram
 | `set_model` | `true` | `session.setModel(model)` | 查 `ModelRegistry` 解析 `provider/modelId` 或唯一 `modelId`，不认识或无凭据返回 `-32602` |
 | `set_mode` | `true` | 边车维护会话级 `permission_mode` 状态 | 支持 `full-access` / `default` / `strict` / `read-only`（见 5.2 节）；不认识的模式返回 `-32602` |
 | `set_thinking` | `true` | `session.setThinkingLevel(level)` | 支持 `off` / `minimal` / `low` / `medium` / `high` / `xhigh`，非法值返回 `-32602` |
-| `resume` | `true` | `SessionManager.open(file, sessionDir, cwd)` | 会话文件存于 `<home>/sessions/`，找不到返回 `-32003` |
+| `resume` | `true` | `SessionManager.open(file, sessionDir, cwd)` | Pi SDK 在首条助手消息后将新会话写入 `<home>/sessions/`。在此之前重启 daemon，续接会返回 `-32003` |
 | `fork` | `true` | `SessionManager.forkFrom(file, cwd, sessionDir)` | 创建新会话文件并复制完整历史，返回新 `session_id` |
 | `external_mcp` | `false` | Pi 原生不支持 MCP | agent 定义引用外部 MCP 时 `teams check` 直接报错；技能走 `native_skills`（不经 MCP） |
 | `native_skills` | `true` | `DefaultResourceLoader({ noSkills: true, additionalSkillPaths: skill_dirs })` | 精准按 `skill_dirs` 隔离加载，屏蔽全局/仓库未授权技能 |
@@ -165,11 +166,9 @@ sequenceDiagram
 
 ```toml
 [engines.pi]
-adapter = "external"
-command = "node"
-args = ["/path/to/banzi-pi/dist/index.js"]
-# 可选退回无权限模式：args = ["/path/to/banzi-pi/dist/index.js", "--no-permissions"]
-version = "0.76.0"
+adapter = "pi"
+version = "0.76.0"                 # 可选，校验 Pi SDK 版本
+# args = ["--no-permissions"]      # 可选，关闭逐次工具审批转发
 
 [agents.pi-coder]
 engine = "pi"
@@ -203,7 +202,7 @@ description = "基于 Pi 的 superagent"
 
 ---
 
-## 4. 协议 v2 传输与生命周期设计
+## 4. 协议 v3 传输与生命周期设计
 
 ### 4.1 stdout 纯净性与帧上限保护
 
@@ -234,7 +233,7 @@ banzi 的 `engine/external.rs` 对协议传输有两项硬约束（协议文档�
 ### 4.3 `initialize` 与 `shutdown`
 
 - **`initialize`**：
-  - 严格校验 `params.protocol_version === 2`；不匹配返回 `-32001` 并带 `data: { agent_protocol_version: 2 }`。
+  - 严格校验 `params.protocol_version === 3`；不匹配返回 `-32001` 并带 `data: { agent_protocol_version: 3 }`。
   - **不做昂贵初始化**：不读磁盘会话、不建 `AgentSession`、不请求网络，毫秒级返回版本和 `capabilities`（满足 banzi `teams check` 和 10s 握手超时）。
 - **`shutdown` / EOF / 信号**：
   - 收到 `shutdown`：若有进行中轮次则先 `session.abort()`，唤醒并拒绝所有未决出站等待，调用 `session.dispose()`，回 `{}`，flush stdout 后 `process.exit(0)`。
@@ -246,7 +245,7 @@ banzi 的 `engine/external.rs` 对协议传输有两项硬约束（协议文档�
 | `session/start` 字段 | Pi SDK 侧处理 |
 |---|---|
 | `cwd` | 传入 `createAgentSession({ cwd })`、`DefaultResourceLoader({ cwd })` 和 `SessionManager`。设置只从实例 `home` 读取，SDK 对模型和思考强度的修改保存在本会话内存及会话历史中，以免项目 `.pi/settings.json` 改写工具实际执行的命令 |
-| `add_dirs` | Pi 无原生 `--add-dir` 参数；将其整理为附加目录说明段（区分只读/可写路径）追加至 `appendSystemPrompt`（协议 v2 的 `session/permission` 不含 `add_dirs` 字段，权限判定仍由 banzi `policy.rs` 统一负责） |
+| `add_dirs` | Pi 无原生 `--add-dir` 参数；将其整理为附加目录说明段（区分只读/可写路径）追加至 `appendSystemPrompt`（协议 v3 的 `session/permission` 不含 `add_dirs` 字段，权限判定仍由 banzi `policy.rs` 统一负责） |
 | `system_prompt` | 通过 `DefaultResourceLoader({ appendSystemPrompt: [spec.system_prompt, ...addDirsNote] })` 追加，保留 Pi 内置工具使用规范 |
 | `allow_tools`、`deny_tools` | 与 `deny_actions` 合并计算初始激活内置工具集合（见 5.1 / 5.2） |
 | `deny_actions` | 确定性映射为需禁用的 Pi 内置工具：`edit` → `["edit", "write"]`、`execute` → `["bash"]`、`delegate` → 无内置子 agent 工具（空集）；作为会话级不可变硬上限强制剔除，**不允许被 `allow_tools`、`session/set_mode` 或 `session/set_tools` 复活** |
@@ -383,7 +382,7 @@ function toPiToolDefinition(spec: BanziToolSpec, bridge: BanziBridge): ToolDefin
 | `tool_execution_update` | `tool_call_updated { call_id, status: "running", output_delta?, log_path? }` | **关键**：Pi `bash` 的 `partialResult.content` 是累积快照而非增量！维护 `prevOutputByCallId` 计算差分（若 `next.startsWith(prev)` 发 `next.slice(prev.length)`，若因滚动截断导致前缀变化则发截取提示或尾部差异）；若 `details.fullOutputPath` 存在则带 `log_path` |
 | `tool_execution_end` | `tool_call_updated { call_id, status, output_delta?, diff?, result_summary?, log_path?, exit_code? }` | `status` 判定优先级：`declinedIds.has(id)` → `"declined"`；`activeTurn.cancelled` 或 `aborted` → `"cancelled"`（含 `session/tool_call` 收到 `-32009`）；`isError` → `"failed"`；其余 → `"completed"`。`edit` 工具提取 diff 字段（动手前需对照本机 `0.76.0` `edit.d.ts` 确认字段为 `details.diff` 还是 `details.patch`）填入 `diff: [{ path, patch }]`；`bash` 若 `result.details` 含退出码则填入 `exit_code`；补充未发出的尾部输出与 `result_summary` |
 | `turn_end`（`message.role === "assistant"`） | `usage_updated { turn, total }` | 从 `message.usage` 提取 `input_tokens`、`output_tokens`、`cache_read_tokens`；若价格非零附 `cost_usd`；从 `session.getSessionStats()` 与 `session.getContextUsage()` 填充 `total` 及 `context_used`/`context_window` |
-| `thinking_level_changed` / `model_select` | `settings_changed { thinking? / model? }` | 注意 `src/router/mod.rs:415-426` 在 `session/set_model`/`set_mode`/`set_thinking` 成功后 daemon 自己会发布一条 `SettingsChanged`。因此响应显式 `session/set_*` 且生效值与请求值一致时**不重复发送**；仅在引擎自发变化或实际值被 clamp（与请求值不同）时，于 `set_*` 应答之后补发实际生效值（模型用 `"${model.provider}/${model.id}"`） |
+| `thinking_level_changed` / `model_select` | `settings_changed { thinking? / model? }` | 引擎自主变化时发送通知。显式切换期间由对应请求的应答返回实际值，daemon 据此发布一条会话事件。 |
 | `compaction_start` / `compaction_end` / `auto_retry_*` | 不发未知事件（仅记录至 stderr） | 遵守 `banzi-05` 第 4 节适配器产出边界；用户消息、轮次边界和编排卡片均由 daemon 写入 |
 
 > **关于 `plan_updated`**：Pi 内置工具不包含计划/Todo 工具，遵守 `banzi-05`「缺失能力不伪造」原则，不伪造 `plan_updated` 事件。
@@ -453,52 +452,39 @@ banzi 的 `external` 适配器在 `prepare_home` 中仅执行 `create_dir_all(&s
   - 因为 banzi 会在实例存活时复用同一会话发多次分派（`assign_flow.rs`），`max_turns` 计数器**必须在每次 `session/prompt` 开始时归零**，不可跨 prompt 累计；在 `turn_end` 达到上限时调用 `session.abort()` 并将本轮 `stop_reason` 标记为 `"max_turns"`（权威的成员分派轮次计数仍在 banzi `orchestrator::limits`）。
 - **`session/set_model`、`session/set_thinking`、`session/set_mode`**：
   - 均在调用前校验参数合法性（不合法回 `-32602`）；`set_mode` 切换后重新计算激活内置工具集时仍严格遵守 `deny_actions` 与 `deny_tools` 硬上限；
-  - 因 `Router::set_config` 会在收到 `{}` 应答后由 daemon 自动发布 `SettingsChanged`，边车仅在生效值与请求值不同（如 thinking 被 clamp）时于应答后补发 `settings_changed`，避免会话流出现重复事件或覆盖 clamp 值。
+  - 切换模型时，应答返回完整的 `provider/modelId` 和连带变化的思考强度。切换思考强度时，应答返回 Pi 实际采用的级别。每个应答由 JSON-RPC 请求 ID 关联到本次切换。
 
 ---
 
-## 6. 工程目录结构与运行方式
+## 6. 构建、部署和运行
 
-建议将边车作为独立 TypeScript 包放在 banzi 仓库的 `adapters/banzi-pi/`（或独立子目录，不影响 Rust `Cargo.toml` 和 `script/check-layers.py` 分层检查）：
+arm64 macOS 与 x86_64 Linux 均分发一个 `banzi`。Linux 发布构建使用静态 musl 主程序。内置包包含 Node.js 22.23.5、Pi SDK 0.76.0、已编译的适配器和锁文件选定的生产依赖。Pi 的 `grep` 和 `find` 工具使用包中的 ripgrep 15.1.0 和 fd 10.3.0。Linux 还包含 Node.js 使用的 musl 加载器、libgcc 和 libstdc++。
 
-```text
-adapters/banzi-pi/
-├── package.json            # 锁定 @earendil-works/pi-coding-agent 版本，bin: banzi-pi
-├── tsconfig.json           # strict ESM / NodeNext
-├── src/
-│   ├── index.ts            # CLI 入口（尽早隔离 stdout）、参数解析（--no-permissions）
-│   ├── protocol.ts         # JSON-RPC 2.0 NDJSON 帧收发、16MiB 上限校验、双向请求表
-│   ├── types.ts            # banzi 协议 v2 与会话事件模型 TS 类型定义（与 src/event.rs 对齐）
-│   ├── normalize.ts        # 纯函数：Pi 工具 → ToolAction/ToolKind、deny_actions → 禁用工具、options/schema 校验
-│   ├── translate.ts        # 纯函数：Pi AgentSessionEvent → banzi EventPayload（含 bash 累积输出差分）
-│   ├── extension.ts        # Pi 内联 ExtensionFactory（InBand banzi 工具注册 + tool_call 权限拦截）
-│   └── session.ts          # 会话控制器（AuthStorage/ModelRegistry/ResourceLoader/SessionManager/AgentSession 装配）
-└── test/
-    ├── normalize.test.ts   # 纯函数单测
-    ├── translate.test.ts   # 事件翻译与差分单测
-    ├── protocol.test.ts    # 双向帧并发、16MiB 边界、EOF/取消单测
-    └── integration.test.ts # Mock streamSimple 驱动完整协议 v2 端到端测试
-```
-
-固定的 Pi SDK 依赖要求 **Node.js 22.19.0 或更新版本**。从 banzi 仓库根目录安装、构建、验证边车：
+在构建机的仓库根目录执行：
 
 ```sh
+npm --prefix web ci
 npm --prefix adapters/banzi-pi ci
-npm --prefix adapters/banzi-pi run build
+cargo build --locked --release
+```
+
+构建脚本按 Cargo 的目标平台选取运行时。macOS 使用 nodejs.org 的 arm64 发行包，Linux 使用 Docker 官方 Node Alpine 镜像中固定摘要的 amd64 文件层。搜索工具取自各自项目的 GitHub Release。构建机直接通过 HTTPS 获取并校验 SHA-256。下载缓存在仓库 `tmp/pi-downloads/`，离线构建前可从已成功构建的机器复制。交叉编译命令见 [README](../README.md#x86_64-linux-静态版)。
+
+将目标平台的 `banzi` 复制到部署机，按第 3.2 节登记引擎并配置模型凭据。替换旧版二进制后，先重启 daemon 以加载新版程序。以后只改配置时执行 `banzi reload`，并用 `banzi teams check` 检查运行中 daemon 的 SDK 版本和握手。原有显式启动 Node 脚本的 `external` 配置仍可运行。切换到内置版时把 `adapter` 改成 `"pi"`，移除旧的 `command` 和 JS 入口参数。
+
+首次使用时，`banzi pi` 将运行包原子发布到 `<数据目录>/runtime/pi/<SHA-256>/`。数据目录需要可写且允许执行程序。同一版本的多个实例共享运行包，实例 home 和模型凭据按第 5.4 节管理。升级后新进程使用新摘要的目录。停止使用旧版本的所有 Pi 实例后可以删除旧摘要目录。
+
+`banzi pi` 通过标准输入输出收发协议帧，日志写到标准错误。开发时可用以下命令测试：
+
+```sh
 npm --prefix adapters/banzi-pi test
 cargo build --locked
 npm --prefix adapters/banzi-pi run test:daemon
 ```
 
-在 `config.toml` 中按 §3.2 配置绝对的 `dist/index.js` 路径。为 Pi 选择已配置凭据的 `provider/modelId`，再将 agent 定义绑定到需要使用它的项目组位置。可用 `banzi teams check` 验证配置与握手。
+daemon 测试使用本地 HTTP 模型服务验证内置 SDK 的完整对话，包括调用随包提供的 `find` 和 `grep`。模拟引擎覆盖工具审批、工作树和模型切换。可将 `BANZI_PI_TEST_BIN` 设为 banzi 的绝对路径以测试指定发布文件。
 
-`npm test` 使用 Pi SDK 和确定性模拟模型验证协议、工具及会话生命周期。 `test:daemon` 另用本仓库构建的 Rust daemon 验证直接对话授权、superagent 分派和工作树权限，也可用 `BANZI_PI_TEST_BIN` 指定 daemon 路径。两套测试均无需供应商凭据。
-
-**依赖与 `.gitignore` 规范（对齐 `AGENTS.md` 的 `.patch` 协作流）**：
-- `package.json` 声明 `"engines": { "node": ">=22.19.0" }` 并通过 `package-lock.json` 锁定 Pi SDK 及其依赖；
-- 在根 `.gitignore` 中显式忽略 `adapters/banzi-pi/node_modules/` 与 `adapters/banzi-pi/dist/`，避免云端 `git add -A` 导出 `.patch` 时把依赖和构建产物打进补丁。
-
----
+x86_64 Linux 发布文件已在 Alpine 3.25、Debian 12 和仅放入 `banzi` 的隔离根目录中验证。三种环境均完成适配器握手、Pi 会话创建和 daemon 引擎自检。
 
 ## 7. 分阶段实现与验收计划
 
@@ -516,7 +502,7 @@ npm --prefix adapters/banzi-pi run test:daemon
 ### 阶段 P2：Pi SDK 集成与 Mock LLM 端到端测试
 
 1. 实现 `extension.ts` 与 `session.ts`，对接 `@earendil-works/pi-coding-agent` `0.76.x`。
-2. 在测试中通过 Pi `ModelRegistry.registerProvider` 注册一个确定性 Mock `streamSimple` 提供商，以子进程方式完整跑通协议 v2 全矩阵：
+2. 在测试中通过 Pi `ModelRegistry.registerProvider` 注册一个确定性 Mock `streamSimple` 提供商，以子进程方式完整跑通协议 v3 全矩阵：
    - `initialize` → `session/start` → 文本/思考流 → `usage_updated` → `end_turn`；
    - `edit`/`write`/`bash` 权限拦截：允许、修改 `updated_input` 后生效、拒绝产生 `status = "declined"` 且未落盘；
    - `InBand` banzi 工具调用：成功读回结果、`is_error = true` 作为工具错误交给模型；
@@ -536,7 +522,7 @@ npm --prefix adapters/banzi-pi run test:daemon
      --permission-prompt "请使用 bash 工具执行 echo pi_perm_probe" \
      --tool-prompt "请调用 probe 工具并将结果原样回复" \
      --cancel-prompt "请使用 bash 工具执行 sleep 30" \
-     -- node /path/to/banzi-pi/dist/index.js
+     -- /path/to/banzi pi
    ```
 2. 接入 banzi daemon 的真实场景验收（结果回填 `banzi-03` 第 13.8 节，脱敏录制归档至 `tests/fixtures/pi/0.76.0/`）：
    - **直接对话**：`read`/`grep`/`ls` 免打扰，`edit`/`bash` 触发审批；

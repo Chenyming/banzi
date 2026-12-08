@@ -21,7 +21,7 @@ pub mod snapshot;
 
 use crate::error::{Error, Result};
 use crate::event::{
-    CompletionReason, EventPayload, Prompt, PromptBlock, SessionEvent, Source, StopReason,
+    CompletionReason, EventPayload, Prompt, PromptBlock, SessionEvent, Settings, Source, StopReason,
 };
 use crate::host::{Host, SessionRole};
 use crate::ids::{AssignmentId, InstanceId, MemberId, SessionId, TaskId, TeamId};
@@ -291,20 +291,6 @@ impl Router {
         self.push(Push::SessionEvent(Arc::new(event)));
         Ok(())
     }
-    pub(crate) async fn publish_engine_event(
-        &self,
-        session: &SessionId,
-        payload: EventPayload,
-    ) -> Result<()> {
-        // 引擎可在确认切换后立即报告实际值（例如模型支持的思考强度）。
-        // 等设置操作提交后再发布，避免请求值覆盖引擎的校正值。
-        let _guard = if matches!(payload, EventPayload::SettingsChanged(_)) {
-            Some(self.operation(session).lock_owned().await)
-        } else {
-            None
-        };
-        self.publish(session, Source::Agent, None, payload)
-    }
     pub(crate) fn append_event(
         tx: &rusqlite::Connection,
         session: &SessionId,
@@ -485,11 +471,7 @@ impl Router {
         }
         Ok(())
     }
-    pub async fn set_config(
-        &self,
-        session: &SessionId,
-        changes: crate::event::Settings,
-    ) -> Result<()> {
+    pub async fn set_config(&self, session: &SessionId, changes: Settings) -> Result<()> {
         let operation = self.operation(session);
         let _guard = operation.lock().await;
         if (changes.model.is_some() || changes.thinking.is_some())
@@ -504,25 +486,46 @@ impl Router {
         {
             return Err(Error::InvalidParams("会话设置不能为空".into()));
         }
-        self.host.set_config(session, &changes).await?;
+        let confirmed = self.host.set_config(session, &changes).await?;
+        let set_model = changes.model.is_some();
+        let set_thinking = changes.thinking.is_some();
+        let effective = Settings {
+            model: confirmed.model.or(changes.model),
+            mode: confirmed.mode.or(changes.mode),
+            thinking: confirmed.thinking.or(changes.thinking),
+        };
         let event = {
             let conn = self.store.conn();
             let tx = conn.unchecked_transaction()?;
-            let overrides = crate::event::Settings {
-                model: changes.model.clone(),
-                thinking: changes.thinking.clone(),
-                ..Default::default()
+            let id = seq_of(session.as_str());
+            let saved: String = tx.query_row(
+                "SELECT setting_overrides FROM sessions WHERE id=?",
+                [id],
+                |row| row.get(0),
+            )?;
+            let previous: Settings = serde_json::from_str(&saved)?;
+            // 引擎连带调整的字段仅在用户已覆盖它时持久化，其他字段继续继承配置。
+            let overrides = Settings {
+                model: effective
+                    .model
+                    .clone()
+                    .filter(|_| set_model || previous.model.is_some()),
+                thinking: effective
+                    .thinking
+                    .clone()
+                    .filter(|_| set_thinking || previous.thinking.is_some()),
+                mode: None,
             };
             tx.execute(
                 "UPDATE sessions SET setting_overrides=json_patch(setting_overrides,?) WHERE id=?",
-                params![serde_json::to_string(&overrides)?, seq_of(session.as_str())],
+                params![serde_json::to_string(&overrides)?, id],
             )?;
             let event = Self::append_event(
                 &tx,
                 session,
                 Source::System,
                 None,
-                EventPayload::SettingsChanged(changes),
+                EventPayload::SettingsChanged(effective),
             )?;
             tx.commit()?;
             event

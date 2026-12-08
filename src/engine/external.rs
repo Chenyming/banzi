@@ -27,7 +27,7 @@ use crate::config::{AdapterKind, EngineConfig};
 use crate::error::{Error, Result};
 use crate::event::{
     EngineEvent, EventPayload, PermissionDecision, PermissionRequest, Prompt, QuestionRequest,
-    RawDir, StopReason, ToolAction, ToolCallRequest,
+    RawDir, Settings, StopReason, ToolAction, ToolCallRequest,
 };
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -42,7 +42,7 @@ use tokio::io::BufReader;
 use tokio::sync::{mpsc, oneshot, watch};
 
 /// 本适配器说的协议版本,对应 `docs/adapter-protocol.md`。
-pub const ADAPTER_PROTOCOL_VERSION: u32 = 2;
+pub const ADAPTER_PROTOCOL_VERSION: u32 = 3;
 
 /// 握手要快:协议要求 `initialize` 里不做昂贵的事。
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -300,8 +300,7 @@ struct Process {
 }
 
 struct Launch<'a> {
-    command: &'a str,
-    args: &'a [String],
+    command: tokio::process::Command,
     cwd: Option<&'a Path>,
     env: Option<&'a BTreeMap<String, String>>,
     stderr_log: Option<&'a Path>,
@@ -310,8 +309,12 @@ struct Launch<'a> {
 }
 
 fn spawn(launch: Launch<'_>) -> Result<Process> {
-    let mut command = tokio::process::Command::new(launch.command);
-    command.args(launch.args);
+    let mut command = launch.command;
+    let program = command
+        .as_std()
+        .get_program()
+        .to_string_lossy()
+        .into_owned();
     if let Some(cwd) = launch.cwd.filter(|cwd| !cwd.as_os_str().is_empty()) {
         command.current_dir(cwd);
     }
@@ -325,7 +328,7 @@ fn spawn(launch: Launch<'_>) -> Result<Process> {
         stdout,
         stderr,
     } = super::process::ManagedProcess::spawn(command, launch.stderr_log)
-        .map_err(|e| Error::Config(format!("启动适配器 {} 失败: {e}", launch.command)))?;
+        .map_err(|e| Error::Config(format!("启动适配器 {program} 失败: {e}")))?;
     let pending: Pending = Arc::default();
     let (out, mut out_queue) = mpsc::unbounded_channel::<Out>();
     let (incoming_sender, incoming) = mpsc::unbounded_channel();
@@ -495,6 +498,8 @@ struct AgentInfo {
 }
 
 pub(super) struct External {
+    kind: AdapterKind,
+    data_dir: Option<std::path::PathBuf>,
     command: Option<String>,
     args: Vec<String>,
     /// 配置里固定的版本,自检时与握手报告的版本比对。
@@ -504,8 +509,10 @@ pub(super) struct External {
 }
 
 impl External {
-    pub(super) fn new(config: &EngineConfig) -> Self {
+    pub(super) fn new(config: &EngineConfig, dirs: Option<&crate::paths::Dirs>) -> Self {
         Self {
+            kind: config.adapter,
+            data_dir: dirs.map(|dirs| dirs.data.clone()),
             command: config.command.clone(),
             args: config.args.clone(),
             version: config.version.clone(),
@@ -513,10 +520,32 @@ impl External {
         }
     }
 
-    fn command(&self) -> Result<&str> {
-        self.command
-            .as_deref()
-            .ok_or_else(|| Error::Config("外置适配器必须配置 command".into()))
+    fn command(&self) -> Result<tokio::process::Command> {
+        if self.kind == AdapterKind::Pi {
+            if self.command.is_some() {
+                return Err(Error::Config(
+                    "内置 Pi 引擎由 banzi 启动，请移除 command".into(),
+                ));
+            }
+            if !self.args.is_empty() && self.args != ["--no-permissions"] {
+                return Err(Error::Config(
+                    "内置 Pi 引擎的 args 仅支持 --no-permissions".into(),
+                ));
+            }
+            let mut command = tokio::process::Command::new(std::env::current_exe()?);
+            if let Some(data) = &self.data_dir {
+                command.arg("--data-dir").arg(std::path::absolute(data)?);
+            }
+            command.arg("pi").args(&self.args);
+            return Ok(command);
+        }
+        let program = self
+            .command
+            .as_ref()
+            .ok_or_else(|| Error::Config("外置适配器必须配置 command".into()))?;
+        let mut command = tokio::process::Command::new(program);
+        command.args(&self.args);
+        Ok(command)
     }
 
     fn cached(&self) -> Option<Handshake> {
@@ -534,7 +563,11 @@ impl External {
                     "protocol_version": ADAPTER_PROTOCOL_VERSION,
                     "host": { "name": "banzi", "version": env!("CARGO_PKG_VERSION") },
                 }),
-                HANDSHAKE_TIMEOUT,
+                if self.kind == AdapterKind::Pi {
+                    START_TIMEOUT
+                } else {
+                    HANDSHAKE_TIMEOUT
+                },
             )
             .await?;
         let result: InitializeResult = serde_json::from_value(result).map_err(|error| {
@@ -563,7 +596,6 @@ impl External {
     async fn probe(&self) -> Result<Handshake> {
         let mut process = spawn(Launch {
             command: self.command()?,
-            args: &self.args,
             cwd: None,
             env: None,
             stderr_log: None,
@@ -578,7 +610,7 @@ impl External {
 #[async_trait]
 impl EngineAdapter for External {
     fn kind(&self) -> AdapterKind {
-        AdapterKind::External
+        self.kind
     }
 
     async fn capabilities(&self) -> Result<Capabilities> {
@@ -630,7 +662,6 @@ impl EngineAdapter for External {
     ) -> Result<Box<dyn EngineSession>> {
         let process = spawn(Launch {
             command: self.command()?,
-            args: &self.args,
             cwd: Some(&spec.cwd),
             env: Some(&spec.env),
             stderr_log: spec.stderr_log.as_deref(),
@@ -861,16 +892,19 @@ struct ExternalSession {
 
 impl ExternalSession {
     /// 发一个控制请求。agent 程序没有声明对应能力时不发,直接报错。
-    async fn control(&self, supported: bool, method: &str, params: Value) -> Result<()> {
+    async fn control(&self, supported: bool, method: &str, params: Value) -> Result<Value> {
         if !supported {
             return Err(Error::InvalidState(format!(
                 "agent 程序没有声明 {method} 对应的能力"
             )));
         }
-        self.link
-            .request(method, params, CONTROL_TIMEOUT)
-            .await
-            .map(|_| ())
+        self.link.request(method, params, CONTROL_TIMEOUT).await
+    }
+    async fn setting(&self, supported: bool, method: &str, params: Value) -> Result<Settings> {
+        let result = self.control(supported, method, params).await?;
+        serde_json::from_value(result).map_err(|error| {
+            Error::Config(format!("适配器 {method} 应答中的会话设置无效: {error}"))
+        })
     }
 }
 
@@ -920,8 +954,8 @@ impl EngineSession for ExternalSession {
         Ok(())
     }
 
-    async fn set_model(&mut self, model: &str) -> Result<()> {
-        self.control(
+    async fn set_model(&mut self, model: &str) -> Result<Settings> {
+        self.setting(
             self.capabilities.set_model,
             "session/set_model",
             json!({ "model": model }),
@@ -929,8 +963,8 @@ impl EngineSession for ExternalSession {
         .await
     }
 
-    async fn set_mode(&mut self, mode: &str) -> Result<()> {
-        self.control(
+    async fn set_mode(&mut self, mode: &str) -> Result<Settings> {
+        self.setting(
             self.capabilities.set_mode,
             "session/set_mode",
             json!({ "mode": mode }),
@@ -938,8 +972,8 @@ impl EngineSession for ExternalSession {
         .await
     }
 
-    async fn set_thinking(&mut self, level: &str) -> Result<()> {
-        self.control(
+    async fn set_thinking(&mut self, level: &str) -> Result<Settings> {
+        self.setting(
             self.capabilities.set_thinking,
             "session/set_thinking",
             json!({ "thinking": level }),
@@ -957,7 +991,8 @@ impl EngineSession for ExternalSession {
             "session/set_tools",
             json!({ "tools": tools }),
         )
-        .await
+        .await?;
+        Ok(())
     }
 
     async fn shutdown(&mut self) -> Result<()> {

@@ -73,7 +73,7 @@
 
 SessionInfo 字段: `id,team,member,instance,task,assignment,role,driver,taken_over,title,cwd,created_at,updated_at,activity,turn,last_seq,settings,capabilities?`。无关联对象的字段可为 null。`role` 为 `superagent/member/direct`;`driver` 为 `me/superagent/collab` 或 null。
 
-`settings` 包含已知的 `model`、`mode`、`thinking`。引擎启动时初始化，设置变化按字段合并，历史会话也可读取。`sessions/set_model` 和 `sessions/set_thinking` 仅在实例运行且会话空闲时接受非空值，成功后对该会话的下一轮生效。恢复同一会话时，已设置的字段优先于 agent 配置中的默认值。运行中的实例返回 `capabilities`（例如 `set_model`、`set_mode`、`set_thinking`、`cancel`），没有运行实例时省略。创建成功的响应和启动通知都包含启动后的快照。
+`settings` 包含已知的 `model`、`mode`、`thinking`。引擎启动时初始化，设置变化按字段合并，历史会话也可读取。`sessions/set_model` 和 `sessions/set_thinking` 仅在实例运行且会话空闲时接受非空值，成功后对该会话的下一轮生效。请求成功时，快照与会话覆盖一同记录引擎确认的实际值。切换模型引起的思考强度变化会反映在快照中。恢复同一会话时，用户已单独设置的字段采用确认值，其余字段继承 agent 默认配置。运行中的实例返回 `capabilities`（例如 `set_model`、`set_mode`、`set_thinking`、`cancel`），没有运行实例时省略。创建成功的响应和启动通知都包含启动后的快照。
 
 打开或重连会话时，用 `sessions/get` 初始化设置。随后按 `seq` 顺序处理新于快照 `last_seq` 的 `settings_changed` 会话事件，只覆盖事件中出现的字段。设置变更通过 `session:<id>` 订阅送达，不单独广播全局 `sessions/changed`。
 

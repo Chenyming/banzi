@@ -20,7 +20,7 @@ use crate::engine::{
     ToolDelivery, ToolSpec,
 };
 use crate::error::{Error, Result};
-use crate::event::{EngineEvent, Prompt};
+use crate::event::{EngineEvent, Prompt, Settings};
 use crate::ids::{InstanceId, SessionId, TaskId, TeamId};
 use crate::paths::Dirs;
 use schemars::JsonSchema;
@@ -155,7 +155,9 @@ impl Host {
     /// 取不到能力的引擎(外置适配器的程序起不来)不在结果里,原因看 [`Self::self_check`]。
     pub async fn engine_capabilities(&self) -> BTreeMap<String, Capabilities> {
         let mut result = BTreeMap::new();
-        for (name, adapter) in engine::build_adapters(&self.config.current().global) {
+        for (name, adapter) in
+            engine::build_adapters_in(&self.config.current().global, Some(&self.dirs))
+        {
             if let Ok(capabilities) = adapter.capabilities().await {
                 result.insert(name.clone(), capabilities);
             }
@@ -180,7 +182,9 @@ impl Host {
     /// 各引擎的能力自检(R-ENG-5)。daemon 启动和 `teams check` 时调用。
     pub async fn self_check(&self) -> BTreeMap<String, EngineHealth> {
         let mut result = BTreeMap::new();
-        for (name, adapter) in engine::build_adapters(&self.config.current().global) {
+        for (name, adapter) in
+            engine::build_adapters_in(&self.config.current().global, Some(&self.dirs))
+        {
             result.insert(name.clone(), adapter.self_check().await);
         }
         result
@@ -241,12 +245,13 @@ impl Host {
         let (engine_name, mut spec) = spec::build(&self.dirs, &config, &request)?;
         spec.env
             .insert("BANZI_PORT_BASE".into(), port_base(slot).to_string());
-        let adapter = engine::build_adapter(
+        let adapter = engine::build_adapter_in(
             config
                 .global
                 .engines
                 .get(&engine_name)
                 .ok_or_else(|| Error::Config(format!("引擎 {engine_name} 未配置")))?,
+            Some(&self.dirs),
         );
         if let Some(store) = self.store.get() {
             let saved: String = store.conn().query_row(
@@ -404,21 +409,38 @@ impl Host {
         self.session(session)?.lock().await.cancel().await
     }
 
-    pub async fn set_config(&self, id: &SessionId, changes: &crate::event::Settings) -> Result<()> {
+    pub async fn set_config(&self, id: &SessionId, changes: &Settings) -> Result<Settings> {
         let caps = self.capabilities(id)?;
         let handle = self.session(id)?;
         let mut session = handle.lock().await;
         let old_pid = session.pid();
-        match (&changes.model, &changes.mode, &changes.thinking) {
-            (Some(value), None, None) if caps.set_model => session.set_model(value).await?,
-            (None, Some(value), None) if caps.set_mode => session.set_mode(value).await?,
-            (None, None, Some(value)) if caps.set_thinking => session.set_thinking(value).await?,
-            _ => {
-                return Err(Error::InvalidParams(
-                    "此会话不支持所选设置，每次可设置一项".into(),
-                ));
+        let confirmed = match (&changes.model, &changes.mode, &changes.thinking) {
+            (Some(value), None, None) => {
+                if !caps.set_model {
+                    return Err(Error::InvalidState("这种引擎不能在会话中途换模型".into()));
+                }
+                session.set_model(value).await?
             }
-        }
+            (None, Some(value), None) => {
+                if !caps.set_mode {
+                    return Err(Error::InvalidState(
+                        "这种引擎不能在会话中途换权限模式".into(),
+                    ));
+                }
+                session.set_mode(value).await?
+            }
+            (None, None, Some(value)) => {
+                if !caps.set_thinking {
+                    return Err(Error::InvalidState(
+                        "这种引擎不能在会话中途换思考强度".into(),
+                    ));
+                }
+                session.set_thinking(value).await?
+            }
+            _ => {
+                return Err(Error::InvalidParams("每次设置一个会话选项".into()));
+            }
+        };
         let pid = session.pid();
         if pid != old_pid {
             let started = match pid {
@@ -441,7 +463,7 @@ impl Host {
                 )?;
             }
         }
-        Ok(())
+        Ok(confirmed)
     }
 
     /// 重新取该会话的 banzi 工具表并交给引擎。分派开始(工具被收窄、审查类分派)和
@@ -590,7 +612,11 @@ impl Host {
             .engines
             .get(&agent.engine)
             .ok_or_else(|| Error::Config("引擎已删除".into()))?;
-        if engine::build_adapter(engine).capabilities().await?.resume {
+        if engine::build_adapter_in(engine, Some(&self.dirs))
+            .capabilities()
+            .await?
+            .resume
+        {
             Ok(Some(Resume {
                 engine_session_id: engine_id,
                 fork: false,

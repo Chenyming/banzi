@@ -30,7 +30,7 @@ preload = ["release-check"]
 
 1. 手工编辑 TOML 后运行 `banzi reload`，加载显式清单。
 2. 运行 `banzi skills sync demo developer` 同步单个成员，或用 `banzi skills sync demo` 同步全组。Web 项目组设置页也可发起同步。只有上游内容变化时可以直接同步。
-3. 对 skit 来源，daemon 用 `skit search "" --json` 读取项目组目录，用 `skit load <名称> --json --verify` 取得选中的技能。本地来源从技能目录中的 `SKILL.md` 读取名称和元数据。
+3. 对 skit 来源，daemon 用 `skit search "" --json` 读取项目组目录，用 `skit load <名称> --json --verify` 取得选中的技能。本地来源按 `SKILL.md` 声明的 `name` 选择技能。清单和同步都会跳过无法读取或解析的条目，daemon 日志记录对应文件。选中的名称缺少有效定义或有多个有效定义时，同步失败。
 4. 同步会复制整个技能目录，包括脚本、引用和资源，并写入 `.manifest.json`。成功后原子发布到 `<数据目录>/teams/<项目组>/homes/<成员>/synced-skills/current/`。失败时继续使用上次发布的内容。已有活跃会话的成员会被跳过，返回结果列出相关会话。
 
 ## 会话使用

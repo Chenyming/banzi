@@ -11,6 +11,7 @@ pub mod watch;
 
 pub use global::*;
 pub use team::*;
+pub(crate) use validate::valid_name;
 pub use validate::validate_team;
 
 use crate::error::{Error, Result};
@@ -106,8 +107,13 @@ impl Config {
 
         let mut teams = BTreeMap::new();
         let teams_dir = dirs.teams_config_dir();
-        if teams_dir.is_dir() {
-            let mut files: Vec<_> = std::fs::read_dir(&teams_dir)?
+        let entries = match std::fs::read_dir(&teams_dir) {
+            Ok(entries) => Some(entries),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(Error::Config(format!("{}: {error}", teams_dir.display()))),
+        };
+        if let Some(entries) = entries {
+            let mut files: Vec<_> = entries
                 .map(|entry| entry.map(|e| e.path()))
                 .collect::<std::io::Result<Vec<_>>>()?
                 .into_iter()
@@ -283,10 +289,39 @@ fn load_templates(dir: &Path, team: &mut TeamConfig, errors: &mut Vec<String>) -
     Ok(())
 }
 
-fn read_toml<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
+pub(crate) fn read_toml<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
     let text = std::fs::read_to_string(path)
         .map_err(|error| Error::Config(format!("{}:{error}", path.display())))?;
     toml::from_str(&text).map_err(|error| Error::Config(format!("{}:{error}", path.display())))
+}
+
+/// 项目组模板是创建项目组的来源。离线配置检查检验文件结构，实际路径和引用在实例化后校验。
+pub(crate) fn blueprint_errors(dirs: &Dirs) -> Vec<String> {
+    let dir = dirs.team_blueprints_dir();
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return vec![],
+        Err(e) => return vec![format!("{}: {e}", dir.display())],
+    };
+    let mut errors = Vec::new();
+    for entry in entries {
+        match entry {
+            Ok(entry) if entry.path().extension().is_some_and(|ext| ext == "toml") => {
+                let path = entry.path();
+                match read_toml::<TeamConfig>(&path) {
+                    Ok(team) if !valid_name(&team.name) => {
+                        errors.push(format!("{}: 项目组标识无效", path.display()))
+                    }
+                    Err(e) => errors.push(e.to_string()),
+                    Ok(_) => (),
+                }
+            }
+            Err(e) => errors.push(format!("{}: {e}", dir.display())),
+            _ => (),
+        }
+    }
+    errors.sort();
+    errors
 }
 
 #[cfg(test)]

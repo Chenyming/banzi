@@ -14,7 +14,7 @@
 | 真实任务 | 用户驱动和 superagent 驱动的并行、审查、续接与合并均通过。会话及任务接管、插话、分派轮次上限和构建请求往返已实测 |
 | ACP | macOS 上 fake 与真实 Codex 均通过空闲重启和活动输出、审批等待、工具等待期间的强杀，以及持续离线的验收。重连期限覆盖握手和恢复，旧 prompt 不重发，迟到审批失效 |
 | 数据库 | 追加迁移 v2–v9，覆盖事件与队列、检查点、attention 通知流、整理队列、resume 签名、能力请求和自研会话快照 |
-| 协议 | banzi v11，外置适配器 v2。接口目录见 [协议文档](api/README.md) |
+| 协议 | banzi v11，外置适配器 v3。接口目录见 [协议文档](api/README.md) |
 | 能力请求 | 已实现手动分派、superagent 分派、默认关闭的任务级历史代分派、检出与构建交接，由 fake 集成测试覆盖。Android 客户端仍使用 acp-mux |
 | 运行辅助 | stderr 轮转、周期清理、配置重载事件、drain、adapter-check 已实现;systemd/launchd/CI 模板已提供,未安装或远端运行 |
 
@@ -28,7 +28,8 @@
 
 ```sh
 cargo build
-banzi --config-dir <目录> teams check        # 离线校验配置,出错的项目组逐条说明
+banzi --config-dir <目录> config check       # 离线校验配置，按项目组列出错误
+banzi --config-dir <目录> teams check        # daemon 运行时还会查询引擎自检结果
 banzi --config-dir <目录> --data-dir <目录> serve   # 起 daemon:加载配置、建库、监听本机 socket
 banzi teams list                              # CLI → socket → hello → 分发 → 返回
 banzi tasks assign t_1 server-dev --brief x   # 已创建任务后可创建分派,用 fake / external 验证
@@ -54,7 +55,7 @@ banzi fake-agent                              # 说适配器协议的参考程�
 | 开发计划 | [design/banzi-04-开发计划.md](design/banzi-04-开发计划.md) | 阶段划分和每阶段的验收 |
 | 本文 | `HANDOFF.md` | 设计要点、目录、分阶段指南和验证记录 |
 | 接口文档 | [api/README.md](api/README.md) | banzi 协议 v9，含方法目录与游标规则 |
-| 适配器协议 | [adapter-protocol.md](adapter-protocol.md) | 外置适配器（自研 agent、边车）与 banzi 之间的协议 v2，banzi 一侧已实现 |
+| 适配器协议 | [adapter-protocol.md](adapter-protocol.md) | 外置适配器（自研 agent、边车）与 banzi 之间的协议 v3，banzi 一侧已实现 |
 
 规则(来自方向讨论):下层文档与上层冲突时以上层为准。代码注释里的 `R-TASK-5` 指需求编号,"方案 4.3"指方案文档的章节。
 
@@ -338,7 +339,7 @@ acp-mux 用 smol,banzi 用 tokio;迁移的是逻辑,不是照搬代码。
 
 1. **优先适配器直连,用不了的回退 MCP。** 控制一律直连;banzi 工具能内带就内带,引擎接收不了时才用 `banzi mcp` 转接。
 2. **每种引擎按实际情况声明能力。** Pi SDK 的执行前钩子接入现有授权流。Pi 缺少原生提问和外部 MCP，这两项能力声明为 `false`。
-3. **适配器协议先出文档再开发。** banzi 一侧已实现[外置适配器协议 v2](adapter-protocol.md)，并提供 `banzi fake-agent` 和 `banzi adapter-check` 用于联调。Rust 协议回归在 `tests/external_adapter.rs`，Pi 边车测试在 `adapters/banzi-pi/test/`。
+3. **适配器协议先出文档再开发。** banzi 一侧已实现[外置适配器协议 v3](adapter-protocol.md)，并提供 `banzi fake-agent` 和 `banzi adapter-check` 用于联调。Rust 协议回归在 `tests/external_adapter.rs`，Pi 边车测试在 `adapters/banzi-pi/test/`。
 
 接入方式有两种:内置适配器(`engine/` 下的一个私有子模块,步骤在 `engine/mod.rs` 开头)和外置适配器(独立程序说适配器协议;自研 agent 直接实现,其他引擎可以写边车)。两种方式的工作都限于适配器;如果发现要改 host 或 orchestrator,说明统一模型缺东西,先补模型(并在第 8 节登记)。
 
@@ -354,6 +355,12 @@ acp-mux 用 smol,banzi 用 tokio;迁移的是逻辑,不是照搬代码。
 - 涉及引擎行为的地方先实测再写,不要凭记忆写 Claude Code 的输出格式。
 
 ## 8. 骨架对设计文档的解释、补充和偏离
+
+2026-12-08 起，`banzi config` 提供独立的本地 Web 编辑器。Rust 配置类型生成字段清单，编辑器直接维护配置目录中的 TOML，并可将已有项目组及任务模板复制为可复用的项目组模板。daemon 通过原有的手动重载入口读取活动配置。[独立配置编辑器](configuration.md#独立配置编辑器)
+
+2026-12-08：`adapter = "pi"` 启动当前 banzi 的 `pi` 子命令。Pi SDK、目标架构的 Node.js 和 Linux 所需的动态库随主程序分发，首次启动解包到数据目录。
+
+2026-12-08 起，外置适配器协议 v3 将设置校正值放在对应请求的应答中。连续切换时每次按请求顺序提交快照与会话覆盖。Pi 边车和 daemon 需要一起升级。[设置应答约定](adapter-protocol.md#58-sessionset_modelsessionset_modesessionset_thinking)
 
 2026-12-03：Pi 从 RPC 方案改为 [Pi SDK 外置边车](pi-adapter.md)。默认通过 SDK 的执行前钩子接入现有授权流，内带工具通过适配器协议 v2 调用。`--no-permissions` 为显式退路。固定的 Pi 0.76.0 npm 包要求 Node.js ≥22.19.0，按实际依赖约束设置运行时。
 
@@ -472,7 +479,7 @@ App 是独立开发线;pi/opencode/自研 agent 和定期记忆整理仍属于�
 - **部署方式(2026-11-15 用户决定)。** 不限定 systemd、launchd 或其他方式,无需验证这两种服务管理器的启停、重启或集成生命周期。现有模板仅作可选示例,未安装不算未完成任务。banzi 自身的退出、恢复、进程回收和通知逻辑仍按功能要求验证;外部通知与远端 CI 尚未实际执行。
 - **未决事项**(方向讨论第 8 节):费用上限默认值(骨架里默认不设)、分派的轮次和墙钟上限默认值(骨架按建议的 50 轮、120 分钟)。
 - **适配器能力验收。** adapter-check 已实现 8 类握手/控制检查;resume、技能隔离、费用等仍需引擎专项实测。
-- **pi、opencode、自研 agent 的接入时间和顺序。** 需求里标为"后";pi 和 opencode 用内置适配器还是边车,接入时按实测定。
+- **opencode、自研 agent 的接入时间和顺序。** 需求里标为"后"，接入时按实测定。
 - **第 8 节里标"待确认"的各条。**
 
 ## 10. 验证记录

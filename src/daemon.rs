@@ -6,7 +6,7 @@
 use crate::api::dispatch::Services;
 use crate::config::watch::ConfigHandle;
 use crate::error::Result;
-use crate::event::EngineEvent;
+use crate::event::{EngineEvent, Source};
 use crate::host::{Host, SessionSink};
 use crate::ids::SessionId;
 use crate::memory::Memory;
@@ -143,7 +143,7 @@ impl SessionSink for EventWiring {
                     }
                     let result = match event {
                         EngineEvent::Event(update) => {
-                            router.publish_engine_event(&session, update).await
+                            router.publish(&session, Source::Agent, None, update)
                         }
                         EngineEvent::EngineSessionId(id) => {
                             router.set_engine_session_id(&session, &id)

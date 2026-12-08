@@ -124,7 +124,7 @@ flowchart TB
 - **以后的引擎(R-ENG-11…13、15):** 接入前各自实测,在第 13 节加一列。
  - 三条原则:优先适配器直连,用不了的回退 MCP;每种引擎按实际情况定,没有的能力在能力声明里填否,不补做;差异由适配器覆盖,上游不变。
  - agy(Antigravity CLI,优先接入):先实测 `--input-format stream-json --output-format stream-json`,按实测结果定案取消、权限、工具投递和恢复能力,再选内置模块或外置适配器,直接输出 banzi 自研事件模型(不涉及 ACP)。
- - Pi：[TypeScript SDK 外置边车](../pi-adapter.md)，通过 SDK 的执行前钩子和内联扩展实现授权透传与内带工具，复用现有外置适配器协议 v2。
+ - Pi：每个实例通过同一可执行文件的 `banzi pi` 子命令启动[内置 SDK 边车](../pi-adapter.md)，通过 SDK 的执行前钩子和内联扩展实现授权透传与内带工具，复用外置适配器协议 v3。
  - opencode:`opencode serve` 的 HTTP 接口和事件流;权限请求是服务端事件,用 HTTP 回应;支持 MCP 配置,banzi 工具内带不了时走转接。
  - 自研 agent:直接实现适配器协议,权限请求、提问、banzi 工具都在协议里,全部内带。
 - **外置适配器与适配器协议(R-ENG-8):** 适配器有两种写法。内置适配器是 banzi 里的模块(Claude Code、Codex);外置适配器是一个独立程序,在 stdin / stdout 上说 banzi 适配器协议,banzi 里只有一个通用的 `external` 适配器负责启动和转发(`[engines.<名>] adapter = "external"`,`command`、`args`)。协议就是本节的会话操作、自研[会话事件模型](banzi-05-会话事件模型.md)和能力声明的 JSON 形式(JSON-RPC,一行一帧,一个进程一个会话),定义在 banzi 仓库的 `docs/adapter-protocol.md`(随自研事件模型同步更新;banzi 一侧和参考程序 `banzi fake-agent` 已实现)。自研 agent 直接实现它;其他引擎走内置还是写边车,接入时定。
@@ -436,11 +436,13 @@ prompt = "审查 {版本} 相对上一个 tag 的改动，按需请求构建已�
 - **superagent 位置有且只有一个:** 项目组的 `[superagent] agent` 指定放哪个定义,不写用全局 `[superagent] agent`,两处都没有时配置无效。superagent 和成员用同一种定义;编排工具、禁改文件、禁执行命令、禁起子 agent 由系统按位置加上(第 4.1 节),不写在定义里,定义也不能叫 `superagent`。
 - **分层覆盖:** 全局 → 项目组 → 任务模板 → 这一次任务的临时修改。
 - **权限取最严:** `max_access = "read"` 的路径只允许 `read` 模式;`direct_write = "off"` 的路径不允许 `direct`;`worktree` 要求路径是 Git 仓库。每个成员只有一个工作目录(`workdirs` 的通用成员在分派时确定),`read` 中列出的其他路径只读。
-- **校验:** `banzi teams check` 和手动重载（`banzi reload` / `daemon/reload`）时都校验:引用不存在的路径、agent 定义、成员或工具;模式与路径冲突;路径不存在;工具引用的命令在对应路径中不存在;`read` 模式的成员配置了命令工具(它的 cwd 是源码路径本身,不能在那里跑编译);schema 无效。出错的项目组标红并说明原因,不影响其他项目组。
+- **校验。** `banzi config check` 在本机用 daemon 的配置加载器检查磁盘文件，无需连接服务。它与 `banzi teams check`、手动重载（`banzi reload` / `daemon/reload`）共用校验规则，包括引用不存在的路径、agent 定义、成员或工具，模式与路径冲突，路径不存在，工具引用的命令在对应路径中未登记，`read` 模式的成员配置了命令工具，以及 schema 无效。出错的项目组标红并说明原因，其他项目组仍可用。`teams check` 连上 daemon 后还会查询引擎自检结果。
 - **能力目录校验。** `teams check` 校验能力 ID 和生成的工具名是否唯一，检查输入与结果 schema、请求方名单和成员声明的能力是否已登记。`history_match_fields` 中的字段须在输入 schema 中声明。成员声明能力表明它可以被分派该类工作，任务范围、工作目录及工具权限仍在分派时校验。需委派能力的请求方直接执行权限按第 4.7 节约束。
 - **手动重载。** 用户通过 CLI `banzi reload` 或 Web UI（`daemon/reload` RPC）手动触发重载后，新分派和工具请求使用新配置。成员的进程级设置在实例空闲后重启生效。各配置项的完整生效时机见第 3.4 节。
 - **配置不能被 agent 修改:** 配置目录不在任何成员可写的路径下。
 - **密钥不写进配置:** 只写环境变量名。
+
+`banzi config` 单独启动只监听回环地址的 Web 配置编辑器，直接编辑当前配置目录。配置字段与选项从 Rust 配置类型生成。用户可将项目组保存为 `team-templates/*.toml`，并从模板创建独立项目组。项目组模板只在编辑时使用。任务模板继续支持项目组内嵌及独立文件两种形式。[操作说明](../configuration.md#独立配置编辑器)
 
 ### 3.4 手动配置重载（`banzi reload` / `daemon/reload`）
 

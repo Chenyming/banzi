@@ -2,8 +2,10 @@ import assert from 'node:assert/strict'
 import { spawn, execFileSync } from 'node:child_process'
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createConnection } from 'node:net'
+import { createServer } from 'node:http'
 import { join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
+import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath } from 'node:url'
 
 const repo = fileURLToPath(new URL('../../../', import.meta.url))
@@ -18,8 +20,30 @@ const bin = process.env.BANZI_PI_TEST_BIN ? resolve(process.env.BANZI_PI_TEST_BI
 const q = JSON.stringify
 let daemon, link
 let log = ''
-async function until(label, callback) {
-  for (let n = 0; n < 240; n++) {
+let servedModel, searchResults
+const provider = createServer(async (request, response) => {
+  let body = ''
+  for await (const chunk of request) body += chunk
+  const { model, messages } = JSON.parse(body)
+  servedModel = model
+  const results = messages.filter(message => message.role === 'tool')
+  const calls = [
+    ['find', { pattern: 'AGENTS.md', path: root }],
+    ['grep', { pattern: '保留规则', path: root, glob: 'AGENTS.md' }],
+  ].map(([name, args], index) => ({ index, id: `search_${index}`, type: 'function',
+    function: { name, arguments: q(args) } }))
+  const answer = results.length ? { content: 'bundled-pi-ok' } : { tool_calls: calls }
+  if (results.length) searchResults = results.map(message => message.content)
+  response.writeHead(200, { 'content-type': 'text/event-stream' })
+  for (const [delta, reason] of [[{ role: 'assistant', ...answer }, null], [{}, results.length ? 'stop' : 'tool_calls']]) {
+    const chunk = { id: 'offline', object: 'chat.completion.chunk', created: 1, model: servedModel,
+      choices: [{ index: 0, delta, finish_reason: reason }] }
+    response.write(`data: ${q(chunk)}\n\n`)
+  }
+  response.end('data: [DONE]\n\n')
+})
+async function until(label, callback, attempts = 240) {
+  for (let n = 0; n < attempts; n++) {
     const found = await callback()
     if (found) return found
     await new Promise(resolve => setTimeout(resolve, 35))
@@ -28,6 +52,11 @@ async function until(label, callback) {
 }
 try {
   await Promise.all([root, auth, join(config, 'teams')].map(path => mkdir(path, { recursive: true })))
+  await new Promise(resolve => provider.listen(0, '127.0.0.1', resolve))
+  await writeFile(join(auth, 'models.json'), q({ providers: { localtest: {
+    baseUrl: `http://127.0.0.1:${provider.address().port}/v1`, api: 'openai-completions',
+    apiKey: 'localtest', models: [{ id: 'packaged' }],
+  } } }))
   const git = (...args) => execFileSync('git', args, { cwd: root, stdio: 'ignore' })
   git('init', '-b', 'main')
   git('config', 'user.name', 'Banzi Pi Test')
@@ -40,19 +69,27 @@ try {
 listen = "127.0.0.1:0"
 socket = ${q(socket)}
 [engines.pi]
+adapter = "pi"
+version = "0.76.0"
+[engines.mock]
 adapter = "external"
 command = ${q(process.execPath)}
 args = [${q(join(repo, 'adapters/banzi-pi/test/mock-agent.mjs'))}]
 version = "0.76.0"
 [agents.manager]
-engine = "pi"
+engine = "mock"
 model = "offline/local"
 options = { auth_home = ${q(auth)} }
 [agents.developer]
-engine = "pi"
+engine = "mock"
 description = "测试工作树"
 model = "offline/local"
 mode = "default"
+options = { auth_home = ${q(auth)} }
+[agents.bundled]
+engine = "pi"
+description = "验证内置运行环境"
+model = "localtest/packaged"
 options = { auth_home = ${q(auth)} }
 [superagent]
 agent = "manager"
@@ -67,14 +104,21 @@ id = "dev"
 agent = "developer"
 workdir = "src"
 mode = "worktree"
+[[members]]
+id = "packaged"
+agent = "bundled"
+workdir = "src"
+mode = "read"
 `)
   const base = ['--config-dir', config, '--data-dir', join(tmp, 'data')]
   const checked = JSON.parse(execFileSync(bin, [...base, '--json', 'teams', 'check'], { encoding: 'utf8' }))
   assert(checked.ok, q(checked))
-  daemon = spawn(bin, [...base, 'serve'], { stdio: ['ignore', 'pipe', 'pipe'] })
+  daemon = spawn(bin, [...base, 'serve'], {
+    stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, PI_OFFLINE: '1', PI_CODING_AGENT_DIR: auth },
+  })
   daemon.stdout.on('data', chunk => { log += chunk })
   daemon.stderr.on('data', chunk => { log += chunk })
-  await until('本机 socket', () => access(socket).then(() => true, () => false))
+  await until('本机 socket', () => access(socket).then(() => true, () => false), 2400)
   link = createConnection(socket)
   const pending = new Map()
   let id = 0
@@ -86,7 +130,7 @@ mode = "worktree"
     for (const waiter of pending.values()) waiter.reject(new Error('daemon socket 已关闭'))
     pending.clear()
   })
-  link.setTimeout(10_000, () => link.destroy(new Error('daemon socket 响应超时')))
+  link.setTimeout(30_000, () => link.destroy(new Error('daemon socket 响应超时')))
   createInterface({ input: link }).on('line', line => {
     const frame = JSON.parse(line)
     const waiter = pending.get(frame.id)
@@ -105,13 +149,45 @@ mode = "worktree"
   const prompt = (session, text) => rpc('sessions/prompt', { session, content: [{ type: 'text', text }] })
   const history = async session => (await rpc('sessions/history', { session })).entries.map(item => item.event)
   await rpc('hello', { protocol: 11, client: { name: 'pi-daemon-test', version: '1' } })
+  const health = await rpc('teams/check')
+  assert.equal(health.engines.pi.version, '0.76.0')
+  assert.equal(health.engines.pi.ok, true)
+  await access(join(tmp, 'data', 'runtime', 'pi', 'install.lock'))
+  const packaged = await rpc('sessions/create', { team: 'demo', member: 'packaged' })
+  await prompt(packaged.id, '验证随 banzi 发布的 Pi')
+  await until('内置 Pi SDK 本地模型回显', async () => (await history(packaged.id))
+    .some(event => event.type === 'assistant_delta' && event.text.includes('bundled-pi-ok')))
+  assert.equal(servedModel, 'packaged')
+  assert.match(q(searchResults[0]), /AGENTS\.md/)
+  assert.match(q(searchResults[1]), /保留规则/)
   const direct = await rpc('sessions/create', { team: 'demo', member: 'dev' })
   assert(direct.capabilities.permission_requests)
   const settings = async () => (await rpc('sessions/get', { session: direct.id })).settings
-  await rpc('sessions/set_model', { session: direct.id, model: 'plain' })
-  await until('Pi 模型全名', async () => (await settings()).model === 'offline/plain')
-  await rpc('sessions/set_thinking', { session: direct.id, thinking: 'high' })
-  await until('Pi 模型实际思考强度', async () => (await settings()).thinking === 'off')
+  const db = new DatabaseSync(join(tmp, 'data', 'state.sqlite'), { readOnly: true })
+  try {
+    const query = db.prepare('SELECT setting_overrides FROM sessions WHERE id=?')
+    const overrides = () => JSON.parse(query.get(Number(direct.id.slice(2))).setting_overrides)
+    const set = (method, changes) => rpc(method, { session: direct.id, ...changes })
+    await set('sessions/set_model', { model: 'plain' })
+    assert.equal((await settings()).model, 'offline/plain')
+    assert.deepEqual(overrides(), { model: 'offline/plain' })
+    await set('sessions/set_thinking', { thinking: 'high' })
+    assert.equal((await settings()).thinking, 'off')
+    assert.equal(overrides().thinking, 'off')
+    await set('sessions/set_model', { model: 'local' })
+    await Promise.all([
+      set('sessions/set_model', { model: 'plain' }),
+      set('sessions/set_model', { model: 'offline/local' }),
+    ])
+    const actual = await settings()
+    assert.equal(actual.model, 'offline/local')
+    assert.deepEqual(overrides(), { model: actual.model, thinking: actual.thinking })
+    await assert.rejects(set('sessions/set_model', { model: 'nonexistent' }))
+    assert.deepEqual(await settings(), actual)
+    assert.equal(overrides().model, 'offline/local')
+  } finally {
+    db.close()
+  }
   await prompt(direct.id, 'permission')
   const ask = await until('直接对话请求', async () => (await rpc('attention/list')).find(item => item.kind === 'permission' && item.session === direct.id))
   await rpc('attention/answer', { id: ask.id, option: 'allow' })
@@ -133,7 +209,7 @@ mode = "worktree"
   assert.equal(await readFile(join(cwd, 'AGENTS.md'), 'utf8'), '保留规则\n')
   await prompt(session, 'tool:report {"status":"done","summary":"Pi 工作区已验证"}')
   await until('成员上报', async () => (await rpc('tasks/get', { task: task.id })).assignments.some(row => row.id === member.id && row.state === 'done'))
-  console.log('真实 daemon 验证通过：直接对话审批、superagent 工具限制与分派、工作树写入、规则保护、成员上报')
+  console.log('真实 daemon 验证通过：内置 Pi 本地模型对话、直接对话审批、superagent 工具限制与分派、工作树写入、规则保护、成员上报')
 } catch (error) {
   console.error(log.slice(-6000))
   throw error
@@ -144,5 +220,6 @@ mode = "worktree"
     daemon.kill('SIGTERM')
     await event
   }
+  await new Promise(resolve => provider.close(resolve))
   await rm(tmp, { recursive: true, force: true })
 }

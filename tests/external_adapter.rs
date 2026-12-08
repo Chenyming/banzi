@@ -437,3 +437,67 @@ async fn oversized_unterminated_output_kills_adapter_and_fails_pending_start() {
     .await
     .expect("协议超限后适配器仍存活");
 }
+
+#[tokio::test]
+async fn bundled_pi_processes_share_a_cold_cache_without_node_on_path() {
+    use std::{path::Path, process::Stdio};
+    use tokio::io::AsyncWriteExt;
+
+    async fn initialize(data: &Path, no_permissions: bool) {
+        let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_banzi"));
+        cmd.current_dir(data)
+            .arg("--data-dir")
+            .arg(data)
+            .arg("pi")
+            .env("PATH", data)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        if no_permissions {
+            cmd.arg("--no-permissions");
+        }
+        let mut child = cmd.spawn().unwrap();
+        let frame = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+            "protocol_version":engine::ADAPTER_PROTOCOL_VERSION
+        }});
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(format!("{frame}\n").as_bytes())
+            .await
+            .unwrap();
+        let output = tokio::time::timeout(Duration::from_secs(120), child.wait_with_output())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let reply: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(reply["result"]["agent"]["name"], "banzi-pi");
+        assert_eq!(
+            reply["result"]["capabilities"]["permission_requests"],
+            !no_permissions
+        );
+    }
+
+    let data = tempfile::tempdir().unwrap();
+    let partial = data.path().join("runtime/pi/.installing");
+    std::fs::create_dir_all(&partial).unwrap();
+    std::fs::write(partial.join("interrupted"), b"incomplete").unwrap();
+    tokio::join!(
+        initialize(data.path(), false),
+        initialize(data.path(), true)
+    );
+    let installed: Vec<_> = std::fs::read_dir(data.path().join("runtime/pi"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.is_dir())
+        .collect();
+    assert_eq!(installed.len(), 1);
+    assert!(installed[0].join("bin/node").is_file());
+}

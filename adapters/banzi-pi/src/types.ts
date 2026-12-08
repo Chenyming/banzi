@@ -1,6 +1,6 @@
 export type RecordValue = Record<string, unknown>
 export type Id = number | string
-export const PROTOCOL = 2
+export const PROTOCOL = 3
 export const MAX_FRAME = 16 * 1024 * 1024
 
 export const codes = {

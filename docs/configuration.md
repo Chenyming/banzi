@@ -2,7 +2,27 @@
 
 在全局 `config.toml` 里定义可复用的引擎和 agent，在 `teams/<项目组>.toml` 里决定谁带队、谁在哪个目录工作、可以调用哪些工具。两个文件都采用 TOML。首次配置可直接使用下面的最小示例。
 
-[最小示例](#最小示例) · [目录与启动参数](#目录与启动参数) · [全局配置](#全局配置) · [项目组配置](#项目组配置) · [任务模板](#任务模板) · [检查与重载](#检查与重载)
+[独立配置编辑器](#独立配置编辑器) · [最小示例](#最小示例) · [目录与启动参数](#目录与启动参数) · [全局配置](#全局配置) · [项目组配置](#项目组配置) · [任务模板](#任务模板) · [检查与重载](#检查与重载)
+
+## 独立配置编辑器
+
+运行 `banzi config` 打开浏览器，编辑当前配置目录。即使目录尚未创建或原文件 TOML 有误，也可以启动编辑器。编辑器和静态页面都随 banzi 分发，使用独立的本机回环端口，无需启动 daemon 或配对设备。终端会打印本次访问的完整链接，按 Ctrl-C 关闭编辑器。
+
+配置页默认跟随系统主题，也可在文件导航底部选择 One Light 或 One Dark。窄屏上点击左上角的导航按钮可切换文件或主题。
+
+```sh
+banzi config
+banzi --config-dir /srv/banzi/config config --port 8787 --no-open
+```
+
+`--port` 默认取系统分配的空闲端口。`--no-open` 只打印地址。在远端主机运行第二条命令时，可用 `ssh -L 8787:127.0.0.1:8787 用户@主机` 转发端口，然后在自己的浏览器中打开终端打印的完整链接。
+
+- **改配置项**：选择左侧文件，在「字段编辑」中逐级下拉选择配置项。带名称的表可以添加名称，数组可以添加条目。固定枚举和布尔值可以直接选择，模型名称、路径及扩展参数可以自行输入。移除某个可选字段后会沿用加载器的默认值。需要直接处理文件文本或修复语法时切换到「TOML 源码」。
+- **创建项目组**：点「新建」选「项目组」，输入标识。可以从空白开始，也可以选择已有项目组或项目组模板作为来源。修改成员、路径、工具或带队人后点「保存文件」，写入 `teams/<标识>.toml`。
+- **创建可复用的项目组模板**：点「新建」选「项目组模板」，保存到 `team-templates/<标识>.toml`。模板采用项目组字段。从现有项目组复制时，其独立任务模板也会合入新文件的 `templates`。以后从该模板创建项目组会产生独立副本，修改来源不影响副本。daemon 的项目组名单只读取 `teams/*.toml`。
+- **创建任务模板**：点「新建」选「任务模板」，选择所属项目组，填写标识和标题，再设置 `prompt`、`driver`、`members`、`reference_flow` 等字段。保存位置为 `teams/<项目组名>.templates.d/<标识>.toml`。内嵌任务模板也可从项目组的 `templates` 字段编辑。
+
+新建和编辑先写入页面草稿。「保存文件」检查 TOML 结构和字段类型后写入单个文件，并展示磁盘配置的检查结果。涉及其他文件的引用可分步补齐，再点「检查磁盘配置」。若文件在页面打开后被其他编辑器修改，保存会提示冲突并保留页面草稿。确认配置后手动执行 `banzi reload`，网关监听地址变更按下文说明重启。
 
 ## 最小示例
 
@@ -41,7 +61,7 @@ workdir = "source"
 mode = "read"
 ```
 
-执行 `banzi teams check` 应显示项目组 `demo` 有 1 个成员。执行 `banzi serve` 后，在另一终端运行 `banzi teams list`，或打开 `http://127.0.0.1:8765/`，用下面的命令为浏览器生成设备链接。
+执行 `banzi config check` 应显示项目组 `demo` 有 1 个成员。执行 `banzi serve` 后，在另一终端运行 `banzi teams list`，或打开 `http://127.0.0.1:8765/`，用下面的命令为浏览器生成设备链接。
 
 ```sh
 banzi devices add web --url ws://127.0.0.1:8765/ws
@@ -83,10 +103,10 @@ Linux 和 macOS 使用相同的默认目录。全局选项可放在子命令前�
 
 | 字段 | 默认值 | 用法与可选值 |
 | --- | --- | --- |
-| `adapter` | 必填 | `"fake"`（内置演示）、`"codex-app-server"`、`"agy-headless"`、`"external"`（Pi 等边车）。解析器也识别 `"claude-headless"`，当前自检和启动尚未实现。 |
-| `command` | 依适配器 | Codex 默认 `"codex"`，agy 默认 `"agy"`。外置适配器必填，例如 `"node"` 或可执行文件绝对路径。程序名从 daemon 的 `PATH` 查找。`fake` 在进程内运行。 |
-| `args` | `[]` | 外置适配器的启动参数数组，每个元素为一个参数。例如 `["/opt/banzi-pi/dist/index.js"]`。内置适配器自行构造命令行。 |
-| `version` | 省略 | Codex、agy 和外置适配器自检时逐段比对版本。例如 `"0.156.0"` 或 `"0.156.x"`，单段通配符支持 `x` 和 `*`。外置适配器比对握手所报告的版本。 |
+| `adapter` | 必填 | `"fake"`（内置演示）、`"codex-app-server"`、`"agy-headless"`、`"pi"`（内置 Pi 运行环境）、`"external"`（自定义适配器）。解析器也识别 `"claude-headless"`，当前自检和启动尚未实现。 |
+| `command` | 依适配器 | Codex 默认 `"codex"`，agy 默认 `"agy"`。外置适配器必填，例如 `"node"` 或可执行文件绝对路径。程序名从 daemon 的 `PATH` 查找。Pi 固定使用当前 banzi，配置时省略 `command`。`fake` 在进程内运行。 |
+| `args` | `[]` | 外置适配器的启动参数数组，每个元素为一个参数。Pi 默认使用空数组，也支持 `["--no-permissions"]` 显式关闭逐次工具审批转发。 |
+| `version` | 省略 | Codex、agy 和外置适配器自检时逐段比对版本。例如 `"0.156.0"` 或 `"0.156.x"`，单段通配符支持 `x` 和 `*`。外置适配器比对握手所报告的版本。Pi 比对内置 SDK 版本，例如 `"0.76.0"`。 |
 | `script` | 省略 | `fake` 的 JSON 脚本文件，省略时使用内置响应。例如 `"scripts/member.json"`，相对配置目录解析，也可用绝对路径。 [fake 脚本 v2 格式与示例](api/06-fake.md) |
 
 ### Agent 定义 `[agents.<名称>]` 和默认带队人
@@ -112,7 +132,7 @@ Linux 和 macOS 使用相同的默认目录。全局选项可放在子命令前�
 | --- | --- |
 | Codex | 作为 app-server 的会话配置传入。角色工具限制和 banzi 的记忆隔离仍然生效。例如启用 `memory.isolate_native` 时，不能用 `options` 把原生记忆重新打开。 |
 | agy | 合入会话的 `settings.json`。例如 `options = { modelProvider = "gemini", permissions = { deny = ["command(*)"] } }`。`permissions.allow` 和 `permissions.deny` 均为字符串数组。角色限制也会合入。agy 的 `deny_tools` 可填命令类 `run_command`、`shell`、`bash`、`exec_command`，或编辑类 `write_to_file`、`replace_file_content`、`multi_replace_file_content`、`sed_file`、`edit`、`write`。 |
-| Pi（`external`） | `auth_home` 指定凭据与模型配置的来源，默认取 `PI_CODING_AGENT_DIR` 或 `~/.pi/agent`。`auto_compaction = true`、`auto_retry = false`、`no_context_files = false` 分别为自动压缩、模型请求自动重试、跳过上下文文件的默认开关。`builtin_tools` 默认为 `["read","bash","edit","write","grep","find","ls"]`，可取其子集。Pi 会拒绝未知选项和外部 MCP 服务。 [Pi 边车安装与配置](pi-adapter.md) |
+| Pi（`pi`） | `auth_home` 指定凭据与模型配置的来源，默认取 `PI_CODING_AGENT_DIR` 或 `~/.pi/agent`。`auto_compaction = true`、`auto_retry = false`、`no_context_files = false` 分别为自动压缩、模型请求自动重试、跳过上下文文件的默认开关。`builtin_tools` 默认为 `["read","bash","edit","write","grep","find","ls"]`，可取其子集。Pi 会拒绝未知选项和外部 MCP 服务。 [Pi 边车安装与配置](pi-adapter.md) |
 | 其他外置适配器 | 整个 `options` 表作为 `session/start.options` 交给对应程序，允许的键由该程序定义。 [外置适配器协议](adapter-protocol.md) |
 
 例如，在最小示例的全局文件末尾追加以下两个表，再将项目成员的 `agent` 改为 `"developer"`，即可选用已安装、已登录的 Codex。普通执行成员使用全权限，任务目录约定通过提示词传达，外部路径按宿主进程权限访问。superagent、只读成员、记忆管理员和只读的直接对话仍执行各自的工具限制。显式配置的原生工具限制仍生效。
@@ -129,7 +149,7 @@ mode = "full-access"
 thinking = "high"
 ```
 
-如果成员使用 agy 或 Pi，可将对应的一组引擎和 agent 定义加入全局文件，项目成员的 `agent` 填 `"agy-dev"` 或 `"pi-dev"`。Pi 示例中的绝对路径应指向已构建的边车入口，运行边车的机器需要 Node.js。
+如果成员使用 agy 或 Pi，可将对应的一组引擎和 agent 定义加入全局文件，项目成员的 `agent` 填 `"agy-dev"` 或 `"pi-dev"`。使用 Pi 时 daemon 通过自身的绝对路径启动 `banzi pi`。运行环境由 banzi 提供，模型凭据从 `options.auth_home` 或默认位置读取。
 
 ```toml
 [engines.agy]
@@ -140,9 +160,7 @@ description = "使用 agy 开发"
 mode = "full-access"
 
 [engines.pi]
-adapter = "external"
-command = "node"
-args = ["/opt/banzi-pi/dist/index.js"]
+adapter = "pi"
 [agents.pi-dev]
 engine = "pi"
 description = "使用 Pi 开发"
@@ -394,7 +412,9 @@ banzi tasks create --team demo --template inspect-path --arg path=src
 
 | 操作 | 何时生效 |
 | --- | --- |
-| `banzi teams check` | 读取磁盘文件，校验 TOML、引用、目录和规则文件。连得上 daemon 时还会检查当前引擎。可加 `--json`，检查失败时命令返回非零。 |
+| `banzi config check` | 在本机读取 `config.toml`、`teams/*.toml` 和项目组模板，按 daemon 加载配置时的规则校验 TOML、引用、路径、提示词和规则文件。命令只读，可在启动或重载前执行。同时检查可复用项目组模板的 TOML 结构。配置有效时退出码为 0，发现错误时为 1。 |
+| `banzi --config-dir /srv/banzi/config --json config check` | 检查指定配置目录并输出 JSON。`ok` 表示整体结果，`teams` 列出项目组及各自的错误。项目组模板的结构错误列入 `blueprint_errors`。全局加载失败时，`error` 给出原因，`teams` 为空。 |
+| `banzi teams check` | 执行相同的磁盘校验，连得上 daemon 时还会检查当前引擎。可加 `--json`，检查失败时命令返回非零。 |
 | `banzi reload` 或 Web 的「重载配置」 | 保存文件后手动执行。全局配置无效时保留上一份。单个项目组有错会列入 `broken_teams`，其他有效项目组可用。 |
 | 修改提示词、角色、成员或 roots | 新分派按已生效配置执行，新启动的会话读取新提示词。源码目录原地的文件变化直接可见。已建 worktree 保留原分支与基准，无需为登记路径做 Git rebase。给现有任务新增 Git root 时，首次需要该 root 的 worktree 会登记其当前提交。 |
 | 修改技能清单或技能内容 | 若改了配置，先 `banzi reload`，再用 `banzi skills sync demo reviewer` 发布成员副本。省略成员可同步整组（含带队人）。忙碌成员会跳过，空闲后可再同步。 |

@@ -1046,6 +1046,71 @@ async fn daemon_drain_rejects_new_rounds_accepts_answer_and_flushes_before_exit(
 }
 
 #[tokio::test]
+async fn engine_settings_notifications_update_the_snapshot_without_changing_user_overrides() {
+    let mut h = harness(json!([{"steps":[
+        {"type":"update","event":{"type":"settings_changed","model":"automatic","thinking":"off"}}
+    ]}]))
+    .await;
+    let id = create(&mut h).await;
+    call(
+        &mut h.client,
+        m::SESSIONS_SET_MODEL,
+        json!({"session":id, "model":"chosen"}),
+    )
+    .await;
+    prompt(&mut h, &id, "报告运行时设置").await;
+    idle(&h, &id).await;
+    let info = call(&mut h.client, m::SESSIONS_GET, json!({"session":id})).await;
+    assert_eq!(info["settings"]["model"], "automatic");
+    assert_eq!(info["settings"]["thinking"], "off");
+    let saved: String = h
+        .services
+        .store
+        .conn()
+        .query_row(
+            "SELECT setting_overrides FROM sessions WHERE id=?",
+            [banzi::store::seq_of(&id)],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&saved).unwrap(),
+        json!({"model":"chosen"})
+    );
+}
+
+#[tokio::test]
+async fn launch_requires_a_registered_session_before_contacting_the_engine() {
+    use banzi::host::{LaunchRequest, SessionRole};
+    use banzi::ids::{InstanceId, SessionId};
+
+    let h = harness(json!([])).await;
+    let request = LaunchRequest {
+        session: SessionId::from_seq(1),
+        team: "demo".into(),
+        instance: InstanceId {
+            member: "dev".into(),
+            index: 1,
+        },
+        role: SessionRole::Direct,
+        task: None,
+        cwd: h._dir.path().into(),
+        add_dirs: vec![],
+        system_prompt: String::new(),
+        extra_deny_tools: vec![],
+        mcp_servers: Default::default(),
+        skills: Default::default(),
+        max_turns: None,
+        resume: None,
+    };
+    assert!(matches!(
+        h.services.host.launch(request).await,
+        Err(banzi::Error::Sqlite(rusqlite::Error::QueryReturnedNoRows))
+    ));
+    assert_eq!(h.services.host.running_count(), 0);
+}
+
+#[tokio::test]
 async fn stopped_direct_session_restarts_on_prompt_without_losing_history() {
     let mut h = harness(json!([{"steps":[{"type":"message","text":"持续对话"}]}])).await;
     let session = create(&mut h).await;

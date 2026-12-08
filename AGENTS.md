@@ -22,7 +22,7 @@
 - 未实现的函数返回 `nyi("阶段", "说明")`,不用 `todo!()` / `unimplemented!()`;daemon 路径上不用 `unwrap()`。
 - 规则明确的逻辑先写成纯函数并带测试;集成测试用 fake 引擎,写法见 `tests/walking_skeleton.rs`。
 - 线上格式(banzi 协议)有变化时,同步修改 `docs/api/` 并提升 `api::PROTOCOL_VERSION`。
-- 适配器协议(`docs/adapter-protocol.md`,版本 2)是 `engine::Capabilities`、`SessionSpec`、`event::ToolAction` 等类型的 JSON 形式:这些类型的字段有变化时同步改这份文档和 `banzi fake-agent`,不兼容的变化提升 `ADAPTER_PROTOCOL_VERSION`。
+- 适配器协议(`docs/adapter-protocol.md`,版本 3)是 `engine::Capabilities`、`SessionSpec`、`event::ToolAction` 等类型的 JSON 形式:这些类型的字段有变化时同步改这份文档和 `banzi fake-agent`,不兼容的变化提升 `ADAPTER_PROTOCOL_VERSION`。
 - 引擎没有的能力在 `Capabilities` 里填否,不补做(没有权限控制的引擎不开发权限相关功能)。
 - 涉及 Claude Code / Codex 行为的地方先实测,结论回填方案文档第 13 节。
 

@@ -2,10 +2,11 @@
 //! `deny_unknown_fields` 让写错的键在加载时报错,而不是被悄悄忽略。
 
 use crate::error::{Error, Result};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GlobalConfig {
     #[serde(default)]
@@ -88,7 +89,7 @@ impl GlobalConfig {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GatewayConfig {
     /// App 的 WebSocket 监听地址;只监听本机,经 VPN 或 frp 访问(N-SEC-1)。
@@ -149,7 +150,7 @@ fn default_socket() -> String {
     "~/.local/state/banzi/control.sock".into()
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 pub enum AdapterKind {
     /// Claude Code 官方 headless 模式(R-ENG-2)。
     #[serde(rename = "claude-headless")]
@@ -160,6 +161,9 @@ pub enum AdapterKind {
     /// Antigravity CLI (`agy`) 官方 headless stream-json 模式(R-ENG-15)。
     #[serde(rename = "agy-headless")]
     AgyHeadless,
+    /// 随 banzi 打包的 Pi SDK，通过本程序的 pi 子命令启动。
+    #[serde(rename = "pi")]
+    Pi,
     /// 外置适配器:启动一个说 banzi 适配器协议的程序(R-ENG-8;`docs/adapter-protocol.md`)。
     /// 自研 agent 和各种边车用它。
     #[serde(rename = "external")]
@@ -169,12 +173,12 @@ pub enum AdapterKind {
     Fake,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EngineConfig {
     pub adapter: AdapterKind,
     pub command: Option<String>,
-    /// 启动参数。只有外置适配器用;内置适配器的参数由适配器自己拼。
+    /// 外置适配器的启动参数。内置 Pi 也可通过此项指定 `--no-permissions`。
     #[serde(default)]
     pub args: Vec<String>,
     /// 固定版本,如 `2.1.x`;适配器启动时自检(R-ENG-5)。
@@ -183,7 +187,7 @@ pub struct EngineConfig {
     pub script: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct McpServerConfig {
     pub command: String,
@@ -201,7 +205,7 @@ pub struct McpServerConfig {
 /// 同一个定义可以被多个项目组、同一项目组的多个成员引用,也可以放在 superagent 的位置上:
 /// **superagent 和成员用的是同一种定义**,差别由位置决定(系统按位置发编排工具、禁写),
 /// 不由定义里的任何字段决定。
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AgentConfig {
     pub engine: String,
@@ -245,13 +249,13 @@ impl AgentConfig {
 }
 
 /// 全局 `[superagent]`:只有一项,默认的 agent 定义。
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SuperagentDefaults {
     pub agent: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SkillsConfig {
     #[serde(default = "default_skill_library")]
@@ -282,7 +286,7 @@ fn default_skit_cache() -> String {
     "~/.cache/skit".into()
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AuthConfig {
     #[serde(default = "default_claude_home")]
@@ -308,7 +312,7 @@ fn default_codex_home() -> String {
 }
 
 /// 方案 4.6 的全局默认值。未决事项(方向 8):轮次 / 墙钟上限先按 50 轮、120 分钟。
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct LimitsConfig {
     /// 实例进程上限,按内存定。
@@ -339,7 +343,7 @@ impl Default for LimitsConfig {
 }
 
 /// 按写入模式的默认授权策略(方案 4.7;R-AUTH-2)。类别名的含义见 `orchestrator::policy`。
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct PoliciesConfig {
     pub worktree: PolicyConfig,
@@ -367,7 +371,7 @@ impl Default for PoliciesConfig {
     }
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PolicyConfig {
     #[serde(default)]
@@ -377,14 +381,14 @@ pub struct PolicyConfig {
     pub ask: Vec<String>,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BreakerWindow {
     pub count: u32,
     pub window_minutes: u32,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct BreakersConfig {
     pub member_crash: BreakerWindow,
@@ -406,14 +410,14 @@ impl Default for BreakersConfig {
     }
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RecoveryConfig {
     #[serde(default)]
     pub auto_resume: bool,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct RecordsConfig {
     pub raw_retention_days: u32,
@@ -427,13 +431,13 @@ impl Default for RecordsConfig {
     }
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct NotifyConfig {
     pub ntfy_url: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct MemoryConfig {
     /// 用独立配置目录隔离 agent 自带记忆(R-MEM-5)。
@@ -441,7 +445,7 @@ pub struct MemoryConfig {
     pub blocks: BTreeMap<String, MemoryBlock>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MemoryBlock {
     #[serde(default)]

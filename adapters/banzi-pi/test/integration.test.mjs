@@ -66,7 +66,7 @@ function peer(t, { permissions = true, handle } = {}) {
   }
   return {
     call, requests, notices, reply, closed, eof: () => child.stdin.end(), stderr: () => stderr,
-    init: () => call('initialize', { protocol_version: 2 }),
+    init: () => call('initialize', { protocol_version: 3 }),
     start: spec => call('session/start', spec),
     prompt: (value, attachments = []) => call('session/prompt', { source: 'me', content: [{ type: 'text', text: value }, ...attachments] }),
   }
@@ -87,7 +87,7 @@ const lastText = client => events(client, 'assistant_delta').at(-1)?.text
 test('真实 SDK 的协议校验、模型设置、用量、技能和图片', options, async t => {
   const { spec, dir, cwd } = await fixture(t)
   const client = peer(t)
-  await assert.rejects(client.call('initialize', { protocol_version: 1 }), { code: -32001 })
+  await assert.rejects(client.call('initialize', { protocol_version: 2 }), { code: -32001 })
   assert.equal((await client.init()).agent.version, '0.76.0')
   await assert.rejects(client.prompt('42'), { code: -32004 })
   await assert.rejects(client.start({ ...spec, model: 'unknown' }), { code: -32602 })
@@ -116,9 +116,10 @@ test('真实 SDK 的协议校验、模型设置、用量、技能和图片', opt
   assert.equal(events(client, 'usage_updated').at(-1).turn.cost_usd, undefined)
   await client.prompt('images', [{ type: 'attachment', kind: 'image', name: '图', path: 'image.png' }])
   assert.equal(lastText(client), '图片：1')
-  await client.call('session/set_model', { model: 'plain' })
-  await client.call('session/set_thinking', { thinking: 'high' })
-  await until(() => events(client, 'settings_changed').some(event => event.model === 'offline/plain' && event.thinking === 'off'))
+  const before = events(client, 'settings_changed').length
+  assert.deepEqual(await client.call('session/set_model', { model: 'plain' }), { model: 'offline/plain', thinking: 'off' })
+  assert.deepEqual(await client.call('session/set_thinking', { thinking: 'high' }), { thinking: 'off' })
+  assert.equal(events(client, 'settings_changed').length, before)
   await assert.rejects(client.prompt('rate-limit'), { code: -32603, message: '429 Too Many Requests' })
   assert.doesNotMatch(client.stderr(), /模型请求重试/)
   assert.equal((await client.prompt('42')).stop_reason, 'end_turn')

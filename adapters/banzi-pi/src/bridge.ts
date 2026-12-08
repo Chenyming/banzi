@@ -100,8 +100,7 @@ export async function serve(permissions: boolean, configureRegistry?: ConfigureR
         const job = settings.then(() => current.control(method, params))
         settings = job.then(() => undefined, () => undefined)
         const actual = await job
-        peer.result(id, {})
-        if (actual) peer.update(actual)
+        peer.result(id, actual ?? {})
         return
       }
       default: throw new RpcError(codes.method, `不支持的方法：${method}`)

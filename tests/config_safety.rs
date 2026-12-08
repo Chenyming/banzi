@@ -14,6 +14,107 @@ fn files() -> (tempfile::TempDir, Dirs) {
     std::fs::write(dirs.global_config(),"[engines.fake]\nadapter='fake'\n[agents.dev]\nengine='fake'\ndescription='测试'\n[superagent]\nagent='dev'\n").unwrap();
     (dir, dirs)
 }
+
+fn config_check(dirs: &Dirs, args: &[&str]) -> std::process::Output {
+    std::process::Command::new(env!("CARGO_BIN_EXE_banzi"))
+        .arg("--config-dir")
+        .arg(&dirs.config)
+        .arg("--data-dir")
+        .arg(&dirs.data)
+        .args(["config", "check"])
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn config_check_reads_disk_without_contacting_a_listening_socket() {
+    let (dir, dirs) = files();
+    let socket = dir.path().join("daemon.sock");
+    let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+    let global = std::fs::read_to_string(dirs.global_config()).unwrap();
+    std::fs::write(
+        dirs.global_config(),
+        format!("{global}\n[gateway]\nsocket={socket:?}\n"),
+    )
+    .unwrap();
+    std::fs::write(dirs.teams_config_dir().join("demo.toml"), "name='demo'").unwrap();
+
+    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_banzi"));
+    command
+        .env("BANZI_CONFIG_DIR", &dirs.config)
+        .env("BANZI_DATA_DIR", &dirs.data)
+        .args(["--json", "config", "check"])
+        .kill_on_drop(true);
+    let output = tokio::select! {
+        biased;
+        _ = listener.accept() => panic!("config check 连接了 daemon"),
+        output = command.output() => output.unwrap(),
+    };
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["ok"], true);
+    assert_eq!(report["teams"][0]["name"], "demo");
+    assert!(report.get("engines").is_none());
+    assert!(!dirs.data.exists());
+}
+
+#[test]
+fn config_check_reports_all_broken_teams_and_global_load_errors() {
+    let (_dir, dirs) = files();
+    let teams = dirs.teams_config_dir();
+    std::fs::write(teams.join("syntax.toml"), "name=[").unwrap();
+    std::fs::write(
+        teams.join("files.toml"),
+        "name='files'\nrules_file='missing.md'",
+    )
+    .unwrap();
+    std::fs::write(teams.join("valid.toml"), "name='valid'").unwrap();
+    let output = config_check(&dirs, &["--json"]);
+    assert_eq!(output.status.code(), Some(1));
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["ok"], false);
+    assert!(
+        report["teams"][0]["errors"][0]
+            .as_str()
+            .unwrap()
+            .contains("missing.md")
+    );
+    assert!(
+        report["teams"][1]["errors"][0]
+            .as_str()
+            .unwrap()
+            .contains("syntax.toml")
+    );
+    assert_eq!(report["teams"][2]["ok"], true);
+
+    std::fs::write(dirs.global_config(), "[agents.dev]\nengine='unknown'").unwrap();
+    let output = config_check(&dirs, &["--json"]);
+    assert_eq!(output.status.code(), Some(1));
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["ok"], false);
+    assert!(report["error"].as_str().unwrap().contains("unknown"));
+    assert_eq!(report["teams"], serde_json::json!([]));
+}
+
+#[test]
+fn config_check_accepts_an_absent_teams_directory_but_rejects_a_regular_file() {
+    let (_dir, dirs) = files();
+    let teams = dirs.teams_config_dir();
+    std::fs::remove_dir(&teams).unwrap();
+    let output = config_check(&dirs, &[]);
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("没有项目组配置"));
+    std::fs::write(&teams, "").unwrap();
+    let output = config_check(&dirs, &[]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains(teams.to_str().unwrap()));
+}
+
 #[test]
 fn config_directory_cannot_hide_inside_writable_root_via_symlink() {
     let (dir, dirs) = files();

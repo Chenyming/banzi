@@ -3,7 +3,7 @@ mod translate;
 mod transport;
 use super::*;
 use crate::error::{Error, Result};
-use crate::event::EngineEvent;
+use crate::event::{EngineEvent, Settings};
 use async_trait::async_trait;
 use serde_json::{Value, json};
 use std::sync::atomic::Ordering;
@@ -389,7 +389,7 @@ impl EngineSession for Session {
         }
         Ok(())
     }
-    async fn set_model(&mut self, model: &str) -> Result<()> {
+    async fn set_model(&mut self, model: &str) -> Result<Settings> {
         self.link
             .rpc(
                 "thread/settings/update",
@@ -397,9 +397,9 @@ impl EngineSession for Session {
             )
             .await?;
         self.model = Some(model.into());
-        Ok(())
+        Ok(Settings::default())
     }
-    async fn set_mode(&mut self, mode: &str) -> Result<()> {
+    async fn set_mode(&mut self, mode: &str) -> Result<Settings> {
         let mode = if mode == "full-access" {
             "danger-full-access"
         } else {
@@ -422,9 +422,9 @@ impl EngineSession for Session {
             self.mode = old;
             return Err(e);
         }
-        Ok(())
+        Ok(Settings::default())
     }
-    async fn set_thinking(&mut self, level: &str) -> Result<()> {
+    async fn set_thinking(&mut self, level: &str) -> Result<Settings> {
         self.link
             .rpc(
                 "thread/settings/update",
@@ -432,7 +432,7 @@ impl EngineSession for Session {
             )
             .await?;
         self.thinking = Some(level.into());
-        Ok(())
+        Ok(Settings::default())
     }
     async fn set_tools(&mut self, tools: Vec<ToolSpec>) -> Result<()> {
         if tools == self.tools {

@@ -1,6 +1,6 @@
 # banzi（班子）
 
-banzi 是自托管的智能体管理系统。服务端、CLI 和 Web 界面打包在同一个 `banzi` 可执行文件中。你可以通过浏览器、CLI 或 ACP 编辑器创建任务、分派成员、审阅结果。
+banzi 是自托管的智能体管理系统。服务端、CLI、Web 界面和 Pi 运行环境打包在同一个 `banzi` 可执行文件中。你可以通过浏览器、CLI 或 ACP 编辑器创建任务、分派成员、审阅结果。
 
 - **编译安装**　[arm64 macOS](#arm64-macos) · [x86_64 Linux 静态版](#x86_64-linux-静态版)
 - **运行**　[写配置](#写配置) → [启动和验证](#启动和验证)
@@ -9,12 +9,13 @@ banzi 是自托管的智能体管理系统。服务端、CLI 和 Web 界面打�
 
 ## 编译并安装
 
-以下命令从 Apple Silicon Mac 上的仓库根目录执行。构建机需要 Git、Xcode Command Line Tools（或 Xcode）、rustup，以及带 npm 的 Node.js 20.19+（20.x）或 22.12+。先安装前端依赖，随后 Cargo 会自动构建 Web 并嵌入目标二进制。部署机只需复制对应的 `banzi`。[Rust 工具链安装](https://rustup.rs/)
+以下命令从 Apple Silicon Mac 上的仓库根目录执行。构建机需要 Git、Xcode Command Line Tools（或 Xcode）、rustup、Python 3，以及带 npm 的 Node.js 22.19.0 或更新版本。Cargo 构建 Web 和 Pi 适配器，并按目标平台下载、校验和嵌入 Node.js 运行环境。部署机只需复制对应的 `banzi`。[Rust 工具链安装](https://rustup.rs/)
 
 ```sh
 export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
 rustup toolchain install stable --profile minimal
 npm --prefix web ci
+npm --prefix adapters/banzi-pi ci
 ```
 
 ### arm64 macOS
@@ -34,7 +35,7 @@ banzi --version
 
 ### x86_64 Linux 静态版
 
-在 Mac 上用 Zig 交叉编译。musl、SQLite 和 zstd 均链接进同一个 ELF 可执行文件，可直接复制到 Alpine、Debian 等 x86_64 Linux 主机。Python 和 Zig 只用于构建。
+在 Mac 上用 Zig 交叉编译。musl、SQLite 和 zstd 均链接进同一个 ELF 可执行文件，可直接复制到 Alpine、Debian 等 x86_64 Linux 主机。Pi 子进程使用运行包自带的 musl 加载器、C++ 和 GCC 运行库。Python 和 Zig 只用于构建。
 
 ```sh
 rustup target add --toolchain stable x86_64-unknown-linux-musl
@@ -57,9 +58,11 @@ scp target/x86_64-unknown-linux-musl/release/banzi ops@server:banzi
 ssh ops@server 'mkdir -p ~/.local/bin && install -m 755 ~/banzi ~/.local/bin/banzi && ~/.local/bin/banzi --version'
 ```
 
-两种部署下，任务工作区和记忆仓库都使用 `git`，执行登记的命令需要 `sh` 和命令本身，归档使用 `tar -czf`。真实模型引擎按项目配置安装在运行 daemon 的机器上。
+两种部署下，任务工作区和记忆仓库都使用 `git`，执行登记的命令需要 `sh` 和命令本身，归档使用 `tar -czf`。Codex 和 agy 按项目配置安装。使用 Pi 时只需部署对应平台的 `banzi` 并配置模型凭据。
 
 ## 写配置
+
+运行 `banzi config` 可在浏览器中编辑当前配置目录，也可以从空目录开始。点「新建」可创建项目组、可复用的项目组模板及项目组内的任务模板。编辑器使用独立的本机端口，daemon 可以保持停止。保存后按需手动执行 `banzi reload`。[配置编辑器使用说明](docs/configuration.md#独立配置编辑器)
 
 Linux 和 macOS 使用相同的默认目录。以运行 daemon 的用户身份创建配置，CLI 和服务使用同一套目录。
 
@@ -159,15 +162,14 @@ codex_home = "~/.codex"       # 已登录账号的凭据来源
 
 Codex、agy 和 Pi 的普通执行成员默认使用 `full-access`。superagent、只读成员和记忆管理员保留角色限制。新会话使用 agent 定义的 `model` 和 `thinking`。在 Web 会话页可以修改当前会话的模型和思考强度，也可以运行 `banzi sessions set-model s_1 <模型ID>` 和 `banzi sessions set-thinking s_1 high`。修改在空闲时保存，下一轮生效。
 
-多成员配置可参考[全局示例](config.example/config.toml)和[项目组示例](config.example/teams/zed.toml)。照用这组示例时，须替换 `/home/me/…`，并创建示例引用的 `prompts/reviewer.md`、`rules/zed.md`，或删去相应的可选字段。Antigravity 使用 `agy-headless`，Pi 使用 `external` 适配器和独立的 Node.js 边车。[Pi 构建和配置](docs/pi-adapter.md)
+多成员配置可参考[全局示例](config.example/config.toml)和[项目组示例](config.example/teams/zed.toml)。照用这组示例时，须替换 `/home/me/…`，并创建示例引用的 `prompts/reviewer.md`、`rules/zed.md`，或删去相应的可选字段。Antigravity 使用 `agy-headless`，Pi 使用 `adapter = "pi"`，daemon 自动启动同一可执行文件的 `banzi pi` 子命令。从旧版升级时先用新二进制重启 daemon。首次探测或启动 Pi 时，程序将内置运行包解压至 `<数据目录>/runtime/pi/<SHA-256>/`。后续实例共用运行环境，各自使用独立的会话目录。[Pi 构建和配置](docs/pi-adapter.md)
 
 ## 启动和验证
 
-在目标机打开两个终端，确认各自的 `PATH` 都包含 `$HOME/.local/bin`。在第一个终端检查配置并启动前台服务。离线检查会指出出错的项目组及字段，daemon 启动后的检查还会返回引擎自检结果。
+在目标机打开两个终端，确认各自的 `PATH` 都包含 `$HOME/.local/bin`。在第一个终端检查磁盘上的配置，通过后启动前台服务。配置检查会列出项目组及错误，失败时退出码为 1。
 
 ```sh
-banzi teams check
-banzi serve
+banzi config check && banzi serve
 ```
 
 在第二个终端运行以下命令。先确认 `demo` 正常，再创建任务。将后续命令中的 `t_1`、`a_1` 换成创建和分派时实际返回的 ID。使用演示配置时，等到 `tasks result` 返回 `done` 且包含“演示任务已执行”，再执行最后的 `finish`。
@@ -183,7 +185,7 @@ banzi tasks result a_1
 banzi tasks finish t_1 --summary "本地试跑完成"
 ```
 
-修改 TOML、提示词或项目规则后，执行 `banzi reload` 或点击 Web 的「重载配置」。新分派按生效配置执行，新会话加载更新后的提示词。技能清单重载后还需执行 `banzi skills sync demo reader` 发布成员的技能副本。修改 `gateway.listen` 或 `gateway.socket` 需要重启 daemon。
+修改 TOML、提示词或项目规则后，可执行 `banzi config check && banzi reload`，或在检查通过后点击 Web 的「重载配置」。新分派按生效配置执行，新会话加载更新后的提示词。技能清单重载后还需执行 `banzi skills sync demo reader` 发布成员的技能副本。修改 `gateway.listen` 或 `gateway.socket` 需要重启 daemon。
 
 在前台按 Ctrl-C 可停止 daemon。需要等活动轮次结束时，在另一个终端执行 `banzi restart --drain`，进程退出后再运行 `banzi serve`。
 

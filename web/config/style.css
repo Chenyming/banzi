@@ -1,0 +1,123 @@
+/* 独立页面直接加载主界面的 app.css。基础重置放在低优先级层，与主界面的 Tailwind Preflight 顺序一致。 */
+@layer base {
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
+  }
+  button,
+  input,
+  textarea,
+  select {
+    margin: 0;
+    padding: 0;
+    border: 0;
+    color: inherit;
+    font: inherit;
+    background: transparent;
+  }
+  small {
+    font-size: 80%;
+  }
+}
+[hidden],
+dialog:not([open]),
+.app-shell:not(.show-nav) .mobile-nav-footer {
+  display: none !important;
+}
+.file-heading,
+.directory {
+  gap: 2px;
+  min-width: 0;
+}
+.directory code {
+  font-size: 12px;
+  color: var(--secondary);
+}
+.nav-row .file-label {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+#status:empty,
+#new-error:empty {
+  display: none;
+}
+.selectors {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr));
+  gap: 10px;
+}
+select:not(#theme) {
+  width: 100%;
+  min-width: 0;
+  min-height: var(--hit);
+  padding: 5px 10px;
+  border: 1px solid var(--strong-border);
+  border-radius: 6px;
+  color: var(--text);
+  background: var(--raised);
+}
+select {
+  cursor: pointer;
+}
+.control {
+  border-top: 1px solid var(--border);
+  margin-top: 14px;
+  padding-top: 14px;
+}
+.control textarea {
+  min-height: 90px;
+}
+.control input:not([type='checkbox']) {
+  max-width: 100%;
+}
+.control .inline input {
+  flex: 1 1 190px;
+}
+.control .inline {
+  max-width: 530px;
+}
+.control .button-danger {
+  margin-top: 10px;
+}
+.field-help {
+  color: var(--muted);
+  font-size: 13px;
+  white-space: pre-wrap;
+}
+.control label + .field-help {
+  margin-top: 8px;
+}
+#raw {
+  flex: 1;
+  min-height: 260px;
+  font-size: 13px;
+  tab-size: 2;
+}
+#validation,
+#message,
+#new-error {
+  white-space: pre-wrap;
+}
+#validation {
+  --tone: var(--success);
+}
+#validation.failed {
+  --tone: var(--warning);
+}
+#message,
+#new-error {
+  --tone: var(--danger);
+}
+dialog.dialog {
+  margin: 0;
+  color: var(--text);
+}
+dialog::backdrop {
+  background: #11151bb3;
+}
+@media (max-width: 599px) {
+  .selectors {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

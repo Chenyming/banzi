@@ -12,7 +12,7 @@ mod transport;
 
 use super::*;
 use crate::error::{Error, Result};
-use crate::event::{EngineEvent, Prompt};
+use crate::event::{EngineEvent, Prompt, Settings};
 use async_trait::async_trait;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
@@ -369,6 +369,9 @@ impl Session {
         if self.link.turn_active.load(Ordering::Acquire) {
             return Err(Error::InvalidState("请等待当前轮次结束再切换设置".into()));
         }
+        if self.link.exited.load(Ordering::Acquire) {
+            return Err(Error::InvalidState("agy 会话已退出".into()));
+        }
         let conversation = self
             .link
             .conversation
@@ -470,22 +473,23 @@ impl EngineSession for Session {
         ))
     }
 
-    async fn set_model(&mut self, model: &str) -> Result<()> {
+    async fn set_model(&mut self, model: &str) -> Result<Settings> {
         if model.trim().is_empty() {
             return Err(Error::InvalidParams("模型不能为空".into()));
         }
         let mut spec = self.spec.clone();
         spec.model = Some(model.into());
-        self.reconfigure(spec).await
+        self.reconfigure(spec).await?;
+        Ok(Settings::default())
     }
 
-    async fn set_mode(&mut self, _mode: &str) -> Result<()> {
+    async fn set_mode(&mut self, _mode: &str) -> Result<Settings> {
         Err(Error::InvalidState(
             "agy headless 不支持会话中途切换权限模式".into(),
         ))
     }
 
-    async fn set_thinking(&mut self, level: &str) -> Result<()> {
+    async fn set_thinking(&mut self, level: &str) -> Result<Settings> {
         if !matches!(level, "low" | "medium" | "high" | "xhigh" | "max") {
             return Err(Error::InvalidParams(
                 "agy 思考强度可选 low、medium、high、xhigh、max".into(),
@@ -493,7 +497,8 @@ impl EngineSession for Session {
         }
         let mut spec = self.spec.clone();
         spec.thinking = Some(level.into());
-        self.reconfigure(spec).await
+        self.reconfigure(spec).await?;
+        Ok(Settings::default())
     }
 
     async fn set_tools(&mut self, _tools: Vec<ToolSpec>) -> Result<()> {

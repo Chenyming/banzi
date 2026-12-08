@@ -18,10 +18,8 @@ adapter = "fake"                  # 测试和 App fake 环境
 # command = "/usr/local/bin/myagent"
 # args = ["--banzi"]
 
-# [engines.pi]                   # 先构建 adapters/banzi-pi，详见 docs/pi-adapter.md
-# adapter = "external"
-# command = "node"
-# args = ["/absolute/path/to/banzi/adapters/banzi-pi/dist/index.js"]
+# [engines.pi]                   # 使用当前 banzi 自带的 Pi 和 Node.js
+# adapter = "pi"
 # version = "0.76.0"
 
 # [agents.pi-coder]

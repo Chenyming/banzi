@@ -10,7 +10,7 @@ use crate::config::{AdapterKind, EngineConfig};
 use crate::error::{Error, Result};
 use crate::event::{
     EngineEvent, EventPayload, PermissionDecision, PermissionRequest, Prompt, PromptBlock,
-    QuestionRequest, StopReason, ToolCallRequest,
+    QuestionRequest, Settings, StopReason, ToolCallRequest,
 };
 use async_trait::async_trait;
 use script::{Script, Step};
@@ -219,14 +219,17 @@ impl EngineSession for FakeSession {
         Ok(())
     }
     // fake 不调用模型,这些控制只模拟成功应答,不会影响脚本或消费轮次。
-    async fn set_model(&mut self, _model: &str) -> Result<()> {
-        self.alive().await
+    async fn set_model(&mut self, _model: &str) -> Result<Settings> {
+        self.alive().await?;
+        Ok(Settings::default())
     }
-    async fn set_mode(&mut self, _mode: &str) -> Result<()> {
-        self.alive().await
+    async fn set_mode(&mut self, _mode: &str) -> Result<Settings> {
+        self.alive().await?;
+        Ok(Settings::default())
     }
-    async fn set_thinking(&mut self, _level: &str) -> Result<()> {
-        self.alive().await
+    async fn set_thinking(&mut self, _level: &str) -> Result<Settings> {
+        self.alive().await?;
+        Ok(Settings::default())
     }
     async fn set_tools(&mut self, tools: Vec<ToolSpec>) -> Result<()> {
         self.alive().await?;

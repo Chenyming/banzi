@@ -5,7 +5,7 @@ use super::{Access, DirectWrite, GlobalConfig, MemberRole, TeamConfig, WriteMode
 use crate::paths::expand_tilde;
 use std::collections::BTreeSet;
 
-pub(super) fn valid_name(s: &str) -> bool {
+pub(crate) fn valid_name(s: &str) -> bool {
     !s.is_empty()
         && !s.starts_with('.')
         && s.chars()

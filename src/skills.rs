@@ -56,18 +56,12 @@ async fn load_selected(
     let mut loaded = Vec::new();
     let mut local = std::collections::BTreeMap::new();
     if source == SkillSource::Local && !names.is_empty() {
-        for entry in std::fs::read_dir(crate::paths::expand_tilde(&config.local_library))? {
-            let path = entry?.path();
-            if !path.join("SKILL.md").is_file() {
-                continue;
-            }
-            let content = std::fs::read_to_string(path.join("SKILL.md"))?;
-            let meta = skill_metadata(&content)?;
-            if let Some(name) = meta["name"].as_str()
-                && names.iter().any(|n| n == name)
-                && local.insert(name.to_owned(), (path, content)).is_some()
+        let library = crate::paths::expand_tilde(&config.local_library);
+        for (item, path, content) in local_skills(std::fs::read_dir(library)?) {
+            if names.contains(&item.name)
+                && local.insert(item.name.clone(), (path, content)).is_some()
             {
-                return Err(crate::Error::Config(format!("技能 {name} 名称重复")));
+                return Err(crate::Error::Config(format!("技能 {} 名称重复", item.name)));
             }
         }
     }
@@ -90,9 +84,9 @@ async fn load_selected(
             value["name"] = serde_json::json!(name);
             loaded.push(serde_json::from_value(value)?);
         } else {
-            let (path, content) = local
-                .remove(name)
-                .ok_or_else(|| crate::Error::Config(format!("找不到技能 {name}")))?;
+            let (path, content) = local.remove(name).ok_or_else(|| {
+                crate::Error::Config(format!("本地技能库中找不到可用的技能 {name}"))
+            })?;
             loaded.push(LoadedSkill {
                 name: name.clone(),
                 digest: format!("{:x}", Sha256::digest(content.as_bytes())),
@@ -245,6 +239,50 @@ pub struct CatalogItem {
     tags: Vec<String>,
 }
 
+/// 清单和同步共用同一套本地技能识别规则；目录名不参与技能选择。
+fn local_skills(entries: std::fs::ReadDir) -> impl Iterator<Item = (CatalogItem, PathBuf, String)> {
+    entries.filter_map(|entry| {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                tracing::warn!(%error, "无法读取技能库条目");
+                return None;
+            }
+        };
+        let dir = entry.path();
+        let file = dir.join("SKILL.md");
+        match read_local_skill(&file) {
+            Ok(Some((item, content))) => Some((item, dir, content)),
+            Ok(None) => None,
+            Err(error) => {
+                tracing::warn!(path = %file.display(), %error, "跳过无法加载的技能");
+                None
+            }
+        }
+    })
+}
+
+fn read_local_skill(file: &std::path::Path) -> Result<Option<(CatalogItem, String)>> {
+    use std::io::ErrorKind;
+    match std::fs::metadata(file) {
+        Ok(meta) if !meta.is_file() => return Ok(None),
+        Ok(_) => {}
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+            return Ok(None);
+        }
+        Err(e) => return Err(e.into()),
+    }
+    let content = std::fs::read_to_string(file)?;
+    let meta = skill_metadata(&content)?;
+    let tags = meta.pointer("/metadata/tags").cloned();
+    let mut item: CatalogItem = serde_json::from_value(meta)?;
+    if let Some(tags) = tags {
+        item.tags = serde_json::from_value(tags)?;
+    }
+    checked_name(&item.name)?;
+    Ok(Some((item, content)))
+}
+
 pub async fn catalog(config: &SkillsConfig, source: SkillSource) -> Result<Vec<CatalogItem>> {
     if source == SkillSource::Skit {
         let output = tokio::process::Command::new(&config.skit)
@@ -265,21 +303,12 @@ pub async fn catalog(config: &SkillsConfig, source: SkillSource) -> Result<Vec<C
         )?);
     }
     let library = crate::paths::expand_tilde(&config.local_library);
-    if !library.exists() {
-        return Ok(vec![]);
-    }
-    let mut catalog = Vec::new();
-    for entry in std::fs::read_dir(library)? {
-        let path = entry?.path().join("SKILL.md");
-        if path.is_file() {
-            let meta = skill_metadata(&std::fs::read_to_string(path)?)?;
-            let mut item: CatalogItem = serde_json::from_value(meta.clone())?;
-            if let Some(tags) = meta.pointer("/metadata/tags") {
-                item.tags = serde_json::from_value(tags.clone())?;
-            }
-            catalog.push(item);
-        }
-    }
+    let entries = match std::fs::read_dir(library) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+        Err(error) => return Err(error.into()),
+    };
+    let mut catalog: Vec<_> = local_skills(entries).map(|(item, _, _)| item).collect();
     catalog.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(catalog)
 }
@@ -653,5 +682,47 @@ mod tests {
         assert_eq!(changes.removed, names);
         assert!(!copied.exists());
         assert!(session_skills(&root).unwrap().dirs.is_empty());
+    }
+
+    #[tokio::test]
+    async fn local_catalog_and_sync_resolve_declared_names_despite_broken_neighbors() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("library");
+        let write_skill = |dir: &str, bytes: &[u8]| {
+            let dir = library.join(dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("SKILL.md"), bytes).unwrap();
+        };
+        let valid = b"---\nname: valid\nmetadata:\n  tags: [native]\n---\nValid skill";
+        write_skill("alias", valid);
+        write_skill("valid", b"missing frontmatter");
+        write_skill("encoding", &[0xff]);
+        write_skill(
+            "bad-tags",
+            b"---\nname: bad-tags\nmetadata:\n  tags: 42\n---",
+        );
+        let config = SkillsConfig {
+            local_library: library.to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        let items = catalog(&config, SkillSource::Local).await.unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].name, "valid");
+        assert_eq!(items[0].tags, ["native"]);
+
+        let root = temp.path().join("private");
+        let names = ["valid".into()];
+        let manifest = sync(&config, &names, &root).await.unwrap();
+        assert_eq!(manifest.skills[0].name, "valid");
+        write_skill("duplicate", valid);
+        let error = sync(&config, &names, &root).await.unwrap_err();
+        assert!(error.to_string().contains("名称重复"));
+        std::fs::remove_dir_all(library.join("duplicate")).unwrap();
+        std::fs::remove_dir_all(library.join("alias")).unwrap();
+        assert!(sync(&config, &names, &root).await.is_err());
+        assert_eq!(
+            std::fs::read(root.join("current/valid/SKILL.md")).unwrap(),
+            valid
+        );
     }
 }

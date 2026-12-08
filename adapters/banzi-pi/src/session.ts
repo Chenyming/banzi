@@ -198,7 +198,7 @@ export class PiSession {
     return model || thinking ? { type: 'settings_changed', model, thinking } : undefined
   }
 
-  async control(method: string, value: unknown): Promise<SessionEvent | undefined> {
+  async control(method: string, value: unknown): Promise<Pick<StartSpec, 'model' | 'thinking'> | void> {
     const input = requireRecord(value, `${method} 参数`)
     if (method === 'session/set_tools') this.tools.applyTools(parseTools(input.tools))
     if (method === 'session/set_mode') this.tools.setMode(mode(input.mode))
@@ -211,12 +211,11 @@ export class PiSession {
           await this.session.setModel(resolveModel(this.session.modelRegistry, requested))
           const canonical = this.session.model && registryName(this.session.model)
           const thinking = before !== this.session.thinkingLevel ? this.session.thinkingLevel : undefined
-          if (canonical !== requested || thinking) return { type: 'settings_changed', model: canonical !== requested ? canonical : undefined, thinking }
+          return { model: canonical, thinking }
         } else {
           const requested = thinking(input.thinking)
           this.session.setThinkingLevel(requested)
-          const actual = this.session.thinkingLevel
-          if (actual !== requested) return { type: 'settings_changed', thinking: actual }
+          return { thinking: this.session.thinkingLevel }
         }
       } finally {
         // Pi 写入默认模型或思考深度时会按文件设置重新计算有效值。

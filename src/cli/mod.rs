@@ -1,13 +1,14 @@
 //! 命令行(需求设计 3.1;迁移来源:acp-mux `control.rs`)。
 //!
 //! CLI 是开发期间的主要操作方式:App 能做的审批和查看、superagent 能做的编排操作,
-//! 都有 CLI 等价物。除 `serve`、`acp`、`mcp` 和离线的 `teams check` 外,每个子命令就是
+//! 都有 CLI 等价物。除 `serve`、stdio 适配器、`adapter-check`、`config check` 和 `teams check` 外,每个子命令就是
 //! 一次 banzi 协议调用(本机 socket),参数类型直接用 `api::types`。
 //!
 //! 常用查看命令默认输出可读文本;全局 `--json` 保留完整协议结果供脚本使用。
 
 mod adapter_check;
 pub mod client;
+mod config_editor;
 pub mod fake_agent;
 mod output;
 pub mod relay;
@@ -50,6 +51,12 @@ pub enum Command {
     Mcp(relay::McpArgs),
     /// 说适配器协议的示例 agent 程序(不调用模型):参考实现,也可配置成 external 引擎来测试。
     FakeAgent,
+    /// 通过标准输入输出运行内置 Pi 适配器。
+    Pi {
+        /// 关闭工具的逐次审批转发。
+        #[arg(long)]
+        no_permissions: bool,
+    },
     /// 外置适配器协议一致性检查,未提供触发提示词的能力标为 skipped。
     AdapterCheck(adapter_check::Args),
     /// 重启 daemon。
@@ -60,6 +67,17 @@ pub enum Command {
     },
     /// 让 daemon 重新读取配置。
     Reload,
+    /// 打开独立的本地 Web 配置编辑器，或检查配置文件。
+    Config {
+        #[command(subcommand)]
+        action: Option<ConfigCommand>,
+        /// 指定编辑器的本地端口，默认由系统分配。
+        #[arg(long, default_value_t = 0)]
+        port: u16,
+        /// 只打印访问地址，由用户打开浏览器。
+        #[arg(long)]
+        no_open: bool,
+    },
     /// 恢复一个被中断的任务。
     Recover { task: String },
     /// 总览:运行中的任务、排队、待处理项。
@@ -106,6 +124,12 @@ pub enum DevicesCommand {
     List,
     /// 吊销设备令牌。
     Revoke { name: String },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ConfigCommand {
+    /// 校验磁盘上的全局和项目组配置，无需启动 daemon。
+    Check,
 }
 
 #[derive(Subcommand, Debug)]
@@ -340,6 +364,17 @@ fn parse_key_value(text: &str) -> std::result::Result<(String, String), String> 
 
 pub fn run(cli: Cli) -> Result<()> {
     let dirs = Dirs::resolve(cli.config_dir, cli.data_dir);
+    if let Command::Config {
+        action: None,
+        port,
+        no_open,
+    } = cli.command
+    {
+        return config_editor::serve(dirs, port, no_open);
+    }
+    if let Command::Pi { no_permissions } = cli.command {
+        return crate::engine::pi_runtime::run(&dirs, no_permissions);
+    }
     // 日志写标准错误:`acp` 和 `mcp` 的标准输出是协议通道,不能混入别的内容。级别由 BANZI_LOG 控制。
     let level = std::env::var("BANZI_LOG")
         .ok()
@@ -362,7 +397,11 @@ async fn run_command(dirs: Dirs, command: Command, json: bool) -> Result<()> {
         Command::Mcp(args) => relay::run(args).await,
         Command::FakeAgent => fake_agent::run().await,
         Command::AdapterCheck(args) => adapter_check::run(args).await,
-        Command::Teams(TeamsCommand::Check) => teams_check(&dirs, json).await,
+        Command::Config {
+            action: Some(ConfigCommand::Check),
+            ..
+        } => check_config(&dirs, json, false).await,
+        Command::Teams(TeamsCommand::Check) => check_config(&dirs, json, true).await,
         Command::Status { watch: true } => {
             let mut client = connect(&dirs).await?;
             let _: Value = client
@@ -438,6 +477,8 @@ fn request_for(command: Command) -> Result<(&'static str, Value)> {
         | Command::Acp(_)
         | Command::Mcp(_)
         | Command::FakeAgent
+        | Command::Config { .. }
+        | Command::Pi { .. }
         | Command::AdapterCheck(_) => {
             unreachable!("在 run_command 里处理")
         }
@@ -702,35 +743,80 @@ fn tasks_request(command: TasksCommand) -> Result<(&'static str, Value)> {
     })
 }
 
-/// `banzi teams check`(R-TEAM-3、4):先做本地校验(daemon 没运行也能用),
-/// daemon 在运行时再补上引擎自检结果(R-ENG-5)。有错误时以非零状态退出。
-async fn teams_check(dirs: &Dirs, json_output: bool) -> Result<()> {
-    let config = Config::load(dirs, true)?;
+/// 两个检查入口共用启动时的磁盘校验，只有 `teams check` 额外向 daemon 查询引擎。
+async fn check_config(dirs: &Dirs, json_output: bool, check_engines: bool) -> Result<()> {
+    let config = Config::load(dirs, true).inspect_err(|error| {
+        if json_output && !check_engines {
+            println!(
+                "{}",
+                json!({"ok":false,"error":error.to_string(),"teams":[]})
+            );
+        }
+    })?;
+    let blueprint_errors = if check_engines {
+        vec![]
+    } else {
+        crate::config::blueprint_errors(dirs)
+    };
+    let mut broken = blueprint_errors.len()
+        + config
+            .teams
+            .values()
+            .filter(|entry| matches!(entry, TeamEntry::Broken { .. }))
+            .count();
+    if !json_output {
+        if !check_engines {
+            println!("✓ {}", dirs.global_config().display());
+        }
+        print_team_checks(&config, dirs);
+        for error in &blueprint_errors {
+            println!("✕ {error}");
+        }
+    }
+
+    let engines = if check_engines && let Ok(mut client) = connect(dirs).await {
+        let result: TeamsCheckResult = client.call(m::TEAMS_CHECK, &json!({})).await?;
+        broken += result.engines.values().filter(|health| !health.ok).count();
+        Some(result.engines)
+    } else {
+        None
+    };
     if json_output {
         let teams: Vec<_> = config.teams.iter().map(|(name, entry)| match entry {
             TeamEntry::Ok(team) => json!({"name":name,"ok":true,"members":team.members.len(),"tools":team.tools.len(),"templates":team.templates.len()}),
             TeamEntry::Broken { errors } => json!({"name":name,"ok":false,"errors":errors}),
         }).collect();
-        let mut ok = teams.iter().all(|team| team["ok"] == true);
-        let engines = match connect(dirs).await {
-            Ok(mut client) => {
-                let result: TeamsCheckResult = client.call(m::TEAMS_CHECK, &json!({})).await?;
-                ok &= result.engines.values().all(|health| health.ok);
-                serde_json::to_value(result.engines)?
+        let mut report = json!({"teams":teams,"ok":broken == 0});
+        if !blueprint_errors.is_empty() {
+            report["blueprint_errors"] = json!(blueprint_errors);
+        }
+        if check_engines {
+            report["engines"] = serde_json::to_value(engines)?;
+        }
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else if let Some(engines) = engines {
+        for (engine, health) in engines {
+            if health.ok {
+                println!("✓ 引擎 {engine}:{}", health.version.unwrap_or_default());
+            } else {
+                println!("✕ 引擎 {engine}:{}", health.problems.join(";"));
             }
-            Err(_) => Value::Null,
-        };
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&json!({"teams":teams,"engines":engines,"ok":ok}))?
-        );
-        return if ok {
-            Ok(())
-        } else {
-            Err(Error::Config("配置或引擎检查失败".into()))
-        };
+        }
+    } else if check_engines {
+        println!("(daemon 未运行,跳过引擎自检)");
     }
-    let mut broken = 0;
+    if broken > 0 {
+        let subject = if check_engines {
+            "配置或引擎"
+        } else {
+            "项目组配置"
+        };
+        return Err(Error::Config(format!("{broken} 处{subject}有问题")));
+    }
+    Ok(())
+}
+
+fn print_team_checks(config: &Config, dirs: &Dirs) {
     for (name, entry) in &config.teams {
         match entry {
             TeamEntry::Ok(team) => println!(
@@ -740,7 +826,6 @@ async fn teams_check(dirs: &Dirs, json_output: bool) -> Result<()> {
                 team.templates.len()
             ),
             TeamEntry::Broken { errors } => {
-                broken += 1;
                 println!("✕ {name}");
                 for error in errors {
                     println!("    {error}");
@@ -751,24 +836,6 @@ async fn teams_check(dirs: &Dirs, json_output: bool) -> Result<()> {
     if config.teams.is_empty() {
         println!("没有项目组配置({})", dirs.teams_config_dir().display());
     }
-    match connect(dirs).await {
-        Ok(mut client) => {
-            let result: TeamsCheckResult = client.call(m::TEAMS_CHECK, &json!({})).await?;
-            for (engine, health) in result.engines {
-                if health.ok {
-                    println!("✓ 引擎 {engine}:{}", health.version.unwrap_or_default());
-                } else {
-                    broken += 1;
-                    println!("✕ 引擎 {engine}:{}", health.problems.join(";"));
-                }
-            }
-        }
-        Err(_) => println!("(daemon 未运行,跳过引擎自检)"),
-    }
-    if broken > 0 {
-        return Err(Error::Config(format!("{broken} 处配置或引擎有问题")));
-    }
-    Ok(())
 }
 
 fn to_value<T: serde::Serialize>(params: &T) -> Result<Value> {

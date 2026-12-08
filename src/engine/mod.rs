@@ -55,11 +55,12 @@ pub use external::ADAPTER_PROTOCOL_VERSION;
 pub mod fake;
 mod log;
 pub mod mcp_frame;
+pub(crate) mod pi_runtime;
 pub(crate) mod process;
 
 use crate::config::{AdapterKind, EngineConfig, GlobalConfig};
 use crate::error::Result;
-use crate::event::{EngineEvent, Prompt};
+use crate::event::{EngineEvent, Prompt, Settings};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -261,7 +262,7 @@ pub trait EngineAdapter: Send + Sync {
     ) -> Result<Box<dyn EngineSession>>;
 }
 
-/// 一个活着的会话。所有方法都只是“发出请求”,结果通过事件通道回来。
+/// 一个活着的会话。轮次进展走事件通道，设置校正值随对应请求返回。
 ///
 /// 这里的每个方法都直接写引擎的官方通道(R-ENG-9)。权限请求和提问的回答不在这里:
 /// 它们经事件里的 `responder` 回到适配器的读循环,由适配器写回引擎。
@@ -273,9 +274,10 @@ pub trait EngineSession: Send {
     async fn prompt(&mut self, prompt: Prompt) -> Result<()>;
     /// 取消当前这一轮;之后仍会收到 `TurnEnded { stop_reason: Cancelled }`。
     async fn cancel(&mut self) -> Result<()>;
-    async fn set_model(&mut self, model: &str) -> Result<()>;
-    async fn set_mode(&mut self, mode: &str) -> Result<()>;
-    async fn set_thinking(&mut self, level: &str) -> Result<()>;
+    /// 设置成功时返回引擎的校正值，包括连带变化的字段；空设置表示按请求生效。
+    async fn set_model(&mut self, model: &str) -> Result<Settings>;
+    async fn set_mode(&mut self, mode: &str) -> Result<Settings>;
+    async fn set_thinking(&mut self, level: &str) -> Result<Settings>;
     /// 更新 banzi 工具表(分派开始时工具被收窄、审查类分派多一个 `diff`)。
     /// 内带投递的适配器换掉自己手里的表并通知引擎重新列出;转接投递的工具表由 daemon
     /// 按会话现算,适配器只需通知引擎(做不到就什么都不做)。
@@ -288,19 +290,33 @@ pub type Adapters = BTreeMap<String, Arc<dyn EngineAdapter>>;
 
 /// 按 `[engines.*]` 构造适配器。键是配置里的引擎名(agent 定义的 `engine` 引用它)。
 pub fn build_adapters(global: &GlobalConfig) -> Adapters {
+    build_adapters_in(global, None)
+}
+
+pub(crate) fn build_adapters_in(
+    global: &GlobalConfig,
+    dirs: Option<&crate::paths::Dirs>,
+) -> Adapters {
     global
         .engines
         .iter()
-        .map(|(name, config)| (name.clone(), build_adapter(config)))
+        .map(|(name, config)| (name.clone(), build_adapter_in(config, dirs)))
         .collect()
 }
 
 pub fn build_adapter(config: &EngineConfig) -> Arc<dyn EngineAdapter> {
+    build_adapter_in(config, None)
+}
+
+pub(crate) fn build_adapter_in(
+    config: &EngineConfig,
+    dirs: Option<&crate::paths::Dirs>,
+) -> Arc<dyn EngineAdapter> {
     match config.adapter {
         AdapterKind::AgyHeadless => Arc::new(agy::AgyHeadless::new(config)),
         AdapterKind::ClaudeHeadless => Arc::new(claude::ClaudeHeadless::new(config)),
         AdapterKind::CodexAppServer => Arc::new(codex::CodexAppServer::new(config)),
-        AdapterKind::External => Arc::new(external::External::new(config)),
+        AdapterKind::External | AdapterKind::Pi => Arc::new(external::External::new(config, dirs)),
         AdapterKind::Fake => Arc::new(fake::FakeAdapter::new(config)),
     }
 }

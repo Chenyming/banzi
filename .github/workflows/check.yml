@@ -22,7 +22,16 @@ jobs:
           echo "TEMP=$PWD/docs/tmp" >> "$GITHUB_ENV"
           echo "TMP=$PWD/docs/tmp" >> "$GITHUB_ENV"
       - run: npm --prefix web ci
+      - run: npm --prefix adapters/banzi-pi ci
       - run: cargo fmt --check
       - run: cargo test --locked --tests
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: python3 script/check-layers.py
+      - name: 独立配置页浏览器回归
+        if: runner.os == 'Linux'
+        working-directory: web
+        run: |
+          npx --no-install playwright install --with-deps chromium
+          npm run test:config
+      - run: npm --prefix adapters/banzi-pi test
+      - run: npm --prefix adapters/banzi-pi run test:daemon

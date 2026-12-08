@@ -14,10 +14,11 @@ banzi devices add web --url ws://127.0.0.1:8765/ws
 
 ## 构建与本地开发
 
-从仓库根目录运行。构建机需要 Node.js 20.19+（20.x）或 22.12+ 和 npm。Cargo 在自己的构建目录内运行 Vite，将产物嵌入二进制。修改页面后重新编译即可得到新版。
+从仓库根目录运行。构建完整的 banzi 需要 Node.js 22.19.0 或更新版本、npm 和 Python 3。Cargo 在自己的构建目录内运行 Vite，将产物嵌入二进制。修改页面后重新编译即可得到新版。
 
 ```sh
 npm --prefix web ci
+npm --prefix adapters/banzi-pi ci
 cargo build --locked
 ```
 
