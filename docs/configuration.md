@@ -267,9 +267,9 @@ inject = "search_only"
 
 每个项目组配置一个 `url`。可用 Git URL、本地绝对路径、`~/` 或相对配置目录的 `./` 路径。业务分支 `branch` 默认是 `main`，资料分支 `meta_branch` 默认是 `banzi/meta`。daemon 在启动和显式重载时准备工作区。第一次克隆时检出已有资料分支，缺少时在本地创建有独立历史的分支。后续远端拉取和推送由用户通过 Git 执行。
 
-业务分支检出至 `teams/<项目组>/repo/`。任务固定该分支的创建时提交。`repo.setup_hook` 在新建任务工作树时执行一次，`repo.commands` 登记工作树命令，每次合并后执行其中的 `check`。独立对话使用自己的 detached worktree，恢复时重用原目录。
+业务分支检出至 `teams/<项目组>/repo/`。任务固定该分支的创建时提交。`repo.setup_hook` 在新建任务工作树时执行一次，`repo.commands` 登记工作树命令，每次合并后执行其中的 `check`。独立对话使用自己的 detached worktree。停止会话后保留该工作树和其中的提交、未提交文件。若工作树丢失，可以恢复原目录后继续原会话，或新建会话从当前业务分支开始。
 
-资料分支检出至同级的 `meta/`。优先读取 `rules.md`，缺少时读取配置的 `rules_file`。项目记忆位于 `memory/`。项目技能位于 `skills/`，同步时按名称优先使用项目副本，缺少时查 skit。
+资料分支检出至同级的 `meta/`。优先读取 `rules.md`，缺少时读取配置的 `rules_file`。清空规则后执行 `banzi reload`，会移除工作树中仍与生成时一致的规则副本，保留手改和 Git 已跟踪的文件。项目记忆位于 `memory/`。项目技能位于 `skills/`，同步时按名称优先使用项目副本，缺少时查 skit。
 
 ### 外部路径 `[roots.<目录名>]`
 

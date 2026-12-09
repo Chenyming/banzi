@@ -62,25 +62,7 @@ async fn ensure_at(
     )
     .await?;
     if path.exists() {
-        let top = git::run_ok(path, &["rev-parse", "--show-toplevel"]).await?;
-        if std::fs::canonicalize(top.trim())? != std::fs::canonicalize(path)?
-            || git::current_branch(path).await? != branch.unwrap_or("HEAD")
-        {
-            return Err(Error::InvalidState("已有 worktree 与请求不一致".into()));
-        }
-        let common = git::run_ok(
-            path,
-            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-        )
-        .await?;
-        let expected = git::run_ok(
-            repo,
-            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-        )
-        .await?;
-        if std::fs::canonicalize(common.trim())? != std::fs::canonicalize(expected.trim())? {
-            return Err(Error::InvalidState("worktree 属于另一仓库".into()));
-        }
+        verify_checkout(repo, path, branch).await?;
     } else {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
@@ -98,6 +80,35 @@ async fn ensure_at(
     }
     if let Some(text) = agents_md {
         super::managed::fallback_rules(path, text)?;
+    }
+    Ok(())
+}
+
+/// 续接时保留当前提交、子模块和本地文件，只刷新受管的规则副本。
+pub async fn reopen_detached(repo: &Path, path: &Path, rules: &str) -> Result<()> {
+    verify_checkout(repo, path, None).await?;
+    super::managed::fallback_rules(path, rules)
+}
+
+async fn verify_checkout(repo: &Path, path: &Path, branch: Option<&str>) -> Result<()> {
+    let top = git::run_ok(path, &["rev-parse", "--show-toplevel"]).await?;
+    if std::fs::canonicalize(top.trim())? != std::fs::canonicalize(path)?
+        || git::current_branch(path).await? != branch.unwrap_or("HEAD")
+    {
+        return Err(Error::InvalidState("已有 worktree 与请求不一致".into()));
+    }
+    let common = git::run_ok(
+        path,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )
+    .await?;
+    let expected = git::run_ok(
+        repo,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )
+    .await?;
+    if std::fs::canonicalize(common.trim())? != std::fs::canonicalize(expected.trim())? {
+        return Err(Error::InvalidState("worktree 属于另一仓库".into()));
     }
     Ok(())
 }

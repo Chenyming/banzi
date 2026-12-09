@@ -198,6 +198,98 @@ async fn memory_updates_require_review_detect_conflicts_and_preserve_index() {
 }
 
 #[tokio::test]
+async fn memory_archive_prepares_new_files_and_preserves_deleted_versioned_files() {
+    use banzi::workspace::git;
+    let dir = tempfile::tempdir().unwrap();
+    let dirs = Dirs {
+        config: dir.path().join("config"),
+        data: dir.path().join("data"),
+    };
+    let team = "demo".into();
+    support::init_repo(&dirs.team_meta(&team));
+    let root = dirs.team_memory(&team);
+    let memory = Memory::new(dirs.clone());
+    let propose = || {
+        memory.propose(
+            &team,
+            None,
+            None,
+            ProposeParams {
+                layer: Layer::Team,
+                path: None,
+                content: "记忆正文".into(),
+                evidence: "归档测试".into(),
+            },
+        )
+    };
+    let first = propose().await.unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+    memory.decide(&first.id, true).await.unwrap();
+    let index = root.join("_index.md");
+    let second = propose().await.unwrap();
+    let before = std::fs::read(&index).unwrap();
+    std::fs::remove_file(&index).unwrap();
+    assert!(
+        memory
+            .decide(&second.id, true)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("从 Git 恢复")
+    );
+    assert!(!index.exists() && !root.join(&second.path).exists());
+    git::run_ok(&root, &["restore", "_index.md"]).await.unwrap();
+    git::run_ok(&root, &["rm", ".gitignore"]).await.unwrap();
+    assert!(memory.decide(&second.id, true).await.is_err());
+    assert!(!root.join(&second.path).exists());
+    assert_eq!(std::fs::read(&index).unwrap(), before);
+    git::run_ok(&root, &["restore", "--staged", "--worktree", ".gitignore"])
+        .await
+        .unwrap();
+    git::run_ok(&root, &["rm", "_index.md"]).await.unwrap();
+    git::run_ok(
+        &root,
+        &[
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-m",
+            "Remove index",
+        ],
+    )
+    .await
+    .unwrap();
+    assert!(memory.decide(&second.id, true).await.is_err());
+    assert!(!root.join(&second.path).exists());
+    git::run_ok(
+        &root,
+        &[
+            "restore",
+            "--source=HEAD^",
+            "--staged",
+            "--worktree",
+            "_index.md",
+        ],
+    )
+    .await
+    .unwrap();
+    std::fs::write(root.join("unrelated"), "用户暂存").unwrap();
+    git::run_ok(&root, &["add", "unrelated"]).await.unwrap();
+    memory.decide(&second.id, true).await.unwrap();
+    let updated = std::fs::read(&index).unwrap();
+    assert!(updated.starts_with(&before));
+    assert_eq!(
+        git::run_ok(&root, &["diff", "--cached", "--name-only", "--relative"])
+            .await
+            .unwrap()
+            .trim(),
+        "unrelated"
+    );
+}
+
+#[tokio::test]
 async fn raw_log_flush_compress_and_partial_tail_repair() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("s_1.ndjson");

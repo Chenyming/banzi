@@ -150,6 +150,26 @@ pub(super) fn fallback_rules(tree: &Path, text: &str) -> Result<()> {
     let path = tree.join("AGENTS.md");
     let git_dir = git(tree, &["rev-parse", "--absolute-git-dir"])?;
     let stamp = Path::new(&git_dir).join("banzi-rules.sha256");
+    if text.trim().is_empty() {
+        let recorded = match std::fs::read_to_string(&stamp) {
+            Ok(hash) => hash,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e.into()),
+        };
+        match path.symlink_metadata() {
+            Ok(meta)
+                if meta.is_file() && git(tree, &["ls-files", "--", "AGENTS.md"])?.is_empty() =>
+            {
+                if format!("{:x}", Sha256::digest(std::fs::read(&path)?)) == recorded {
+                    std::fs::remove_file(&path)?;
+                }
+            }
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => (),
+        }
+        std::fs::remove_file(stamp)?;
+        return Ok(());
+    }
     if !git(tree, &["ls-files", "--", "AGENTS.md"])?.is_empty() {
         return Ok(());
     }

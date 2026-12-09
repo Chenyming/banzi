@@ -24,7 +24,7 @@ impl Orchestrator {
     ) -> Result<crate::router::SessionInfo> {
         Self::require_me(&caller)?;
         let _launch = self.launching.lock().await;
-        let (engine, cwd, instance) = {
+        let (engine, cwd, instance, pending_tree) = {
             let config = self.config.current();
             let team = config.team(&params.team)?;
             let member = team
@@ -45,7 +45,7 @@ impl Orchestrator {
                         })
                 })
                 .ok_or_else(|| Error::LimitExceeded("成员实例数已满".into()))?;
-            let cwd = if member.mode == Some(crate::config::WriteMode::Worktree) {
+            let (cwd, pending_tree) = if member.mode == Some(crate::config::WriteMode::Worktree) {
                 if params.workdir.is_some() {
                     return Err(Error::InvalidParams(
                         "worktree 会话由系统分配工作目录".into(),
@@ -56,16 +56,7 @@ impl Orchestrator {
                 let private = tempfile::Builder::new()
                     .prefix("session-")
                     .tempdir_in(parent)?;
-                let path = private.path().join("repo");
-                crate::workspace::worktree::ensure_detached(
-                    &self.dirs.team_repo(&params.team),
-                    &path,
-                    &team.repo.branch,
-                    Some(&team.rules_text),
-                )
-                .await?;
-                let _ = private.keep();
-                path
+                (private.path().join("repo"), Some((private, team.clone())))
             } else {
                 let root_name = params
                     .workdir
@@ -81,7 +72,7 @@ impl Orchestrator {
                     .roots
                     .get(root_name)
                     .ok_or_else(|| Error::Config(format!("未知工作目录 {root_name}")))?;
-                crate::paths::expand_tilde(&root.path)
+                (crate::paths::expand_tilde(&root.path), None)
             };
             (
                 config
@@ -95,6 +86,7 @@ impl Orchestrator {
                     member: params.member.clone(),
                     index,
                 },
+                pending_tree,
             )
         };
         let info = self.router.create_session(NewSession {
@@ -106,6 +98,21 @@ impl Orchestrator {
             cwd: cwd.clone(),
             title: params.title,
         })?;
+        // 登记失败时临时空目录自动释放。只有持久会话才拥有 Git 工作树。
+        if let Some((private, team)) = pending_tree {
+            let _ = private.keep();
+            if let Err(error) = crate::workspace::worktree::ensure_detached(
+                &self.dirs.team_repo(&info.team),
+                &cwd,
+                &team.repo.branch,
+                Some(&team.rules_text),
+            )
+            .await
+            {
+                self.router.close_session(&info.id)?;
+                return Err(error);
+            }
+        }
         self.launch_direct(&info, None, false).await?;
         let mut event = BusinessEvent::new(EventKind::SessionCreated, Actor::Me);
         event.session = Some(info.id.clone());
@@ -210,21 +217,38 @@ impl Orchestrator {
         let member = team
             .member(info.member.as_str())
             .ok_or_else(|| Error::Config("会话成员已删除".into()))?;
-        let cwd = info.cwd.canonicalize()?;
+        let cwd = info.cwd.canonicalize().map_err(|error| {
+            if member.mode == Some(crate::config::WriteMode::Worktree)
+                && error.kind() == std::io::ErrorKind::NotFound
+            {
+                Error::InvalidState(format!(
+                    "会话 {} 的私有工作树缺失，请恢复原目录 {} 后再继续，或新建会话",
+                    info.id,
+                    info.cwd.display()
+                ))
+            } else {
+                error.into()
+            }
+        })?;
         if member.mode == Some(crate::config::WriteMode::Worktree) {
             let parent = self
                 .dirs
                 .team(&info.team)
                 .join("direct-worktrees")
                 .canonicalize()?;
-            if !cwd.starts_with(parent) {
+            let expected = info
+                .cwd
+                .parent()
+                .and_then(|session| session.file_name())
+                .filter(|name| name.to_string_lossy().starts_with("session-"))
+                .map(|name| parent.join(name).join("repo"));
+            if expected.as_ref() != Some(&cwd) {
                 return Err(Error::Denied("历史会话不属于私有工作树".into()));
             }
-            crate::workspace::worktree::ensure_detached(
+            crate::workspace::worktree::reopen_detached(
                 &self.dirs.team_repo(&info.team),
                 &cwd,
-                &team.repo.branch,
-                Some(&team.rules_text),
+                &team.rules_text,
             )
             .await?;
         } else if !member

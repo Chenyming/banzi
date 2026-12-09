@@ -168,14 +168,21 @@ impl Orchestrator {
             .reloading
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let path = self
-            .config
-            .current()
-            .prompt_path(&self.dirs, scope, target)?;
-        if matches!(scope, crate::config::PromptScope::Team)
-            && !path.exists()
-            && previous.is_empty()
-        {
+        let config = self.config.current();
+        let managed_rule = match scope {
+            crate::config::PromptScope::Team => {
+                let team = TeamId::from(target);
+                crate::workspace::managed::verify_meta(
+                    &self.dirs,
+                    &team,
+                    &config.team(&team)?.repo.meta_branch,
+                )?;
+                Some(self.dirs.team_meta(&team).join("rules.md"))
+            }
+            crate::config::PromptScope::Agent => None,
+        };
+        let path = config.prompt_path(&self.dirs, scope, target)?;
+        if managed_rule.as_ref() == Some(&path) && !path.try_exists()? && previous.is_empty() {
             let mut new = tempfile::NamedTempFile::new_in(
                 path.parent()
                     .ok_or_else(|| crate::Error::Config("缺少规则目录".into()))?,

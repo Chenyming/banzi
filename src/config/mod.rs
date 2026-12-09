@@ -207,12 +207,27 @@ impl Config {
                 }
             }
         }
-        let private_paths: Vec<_> = teams
-            .keys()
-            .filter(|id| valid_name(id.as_str()))
-            .flat_map(|id| [dirs.team_meta(id), dirs.team_repo(id)])
-            .map(|path| path.canonicalize().or_else(|_| std::path::absolute(&path)))
-            .collect::<std::io::Result<_>>()?;
+        let mut private_paths = Vec::new();
+        if check_fs {
+            for (id, entry) in teams.iter_mut().filter(|(id, _)| valid_name(id.as_str())) {
+                for path in [dirs.team_meta(id), dirs.team_repo(id)] {
+                    match canonicalize_planned_dir(&path) {
+                        Ok(resolved) => private_paths.push(resolved),
+                        Err(e) => {
+                            let message = format!("受管目录 {} 无法解析：{e}", path.display());
+                            match entry {
+                                TeamEntry::Ok(_) => {
+                                    *entry = TeamEntry::Broken {
+                                        errors: vec![message],
+                                    }
+                                }
+                                TeamEntry::Broken { errors } => errors.push(message),
+                            }
+                        }
+                    }
+                }
+            }
+        }
         for (id, entry) in &mut teams {
             let TeamEntry::Ok(team) = entry else {
                 continue;
@@ -332,6 +347,33 @@ impl GlobalConfig {
                     .and_then(|agent| agent.description.as_deref())
             })
             .unwrap_or_default()
+    }
+}
+
+/// 首次建仓前，沿真实存在的祖先解析路径，缺少的普通目录名保留原顺序。
+fn canonicalize_planned_dir(path: &Path) -> std::io::Result<std::path::PathBuf> {
+    let path = std::path::absolute(path)?;
+    let mut ancestor = path.as_path();
+    loop {
+        match ancestor.symlink_metadata() {
+            Ok(_) => {
+                let resolved = ancestor.canonicalize()?;
+                if !resolved.metadata()?.is_dir() {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::NotADirectory,
+                        ancestor.display().to_string(),
+                    ));
+                }
+                let suffix = path.strip_prefix(ancestor).map_err(std::io::Error::other)?;
+                return Ok(resolved.join(suffix));
+            }
+            Err(e)
+                if e.kind() == std::io::ErrorKind::NotFound && ancestor.file_name().is_some() =>
+            {
+                ancestor = ancestor.parent().ok_or(e)?;
+            }
+            Err(e) => return Err(e),
+        }
     }
 }
 

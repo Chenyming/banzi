@@ -1123,6 +1123,29 @@ async fn standalone_worktree_sessions_keep_separate_working_directories_on_resum
         "name='demo'\nrepo.url='./fixture'\n[[members]]\nid='dev'\nagent='dev'\nmode='worktree'\nmax_instances=2\n",
     ).unwrap();
     assert!(orch.reload_config().unwrap().broken_teams.is_empty());
+    let team = "demo".into();
+    let repo = orch.dirs.team_repo(&team);
+    let trees = || banzi::workspace::git::run_ok(&repo, &["worktree", "list", "--porcelain"]);
+    let before = trees().await.unwrap();
+    h.services.store.conn().execute_batch("CREATE TRIGGER fail_registration BEFORE INSERT ON sessions BEGIN SELECT RAISE(ABORT, 'registration failed'); END;").unwrap();
+    assert!(
+        h.client
+            .call::<_, Value>(m::SESSIONS_CREATE, &json!({"team":"demo","member":"dev"}))
+            .await
+            .is_err()
+    );
+    h.services
+        .store
+        .conn()
+        .execute_batch("DROP TRIGGER fail_registration")
+        .unwrap();
+    assert_eq!(trees().await.unwrap(), before);
+    assert_eq!(
+        std::fs::read_dir(orch.dirs.team(&team).join("direct-worktrees"))
+            .unwrap()
+            .count(),
+        0
+    );
     let mut sessions = Vec::new();
     for _ in 0..2 {
         let session = call(
@@ -1141,6 +1164,23 @@ async fn standalone_worktree_sessions_keep_separate_working_directories_on_resum
     let (id, cwd) = &sessions[0];
     std::fs::write(cwd.join("private.txt"), "第一份工作区").unwrap();
     assert!(!sessions[1].1.join("private.txt").exists());
+    let head = |path| banzi::workspace::git::run_ok(path, &["rev-parse", "HEAD"]);
+    banzi::workspace::git::run_ok(
+        cwd,
+        &[
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "Session work",
+        ],
+    )
+    .await
+    .unwrap();
+    let commit = head(cwd).await.unwrap();
     h.services.host.stop(&id.as_str().into()).await.unwrap();
     prompt(&mut h, id, "继续").await;
     let resumed = call(&mut h.client, m::SESSIONS_GET, json!({"session":id})).await;
@@ -1149,6 +1189,19 @@ async fn standalone_worktree_sessions_keep_separate_working_directories_on_resum
         std::fs::read_to_string(cwd.join("private.txt")).unwrap(),
         "第一份工作区"
     );
+    assert_eq!(head(cwd).await.unwrap(), commit);
+    h.services.host.stop(&id.as_str().into()).await.unwrap();
+    std::fs::rename(cwd, cwd.with_file_name("saved")).unwrap();
+    let error = h
+        .client
+        .call::<_, Value>(
+            m::SESSIONS_PROMPT,
+            &json!({"session":id,"content":[{"type":"text","text":"继续"}]}),
+        )
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("私有工作树缺失"), "{error}");
+    assert!(!cwd.exists());
 }
 
 #[tokio::test]

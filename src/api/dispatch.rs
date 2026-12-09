@@ -366,7 +366,13 @@ pub async fn dispatch(
         }
         m::PROMPTS_SAVE => {
             let p: PromptSaveParams = parse(params)?;
-            json(orch.save_prompt(p.file.scope, &p.file.target, &p.previous, &p.content)?)
+            let orch = services.orchestrator.clone();
+            tokio::task::spawn_blocking(move || {
+                orch.save_prompt(p.file.scope, &p.file.target, &p.previous, &p.content)
+            })
+            .await
+            .map_err(anyhow::Error::from)??;
+            json(())
         }
         m::SKILLS_CATALOG => {
             let p: TeamMemberParams = parse(params)?;
