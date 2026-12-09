@@ -4,6 +4,7 @@
 //! 每实现一个方法分组,就在这里(或新的测试文件里)加一条端到端用例;
 //! 最后一个用例里的“尚未实现”断言会随之失败,届时改成真实行为的断言。
 
+mod support;
 use banzi::api::dispatch::Services;
 use banzi::api::methods;
 use banzi::api::types::TeamSummary;
@@ -30,17 +31,18 @@ agent = "fake-dev"
 
 const TEAM: &str = r#"
 name = "demo"
+repo.url = "./fixture"
+repo.commands.check = "true"
 
 [roots.src]
 path = "ROOT_PATH"
 max_access = "write"
-commands = { check = "true" }
+
 
 [[members]]
 id = "dev"
 agent = "fake-dev"
 description = "开发"
-workdir = "src"
 mode = "worktree"
 tools = ["check"]
 
@@ -78,7 +80,8 @@ async fn start() -> Harness {
     .unwrap();
 
     // 登记目录与任务目录互相独立，便于检查文件访问范围。
-    let config = Config::load(&dirs, false).unwrap();
+    support::init_repo(&dirs.config.join("fixture"));
+    let config = Config::load_with(&dirs, false, banzi::workspace::managed::prepare).unwrap();
     let store = Store::open(&dirs.sqlite()).unwrap();
     let services = banzi::daemon::build(dirs.clone(), ConfigHandle::fixed(dirs, config), store);
 
@@ -459,6 +462,8 @@ async fn list_pages_keep_filters_and_internal_full_scans() {
 async fn cli_and_acp_follow_list_pages() {
     let h = paginated_harness().await;
     let cli = tokio::process::Command::new(env!("CARGO_BIN_EXE_banzi"))
+        .arg("--data-dir")
+        .arg(&h.services.orchestrator.dirs.data)
         .arg("--config-dir")
         .arg(&h.services.orchestrator.dirs.config)
         .args(["--json", "tasks", "list"])
@@ -486,6 +491,8 @@ async fn cli_and_acp_follow_list_pages() {
         )
         .unwrap();
     let mut bridge = tokio::process::Command::new(env!("CARGO_BIN_EXE_banzi"))
+        .arg("--data-dir")
+        .arg(&h.services.orchestrator.dirs.data)
         .arg("--config-dir")
         .arg(&h.services.orchestrator.dirs.config)
         .args(["acp", "--team", "demo"])

@@ -24,11 +24,15 @@ fn allowed(services: &Services, path: &str) -> Result<PathBuf> {
                     return Ok(path);
                 }
             }
-            let tasks = services.orchestrator.dirs.team(id).join("tasks");
-            if let Ok(tasks) = tasks.canonicalize()
-                && path.starts_with(tasks)
-            {
-                return Ok(path);
+            let team_dir = services.orchestrator.dirs.team(id);
+            for name in ["tasks", "direct-worktrees"] {
+                if team_dir
+                    .join(name)
+                    .canonicalize()
+                    .is_ok_and(|dir| path.starts_with(dir))
+                {
+                    return Ok(path);
+                }
             }
         }
     }

@@ -32,15 +32,10 @@ pub struct ConfigHandle {
 impl ConfigHandle {
     pub fn load(dirs: Dirs) -> Result<Self> {
         let config = Config::load(&dirs, true)?;
-        let (changed, _) = watch::channel(0);
-        Ok(Self {
-            dirs,
-            current: Arc::new(RwLock::new(Arc::new(config))),
-            changed,
-        })
+        Ok(Self::fixed(dirs, config))
     }
 
-    /// 测试用:直接给一份配置,不监视文件。
+    /// 使用已经加载的配置创建首个快照。
     pub fn fixed(dirs: Dirs, config: Config) -> Self {
         let (changed, _) = watch::channel(0);
         Self {
@@ -63,15 +58,14 @@ impl ConfigHandle {
     }
 
     pub fn reload(&self) -> Result<ReloadOutcome> {
-        let outcome = self.reload_report();
+        let outcome = self.publish(Config::load(&self.dirs, true));
         match &outcome.error {
             Some(message) => Err(crate::error::Error::Config(message.clone())),
             None => Ok(outcome),
         }
     }
 
-    pub(crate) fn reload_report(&self) -> ReloadOutcome {
-        let loaded = Config::load(&self.dirs, true);
+    pub(crate) fn publish(&self, loaded: Result<Config>) -> ReloadOutcome {
         let mut current = self
             .current
             .write()

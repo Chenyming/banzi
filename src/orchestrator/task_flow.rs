@@ -14,7 +14,6 @@ use crate::store::events::{BusinessEvent, EventKind as EK};
 use crate::workspace::{git, shared};
 use rusqlite::params;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
 
 pub(super) fn task_required(task: Option<TaskId>) -> Result<TaskId> {
     task.ok_or_else(|| Error::InvalidParams("缺少 task".into()))
@@ -116,16 +115,17 @@ impl Orchestrator {
         let approval = params
             .plan_approval
             .unwrap_or(team.superagent.plan_approval);
-        let mut bases = BTreeMap::new();
-        for (name, root) in &team.roots {
-            let path = crate::paths::expand_tilde(&root.path);
-            if git::run(&path, &["rev-parse", "--is-inside-work-tree"])
-                .await?
-                .success
-            {
-                bases.insert(name.clone(),json!({"branch":git::current_branch(&path).await?,"commit":git::run_ok(&path,&["rev-parse","HEAD"]).await?.trim()}));
-            }
-        }
+        let repo = self.dirs.team_repo(&params.team);
+        let base = git::run_ok(
+            &repo,
+            &[
+                "rev-parse",
+                "--verify",
+                &format!("refs/heads/{}^{{commit}}", team.repo.branch),
+            ],
+        )
+        .await?;
+        let bases = json!({(crate::config::MANAGED_REPO): {"branch":team.repo.branch,"commit":base.trim()}});
         let title = params
             .title
             .unwrap_or_else(|| text.chars().take(80).collect());
@@ -366,7 +366,11 @@ impl Orchestrator {
                 .ok_or_else(|| Error::NotFound(member.to_string()))?
                 .skills
         };
-        let catalog = crate::skills::catalog(&config.global.skills, team.skills.source).await?;
+        let catalog = crate::skills::catalog(
+            &config.global.skills,
+            &self.dirs.team_meta(team_id).join("skills"),
+        )
+        .await?;
         Ok(json!({"items":catalog,"selected":selected,"inherited":agent.skills}))
     }
 
@@ -424,7 +428,7 @@ impl Orchestrator {
             let root = self.dirs.member_skills(team_id, &member);
             let prepared = crate::skills::prepare_sync(
                 &config.global.skills,
-                team.skills.source,
+                &self.dirs.team_meta(team_id).join("skills"),
                 &names,
                 &root,
             )

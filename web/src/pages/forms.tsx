@@ -95,10 +95,10 @@ export function CreateSession({ teams, close, complete }: { teams: Team[]; close
     submit={() => rpc<Session>('sessions/create', { team: name, member: id, title: title.trim() || undefined, workdir: root || undefined })}>
     <div className="field"><span>Team</span><Picker label="选择 Team" value={name} options={options.map(item => ({ value: item.name, label: item.name }))}
       change={value => { setTeam(value); setMember(''); setRoot('') }} /></div>
-    <div className="field"><span>成员</span><Picker label="选择成员" value={id} options={(team?.members ?? []).map(item => ({ value: item.id, label: item.id }))} change={setMember} /></div>
-    <div className="field"><span>工作路径</span><Picker label="选择工作路径" value={root || '__default__'}
+    <div className="field"><span>成员</span><Picker label="选择成员" value={id} options={(team?.members ?? []).map(item => ({ value: item.id, label: item.id }))} change={value => {setMember(value); setRoot('')}} /></div>
+    {team?.members.find(item => item.id === id)?.mode !== 'worktree' && <div className="field"><span>工作路径</span><Picker label="选择工作路径" value={root || '__default__'}
       options={[{ value: '__default__', label: '使用配置的默认路径' }, ...(team?.roots ?? []).map(item => ({ value: item.name, label: item.name }))]}
-      change={value => setRoot(value === '__default__' ? '' : value)} /></div>
+      change={value => setRoot(value === '__default__' ? '' : value)} /></div>}
     <label>标题<input placeholder="可选" value={title} onChange={e => setTitle(e.target.value)} /></label>
   </FormDialog>
 }
@@ -122,12 +122,12 @@ export function AssignDialog({ tree, team, request, continuation, close }: {
     complete={() => { reloadResource(`task:${tree.task.id}`); toast.success('分派已提交') }}>
     {request && <div className="notice warning"><span>请求 {request.id} · 来自 {request.requester}</span><pre className="payload">{display(request.args)}</pre></div>}
     <div className="field"><span>成员</span><Picker label="选择成员" value={member} options={members.map(item => ({ value: item.id, label: item.id }))}
-      change={value => { setMember(value); setContinue('') }} /></div>
+      change={value => { setMember(value); setContinue(''); setRoot('') }} /></div>
     <label>任务说明<textarea value={brief} onChange={e => setBrief(e.target.value)} rows={4} required /></label>
     <label>完成标准<input value={criteria} placeholder="可选" onChange={e => setCriteria(e.target.value)} /></label>
-    <div className="field"><span>工作路径</span><Picker label="选择工作路径" value={root || '__default__'}
+    {team?.members.find(item => item.id === member)?.mode !== 'worktree' && <div className="field"><span>工作路径</span><Picker label="选择工作路径" value={root || '__default__'}
       options={[{ value: '__default__', label: '使用配置的默认路径' }, ...(team?.roots ?? []).map(item => ({ value: item.name, label: item.name }))]}
-      change={value => setRoot(value === '__default__' ? '' : value)} /></div>
+      change={value => setRoot(value === '__default__' ? '' : value)} /></div>}
     <details className="detail"><summary>续接或审查已有分派</summary>
       <div className="stack">
         <div className="field"><span>续接分派</span><Picker label="续接分派" value={continueOf || '__none__'}

@@ -92,14 +92,25 @@ impl Orchestrator {
         if member.role.is_some() {
             return Err(Error::Denied("记忆管理员由任务结束流程启动".into()));
         }
-        let root = p
-            .workdir
-            .clone()
-            .or_else(|| member.workdir.clone())
-            .ok_or_else(|| Error::InvalidParams("通用成员必须指定 workdir".into()))?;
-        if !member.candidate_workdirs().any(|n| n == root) {
-            return Err(Error::Denied("工作目录不在成员范围内".into()));
-        }
+        let root = if member.mode == Some(WriteMode::Worktree) {
+            if p.workdir
+                .as_deref()
+                .is_some_and(|name| name != crate::config::MANAGED_REPO)
+            {
+                return Err(Error::Denied("工作树由系统按实例分配".into()));
+            }
+            crate::config::MANAGED_REPO.to_owned()
+        } else {
+            let root = p
+                .workdir
+                .clone()
+                .or_else(|| member.workdir.clone())
+                .ok_or_else(|| Error::InvalidParams("通用成员必须指定 workdir".into()))?;
+            if !member.candidate_workdirs().any(|n| n == root) {
+                return Err(Error::Denied("工作目录不在成员范围内".into()));
+            }
+            root
+        };
         if let Some(request) = &request {
             if !member.capabilities.contains(&request.capability) {
                 return Err(Error::Denied(format!(
@@ -383,28 +394,6 @@ impl Orchestrator {
             .ok_or_else(|| Error::InvalidState("任务没有此路径的 Git 基准".into()))
     }
 
-    async fn worktree_base(
-        &self,
-        task: &TaskInfo,
-        root: &str,
-        source: &std::path::Path,
-    ) -> Result<String> {
-        if let Some((_, commit)) = self.saved_base(task, root)? {
-            return Ok(commit);
-        }
-        // 调度持有 launching 锁。只补登记这个新仓库，不修改已有分支。
-        let branch = git::current_branch(source).await?;
-        let commit = git::run_ok(source, &["rev-parse", "HEAD"])
-            .await?
-            .trim()
-            .to_owned();
-        let patch = json!({(root): {"branch":branch,"commit":commit}});
-        self.store.conn().execute(
-            "UPDATE tasks SET base_branches=json_patch(base_branches,?) WHERE id=?",
-            params![patch.to_string(), id(task.id.as_str(), "t_")?],
-        )?;
-        Ok(commit)
-    }
     async fn start_assignment(&self, task: &TaskInfo, a: &AssignmentInfo) -> Result<()> {
         let config = self.config.current();
         let team = config.team(&task.team)?;
@@ -512,11 +501,20 @@ impl Orchestrator {
             .workdir
             .as_deref()
             .ok_or_else(|| Error::InvalidParams("缺少工作目录".into()))?;
-        let root = team
-            .roots
-            .get(root_name)
-            .ok_or_else(|| Error::Config("工作目录已删除".into()))?;
-        let source = crate::paths::expand_tilde(&root.path);
+        if (root_name == crate::config::MANAGED_REPO) != (member.mode == Some(WriteMode::Worktree))
+        {
+            return Err(Error::Config("成员工作目录模式已变化，请重新分派".into()));
+        }
+        let external = team.roots.get(root_name);
+        let source = if root_name == crate::config::MANAGED_REPO {
+            self.dirs.team_repo(&task.team)
+        } else {
+            crate::paths::expand_tilde(
+                &external
+                    .ok_or_else(|| Error::Config("工作目录已删除".into()))?
+                    .path,
+            )
+        };
         let rules = team.rules_text.clone();
         let (_, agent) = config.global.agent_for(team, a.member.as_str())?;
         let request = p
@@ -543,10 +541,7 @@ impl Orchestrator {
             match member.mode.unwrap_or(WriteMode::Read) {
                 WriteMode::Read => source.clone(),
                 WriteMode::Worktree => {
-                    if root.max_access != Access::Write {
-                        return Err(Error::Denied("工作目录不可写".into()));
-                    }
-                    let base = self.worktree_base(task, root_name, &source).await?;
+                    let (_, base) = self.base(task, crate::config::MANAGED_REPO)?;
                     let path = if let Some(request) = &request {
                         self.dirs
                             .task(&task.team, &task.id)
@@ -572,7 +567,8 @@ impl Orchestrator {
                          AND json_extract(data,'$.path')=? AND json_extract(data,'$.setup_required')=1",
                         [path.to_string_lossy().as_ref()], |row| row.get(0),
                     ).optional()?;
-                    let setup = root
+                    let setup = team
+                        .repo
                         .setup_hook
                         .as_deref()
                         .filter(|_| !exists || pending_add.is_some());
@@ -604,6 +600,8 @@ impl Orchestrator {
                     path
                 }
                 WriteMode::Direct => {
+                    let root =
+                        external.ok_or_else(|| Error::Config("直接写入需要外部目录".into()))?;
                     if root.direct_write != crate::config::DirectWrite::Exclusive
                         || root.max_access != Access::Write
                     {

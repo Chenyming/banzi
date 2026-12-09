@@ -97,8 +97,14 @@ impl Dirs {
     pub fn team(&self, team: &TeamId) -> PathBuf {
         self.data.join("teams").join(team.as_str())
     }
+    pub fn team_repo(&self, team: &TeamId) -> PathBuf {
+        self.team(team).join("repo")
+    }
+    pub fn team_meta(&self, team: &TeamId) -> PathBuf {
+        self.team(team).join("meta")
+    }
     pub fn team_memory(&self, team: &TeamId) -> PathBuf {
-        self.team(team).join("memory")
+        self.team_meta(team).join("memory")
     }
     pub fn member_home(&self, team: &TeamId, member: &MemberId) -> PathBuf {
         self.team(team).join("homes").join(member.as_str())

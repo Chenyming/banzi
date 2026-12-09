@@ -18,6 +18,7 @@ pub mod cleanup;
 pub mod command;
 pub mod direct;
 pub mod git;
+pub mod managed;
 pub mod merge;
 pub mod shared;
 pub mod worktree;

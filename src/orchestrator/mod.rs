@@ -141,11 +141,19 @@ impl Orchestrator {
         Ok(agent.system_prompt(&instructions).unwrap_or_default())
     }
     pub fn prompt_file(&self, scope: crate::config::PromptScope, target: &str) -> Result<String> {
-        Ok(std::fs::read_to_string(
-            self.config
-                .current()
-                .prompt_path(&self.dirs, scope, target)?,
-        )?)
+        let path = self
+            .config
+            .current()
+            .prompt_path(&self.dirs, scope, target)?;
+        match std::fs::read_to_string(path) {
+            Err(e)
+                if matches!(scope, crate::config::PromptScope::Team)
+                    && e.kind() == std::io::ErrorKind::NotFound =>
+            {
+                Ok(String::new())
+            }
+            other => Ok(other?),
+        }
     }
 
     pub fn save_prompt(
@@ -163,8 +171,20 @@ impl Orchestrator {
         let path = self
             .config
             .current()
-            .prompt_path(&self.dirs, scope, target)?
-            .canonicalize()?;
+            .prompt_path(&self.dirs, scope, target)?;
+        if matches!(scope, crate::config::PromptScope::Team)
+            && !path.exists()
+            && previous.is_empty()
+        {
+            let mut new = tempfile::NamedTempFile::new_in(
+                path.parent()
+                    .ok_or_else(|| crate::Error::Config("缺少规则目录".into()))?,
+            )?;
+            new.write_all(content.as_bytes())?;
+            new.persist_noclobber(path).map_err(|e| e.error)?;
+            return Ok(());
+        }
+        let path = path.canonicalize()?;
         if std::fs::read_to_string(&path)? != previous {
             return Err(crate::Error::InvalidState(
                 "规则已被修改，请重新读取后保存".into(),
@@ -186,7 +206,9 @@ impl Orchestrator {
             .reloading
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let outcome = self.config.reload_report();
+        let outcome = self
+            .config
+            .publish(crate::workspace::managed::load(&self.dirs));
         if outcome.ok {
             self.notifier.reload(&self.config.current().global.notify);
         }

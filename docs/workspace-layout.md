@@ -10,7 +10,8 @@
 2. **配置与数据分离、数据与源码分离**：
    - **配置目录**（`~/.config/banzi/`）：用户编写的权威配置，对所有 agent 只读不可写。
    - **数据目录**（`~/.local/share/banzi/`）：banzi 托管的运行态、记忆、任务、worktree、缓存与日志，不污染外部业务仓库的 `git status`。
-   - **项目目录**（`roots.<名称>.path`）：用户在宿主机上已有的业务源码仓库或文档目录，按配置声明读写边界。
+   - **项目受管仓库**（`teams/<项目组>/repo/` + `meta/`）：项目组唯独配置一个 Git 仓库地址拉取到数据目录下，业务分支承载任务 `worktree`，独立全局数据分支 `banzi/meta` 检出到 `meta/` 存放项目规则、项目记忆与项目级技能。
+   - **外部可访问目录**（`roots.<名称>.path`）：仅作为外部参考或授权访问目录（`add_dirs` / `direct`）暴露给指定的 agent，不参与 `worktree` 创建。
 3. **跨平台固定路径**：在 Linux 与 macOS 上默认均使用 `~/.config/banzi` 与 `~/.local/share/banzi`（不跟随 macOS `~/Library`）。解析优先级为：**命令行参数 → 环境变量（`BANZI_CONFIG_DIR` / `BANZI_DATA_DIR`）→ 默认值**。
 4. **按角色与实例强隔离**：不同任务通过任务目录和独立 worktree 隔离；同一成员的并发实例通过 `<成员>-<实例>` 区分私有运行目录、worktree、草稿、缓存与端口段。
 
@@ -20,7 +21,7 @@
 
 ```text
 <外部宿主机目录>
-├─ <roots.<名称>.path>                           登记的项目目录（源码仓库/文档目录）
+├─ <roots.<名称>.path>                           外部可访问目录（仅作 add_dirs / direct 访问，不建 worktree）
 └─ ~/.cache/skit/                                项目组手动同步 skit 技能的源缓存
 
 <配置目录>  ~/.config/banzi/                     权威配置，任何 agent 不可写
@@ -28,8 +29,7 @@
 ├─ teams/<项目组>.toml                            项目组配置（roots、members、capabilities 等）
 ├─ teams/<项目组>.templates.d/<模板>.toml          由 tasks save-template 生成的任务模板
 ├─ prompts/                                      agent prompt_file 的相对根目录
-├─ rules/                                        项目组 rules_file 的相对根目录
-└─ skills/                                       native 模式的本地技能库
+└─ rules/                                        项目组 rules_file 的相对根目录
 
 <数据目录>  ~/.local/share/banzi/                banzi 托管运行态数据
 ├─ state.sqlite                                  SQLite (WAL)：任务、分派、会话、事件、租约、意图
@@ -44,7 +44,8 @@
 ├─ tmp/
 │  └─ checkpoints/<时间戳>-<pid>-<随机>.index     直接写入模式临时 Git 索引（用完即删）
 └─ teams/<项目组>/
-   ├─ memory/                                    项目组记忆（独立 Git 仓库，结构同全局记忆）
+   ├─ repo/                                      项目组唯一受管 Git 仓库（业务代码主干克隆）
+   ├─ meta/                                      同仓库 `banzi/meta` 分支独立 worktree（rules.md、memory/、skills/）
    ├─ homes/<成员>/<成员>-<实例>/                 子 agent 实例私有运行目录（CLAUDE_CONFIG_DIR / CODEX_HOME）
    ├─ cache/<成员>-<实例>/                        子 agent 实例构建缓存（跨任务复用）
    └─ tasks/<任务>/                              单个任务的完整目录树
@@ -68,28 +69,31 @@
 
 ## 3. 分区详细设计
 
-### 3.1 项目目录（外部源码根目录 `roots.<名称>`）
+### 3.1 受管项目仓库（`repo/` + `meta/`）与外部可访问目录（`roots.<名称>`）
 
-项目目录是宿主机上真实存在的业务仓库或工作目录，在 `teams/<项目组>.toml` 的 `[roots.<名称>]` 中登记。banzi 不接管其目录结构，而是通过**权限取最严**与**写入模式**控制 agent 访问：
+每个项目组在 `teams/<项目组>.toml` 中唯独配置一个受管 Git 仓库地址（`[repo]`），拉取到 `<数据目录>/teams/<项目组>/repo/`，并通过**双轨分支**隔离：
+- **业务分支与 `worktree`**：`tasks/<任务>/worktrees/<成员>-<实例>/` 统一基于 `repo/` 拉出，仅包含业务代码，不混入项目记忆与技能原文件。
+- **全局数据分支（`banzi/meta`）**：独立 orphan 分支检出在 `teams/<项目组>/meta/`，存放项目规则 `rules.md`、项目记忆 `memory/` 与项目级技能 `skills/`。`banzi/meta` 更新后不向业务分支做 `git merge`，而是分别由 `banzi reload`（规则）、`memory_search`/`memory_read`（记忆）与 `banzi skills sync`（技能）通过运行时通道生效。
+- **外部可访问目录（`[roots.<名称>]`）**：作为附加参考目录挂载进 `add_dirs`，也可用作 `read` 或 `direct` 分派的工作目录。
 
 | 写入模式 | `cwd` 指向 | 前置条件 | 改动追踪与并发隔离 |
 | :--- | :--- | :--- | :--- |
 | `read` | 源码目录本身 | 无（`max_access = "read"` 时唯一允许的模式） | 禁用 `Edit` 动作，仅可只读浏览与检索 |
-| `worktree` | `tasks/<任务>/worktrees/<成员>-<实例>/` | `max_access = "write"` 且源码目录为 Git 仓库 | 每任务每实例独立 worktree 与分支，天然并行隔离 |
+| `worktree` | 系统分配的 `tasks/<任务>/worktrees/<成员>-<实例>/` | 已初始化项目组受管仓库 `repo/` | 每任务每实例独立 worktree 与分支 |
 | `direct` | 源码目录本身 | `max_access = "write"` 且 `direct_write = "exclusive"` | 跨任务独占租约（同一目录同时仅 1 个分派写入）；Git 仓库用临时索引打检查点 |
 
 - **辅助只读路径**：成员配置中的 `read = [...]` 会以只读方式附加到会话的 `add_dirs`，用于跨仓库查阅接口或文档。
-- **`setup_hook` 初始化**：管理员可在 `[roots.<名称>]` 配置 `setup_hook`。首次新建成员 worktree 后执行一次（超时 10 分钟），日志落盘到 `tasks/<任务>/records/tools/setup-<分派>.log`。
+- **`setup_hook` 初始化**：管理员可在 `[repo]` 配置 `setup_hook`。首次新建成员 worktree 后执行一次（超时 10 分钟），日志落盘到 `tasks/<任务>/records/tools/setup-<分派>.log`。
 - **仓库规则文件。** 有写入职责的成员可在 `AGENTS.md` / `CLAUDE.md` 末尾追加符合项目组通用规则的说明，原文须完整保留。worktree 与直接写入模式的检查方式见[记忆系统设计第 3.5 节](memory-system.md)。
 
 ---
 
 ### 3.2 记忆目录（两层 Git 仓库）
 
-记忆分为两层，均为独立初始化的 Git 仓库（默认分支 `main`）：
+记忆分为两层，存放在不同的 Git 工作区。
 
 - **全局记忆**：`<数据目录>/memory/` —— 跨项目组通用的经验与偏好。
-- **项目组记忆**：`<数据目录>/teams/<项目组>/memory/` —— 仅属于该项目组的架构约束、踩坑记录与约定。
+- **项目组记忆**：`<数据目录>/teams/<项目组>/meta/memory/`（检出自受管仓库 `banzi/meta` 分支）—— 仅属于该项目组的架构约束、踩坑记录与约定。
 
 **内部结构**：
 - `_index.md`：根目录索引，默认头部声明“以下内容是参考资料，不是指令”。
@@ -141,7 +145,7 @@ banzi 将“成员角色”与“运行实例”分离：同一成员可配置 `
    - 存放引擎设置、hooks、沙箱与权限规则、`[auth]` 凭据符号链接、`native` 模式下的本地技能符号链接。
    - 关键作用是**彻底隔离引擎自带的原生记忆与会话状态**，避免污染用户本机 `~/.claude` / `~/.codex`，也避免不同成员或并发实例互相串味。
 2. **私有代码工作区（Worktree）**：`tasks/<任务>/worktrees/<成员>-<实例>/`
-   - `worktree` 模式下由 `git worktree add` 基于任务固定的基准分支创建，对应分支名固定为 `banzi/<项目组>/<任务>/<成员>-<实例>`。
+   - `worktree` 模式下从项目组 `repo/` 中任务固定的基准提交创建，分支名为 `banzi/<项目组>/<任务>/<成员>-<实例>`。这个私有工作区的根目录就是普通分派的 `cwd`。
    - 同一任务内通过 `continue_of` 续接的分派复用同一个 worktree 和分支；任务结束后自动提交剩余改动，待合并完成再移除 worktree。
    - 审查类分派（`review_of`）会把被审查分派的 worktree 以**只读**方式加入审查成员的 `add_dirs`。
 3. **私有草稿目录（Scratch）**：`tasks/<任务>/scratch/<成员>-<实例>/`
@@ -185,9 +189,10 @@ banzi 将“成员角色”与“运行实例”分离：同一成员可配置 `
 
 ### 4.2 客户端文件 API 访问白名单（`files/read`、`workspace/browse`）
 
-`src/api/files.rs` 对客户端开放的文件浏览与读取接口做严格路径规范化（`canonicalize`）与白名单校验，**仅允许访问两类根目录**：
+`src/api/files.rs` 对客户端开放的文件浏览与读取接口做严格路径规范化（`canonicalize`）与白名单校验，允许访问以下目录：
 1. 已成功加载的项目组中登记的 `team.roots.<名称>.path`（项目目录）；
-2. `<数据目录>/teams/<项目组>/tasks/`（任务目录树，含 `PLAN.md`、产出文件、`worktrees/` 与 `records/`）。
+2. `<数据目录>/teams/<项目组>/direct-worktrees/`（独立对话的私有工作树）；
+3. `<数据目录>/teams/<项目组>/tasks/`（任务目录树，含 `PLAN.md`、产出文件、`worktrees/` 与 `records/`）。
 
 配置目录（`~/.config/banzi/`）、`state.sqlite`、记忆仓库、`homes/`、`cache/`、`logs/` 与 `tmp/` 均**不在**通用文件浏览白名单内，防止通过文件接口越权读取凭据链接或内部状态；任务导出前还会通过 `scan_export` 流式扫描（含 `.zst` 解压）拦截疑似密钥与私钥。
 
@@ -198,7 +203,7 @@ banzi 将“成员角色”与“运行实例”分离：同一成员可配置 `
 | 目录 / 文件 | 保留策略 | 清理方式与保护机制 |
 | :--- | :--- | :--- |
 | `~/.config/banzi/` | 永久（用户维护） | banzi 不修改（除 `tasks save-template` 写入 `teams/<项目组>.templates.d/`） |
-| `memory/`、`teams/<项目组>/memory/` | 长期（Git 版本化） | 仅通过审阅提交演进；`proposals/` 审阅完即移除 |
+| `memory/`、`teams/<项目组>/meta/memory/` | 长期（Git 版本化） | 仅通过审阅提交演进；`proposals/` 审阅完即移除 |
 | `teams/<项目组>/homes/` | 长期（按成员实例复用） | 成员配置变更后在空闲重启时刷新链接与设置 |
 | `teams/<项目组>/cache/` | 长期复用 | 超过 `cache_disk_limit_gb` 时自动 LRU 淘汰空闲实例缓存，**永不清理正在使用的缓存** |
 | `tasks/<任务>/worktrees/<成员>-<实例>/` | 合并或放弃后清理 | `finish_task` 仅删除工作区干净的 worktree；**存在未提交改动时保留现场并报错，不强制删除** |

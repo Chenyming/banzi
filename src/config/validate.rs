@@ -59,15 +59,19 @@ pub fn validate_team(global: &GlobalConfig, team: &TeamConfig, check_fs: bool) -
         errors.push(error.to_string());
     }
 
-    for (name, root) in &team.roots {
-        if let Some(hook) = &root.setup_hook {
-            if hook.trim().is_empty() {
-                errors.push(format!("路径 {name} 的 setup_hook 不能为空"));
-            }
-            if root.max_access == Access::Read {
-                errors.push(format!("只读路径 {name} 不支持 setup_hook"));
-            }
-        }
+    if team.repo.url.trim().is_empty() || team.repo.branch == team.repo.meta_branch {
+        errors.push("需要受管仓库地址及两个不同的分支".into());
+    }
+    if team
+        .repo
+        .setup_hook
+        .as_deref()
+        .is_some_and(|hook| hook.trim().is_empty())
+    {
+        errors.push("repo.setup_hook 不能为空".into());
+    }
+    if team.roots.contains_key(super::MANAGED_REPO) {
+        errors.push("外部目录不能使用受管仓库保留名称 @repo".into());
     }
 
     let mut tool_names = BTreeSet::new();
@@ -207,7 +211,7 @@ pub fn validate_team(global: &GlobalConfig, team: &TeamConfig, check_fs: bool) -
             }
             continue;
         }
-        if workdirs.is_empty() {
+        if workdirs.is_empty() && member.mode != Some(WriteMode::Worktree) {
             errors.push(format!("{who} 没有配置 workdir 或 workdirs"));
         }
         let Some(mode) = member.mode else {
@@ -215,28 +219,35 @@ pub fn validate_team(global: &GlobalConfig, team: &TeamConfig, check_fs: bool) -
             continue;
         };
 
+        if mode == WriteMode::Worktree {
+            if !workdirs.is_empty() {
+                errors.push(format!(
+                    "{who} 的私有工作树由系统分配，请移除 workdir 和 workdirs"
+                ));
+            }
+            for name in &member.tools {
+                if let Some(tool) = team.tool(name)
+                    && !team.repo.commands.contains_key(&tool.command)
+                {
+                    errors.push(format!(
+                        "{who} 的工具 {name} 引用的命令未登记在 repo.commands 中"
+                    ));
+                }
+            }
+        }
         // 权限取最严:模式不能超过路径允许的范围。
         for name in &workdirs {
             let Some(root) = team.roots.get(*name) else {
                 errors.push(format!("{who} 的工作目录引用了未登记的路径 {name}"));
                 continue;
             };
-            if mode != WriteMode::Read && root.max_access == Access::Read {
+            if mode == WriteMode::Direct && root.max_access == Access::Read {
                 errors.push(format!("{who}:路径 {name} 只读,只允许 read 模式"));
             }
             if mode == WriteMode::Direct && root.direct_write == DirectWrite::Off {
                 errors.push(format!(
                     "{who}:路径 {name} 不允许直接写入(direct_write = \"off\")"
                 ));
-            }
-            if check_fs {
-                let path = expand_tilde(&root.path);
-                if mode == WriteMode::Worktree && !path.join(".git").exists() {
-                    errors.push(format!(
-                        "{who}:worktree 模式要求路径 {name}({})是 Git 仓库",
-                        path.display()
-                    ));
-                }
             }
             // 工具引用的命令必须在每个可能的工作目录里都登记过。
             for tool_name in &member.tools {
@@ -321,6 +332,7 @@ mod tests {
         toml::from_str(&format!(
             r#"
             name = "t"
+            repo.url = "./fixture"
             [roots.src]
             path = "/tmp"
             max_access = "write"
@@ -339,23 +351,14 @@ mod tests {
     }
 
     #[test]
-    fn setup_hook_requires_nonempty_command_and_writable_root() {
-        for command in ["", "  \t"] {
-            let mut config = team("");
-            config.roots.get_mut("src").unwrap().setup_hook = Some(command.into());
-            config.roots.get_mut("spec").unwrap().setup_hook = Some("true".into());
-            let errors = validate_team(&global(), &config, false);
-            assert!(
-                errors
-                    .iter()
-                    .any(|error| error.contains("setup_hook 不能为空"))
-            );
-            assert!(
-                errors
-                    .iter()
-                    .any(|error| error.contains("只读路径 spec 不支持 setup_hook"))
-            );
-        }
+    fn setup_hook_requires_nonempty_command() {
+        let mut config = team("");
+        config.repo.setup_hook = Some(" ".into());
+        assert!(
+            validate_team(&global(), &config, false)
+                .iter()
+                .any(|e| e.contains("setup_hook 不能为空"))
+        );
     }
 
     #[test]
@@ -404,7 +407,7 @@ mod tests {
         );
         let errors = validate_team(&global(), &team, false);
         assert!(
-            errors.iter().any(|error| error.contains("只读")),
+            errors.iter().any(|error| error.contains("私有工作树")),
             "{errors:?}"
         );
         assert!(
@@ -448,12 +451,10 @@ mod tests {
             [[members]]
             id = "dev"
             agent = "p"
-            workdir = "src"
             mode = "worktree"
             [[members]]
             id = "nameless"
             agent = "lead"
-            workdir = "src"
             mode = "worktree"
             "#,
         );

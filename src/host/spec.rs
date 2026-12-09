@@ -160,6 +160,7 @@ mod tests {
         let team: TeamConfig = toml::from_str(
             r#"
             name = "zed"
+            repo.url = "./fixture"
             [[members]]
             id = "server-dev"
             agent = "p"

@@ -60,7 +60,7 @@ async fn setup_in_with_hook(
         json!({"version":2,"turns":turns}).to_string(),
     )
     .unwrap();
-    std::fs::write(dirs.teams_config_dir().join("demo.toml"),format!("name='demo'\n[roots.src]\npath='{}'\nmax_access='write'\n[superagent]\nmax_workers=1\n[[members]]\nid='dev'\nagent='dev'\nworkdir='src'\nmode='{mode}'\n",repo.display())).unwrap();
+    std::fs::write(dirs.teams_config_dir().join("demo.toml"),format!("name='demo'\n[repo]\nurl={0:?}\n[roots.src]\npath={0:?}\nmax_access='write'\n[superagent]\nmax_workers=1\n[[members]]\nid='dev'\nagent='dev'\nworkdir='src'\nmode='{mode}'\n",repo)).unwrap();
     if mode != "read" {
         let path = dirs.teams_config_dir().join("demo.toml");
         let mut text = std::fs::read_to_string(&path).unwrap();
@@ -87,17 +87,28 @@ name = "slow"
 description = "等待"
 command = "slow"
 "#);
+        if mode == "worktree" {
+            text = text
+                .replace("workdir='src'\n", "")
+                .replace("[roots.src.commands]", "[repo.commands]");
+        }
         std::fs::write(path, text).unwrap();
     }
     if let Some(command) = hook {
         let path = dirs.teams_config_dir().join("demo.toml");
         let text = std::fs::read_to_string(&path).unwrap().replace(
-            "[superagent]",
-            &format!("setup_hook = {}\n[superagent]", json!(command)),
+            "[roots.src]",
+            &format!("setup_hook = {}\n[roots.src]", json!(command)),
         );
         std::fs::write(path, text).unwrap();
     }
-    let config = Config::load(&dirs, false).unwrap();
+    let config = Config::load_with(&dirs, false, banzi::workspace::managed::prepare).unwrap();
+    config.team(&"demo".into()).unwrap();
+    let repo = if mode == "worktree" {
+        dirs.team_repo(&"demo".into())
+    } else {
+        repo
+    };
     let store = Store::open(&dirs.sqlite()).unwrap();
     let s = banzi::daemon::build(dirs.clone(), ConfigHandle::fixed(dirs, config), store);
     Harness { _dir: dir, s, repo }
@@ -390,7 +401,7 @@ async fn command_cancel_one_preserves_queue_authorization_and_terminal_events() 
     let h = setup(json!([{"steps":[{"type":"wait"}]}]), "worktree").await;
     let path = h.s.orchestrator.dirs.teams_config_dir().join("demo.toml");
     let mut config: toml::Value = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    config["roots"]["src"]["commands"]["slow"] =
+    config["repo"]["commands"]["slow"] =
         toml::Value::String("printf '%s\\n' \"$$\" > worker.pid; sleep 30".into());
     std::fs::write(path, toml::to_string(&config).unwrap()).unwrap();
     h.s.config.reload().unwrap();
@@ -591,7 +602,7 @@ async fn command_failures_wake_superagent_only_at_breaker_threshold() {
     ]), "worktree").await;
     let path = h.s.orchestrator.dirs.teams_config_dir().join("demo.toml");
     let mut config: toml::Value = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    config["roots"]["src"]["commands"]["print"] = toml::Value::String("false".into());
+    config["repo"]["commands"]["print"] = toml::Value::String("false".into());
     std::fs::write(path, toml::to_string(&config).unwrap()).unwrap();
     h.s.config.reload().unwrap();
     let task = h.s.orchestrator.create_task(me(), serde_json::from_value(json!({"team":"demo","prompt":"开发测试","driver":"superagent","plan_approval":false})).unwrap()).await.unwrap().id;
@@ -672,7 +683,7 @@ async fn shutdown_cancels_command_processes_and_rejects_new_workers() {
     let config_path = h.s.orchestrator.dirs.teams_config_dir().join("demo.toml");
     let mut config: toml::Value =
         toml::from_str(&std::fs::read_to_string(&config_path).unwrap()).unwrap();
-    config["roots"]["src"]["commands"]["slow"] =
+    config["repo"]["commands"]["slow"] =
         toml::Value::String("printf '%s\\n' \"$$\" > worker.pid; sleep 30".into());
     std::fs::write(config_path, toml::to_string(&config).unwrap()).unwrap();
     h.s.config.reload().unwrap();
@@ -1417,13 +1428,10 @@ async fn luna_parallel_harness() -> Harness {
     config["superagent"]["max_workers"] = toml::Value::Integer(2);
     config["members"].as_array_mut().unwrap()[0]["tools"] =
         toml::Value::Array(vec![toml::Value::String("check".into())]);
-    config["roots"]["src"]["commands"]
-        .as_table_mut()
-        .unwrap()
-        .insert(
-            "check".into(),
-            toml::Value::String("PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -v".into()),
-        );
+    config["repo"]["commands"].as_table_mut().unwrap().insert(
+        "check".into(),
+        toml::Value::String("PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -v".into()),
+    );
     config["tools"].as_array_mut().unwrap().push(toml::Value::try_from(json!({"name":"check","description":"运行 Python unittest,异步返回,请结束当前轮次等待系统唤醒给出结果","command":"check"})).unwrap());
     config["members"].as_array_mut().unwrap().push(
         toml::Value::try_from(json!({"id":"reader","agent":"dev","mode":"read","workdir":"src"}))
@@ -1825,7 +1833,7 @@ async fn luna_command_failure_opens_breaker_and_notifies_superagent() {
     .unwrap();
     let team = dirs.teams_config_dir().join("demo.toml");
     let mut config: toml::Value = toml::from_str(&std::fs::read_to_string(&team).unwrap()).unwrap();
-    config["roots"]["src"]["commands"]["check"] = toml::Value::String("false".into());
+    config["repo"]["commands"]["check"] = toml::Value::String("false".into());
     std::fs::write(team, toml::to_string(&config).unwrap()).unwrap();
     h.s.config.reload().unwrap();
     let orch = &h.s.orchestrator;
@@ -2672,7 +2680,7 @@ async fn capability_api_sets_replay_and_uses_an_isolated_worktree() {
     let dirs = h.s.orchestrator.dirs.clone();
     let path = dirs.teams_config_dir().join("demo.toml");
     let config = std::fs::read_to_string(&path).unwrap().replace(
-        "mode = \"read\"\ncapabilities = [\"build\"]",
+        "workdir = \"src\"\nmode = \"read\"\ncapabilities = [\"build\"]",
         "mode = \"worktree\"\ncapabilities = [\"build\"]",
     );
     std::fs::write(path, config).unwrap();
@@ -3239,15 +3247,19 @@ async fn handover_waits_behind_user_turn_and_resets_the_active_source() {
 }
 
 #[tokio::test]
-async fn skill_sync_skips_running_member_and_new_worktree_uses_current_commit() {
+async fn skill_sync_skips_running_member_and_new_worktree_uses_task_commit() {
     let h = setup(json!([]), "worktree").await;
     let task = create(&h, Driver::Me).await;
     let orch = &h.s.orchestrator;
     let config_file = orch.dirs.teams_config_dir().join("demo.toml");
-    let config = std::fs::read_to_string(&config_file)
-        .unwrap()
-        .replace("workdir='src'", "workdir='new'");
-    std::fs::write(&config_file,format!("{config}\n[roots.new]\npath={:?}\nmax_access='write'\n[roots.new.commands]\nprint='true'\nslow='true'\n",h.repo)).unwrap();
+    let external = h._dir.path().join("new-reference");
+    std::fs::create_dir(&external).unwrap();
+    let config = std::fs::read_to_string(&config_file).unwrap();
+    std::fs::write(
+        &config_file,
+        format!("{config}\n[roots.new]\npath={external:?}\nmax_access='read'\n"),
+    )
+    .unwrap();
     assert!(orch.reload_config().unwrap().broken_teams.is_empty());
     let git = |args| banzi::workspace::git::run_ok(&h.repo, args);
     git(&["commit", "--allow-empty", "-m", "later"])
@@ -3269,8 +3281,16 @@ async fn skill_sync_skips_running_member_and_new_worktree_uses_current_commit() 
             )
             .unwrap();
     let bases: Value = serde_json::from_str(&bases).unwrap();
-    assert_eq!(bases["new"]["commit"], head);
-    assert_ne!(bases["src"]["commit"], head);
+    assert_eq!(bases.as_object().unwrap().len(), 1);
+    let cwd = orch
+        .dirs
+        .task(&"demo".into(), &task)
+        .join("worktrees/dev-1");
+    let actual = banzi::workspace::git::run_ok(&cwd, &["rev-parse", "HEAD"])
+        .await
+        .unwrap();
+    assert_eq!(bases["@repo"]["commit"], actual.trim());
+    assert_ne!(actual.trim(), head);
     let rows = orch
         .sync_skills(me(), &"demo".into(), Some(MemberId::superagent()))
         .await
@@ -3328,7 +3348,7 @@ fi
     let team_config = std::fs::read_to_string(&path)
         .unwrap()
         .replace("[superagent]", "[superagent]\nskills=['demo']");
-    std::fs::write(path, format!("{team_config}\n[skills]\nsource='skit'\n")).unwrap();
+    std::fs::write(path, team_config).unwrap();
     let reload = orch.reload_config().unwrap();
     assert!(reload.ok && reload.broken_teams.is_empty());
 
@@ -3366,4 +3386,58 @@ fi
         .join("current/.manifest.json");
     let installed: Value = serde_json::from_slice(&std::fs::read(manifest).unwrap()).unwrap();
     assert_eq!(installed["skills"][0]["commit"], "newer");
+}
+
+#[tokio::test]
+async fn skill_sync_prefers_project_then_fetches_missing_names_from_skit() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = setup(json!([]), "worktree").await;
+    let orch = &h.s.orchestrator;
+    let dirs = &orch.dirs;
+    let team = TeamId::from("demo");
+    let meta = dirs.team_meta(&team);
+    let project = meta.join("skills/one");
+    let remote = h._dir.path().join("two");
+    for (name, path) in [("one", &project), ("two", &remote)] {
+        std::fs::create_dir_all(path).unwrap();
+        std::fs::write(
+            path.join("SKILL.md"),
+            format!("---\nname: {name}\n---\n{name}"),
+        )
+        .unwrap();
+    }
+    let response =
+        json!({"name":"two","content":"two","path":remote,"digest":"two","commit":"skit-version"});
+    let skit = h._dir.path().join("mock-skit");
+    std::fs::write(&skit,format!("#!/bin/sh\ncase \"$1:$2\" in\nsearch:) echo '{{\"skills\":[{{\"name\":\"one\",\"description\":\"skit 同名技能\"}},{{\"name\":\"two\"}}]}}';;\nload:two) echo '{response}';;\n*) exit 1;;\nesac\n")).unwrap();
+    std::fs::set_permissions(&skit, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let global = dirs.global_config();
+    let text = std::fs::read_to_string(&global).unwrap();
+    std::fs::write(global, format!("{text}\n[skills]\nskit={skit:?}\n")).unwrap();
+    let config = dirs.teams_config_dir().join("demo.toml");
+    let text = std::fs::read_to_string(&config)
+        .unwrap()
+        .replace("id='dev'", "id='dev'\nskills=['one','two']");
+    std::fs::write(config, text).unwrap();
+    assert!(orch.reload_config().unwrap().broken_teams.is_empty());
+    let member = MemberId::from("dev");
+    let catalog = orch.skill_catalog(&team, &member).await.unwrap();
+    assert_eq!(catalog["items"].as_array().unwrap().len(), 2);
+    assert_eq!(catalog["items"][0]["name"], "one");
+    assert_eq!(catalog["items"][0]["description"], "");
+    let result = orch
+        .sync_skills(me(), &team, Some(member.clone()))
+        .await
+        .unwrap();
+    assert_eq!(result[0]["status"], "synced", "{result:?}");
+    let published = dirs.member_skills(&team, &member).join("current");
+    assert_eq!(
+        std::fs::read(published.join("one/SKILL.md")).unwrap(),
+        std::fs::read(project.join("SKILL.md")).unwrap()
+    );
+    assert_eq!(
+        std::fs::read(published.join("two/SKILL.md")).unwrap(),
+        std::fs::read(remote.join("SKILL.md")).unwrap()
+    );
+    assert!(!dirs.team_repo(&team).join("skills/one/SKILL.md").exists());
 }

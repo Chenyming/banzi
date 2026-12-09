@@ -1,3 +1,4 @@
+mod support;
 use banzi::{
     config::{Config, TeamEntry},
     paths::Dirs,
@@ -12,6 +13,7 @@ fn files() -> (tempfile::TempDir, Dirs) {
     };
     std::fs::create_dir_all(dirs.teams_config_dir()).unwrap();
     std::fs::write(dirs.global_config(),"[engines.fake]\nadapter='fake'\n[agents.dev]\nengine='fake'\ndescription='测试'\n[superagent]\nagent='dev'\n").unwrap();
+    support::init_repo(&dirs.config.join("fixture"));
     (dir, dirs)
 }
 
@@ -38,7 +40,12 @@ async fn config_check_reads_disk_without_contacting_a_listening_socket() {
         format!("{global}\n[gateway]\nsocket={socket:?}\n"),
     )
     .unwrap();
-    std::fs::write(dirs.teams_config_dir().join("demo.toml"), "name='demo'").unwrap();
+    std::fs::write(
+        dirs.teams_config_dir().join("demo.toml"),
+        "name='demo'
+repo.url='./fixture'",
+    )
+    .unwrap();
 
     let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_banzi"));
     command
@@ -70,10 +77,16 @@ fn config_check_reports_all_broken_teams_and_global_load_errors() {
     std::fs::write(teams.join("syntax.toml"), "name=[").unwrap();
     std::fs::write(
         teams.join("files.toml"),
-        "name='files'\nrules_file='missing.md'",
+        "name='files'
+repo.url='./fixture'\nrules_file='missing.md'",
     )
     .unwrap();
-    std::fs::write(teams.join("valid.toml"), "name='valid'").unwrap();
+    std::fs::write(
+        teams.join("valid.toml"),
+        "name='valid'
+repo.url='./fixture'",
+    )
+    .unwrap();
     let output = config_check(&dirs, &["--json"]);
     assert_eq!(output.status.code(), Some(1));
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
@@ -122,7 +135,10 @@ fn config_directory_cannot_hide_inside_writable_root_via_symlink() {
     symlink(dir.path(), &alias).unwrap();
     std::fs::write(
         dirs.teams_config_dir().join("demo.toml"),
-        format!("name='demo'\n[roots.src]\npath={alias:?}\nmax_access='write'\n"),
+        format!(
+            "name='demo'
+repo.url='./fixture'\n[roots.src]\npath={alias:?}\nmax_access='write'\n"
+        ),
     )
     .unwrap();
     let config = Config::load(&dirs, true).unwrap();
@@ -153,7 +169,8 @@ fn missing_prompt_fails_global_reload_and_duplicate_team_is_visible() {
     for name in ["one", "two"] {
         std::fs::write(
             dirs.teams_config_dir().join(format!("{name}.toml")),
-            "name='demo'\n",
+            "name='demo'
+repo.url='./fixture'\n",
         )
         .unwrap();
     }
@@ -233,7 +250,8 @@ async fn saved_prompts_rules_and_memory_mounts_wait_for_explicit_reload() {
     std::fs::write(dirs.config.join("role.md"), "角色一").unwrap();
     std::fs::write(dirs.config.join("team.md"), "规则一").unwrap();
     let team_path = dirs.teams_config_dir().join("demo.toml");
-    let team_text = "name='demo'\nrules_file='team.md'\n[memory]\nblocks=['knowledge']";
+    let team_text = "name='demo'
+repo.url='./fixture'\nrules_file='team.md'\n[memory]\nblocks=['knowledge']";
     std::fs::write(&team_path, team_text).unwrap();
     let config = ConfigHandle::load(dirs.clone()).unwrap();
     let services = banzi::daemon::build(
@@ -335,7 +353,8 @@ async fn published_memory_blocks_preserve_external_directories_and_summarize_the
     std::fs::write(dirs.global_config(), config).unwrap();
     std::fs::write(
         dirs.teams_config_dir().join("demo.toml"),
-        "name='demo'\n[memory]\nblocks=['wiki','global','local','alias','parent']",
+        "name='demo'
+repo.url='./fixture'\n[memory]\nblocks=['wiki','global','local','alias','parent']",
     )
     .unwrap();
     let handle = ConfigHandle::load(dirs.clone()).unwrap();
@@ -390,5 +409,95 @@ async fn published_memory_blocks_preserve_external_directories_and_summarize_the
     assert_eq!(
         memory.read_block(&team, "local", "note.md").await.unwrap(),
         "条目"
+    );
+}
+
+#[tokio::test]
+async fn existing_metadata_updates_rules_and_keeps_business_history_separate() {
+    use banzi::{
+        ids::TeamId,
+        workspace::{git, managed, worktree},
+    };
+    let (_dir, dirs) = files();
+    let team = TeamId::from("demo");
+    let source = dirs.config.join("fixture");
+    git::run_ok(&source, &["switch", "--orphan", "banzi/meta"])
+        .await
+        .unwrap();
+    std::fs::write(source.join("rules.md"), "项目规则一").unwrap();
+    git::run_ok(&source, &["add", "rules.md"]).await.unwrap();
+    git::run_ok(
+        &source,
+        &[
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-m",
+            "Add team rules",
+        ],
+    )
+    .await
+    .unwrap();
+    git::run_ok(&source, &["switch", "main"]).await.unwrap();
+    std::fs::write(
+        dirs.teams_config_dir().join("demo.toml"),
+        "name='demo'\nrepo.url='./fixture'\n",
+    )
+    .unwrap();
+    let config = managed::load(&dirs).unwrap();
+    let first = &config.team(&team).unwrap().rules_text;
+    assert_eq!(first, "项目规则一");
+    let repo = dirs.team_repo(&team);
+    let meta = dirs.team_meta(&team);
+    assert!(!repo.join("rules.md").exists());
+    assert!(
+        !git::run(&repo, &["merge-base", "main", "banzi/meta"])
+            .await
+            .unwrap()
+            .success
+    );
+    let tree = dirs.team(&team).join("tasks/t_1/worktrees/dev-1");
+    worktree::ensure_detached(&repo, &tree, "main", Some(first))
+        .await
+        .unwrap();
+    let base = git::run_ok(&tree, &["rev-parse", "HEAD"]).await.unwrap();
+    std::fs::write(meta.join("rules.md"), "项目规则二").unwrap();
+    let updated = managed::load(&dirs).unwrap();
+    assert_eq!(updated.team(&team).unwrap().rules_text, "项目规则二");
+    assert_eq!(
+        std::fs::read_to_string(tree.join("AGENTS.md")).unwrap(),
+        "项目规则二"
+    );
+    assert_eq!(
+        git::run_ok(&tree, &["rev-parse", "HEAD"]).await.unwrap(),
+        base
+    );
+    assert!(git::is_clean(&tree).await.unwrap());
+    std::fs::write(tree.join("AGENTS.md"), "手动编辑").unwrap();
+    managed::load(&dirs).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(tree.join("AGENTS.md")).unwrap(),
+        "手动编辑"
+    );
+    let other = dirs.team(&team).join("tasks/t_2/worktrees/dev-1");
+    worktree::ensure_detached(&repo, &other, "main", None)
+        .await
+        .unwrap();
+    std::fs::write(other.join(".gitignore"), "!/AGENTS.md\n").unwrap();
+    managed::load(&dirs).unwrap();
+    assert!(!other.join("AGENTS.md").exists());
+
+    git::run_ok(&meta, &["reset", "--hard", "main"])
+        .await
+        .unwrap();
+    let broken = managed::load(&dirs).unwrap();
+    assert!(
+        broken
+            .team(&team)
+            .unwrap_err()
+            .to_string()
+            .contains("独立的提交历史")
     );
 }

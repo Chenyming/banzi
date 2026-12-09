@@ -258,8 +258,6 @@ pub struct SuperagentDefaults {
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SkillsConfig {
-    #[serde(default = "default_skill_library")]
-    pub local_library: String,
     #[serde(default = "default_skit")]
     pub skit: String,
     #[serde(default = "default_skit_cache")]
@@ -269,16 +267,12 @@ pub struct SkillsConfig {
 impl Default for SkillsConfig {
     fn default() -> Self {
         Self {
-            local_library: default_skill_library(),
             skit: default_skit(),
             cache: default_skit_cache(),
         }
     }
 }
 
-fn default_skill_library() -> String {
-    "~/.config/banzi/skills".into()
-}
 fn default_skit() -> String {
     "skit".into()
 }

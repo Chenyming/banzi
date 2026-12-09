@@ -1,4 +1,5 @@
 //! 配置、daemon、本机 socket、真实 fake 事件泵的会话闭环。
+mod support;
 use banzi::{
     api::{dispatch::Services, methods as m},
     cli::client::Client,
@@ -27,14 +28,15 @@ async fn harness(turns: Value) -> Harness {
         data: dir.path().join("data"),
     };
     std::fs::create_dir_all(dirs.teams_config_dir()).unwrap();
+    support::init_repo(&dirs.config.join("fixture"));
     std::fs::write(dirs.global_config(),"[engines.fake]\nadapter='fake'\nscript='scenario.json'\n[agents.dev]\nengine='fake'\ndescription='测试'\n[superagent]\nagent='dev'\n").unwrap();
     std::fs::write(
         dirs.config.join("scenario.json"),
         json!({"version":2,"turns":turns}).to_string(),
     )
     .unwrap();
-    std::fs::write(dirs.teams_config_dir().join("demo.toml"),format!("name='demo'\n[roots.src]\npath='{}'\nmax_access='write'\n[[members]]\nid='dev'\nagent='dev'\nworkdir='src'\nmode='read'\n",dir.path().display())).unwrap();
-    let config = Config::load(&dirs, false).unwrap();
+    std::fs::write(dirs.teams_config_dir().join("demo.toml"),format!("name='demo'\nrepo.url='./fixture'\n[roots.src]\npath='{}'\nmax_access='write'\n[[members]]\nid='dev'\nagent='dev'\nworkdir='src'\nmode='read'\n",dir.path().display())).unwrap();
+    let config = Config::load_with(&dirs, false, banzi::workspace::managed::prepare).unwrap();
     let store = Store::open(&dirs.sqlite()).unwrap();
     let services = banzi::daemon::build(dirs.clone(), ConfigHandle::fixed(dirs, config), store);
     let socket = dir.path().join("control.sock");
@@ -597,13 +599,14 @@ async fn acp_restart_case(mode: &str, real_codex: bool) {
     let socket = dir.path().join("daemon.sock");
     std::fs::create_dir_all(&repo).unwrap();
     std::fs::create_dir_all(dirs.teams_config_dir()).unwrap();
+    support::init_repo(&dirs.config.join("fixture"));
     let engine = if real_codex {
         "[engines.test]\nadapter='codex-app-server'\nversion='0.156.0'\n[agents.dev]\nengine='test'\nmodel='gpt-5.6-luna'\nthinking='low'\nmode='read-only'\noptions={project_doc_max_bytes=0}\n"
     } else {
         "[engines.test]\nadapter='fake'\n[agents.dev]\nengine='test'\n"
     };
     std::fs::write(dirs.global_config(),format!("[gateway]\nlisten='127.0.0.1:0'\nsocket={socket:?}\n{engine}description='测试'\n[superagent]\nagent='dev'\n")).unwrap();
-    std::fs::write(dirs.teams_config_dir().join("demo.toml"),format!("name='demo'\n[roots.src]\npath={repo:?}\nmax_access='read'\n[[members]]\nid='dev'\nagent='dev'\nworkdir='src'\nmode='read'\n")).unwrap();
+    std::fs::write(dirs.teams_config_dir().join("demo.toml"),format!("name='demo'\nrepo.url='./fixture'\n[roots.src]\npath={repo:?}\nmax_access='read'\n[[members]]\nid='dev'\nagent='dev'\nworkdir='src'\nmode='read'\n")).unwrap();
     if mode != "idle" && !real_codex {
         let text = std::fs::read_to_string(dirs.global_config()).unwrap();
         std::fs::write(
@@ -944,9 +947,10 @@ async fn daemon_drain_rejects_new_rounds_accepts_answer_and_flushes_before_exit(
     let repo = dir.path().join("repo");
     std::fs::create_dir_all(&repo).unwrap();
     std::fs::create_dir_all(dirs.teams_config_dir()).unwrap();
+    support::init_repo(&dirs.config.join("fixture"));
     let socket = dir.path().join("daemon.sock");
     std::fs::write(dirs.global_config(),format!("[gateway]\nlisten='127.0.0.1:0'\nsocket={socket:?}\n[engines.fake]\nadapter='fake'\nscript='scenario.json'\n[agents.dev]\nengine='fake'\ndescription='测试'\n[superagent]\nagent='dev'\n")).unwrap();
-    std::fs::write(dirs.teams_config_dir().join("demo.toml"),format!("name='demo'\n[roots.src]\npath={repo:?}\nmax_access='read'\n[[members]]\nid='dev'\nagent='dev'\nworkdir='src'\nmode='read'\n")).unwrap();
+    std::fs::write(dirs.teams_config_dir().join("demo.toml"),format!("name='demo'\nrepo.url='./fixture'\n[roots.src]\npath={repo:?}\nmax_access='read'\n[[members]]\nid='dev'\nagent='dev'\nworkdir='src'\nmode='read'\n")).unwrap();
     std::fs::write(dirs.config.join("scenario.json"),json!({"version":2,"turns":[{"steps":[{"type":"permission","tool_name":"test","input":{},"action":{"kind":"other"},"on_allow":[{"type":"message","text":"DRAIN_FINISHED"}]}]}]}).to_string()).unwrap();
     let spawn = || {
         tokio::process::Command::new(env!("CARGO_BIN_EXE_banzi"))
@@ -1108,6 +1112,43 @@ async fn launch_requires_a_registered_session_before_contacting_the_engine() {
         Err(banzi::Error::Sqlite(rusqlite::Error::QueryReturnedNoRows))
     ));
     assert_eq!(h.services.host.running_count(), 0);
+}
+
+#[tokio::test]
+async fn standalone_worktree_sessions_keep_separate_working_directories_on_resume() {
+    let mut h = harness(json!([{"steps":[{"type":"message","text":"已继续"}]}])).await;
+    let orch = &h.services.orchestrator;
+    std::fs::write(
+        orch.dirs.teams_config_dir().join("demo.toml"),
+        "name='demo'\nrepo.url='./fixture'\n[[members]]\nid='dev'\nagent='dev'\nmode='worktree'\nmax_instances=2\n",
+    ).unwrap();
+    assert!(orch.reload_config().unwrap().broken_teams.is_empty());
+    let mut sessions = Vec::new();
+    for _ in 0..2 {
+        let session = call(
+            &mut h.client,
+            m::SESSIONS_CREATE,
+            json!({"team":"demo","member":"dev"}),
+        )
+        .await;
+        let cwd = std::path::PathBuf::from(session["cwd"].as_str().unwrap());
+        assert_eq!(
+            banzi::workspace::git::current_branch(&cwd).await.unwrap(),
+            "HEAD"
+        );
+        sessions.push((session["id"].as_str().unwrap().to_owned(), cwd));
+    }
+    let (id, cwd) = &sessions[0];
+    std::fs::write(cwd.join("private.txt"), "第一份工作区").unwrap();
+    assert!(!sessions[1].1.join("private.txt").exists());
+    h.services.host.stop(&id.as_str().into()).await.unwrap();
+    prompt(&mut h, id, "继续").await;
+    let resumed = call(&mut h.client, m::SESSIONS_GET, json!({"session":id})).await;
+    assert_eq!(resumed["cwd"].as_str(), cwd.to_str());
+    assert_eq!(
+        std::fs::read_to_string(cwd.join("private.txt")).unwrap(),
+        "第一份工作区"
+    );
 }
 
 #[tokio::test]

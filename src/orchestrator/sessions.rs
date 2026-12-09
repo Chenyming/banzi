@@ -30,18 +30,6 @@ impl Orchestrator {
             let member = team
                 .member(params.member.as_str())
                 .ok_or_else(|| Error::NotFound(format!("成员 {}", params.member)))?;
-            let root_name = params
-                .workdir
-                .as_ref()
-                .or(member.workdir.as_ref())
-                .ok_or_else(|| Error::InvalidParams("通用成员需要指定 workdir".into()))?;
-            if member.workdir.as_ref() != Some(root_name) && !member.workdirs.contains(root_name) {
-                return Err(Error::Denied("工作目录不在成员允许范围内".into()));
-            }
-            let root = team
-                .roots
-                .get(root_name)
-                .ok_or_else(|| Error::Config(format!("未知工作目录 {root_name}")))?;
             let active = self.host.instances();
             if active.len() >= config.global.limits.max_agents_total as usize {
                 return Err(Error::LimitExceeded("全局实例数已满".into()));
@@ -57,6 +45,44 @@ impl Orchestrator {
                         })
                 })
                 .ok_or_else(|| Error::LimitExceeded("成员实例数已满".into()))?;
+            let cwd = if member.mode == Some(crate::config::WriteMode::Worktree) {
+                if params.workdir.is_some() {
+                    return Err(Error::InvalidParams(
+                        "worktree 会话由系统分配工作目录".into(),
+                    ));
+                }
+                let parent = self.dirs.team(&params.team).join("direct-worktrees");
+                std::fs::create_dir_all(&parent)?;
+                let private = tempfile::Builder::new()
+                    .prefix("session-")
+                    .tempdir_in(parent)?;
+                let path = private.path().join("repo");
+                crate::workspace::worktree::ensure_detached(
+                    &self.dirs.team_repo(&params.team),
+                    &path,
+                    &team.repo.branch,
+                    Some(&team.rules_text),
+                )
+                .await?;
+                let _ = private.keep();
+                path
+            } else {
+                let root_name = params
+                    .workdir
+                    .as_ref()
+                    .or(member.workdir.as_ref())
+                    .ok_or_else(|| Error::InvalidParams("通用成员需要指定 workdir".into()))?;
+                if member.workdir.as_ref() != Some(root_name)
+                    && !member.workdirs.contains(root_name)
+                {
+                    return Err(Error::Denied("工作目录不在成员允许范围内".into()));
+                }
+                let root = team
+                    .roots
+                    .get(root_name)
+                    .ok_or_else(|| Error::Config(format!("未知工作目录 {root_name}")))?;
+                crate::paths::expand_tilde(&root.path)
+            };
             (
                 config
                     .global
@@ -64,7 +90,7 @@ impl Orchestrator {
                     .1
                     .engine
                     .clone(),
-                crate::paths::expand_tilde(&root.path),
+                cwd,
                 InstanceId {
                     member: params.member.clone(),
                     index,
@@ -139,6 +165,16 @@ impl Orchestrator {
                         path: s.path.clone(),
                         writable: false,
                     })
+                    .chain(
+                        member
+                            .read
+                            .iter()
+                            .filter_map(|name| team.roots.get(name))
+                            .map(|root| crate::engine::AddDir {
+                                path: crate::paths::expand_tilde(&root.path),
+                                writable: false,
+                            }),
+                    )
                     .collect(),
                 system_prompt: system,
                 extra_deny_tools: vec![],
@@ -175,7 +211,23 @@ impl Orchestrator {
             .member(info.member.as_str())
             .ok_or_else(|| Error::Config("会话成员已删除".into()))?;
         let cwd = info.cwd.canonicalize()?;
-        if !member
+        if member.mode == Some(crate::config::WriteMode::Worktree) {
+            let parent = self
+                .dirs
+                .team(&info.team)
+                .join("direct-worktrees")
+                .canonicalize()?;
+            if !cwd.starts_with(parent) {
+                return Err(Error::Denied("历史会话不属于私有工作树".into()));
+            }
+            crate::workspace::worktree::ensure_detached(
+                &self.dirs.team_repo(&info.team),
+                &cwd,
+                &team.repo.branch,
+                Some(&team.rules_text),
+            )
+            .await?;
+        } else if !member
             .candidate_workdirs()
             .filter_map(|n| team.roots.get(n))
             .any(|r| {
@@ -325,7 +377,7 @@ impl Orchestrator {
                 policy,
                 member,
                 workdir: &cwd,
-                root: a.workdir.as_ref().and_then(|n| team.roots.get(n)),
+                commands: a.workdir.as_ref().and_then(|n| team.commands_for(n)),
             };
             let category = policy::classify(&request.action, &context);
             let command = match &request.action {

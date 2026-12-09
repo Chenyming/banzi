@@ -228,6 +228,7 @@ mod tests {
         let team: TeamConfig = toml::from_str(
             r#"
             name = "t"
+            repo.url = "./fixture"
             [[tools]]
             name = "check"
             description = "检查"

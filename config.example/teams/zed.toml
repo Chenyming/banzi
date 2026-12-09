@@ -2,10 +2,12 @@ name = "zed"
 aliases = ["编辑器"]
 rules_file = "rules/zed.md"
 
-[skills]
-source = "local"                    # local 或 skit，供项目组选配与手动同步
+[repo]
+url = "git@github.com:me/zed-editor.git"
+branch = "main"
+meta_branch = "banzi/meta"
+commands = { check = "./script/clippy", test = "cargo test --workspace", checkpoint = "git add -A && git commit -m 'banzi: 工作提交' && git rev-parse HEAD" }
 
-# ---- 路径 ----
 [roots.server]
 path = "/home/me/src/zed-editor"
 max_access = "write"
@@ -51,7 +53,6 @@ skills = ["zed-team-conventions"]   # 在 agent 定义的技能之外追加
 id = "server-dev"
 agent = "coder"
 description = "acp-mux 服务端的 Rust 开发"   # 不写用 agent 定义的
-workdir = "server"
 mode = "worktree"
 read = ["acp-spec"]
 tools = ["checkpoint"]
@@ -81,7 +82,6 @@ tools = ["checkout"]
 id = "android-dev"
 agent = "coder"                  # 同一个 agent 定义,绑到另一个目录
 description = "Android 客户端开发"
-workdir = "app"
 mode = "worktree"
 read = ["server", "acp-spec"]
 tools = ["test"]

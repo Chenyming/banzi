@@ -81,3 +81,36 @@ pub async fn run_env(dir: &Path, args: &[&str], env: &[(String, String)]) -> Res
         )))
     }
 }
+
+/// 启动和手动重载配置时使用的同步 Git 调用。
+fn sync_output(dir: &Path, args: &[&str]) -> Result<std::process::Output> {
+    Ok(std::process::Command::new("git")
+        .current_dir(dir)
+        .args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(std::process::Stdio::null())
+        .output()?)
+}
+
+/// Git 布尔查询约定退出码 0 为是，1 为否。
+pub(super) fn query(dir: &Path, args: &[&str]) -> Result<bool> {
+    let out = sync_output(dir, args)?;
+    match out.status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(Error::Config(
+            String::from_utf8_lossy(&out.stderr).trim().to_owned(),
+        )),
+    }
+}
+
+pub(super) fn sync(dir: &Path, args: &[&str]) -> Result<String> {
+    let output = sync_output(dir, args)?;
+    if !output.status.success() {
+        return Err(Error::Config(format!(
+            "Git 命令失败：{}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}

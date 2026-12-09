@@ -1,3 +1,4 @@
+mod support;
 use banzi::{
     event::RawDir,
     memory::{Layer, Memory, ProposeParams},
@@ -11,6 +12,7 @@ async fn memory_requires_review_and_rejects_secret_and_escape() {
         config: dir.path().join("config"),
         data: dir.path().join("data"),
     };
+    support::init_repo(&dirs.team_meta(&"demo".into()));
     let memory = Memory::new(dirs.clone());
     let team = "demo".into();
     let p = memory
@@ -97,6 +99,7 @@ async fn memory_updates_require_review_detect_conflicts_and_preserve_index() {
         config: dir.path().join("config"),
         data: dir.path().join("data"),
     };
+    support::init_repo(&dirs.team_meta(&"demo".into()));
     let memory = Memory::new(dirs.clone());
     let team = "demo".into();
     let propose = |path, content: &str| ProposeParams {

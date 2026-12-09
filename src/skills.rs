@@ -1,8 +1,6 @@
 //! 技能选择、从源加载及成员私有副本的手动同步。
 
-use crate::config::{
-    AgentConfig, GlobalConfig, MemberConfig, SkillSource, SkillsConfig, TeamConfig,
-};
+use crate::config::{AgentConfig, GlobalConfig, MemberConfig, SkillsConfig, TeamConfig};
 use crate::engine::SkillsSpec;
 use crate::error::Result;
 use serde::{Deserialize, Serialize};
@@ -49,15 +47,14 @@ pub fn superagent_selection(global: &GlobalConfig, team: &TeamConfig) -> Vec<Str
 /// 手动同步时从已配置的源读取选定技能。
 async fn load_selected(
     config: &SkillsConfig,
-    source: SkillSource,
+    library: &std::path::Path,
     names: &[String],
 ) -> Result<Vec<LoadedSkill>> {
     use sha2::{Digest, Sha256};
     let mut loaded = Vec::new();
     let mut local = std::collections::BTreeMap::new();
-    if source == SkillSource::Local && !names.is_empty() {
-        let library = crate::paths::expand_tilde(&config.local_library);
-        for (item, path, content) in local_skills(std::fs::read_dir(library)?) {
+    if !names.is_empty() {
+        for (item, path, content) in project_skills(library)? {
             if names.contains(&item.name)
                 && local.insert(item.name.clone(), (path, content)).is_some()
             {
@@ -65,8 +62,28 @@ async fn load_selected(
             }
         }
     }
+    let project_commit = if !local.is_empty()
+        && library
+            .parent()
+            .is_some_and(|meta| meta.join(".git").is_file())
+    {
+        crate::workspace::git::run_ok(library, &["rev-parse", "HEAD"])
+            .await?
+            .trim()
+            .to_owned()
+    } else {
+        String::new()
+    };
     for name in names {
-        if source == SkillSource::Skit {
+        if let Some((path, content)) = local.remove(name) {
+            loaded.push(LoadedSkill {
+                name: name.clone(),
+                digest: format!("{:x}", Sha256::digest(content.as_bytes())),
+                content,
+                path,
+                commit: project_commit.clone(),
+            });
+        } else {
             let result = tokio::process::Command::new(&config.skit)
                 .args(["load", name, "--json", "--verify"])
                 .env("SKIT_CACHE", crate::paths::expand_tilde(&config.cache))
@@ -83,17 +100,6 @@ async fn load_selected(
             let mut value = value.get("result").cloned().unwrap_or(value);
             value["name"] = serde_json::json!(name);
             loaded.push(serde_json::from_value(value)?);
-        } else {
-            let (path, content) = local.remove(name).ok_or_else(|| {
-                crate::Error::Config(format!("本地技能库中找不到可用的技能 {name}"))
-            })?;
-            loaded.push(LoadedSkill {
-                name: name.clone(),
-                digest: format!("{:x}", Sha256::digest(content.as_bytes())),
-                content,
-                path,
-                commit: String::new(),
-            });
         }
     }
     Ok(loaded)
@@ -249,6 +255,9 @@ fn local_skills(entries: std::fs::ReadDir) -> impl Iterator<Item = (CatalogItem,
                 return None;
             }
         };
+        if !entry.file_type().is_ok_and(|ty| ty.is_dir()) {
+            return None;
+        }
         let dir = entry.path();
         let file = dir.join("SKILL.md");
         match read_local_skill(&file) {
@@ -264,7 +273,7 @@ fn local_skills(entries: std::fs::ReadDir) -> impl Iterator<Item = (CatalogItem,
 
 fn read_local_skill(file: &std::path::Path) -> Result<Option<(CatalogItem, String)>> {
     use std::io::ErrorKind;
-    match std::fs::metadata(file) {
+    match std::fs::symlink_metadata(file) {
         Ok(meta) if !meta.is_file() => return Ok(None),
         Ok(_) => {}
         Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
@@ -283,34 +292,49 @@ fn read_local_skill(file: &std::path::Path) -> Result<Option<(CatalogItem, Strin
     Ok(Some((item, content)))
 }
 
-pub async fn catalog(config: &SkillsConfig, source: SkillSource) -> Result<Vec<CatalogItem>> {
-    if source == SkillSource::Skit {
-        let output = tokio::process::Command::new(&config.skit)
-            .args(["search", "", "--json"])
-            .env("SKIT_CACHE", crate::paths::expand_tilde(&config.cache))
-            .kill_on_drop(true)
-            .output()
-            .await?;
-        if !output.status.success() {
-            return Err(crate::Error::Config(format!(
-                "无法读取技能目录: {}",
-                String::from_utf8_lossy(&output.stderr)
-            )));
-        }
-        let result: serde_json::Value = serde_json::from_slice(&output.stdout)?;
-        return Ok(serde_json::from_value(
-            result.get("result").unwrap_or(&result)["skills"].clone(),
-        )?);
+fn project_skills(library: &std::path::Path) -> Result<Vec<(CatalogItem, PathBuf, String)>> {
+    match std::fs::read_dir(library) {
+        Ok(entries) => Ok(local_skills(entries).collect()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e.into()),
     }
-    let library = crate::paths::expand_tilde(&config.local_library);
-    let entries = match std::fs::read_dir(library) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
-        Err(error) => return Err(error.into()),
-    };
-    let mut catalog: Vec<_> = local_skills(entries).map(|(item, _, _)| item).collect();
-    catalog.sort_by(|a, b| a.name.cmp(&b.name));
-    Ok(catalog)
+}
+pub async fn catalog(config: &SkillsConfig, library: &std::path::Path) -> Result<Vec<CatalogItem>> {
+    let mut items = std::collections::BTreeMap::new();
+    for (item, _, _) in project_skills(library)? {
+        if items.insert(item.name.clone(), item).is_some() {
+            return Err(crate::Error::Config("项目技能名称重复".into()));
+        }
+    }
+    let remote = skit_catalog(config).await;
+    match remote {
+        Ok(skills) => {
+            for skill in skills {
+                items.entry(skill.name.clone()).or_insert(skill);
+            }
+        }
+        Err(e) if !items.is_empty() => tracing::warn!(%e,"skit 目录不可用，只展示项目技能"),
+        Err(e) => return Err(e),
+    }
+    Ok(items.into_values().collect())
+}
+async fn skit_catalog(config: &SkillsConfig) -> Result<Vec<CatalogItem>> {
+    let output = tokio::process::Command::new(&config.skit)
+        .args(["search", "", "--json"])
+        .env("SKIT_CACHE", crate::paths::expand_tilde(&config.cache))
+        .kill_on_drop(true)
+        .output()
+        .await?;
+    if !output.status.success() {
+        return Err(crate::Error::Config(format!(
+            "无法读取技能目录: {}",
+            String::from_utf8_lossy(&output.stderr)
+        )));
+    }
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+    Ok(serde_json::from_value(
+        result.get("result").unwrap_or(&result)["skills"].clone(),
+    )?)
 }
 
 /// 修改已登记的 TOML 文件，保留其他成员和注释。通过当前磁盘内容检测同一成员的并发编辑。
@@ -393,7 +417,7 @@ pub fn save_selection(
 /// 在同一文件系统准备完整副本，通过一次 rename 发布目录指针。失败时保留原版本。
 pub(crate) async fn prepare_sync(
     config: &SkillsConfig,
-    source: SkillSource,
+    library: &std::path::Path,
     names: &[String],
     root: &std::path::Path,
 ) -> Result<PreparedSkills> {
@@ -401,7 +425,7 @@ pub(crate) async fn prepare_sync(
     for name in names {
         checked_name(name)?;
     }
-    let loaded = load_selected(config, source, names).await?;
+    let loaded = load_selected(config, library, names).await?;
     std::fs::create_dir_all(root)?;
     let stage = tempfile::Builder::new()
         .prefix("version-")
@@ -529,14 +553,22 @@ mod tests {
     use super::*;
 
     async fn sync(
-        config: &SkillsConfig,
+        library: &std::path::Path,
         names: &[String],
         root: &std::path::Path,
     ) -> Result<Manifest> {
-        Ok(prepare_sync(config, SkillSource::Local, names, root)
-            .await?
-            .publish()?
-            .0)
+        Ok(prepare_sync(
+            &SkillsConfig {
+                skit: "/nonexistent/skit".into(),
+                ..Default::default()
+            },
+            library,
+            names,
+            root,
+        )
+        .await?
+        .publish()?
+        .0)
     }
 
     fn configs() -> (GlobalConfig, TeamConfig) {
@@ -559,6 +591,7 @@ mod tests {
         let team: TeamConfig = toml::from_str(
             r#"
             name = "t"
+            repo.url = "./fixture"
             [superagent]
             skills = ["team-conventions"]
             [[members]]
@@ -576,8 +609,6 @@ mod tests {
 
     #[test]
     fn project_selects_source_and_roles_accept_only_explicit_skills() {
-        let (_, team) = configs();
-        assert_eq!(team.skills.source, SkillSource::Local);
         for text in [
             "[agents.dev]\nengine='fake'\nskill_scope={tags=['rust']}",
             "[skills]\nmode='center'",
@@ -641,12 +672,12 @@ mod tests {
         )
         .unwrap();
         let config = SkillsConfig {
-            local_library: library.to_string_lossy().into_owned(),
+            skit: "/nonexistent/skit".into(),
             ..Default::default()
         };
         let root = temp.path().join("private");
         let names = vec!["test".to_string()];
-        let first = sync(&config, &names, &root).await.unwrap();
+        let first = sync(&library, &names, &root).await.unwrap();
         let alias = temp.path().join("private-alias");
         std::os::unix::fs::symlink(&root, &alias).unwrap();
         let native = session_skills(&alias).unwrap();
@@ -666,15 +697,15 @@ mod tests {
         std::fs::write(&script, b"second").unwrap();
         assert_eq!(std::fs::read(&private).unwrap(), b"first");
         assert!(
-            sync(&config, &["test".into(), "unknown".into()], &root)
+            sync(&library, &["test".into(), "unknown".into()], &root)
                 .await
                 .is_err()
         );
         assert_eq!(std::fs::read(&private).unwrap(), b"first");
-        let second = sync(&config, &names, &root).await.unwrap();
+        let second = sync(&library, &names, &root).await.unwrap();
         assert_ne!(first.skills[0].digest, second.skills[0].digest);
         assert_eq!(std::fs::read(&private).unwrap(), b"second");
-        let (_, changes) = prepare_sync(&config, SkillSource::Local, &[], &root)
+        let (_, changes) = prepare_sync(&config, &library, &[], &root)
             .await
             .unwrap()
             .publish()
@@ -702,24 +733,24 @@ mod tests {
             b"---\nname: bad-tags\nmetadata:\n  tags: 42\n---",
         );
         let config = SkillsConfig {
-            local_library: library.to_string_lossy().into_owned(),
+            skit: "/nonexistent/skit".into(),
             ..Default::default()
         };
-        let items = catalog(&config, SkillSource::Local).await.unwrap();
+        let items = catalog(&config, &library).await.unwrap();
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].name, "valid");
         assert_eq!(items[0].tags, ["native"]);
 
         let root = temp.path().join("private");
         let names = ["valid".into()];
-        let manifest = sync(&config, &names, &root).await.unwrap();
+        let manifest = sync(&library, &names, &root).await.unwrap();
         assert_eq!(manifest.skills[0].name, "valid");
         write_skill("duplicate", valid);
-        let error = sync(&config, &names, &root).await.unwrap_err();
+        let error = sync(&library, &names, &root).await.unwrap_err();
         assert!(error.to_string().contains("名称重复"));
         std::fs::remove_dir_all(library.join("duplicate")).unwrap();
         std::fs::remove_dir_all(library.join("alias")).unwrap();
-        assert!(sync(&config, &names, &root).await.is_err());
+        assert!(sync(&library, &names, &root).await.is_err());
         assert_eq!(
             std::fs::read(root.join("current/valid/SKILL.md")).unwrap(),
             valid

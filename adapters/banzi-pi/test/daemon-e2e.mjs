@@ -96,13 +96,13 @@ agent = "manager"
 `)
   await writeFile(join(config, 'teams/demo.toml'), `
 name = "demo"
+repo.url = ${q(root)}
 [roots.src]
 path = ${q(root)}
 max_access = "write"
 [[members]]
 id = "dev"
 agent = "developer"
-workdir = "src"
 mode = "worktree"
 [[members]]
 id = "packaged"
@@ -148,7 +148,7 @@ mode = "read"
   }
   const prompt = (session, text) => rpc('sessions/prompt', { session, content: [{ type: 'text', text }] })
   const history = async session => (await rpc('sessions/history', { session })).entries.map(item => item.event)
-  await rpc('hello', { protocol: 11, client: { name: 'pi-daemon-test', version: '1' } })
+  await rpc('hello', { protocol: 12, client: { name: 'pi-daemon-test', version: '1' } })
   const health = await rpc('teams/check')
   assert.equal(health.engines.pi.version, '0.76.0')
   assert.equal(health.engines.pi.ok, true)

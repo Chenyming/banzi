@@ -1,6 +1,6 @@
 # banzi 协议接口文档
 
-协议版本 **11**,与 `src/api/mod.rs::PROTOCOL_VERSION` 一致。客户端和服务端必须同时升级,不兼容旧版本。真实引擎及整体验收范围见 [HANDOFF](../HANDOFF.md)。[fake 环境](06-fake.md) 可用于客户端开发。
+协议版本 **12**,与 `src/api/mod.rs::PROTOCOL_VERSION` 一致。客户端和服务端必须同时升级,不兼容旧版本。真实引擎及整体验收范围见 [HANDOFF](../HANDOFF.md)。[fake 环境](06-fake.md) 可用于客户端开发。
 
 ## 连接、身份和错误
 
@@ -11,8 +11,8 @@
 连接后先调用 `hello`:
 
 ```json
-{"jsonrpc":"2.0","id":1,"method":"hello","params":{"protocol":11,"client":{"name":"banzi-android","version":"0.1.0"},"token":"设备令牌"}}
-{"jsonrpc":"2.0","id":1,"result":{"server_id":"服务端持久ID","version":"0.1.0","protocol":11,"device":"phone","capabilities":["teams","sessions","attention","tasks","board","memory","files","breakers","skills","prompts"]}}
+{"jsonrpc":"2.0","id":1,"method":"hello","params":{"protocol":12,"client":{"name":"banzi-android","version":"0.1.0"},"token":"设备令牌"}}
+{"jsonrpc":"2.0","id":1,"result":{"server_id":"服务端持久ID","version":"0.1.0","protocol":12,"device":"phone","capabilities":["teams","sessions","attention","tasks","board","memory","files","breakers","skills","prompts"]}}
 ```
 
 本机不需要 `token`,身份为 `local`;WebSocket 必填设备令牌。设备令牌只在创建时返回一次,服务端保存哈希。`server_id` 变更时客户端不能沿用旧游标。服务能力表示接口已接线,运行中会话的引擎能力见 `SessionInfo.capabilities`。转接程序在本机通过 `mcp:{session,token}` 握手,随后只能调用 `mcp/message`。
@@ -115,7 +115,7 @@ SessionInfo 字段: `id,team,member,instance,task,assignment,role,driver,taken_o
 | `tasks/fail` | `{task,reason}` | TaskInfo |
 | `board/get` | `{}` | `{agents_running,agents_max,running,queued,recent,teams,direct_sessions,cursor}` |
 
-TeamSummary 的 `roots` 是登记根目录数组，每项包含 `name` 和展开 `~` 后的 `path`，配置损坏的项目组返回空数组。已配置初始化命令的根目录还返回 `setup_hook`，配置入口为服务端 TOML。任务创建后即可使用 `task_dir` 浏览工作区，或使用 `plan_path` 读取 `PLAN.md`。
+TeamSummary 的 `roots` 是登记根目录数组，每项包含 `name` 和展开 `~` 后的 `path`，配置损坏的项目组返回空数组。`repo` 返回受管仓库的 `url`、`branch`、`meta_branch`、`commands` 和可选 `setup_hook`，配置损坏时为 null。worktree 分派可省略 `workdir`，系统在分派记录中用 `@repo` 标识受管仓库。任务创建后即可使用 `task_dir` 浏览工作区，或使用 `plan_path` 读取 `PLAN.md`。
 
 TaskTree 为 `{task:TaskInfo,assignments:[AssignmentInfo],capability_requests:[CapabilityRequestInfo],attention:[AttentionItem],cursor}`。TaskInfo 含 `id,team,task_dir,plan_path,title,driver,state,wait_reason,plan_approval,plan_approved,assignment_replay,superagent_session,cost_usd,wakeups,created_at,updated_at,ended_at,summary`。TaskState: `new/planning/awaiting_plan/running/waiting_for_me/done/failed/cancelled`。AssignmentState: `queued/running/waiting/blocked/done/failed/cancelled/interrupted`。`report done` 才算分派完成,普通回复结束不算。
 

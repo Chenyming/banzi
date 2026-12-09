@@ -12,14 +12,13 @@ pub struct TeamConfig {
     pub config_path: std::path::PathBuf,
     #[serde(default)]
     pub aliases: Vec<String>,
+    pub repo: RepoConfig,
     /// 项目组规则,相对配置目录;写进系统提示词和 worktree 的 AGENTS.md(方案 6.1)。
     pub rules_file: Option<String>,
     #[serde(skip)]
     pub rules_text: String,
     #[serde(default)]
     pub memory: TeamMemory,
-    #[serde(default)]
-    pub skills: TeamSkills,
     #[serde(default)]
     pub roots: BTreeMap<String, RootConfig>,
     #[serde(default)]
@@ -40,24 +39,40 @@ pub struct TeamConfig {
 
 #[derive(Debug, Default, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct TeamSkills {
-    #[serde(default)]
-    pub source: SkillSource,
-}
-#[derive(Debug, Copy, Clone, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum SkillSource {
-    Skit,
-    #[default]
-    Local,
-}
-
-#[derive(Debug, Default, Clone, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
 pub struct TeamMemory {
     pub blocks: Option<Vec<String>>,
 }
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RepoConfig {
+    pub url: String,
+    #[serde(default = "default_branch")]
+    pub branch: String,
+    #[serde(default = "default_meta_branch")]
+    pub meta_branch: String,
+    pub setup_hook: Option<String>,
+    #[serde(default)]
+    pub commands: BTreeMap<String, String>,
+}
+fn default_branch() -> String {
+    "main".into()
+}
+fn default_meta_branch() -> String {
+    "banzi/meta".into()
+}
+
+/// 分派记录中标记受管仓库的工作目录名。
+pub const MANAGED_REPO: &str = "@repo";
+
 impl TeamConfig {
+    pub fn commands_for(&self, workdir: &str) -> Option<&BTreeMap<String, String>> {
+        if workdir == MANAGED_REPO {
+            Some(&self.repo.commands)
+        } else {
+            self.roots.get(workdir).map(|root| &root.commands)
+        }
+    }
+
     pub fn member(&self, id: &str) -> Option<&MemberConfig> {
         self.members.iter().find(|member| member.id == id)
     }
@@ -102,11 +117,9 @@ pub struct RootConfig {
     /// 工作区有未提交改动时不发放直接写入权(方案 5.4)。
     #[serde(default)]
     pub require_clean: bool,
-    /// 登记的命令:键被命令工具引用;`check` 在每次合并后运行(R-WS-5)。
+    /// 外部目录的登记命令，由直接写入成员的命令工具引用。
     #[serde(default)]
     pub commands: BTreeMap<String, String>,
-    /// 新建成员 worktree 时执行的管理员登记命令。
-    pub setup_hook: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]

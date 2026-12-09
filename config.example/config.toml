@@ -71,7 +71,6 @@ description = "整理文档、笔记之类的轻量工作"
 agent = "orchestrator"
 
 [skills]
-local_library = "~/.config/banzi/skills"
 skit = "skit"                        # 技能中心工具;选配时调用 `skit search`，同步时调用 `skit load`
 cache = "~/.cache/skit"
 

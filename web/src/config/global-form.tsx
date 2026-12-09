@@ -391,15 +391,6 @@ export function GlobalForm({
           </div>
           <div className="form-grid-3">
             <TextField
-              label="本地技能库 · skills.local_library"
-              value={typeof skills.local_library === 'string' ? skills.local_library : undefined}
-              monospace
-              placeholder="默认 ~/.config/banzi/skills"
-              onChange={(v) =>
-                onChange(['skills', 'local_library'], v, v === undefined ? null : tomlLiteral(v))
-              }
-            />
-            <TextField
               label="skit 可执行文件 · skills.skit"
               value={typeof skills.skit === 'string' ? skills.skit : undefined}
               monospace

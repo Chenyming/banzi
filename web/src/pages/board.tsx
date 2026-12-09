@@ -210,9 +210,12 @@ export function TeamPage({ team, nav, back, actions, taskPage, create, files }: 
           {team.errors.map((error, index) => <Problem key={index} message={error} />)}
           {health !== undefined && <pre className="payload">{display(health)}</pre>}
           <div className="config-grid">
-            <div className="stack"><h3>登记路径</h3>{team.roots.map(root => <div key={root.name} className="config-entry">
+            {team.repo && <div className="stack"><h3>受管仓库</h3><code>{team.repo.url}</code>
+              <span>业务分支 <code>{team.repo.branch}</code></span><span>资料分支 <code>{team.repo.meta_branch}</code></span>
+              {team.repo.setup_hook && <pre className="payload">{team.repo.setup_hook}</pre>}</div>}
+            <div className="stack"><h3>外部目录</h3>{team.roots.map(root => <div key={root.name} className="config-entry">
               <span className="row"><FolderCode size={15} /><strong>{root.name}</strong></span><code>{root.path}</code>
-              {root.setup_hook && <><small className="muted">Worktree 初始化</small><pre className="payload">{root.setup_hook}</pre></>}
+
             </div>)}{!team.roots.length && <span className="muted">暂无登记路径。</span>}</div>
             <div className="stack"><h3>Agents</h3>
               {team.superagent && <div className="config-entry"><span className="row"><Radio size={15} /><strong>superagent</strong></span><code>{team.superagent}</code></div>}

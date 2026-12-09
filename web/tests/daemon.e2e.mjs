@@ -72,16 +72,17 @@ try {
   await writeFile(join(root, 'binary.bin'), Buffer.from([0, 1, 3]))
   git('add', '.')
   git('commit', '-m', 'Create web test repository')
-  const library = join(config, 'skills')
+  git('switch', '--orphan', 'banzi/meta')
+  const library = join(root, 'skills')
   for (const name of ['demo-skill', 'other-skill']) {
     await mkdir(join(library, name), { recursive: true })
     await writeFile(join(library, name, 'SKILL.md'), `---\nname: ${name}\ndescription: 测试技能\n---\n内容`)
   }
+  git('add', 'skills')
+  git('commit', '-m', 'Add project skills')
+  git('switch', 'main')
   await writeFile(join(config, 'rules.md'), '规则一')
   await writeFile(join(config, 'config.toml'), `
-[skills]
-local_library = ${JSON.stringify(library)}
-
 [engines.manager]
 adapter = "fake"
 
@@ -145,6 +146,8 @@ public_url = ${JSON.stringify(endpoint)}
   await writeFile(join(config, 'teams', 'banzi.toml'), `
 name = "banzi"
 rules_file = "rules.md"
+repo.url = ${JSON.stringify(root)}
+repo.commands.check = "true"
 
 [roots.src]
 path = ${JSON.stringify(root)}
@@ -160,7 +163,6 @@ mode = "read"
 [[members]]
 id = "builder"
 agent = "builder"
-workdir = "src"
 mode = "worktree"
 
 [[members]]
@@ -318,6 +320,8 @@ role = "memory_curator"
   await page.getByRole('button', { name: '发起合并' }).click()
   await page.getByRole('button', { name: '确认合并' }).click()
   await page.getByText('已合并', { exact: false }).first().waitFor()
+  assert.match(await readFile(join(data, 'teams/banzi/repo/README.md'), 'utf8'), /^# Banzi Web/)
+  assert.match(await readFile(join(root, 'README.md'), 'utf8'), /^# Banzi 实例/)
 
   await page.getByRole('button', { name: '新建直接对话', exact: true }).click()
   await page.getByRole('combobox', { name: '选择成员' }).click()
@@ -343,7 +347,7 @@ role = "memory_curator"
   assert.equal(await page.getByLabel('上下文窗口占用').count(), 1)
   await page.getByText('读取示例文件', { exact: true }).click()
   await page.getByRole('button', { name: /README\.md/ }).click()
-  await page.getByRole('dialog', { name: '文件预览' }).getByRole('heading', { name: 'Banzi Web' }).waitFor()
+  await page.getByRole('dialog', { name: '文件预览' }).getByRole('heading', { name: 'Banzi 实例' }).waitFor()
   await page.getByRole('button', { name: '关闭', exact: true }).click()
   await send('权限')
   await page.getByRole('button', { name: '允许执行' }).waitFor()

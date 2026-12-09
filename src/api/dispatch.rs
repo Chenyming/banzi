@@ -442,7 +442,13 @@ pub async fn dispatch(
         }
 
         // ---- 服务管理(本机)----
-        m::DAEMON_RELOAD => json(orch.reload_config()?),
+        m::DAEMON_RELOAD => {
+            let orch = services.orchestrator.clone();
+            let result = tokio::task::spawn_blocking(move || orch.reload_config())
+                .await
+                .map_err(anyhow::Error::from)??;
+            json(result)
+        }
         m::DAEMON_RESTART => {
             local_only()?;
             let params: DaemonRestartParams = parse(params)?;
@@ -545,13 +551,13 @@ fn team_summaries(services: &Services) -> Vec<TeamSummary> {
                         max_instances: member.max_instances,
                     })
                     .collect(),
+                repo: Some(team.repo.clone()),
                 roots: team
                     .roots
                     .iter()
                     .map(|(name, root)| RootSummary {
                         name: name.clone(),
                         path: crate::paths::expand_tilde(&root.path),
-                        setup_hook: root.setup_hook.clone(),
                     })
                     .collect(),
                 templates: team.templates.iter().map(|t| t.id.clone()).collect(),
@@ -564,6 +570,7 @@ fn team_summaries(services: &Services) -> Vec<TeamSummary> {
                 superagent: None,
                 members: Vec::new(),
                 templates: Vec::new(),
+                repo: None,
                 roots: Vec::new(),
             },
         })

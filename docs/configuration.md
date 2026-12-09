@@ -26,7 +26,7 @@ banzi --config-dir /srv/banzi/config config --port 8787 --no-open
 
 ## 最小示例
 
-以下示例用于全新配置。先执行 `mkdir -p ~/.config/banzi/teams ~/src/banzi-demo`。已有配置时，只合入需要的表。演示使用内置 `fake` 引擎，无需模型账号。
+以下示例用于全新配置。先执行 `mkdir -p ~/.config/banzi/teams ~/src/banzi-demo`。演示需要带初始提交的 Git 仓库。对于新建的空目录，执行 `git -C ~/src/banzi-demo init -b main` 和 `git -C ~/src/banzi-demo commit --allow-empty -m "Initialize demo"`。已有配置时，只合入需要的表。演示使用内置 `fake` 引擎，无需模型账号。
 
 **全局文件 `~/.config/banzi/config.toml`**
 
@@ -49,6 +49,7 @@ agent = "lead"
 
 ```toml
 name = "demo"
+repo.url = "~/src/banzi-demo"
 
 [roots.source]
 path = "~/src/banzi-demo"
@@ -187,7 +188,6 @@ banzi sessions set-thinking s_1 high
 | `[mcp.<名称>].command` | 必填 | 外部 MCP 服务的可执行程序，例如 `"/opt/tools/docs-mcp"`。 |
 | `[mcp.<名称>].args` | `[]` | 逐个传给程序的参数，例如 `["--stdio"]`。 |
 | `[mcp.<名称>].env` | `{}` | 键是子进程变量名，值是 daemon 环境中的变量名。例如 `{ API_KEY = "DOCS_API_TOKEN" }`。源变量未设置时跳过该项。 |
-| `[skills].local_library` | `"~/.config/banzi/skills"` | 本地库路径，库中每个技能有独立目录和 `SKILL.md`。配置目录改址时可在这里另外指定。 |
 | `[skills].skit` | `"skit"` | skit 可执行文件名或绝对路径。选择技能时调用 `search`，同步时调用 `load`。 |
 | `[skills].cache` | `"~/.cache/skit"` | skit 缓存目录，作为子进程的 `SKIT_CACHE`。 |
 | `[auth].codex_home` | `"~/.codex"` | 已登录的 Codex 凭据目录。适配器将其中的 `auth.json` 链到各实例的私有 home。 |
@@ -254,7 +254,6 @@ inject = "search_only"
 | 顶层 `aliases` | `[]` | 供客户端展示的别名，例如 `["示例项目", "演示"]`。 |
 | 顶层 `rules_file` | 省略 | 项目组通用规则的 UTF-8 文件，例如 `"rules/demo.md"`。相对全局配置目录解析。规则进入角色提示词，并用于新建的 worktree。已有通用规则应完整保留，可以按需追加说明。 |
 | `[memory].blocks` | `["team:<当前项目组名>", "global"]` | 按列出的顺序挂载。`["team:demo", "global", "release"]` 会把前例的资料块一起挂载。显式数组替换默认清单，`[]` 表示不挂载。名称不可重复，自定义块须先在全局登记。 |
-| `[skills].source` | `"local"` | 每个项目组独立选源。`"local"` 使用全局登记的本地库，`"skit"` 在项目组选配和手动同步时调用 skit。 |
 | `[workspace].cache_disk_limit_gb` | 省略，不设上限 | 项目组的实例缓存容量，例如 `20`，每单位为 1024³ 字节。清理时从最久未修改的非占用实例缓存开始回收。 |
 | `[superagent].agent` | 继承全局默认 | 指定本项目的带队人，如 `"lead"`。必须引用已登记的 agent 定义。 |
 | `[superagent].plan_approval` | `true` | 新任务默认需要用户批准计划。单次创建可传 `--no-plan-approval`。 |
@@ -264,16 +263,23 @@ inject = "search_only"
 | `[superagent].skills` | `[]` | 追加到带队人自身 agent 技能清单的名称，如 `["release-check"]`。 |
 | `[superagent].preload` | `[]` | 要把正文预加载到上下文的技能名。必须已列入该 agent 或该位置的 `skills`，并已完成技能同步。 |
 
-### 项目路径 `[roots.<目录名>]`
+### 受管仓库 `[repo]`
+
+每个项目组配置一个 `url`。可用 Git URL、本地绝对路径、`~/` 或相对配置目录的 `./` 路径。业务分支 `branch` 默认是 `main`，资料分支 `meta_branch` 默认是 `banzi/meta`。daemon 在启动和显式重载时准备工作区。第一次克隆时检出已有资料分支，缺少时在本地创建有独立历史的分支。后续远端拉取和推送由用户通过 Git 执行。
+
+业务分支检出至 `teams/<项目组>/repo/`。任务固定该分支的创建时提交。`repo.setup_hook` 在新建任务工作树时执行一次，`repo.commands` 登记工作树命令，每次合并后执行其中的 `check`。独立对话使用自己的 detached worktree，恢复时重用原目录。
+
+资料分支检出至同级的 `meta/`。优先读取 `rules.md`，缺少时读取配置的 `rules_file`。项目记忆位于 `memory/`。项目技能位于 `skills/`，同步时按名称优先使用项目副本，缺少时查 skit。
+
+### 外部路径 `[roots.<目录名>]`
 
 | 字段 | 默认值 | 用法与示例 |
 | --- | --- | --- |
 | `path` | 必填 | 宿主机已有目录，使用绝对路径或 `~/`，如 `"~/src/my-app"`。项目组配置目录不能位于可写 root 内。 |
-| `max_access` | 必填 | `"read"` 表示将该目录选作工作目录时只允许 `read` 模式，其他成员也可通过 `read` 引用它。`"write"` 允许只读、worktree 或经授权的直接写模式。 |
+| `max_access` | 必填 | `"read"` 表示将该目录选作工作目录时只允许 `read` 模式，其他成员也可通过 `read` 引用它。`"write"` 允许只读或经授权的直接写模式。 |
 | `direct_write` | `"off"` | `"off"` 关闭直接写。`"exclusive"` 允许 `direct` 成员取得该目录的独占写入租约。 |
 | `require_clean` | `false` | 在 Git 源码目录上设为 `true` 时，发放直接写租约前检查 `git status --porcelain`，目录有未提交改动则等待。非 Git 目录保留默认值。 |
-| `commands` | `{}` | 将命令键映射到 shell 命令，例如 `{ test = "cargo test", check = "cargo check" }`。工具按成员实际工作目录查键。`check` 还会在对应的合并检查中使用。 |
-| `setup_hook` | 省略 | 在新建的成员 worktree 内运行一次的非空 shell 命令，例如 `"./scripts/setup"`。须为可写 root，超时 10 分钟。 |
+| `commands` | `{}` | 将命令键映射到 shell 命令，例如 `{ test = "cargo test", check = "cargo check" }`。工具按成员实际工作目录查键。 |
 
 ### 成员 `[[members]]`
 
@@ -282,9 +288,9 @@ inject = "search_only"
 | `id` | 必填 | 项目组内唯一成员 ID，例如 `"reviewer"`。命名规则同项目组，保留名为 `superagent`。 |
 | `agent` | 必填 | 引用全局定义，例如 `"worker"`。同一定义可供多个成员使用。 |
 | `description` | 继承 agent 定义 | 覆盖本岗位职责，例如 `"检查发布清单"`。 |
-| `workdir` | 普通成员二选一 | 固定工作目录的 **root 名**，例如 `"source"`。 |
+| `workdir` | `read` / `direct` 成员二选一 | 固定工作目录的 **root 名**，例如 `"source"`。 |
 | `workdirs` | `[]` | 候选 root 名列表，例如 `["server", "app"]`。与 `workdir` 互斥。使用候选列表时每次分派传 `--workdir <目录名>`。 |
-| `mode` | 普通成员必填 | `"read"` 直接读取源码目录，禁止配置命令工具。`"worktree"` 在独立的 Git 工作树中开发，root 须可写，仓库须有可用提交。`"direct"` 在登记目录原地写入，要求 `max_access = "write"` 和 `direct_write = "exclusive"`。 |
+| `mode` | 普通成员必填 | `"read"` 直接读取源码目录，禁止配置命令工具。`"worktree"` 在独立的 Git 工作树中开发，系统分配成员实例的私有目录，省略 `workdir` 和 `workdirs`。`"direct"` 在登记目录原地写入，要求 `max_access = "write"` 和 `direct_write = "exclusive"`。 |
 | `read` | `[]` | 追加的只读 root 名，例如 `["spec"]`，作为附加目录传给适配器。 |
 | `tools` | `[]` | 本成员可用的项目命令工具名，例如 `["list_files"]`。每个候选 root 都要登记工具引用的命令。单次分派还可缩小工具范围。 |
 | `capabilities` | `[]` | 本成员能**承接**的能力 ID，如 `["inspect"]`。能**发起**请求的成员在能力的 `requesters` 中指定。 |
@@ -306,7 +312,7 @@ inject = "search_only"
 | --- | --- | --- |
 | `name` | 必填 | 工具唯一名称，如 `"list_files"`。避开系统工具名（如 `report`、`assign`）及能力生成的工具名。 |
 | `description` | 必填 | 给调用方的用途说明，如 `"列出给定路径下受 Git 跟踪的文件"`。 |
-| `command` | 必填 | `roots.<实际工作目录>.commands` 中的**键**，例如 `"list"`。 |
+| `command` | 必填 | 受管仓库 `repo.commands` 或外部目录 `roots.<目录名>.commands` 中的键，例如 `"list"`。 |
 | `input_schema` | `{ type = "object", properties = {} }` | 用 TOML 表表达 JSON Schema，顶层须为 `object`。`required` 指定必填参数，`additionalProperties = false` 拒绝多余参数。 |
 | `args_template` | 省略 | 在命令末尾追加参数。例如 `"-- {path}"`。占位符须单独成词并在 `properties` 声明。值逐个做 shell 转义，支持字符串、数字、布尔值。缺失或为 null 的项会跳过。 |
 | `tail_lines` | `200` | 返回给调用方的输出尾部行数。完整输出写入任务日志。 |
@@ -416,7 +422,7 @@ banzi tasks create --team demo --template inspect-path --arg path=src
 | `banzi --config-dir /srv/banzi/config --json config check` | 检查指定配置目录并输出 JSON。`ok` 表示整体结果，`teams` 列出项目组及各自的错误。项目组模板的结构错误列入 `blueprint_errors`。全局加载失败时，`error` 给出原因，`teams` 为空。 |
 | `banzi teams check` | 执行相同的磁盘校验，连得上 daemon 时还会检查当前引擎。可加 `--json`，检查失败时命令返回非零。 |
 | `banzi reload` 或 Web 的「重载配置」 | 保存文件后手动执行。全局配置无效时保留上一份。单个项目组有错会列入 `broken_teams`，其他有效项目组可用。 |
-| 修改提示词、角色、成员或 roots | 新分派按已生效配置执行，新启动的会话读取新提示词。源码目录原地的文件变化直接可见。已建 worktree 保留原分支与基准，无需为登记路径做 Git rebase。给现有任务新增 Git root 时，首次需要该 root 的 worktree 会登记其当前提交。 |
+| 修改提示词、角色、成员或 roots | 新分派按已生效配置执行，新启动的会话读取新提示词。源码目录原地的文件变化直接可见。已建 worktree 保留原分支与基准，无需为登记路径做 Git rebase。新增外部目录可用于后续分派。 |
 | 修改技能清单或技能内容 | 若改了配置，先 `banzi reload`，再用 `banzi skills sync demo reviewer` 发布成员副本。省略成员可同步整组（含带队人）。忙碌成员会跳过，空闲后可再同步。 |
 | 修改监听端口、socket 或 daemon 进程环境 | 重启 `banzi serve`。可用 `banzi restart --drain` 等活动轮次结束，进程退出后再启动。仅更新 `gateway.public_url` 时手动重载即可，之后生成的设备链接使用新地址。 |
 

@@ -9,7 +9,6 @@ export interface Hello {
 export interface Root {
   name: string
   path: string
-  setup_hook?: string
 }
 
 export interface Member {
@@ -30,6 +29,7 @@ export interface Team {
   superagent: string | null
   members: Member[]
   templates: string[]
+  repo?: { url: string; branch: string; meta_branch: string; setup_hook?: string; commands: Record<string,string> } | null
   roots: Root[]
 }
 

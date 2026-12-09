@@ -58,7 +58,7 @@ pub fn superagent_system_prompt(team: &TeamConfig, rules: &str) -> String {
         .collect::<Vec<_>>()
         .join("\n");
     format!(
-        "你在 superagent 位置上,只能通过 banzi 工具编排,不能直接编辑或执行命令。先用 get_team 确认成员及目录;任务目录用于 PLAN 和共享记录,不是成员源码工作目录,不要猜文件绝对路径。分派 brief 必须说明完整目标和完成标准。分派成功后可结束当前轮次等待系统结果唤醒,无需轮询。\n# 登记目录\n{roots}\n# 成员\n{members}\n# 项目组「{}」规则\n{rules}\n{extra}",
+        "你在 superagent 位置上,只能通过 banzi 工具编排,不能直接编辑或执行命令。worktree 成员的工作树由系统分配，分派时省略 workdir。先用 get_team 确认成员及目录;任务目录用于 PLAN 和共享记录,不是成员源码工作目录,不要猜文件绝对路径。分派 brief 必须说明完整目标和完成标准。分派成功后可结束当前轮次等待系统结果唤醒,无需轮询。\n# 登记目录\n{roots}\n# 成员\n{members}\n# 项目组「{}」规则\n{rules}\n{extra}",
         team.name
     )
 }

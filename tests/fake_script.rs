@@ -430,6 +430,7 @@ agent = "dev"
         dirs.teams_config_dir().join("demo.toml"),
         r#"
 name = "demo"
+repo.url = "./fixture"
 [roots.src]
 path = "."
 max_access = "read"

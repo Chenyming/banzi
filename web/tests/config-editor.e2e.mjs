@@ -119,6 +119,8 @@ try {
   const aliasInput = page.getByLabel('展示别名 · aliases', { exact: true })
   await aliasInput.fill('alpha')
   await aliasInput.press('Enter')
+  await page.getByRole('tab', { name: /项目路径/ }).click()
+  await page.getByLabel('仓库地址', { exact: true }).fill(repo)
   await save()
 
   // 3. 新建独立任务模板 deploy，在表单中设置 driver 与 prompt

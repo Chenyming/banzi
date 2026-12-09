@@ -64,7 +64,7 @@ async fn ensure_at(
     if path.exists() {
         let top = git::run_ok(path, &["rev-parse", "--show-toplevel"]).await?;
         if std::fs::canonicalize(top.trim())? != std::fs::canonicalize(path)?
-            || matches!(branch, Some(branch) if git::current_branch(path).await? != branch)
+            || git::current_branch(path).await? != branch.unwrap_or("HEAD")
         {
             return Err(Error::InvalidState("已有 worktree 与请求不一致".into()));
         }
@@ -96,28 +96,8 @@ async fn ensure_at(
     if path.join(".gitmodules").exists() {
         git::run_ok(path, &["submodule", "update", "--init", "--recursive"]).await?;
     }
-    if let Some(text) = agents_md.filter(|_| !path.join("AGENTS.md").exists()) {
-        let exclude = git::run_ok(
-            path,
-            &[
-                "rev-parse",
-                "--path-format=absolute",
-                "--git-path",
-                "info/exclude",
-            ],
-        )
-        .await?;
-        let exclude = Path::new(exclude.trim());
-        if let Some(parent) = exclude.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        use std::io::Write;
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(exclude)?;
-        writeln!(file, "\n/AGENTS.md")?;
-        std::fs::write(path.join("AGENTS.md"), text)?;
+    if let Some(text) = agents_md {
+        super::managed::fallback_rules(path, text)?;
     }
     Ok(())
 }

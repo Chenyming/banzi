@@ -212,12 +212,9 @@ impl Orchestrator {
         let values = args
             .as_object()
             .ok_or_else(|| Error::InvalidParams("工具参数必须是对象".into()))?;
-        let root = team
-            .roots
-            .get(a.workdir.as_deref().unwrap_or_default())
-            .ok_or_else(|| Error::Config("分派目录未登记".into()))?;
-        let registered = root
-            .commands
+        let registered = team
+            .commands_for(a.workdir.as_deref().unwrap_or_default())
+            .ok_or_else(|| Error::Config("分派目录未登记".into()))?
             .get(&tool_config.command)
             .ok_or_else(|| Error::Config("目录未登记此命令".into()))?;
         let line =

@@ -221,7 +221,6 @@ impl SessionSink for EventWiring {
 
 /// `banzi serve`:加载配置 → 打开存储 → 装配 → 恢复 → 监听。
 pub async fn serve(dirs: Dirs) -> Result<()> {
-    let config = ConfigHandle::load(dirs.clone())?;
     std::fs::create_dir_all(&dirs.data)?;
     use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
     let mut lock = std::fs::OpenOptions::new()
@@ -236,6 +235,8 @@ pub async fn serve(dirs: Dirs) -> Result<()> {
             "同一数据目录已有 daemon 运行".into(),
         ));
     }
+    let loaded = crate::workspace::managed::load(&dirs)?;
+    let config = ConfigHandle::fixed(dirs.clone(), loaded);
     let store = Store::open(&dirs.sqlite())?;
     let services = build(dirs, config.clone(), store);
 

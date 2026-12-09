@@ -89,8 +89,7 @@ pub struct SaveTemplateParams {
 pub struct CreateSessionParams {
     pub team: TeamId,
     pub member: MemberId,
-    /// 通用成员要指定工作目录(路径名)。直接对话不建 worktree:cwd 是源码路径本身,
-    /// worktree 模式的成员在直接对话里按 read 模式的策略处理(写操作都交给我)。
+    /// 从成员登记的外部目录中选择。worktree 模式省略此项，系统为会话分配独立工作树。
     pub workdir: Option<String>,
     pub title: Option<String>,
 }

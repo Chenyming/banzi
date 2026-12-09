@@ -137,21 +137,17 @@ impl Orchestrator {
                 .workdir
                 .as_deref()
                 .ok_or_else(|| Error::InvalidState("分派缺少目录".into()))?;
-            let root = team
-                .roots
-                .get(root_name)
-                .ok_or_else(|| Error::Config("目录已被删除".into()))?;
             let (base, _) = self.base(&task, root_name)?;
             let step = merge::MergeStep {
                 assignment: aid.clone(),
-                repo: crate::paths::expand_tilde(&root.path),
+                repo: self.dirs.team_repo(&task.team),
                 branch: a
                     .branch
                     .clone()
                     .ok_or_else(|| Error::InvalidState("缺少分支".into()))?,
                 base,
                 message: format!("merge: {} {}", task.id, aid),
-                check: root.commands.get("check").cloned(),
+                check: team.repo.commands.get("check").cloned(),
             };
             let branch_commit = crate::workspace::git::run_ok(
                 &step.repo,

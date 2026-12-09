@@ -67,12 +67,21 @@ impl Config {
         scope: PromptScope,
         target: &str,
     ) -> Result<std::path::PathBuf> {
-        let file = match scope {
-            PromptScope::Agent => self.global.agent(target)?.prompt_file.as_ref(),
-            PromptScope::Team => self.team(&TeamId::from(target))?.rules_file.as_ref(),
+        match scope {
+            PromptScope::Team => {
+                let id = TeamId::from(target);
+                self.team(&id)?.rule_path(dirs, &id)
+            }
+            PromptScope::Agent => {
+                let file = self
+                    .global
+                    .agent(target)?
+                    .prompt_file
+                    .as_ref()
+                    .ok_or_else(|| Error::Config(format!("{target} 未登记规则文件")))?;
+                Ok(dirs.config.join(crate::paths::expand_tilde(file)))
+            }
         }
-        .ok_or_else(|| Error::Config(format!("{target} 未登记规则文件")))?;
-        Ok(dirs.config.join(crate::paths::expand_tilde(file)))
     }
 
     /// 读 `config.toml` 和 `teams/*.toml`。全局配置出错直接返回错误(daemon 起不来,
@@ -81,6 +90,14 @@ impl Config {
     /// `check_fs` 为 true 时校验路径存在、worktree 模式的路径是 Git 仓库等文件系统条件;
     /// 单元测试用示例配置时传 false。
     pub fn load(dirs: &Dirs, check_fs: bool) -> Result<Self> {
+        Self::load_with(dirs, check_fs, |_, _| Ok(()))
+    }
+
+    pub fn load_with(
+        dirs: &Dirs,
+        check_fs: bool,
+        prepare: impl Fn(&Dirs, &TeamConfig) -> Result<()>,
+    ) -> Result<Self> {
         let global_path = dirs.global_config();
         let mut global: GlobalConfig = read_toml(&global_path)?;
         // 脚本相对配置目录解析,不随 daemon 的工作目录或成员 cwd 改变。
@@ -128,6 +145,16 @@ impl Config {
                 let (name, entry) = match read_toml::<TeamConfig>(&path) {
                     Ok(mut team) => {
                         team.config_path = path.clone();
+                        if team.repo.url.starts_with("~/") {
+                            team.repo.url = crate::paths::expand_tilde(&team.repo.url)
+                                .to_string_lossy()
+                                .into_owned();
+                        }
+                        if team.repo.url.starts_with("./") || team.repo.url.starts_with("../") {
+                            team.repo.url = std::path::absolute(dirs.config.join(&team.repo.url))?
+                                .to_string_lossy()
+                                .into_owned();
+                        }
                         let mut template_errors = Vec::new();
                         let template_dir = dirs.team_templates_dir(&TeamId(team.name.clone()));
                         if validate::valid_name(&team.name)
@@ -140,14 +167,6 @@ impl Config {
 
                         let mut errors = validate_team(&global, &team, check_fs);
                         if check_fs {
-                            if let Some(file) = &team.rules_file {
-                                let path = dirs.config.join(crate::paths::expand_tilde(file));
-                                match read_rule_text(&path) {
-                                    Ok(text) => team.rules_text = text,
-                                    Err(error) => errors
-                                        .push(format!("rules_file {}: {error}", path.display())),
-                                }
-                            }
                             let config_path = dirs.config.canonicalize()?;
                             for (name, root) in &team.roots {
                                 if root.max_access == Access::Write
@@ -188,6 +207,47 @@ impl Config {
                 }
             }
         }
+        let private_paths: Vec<_> = teams
+            .keys()
+            .filter(|id| valid_name(id.as_str()))
+            .flat_map(|id| [dirs.team_meta(id), dirs.team_repo(id)])
+            .map(|path| path.canonicalize().or_else(|_| std::path::absolute(&path)))
+            .collect::<std::io::Result<_>>()?;
+        for (id, entry) in &mut teams {
+            let TeamEntry::Ok(team) = entry else {
+                continue;
+            };
+            let mut load_team = || -> Result<()> {
+                if check_fs {
+                    for (name, root) in &team.roots {
+                        let path = crate::paths::expand_tilde(&root.path).canonicalize()?;
+                        if private_paths
+                            .iter()
+                            .any(|private| path.starts_with(private) || private.starts_with(&path))
+                        {
+                            return Err(Error::Config(format!(
+                                "外部目录 {name} 与受管仓库或资料工作树重叠"
+                            )));
+                        }
+                    }
+                }
+                prepare(dirs, team)?;
+                if check_fs {
+                    let rules = team.rule_path(dirs, id)?;
+                    if rules.exists() || team.rules_file.is_some() {
+                        Arc::make_mut(team).rules_text = read_rule_text(&rules).map_err(|e| {
+                            Error::Config(format!("rules_file {}: {e}", rules.display()))
+                        })?;
+                    }
+                }
+                Ok(())
+            };
+            if let Err(e) = load_team() {
+                *entry = TeamEntry::Broken {
+                    errors: vec![e.to_string()],
+                };
+            }
+        }
         Ok(Self { global, teams })
     }
 
@@ -200,6 +260,21 @@ impl Config {
             ))),
             None => Err(Error::NotFound(format!("项目组 {id}"))),
         }
+    }
+}
+
+impl TeamConfig {
+    fn rule_path(&self, dirs: &Dirs, id: &TeamId) -> Result<std::path::PathBuf> {
+        let rules = dirs.team_meta(id).join("rules.md");
+        if rules.is_symlink() {
+            return Err(Error::Config("项目规则文件不能是符号链接".into()));
+        }
+        if !rules.exists()
+            && let Some(file) = &self.rules_file
+        {
+            return Ok(dirs.config.join(crate::paths::expand_tilde(file)));
+        }
+        Ok(rules)
     }
 }
 

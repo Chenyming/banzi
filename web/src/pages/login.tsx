@@ -1,6 +1,6 @@
 import { Cable, ShieldCheck } from 'lucide-react'
 import { useState } from 'react'
-import { parseDeviceLink, socketUrl } from '../protocol/connection'
+import { parseDeviceLink, PROTOCOL, socketUrl } from '../protocol/connection'
 import { connect, useData } from '../store'
 import { Brand, Button, explain, Problem } from '../components/ui'
 
@@ -44,7 +44,7 @@ export function Login({ embedded = false }: { embedded?: boolean }) {
 
   if (embedded) return form
   return <div className="login-screen">
-    <div className="login-top"><Brand /><span className="mono badge muted">协议 v11</span></div>
+    <div className="login-top"><Brand /><span className="mono badge muted">协议 v{PROTOCOL}</span></div>
     <main className="login-card card stack">
       <div className="login-heading">
         <span className="login-icon"><Cable size={24} strokeWidth={1.7} /></span>

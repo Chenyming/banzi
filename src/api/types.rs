@@ -119,14 +119,13 @@ pub struct TeamSummary {
     pub members: Vec<MemberSummary>,
     pub templates: Vec<String>,
     pub roots: Vec<RootSummary>,
+    pub repo: Option<crate::config::RepoConfig>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RootSummary {
     pub name: String,
     pub path: std::path::PathBuf,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub setup_hook: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

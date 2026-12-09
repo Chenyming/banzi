@@ -27,13 +27,8 @@ import { TemplateForm } from './template-form'
 
 export type TeamTab = 'basic' | 'roots' | 'members' | 'tools' | 'templates'
 
-const SKILL_SOURCE_OPTIONS = [
-  { value: 'local', label: 'local · 全局本地技能库' },
-  { value: 'skit', label: 'skit · 技能中心' },
-]
-
 const ACCESS_OPTIONS = [
-  { value: 'write', label: 'write · 允许写入（只读/worktree/直接写）' },
+  { value: 'write', label: 'write · 可授权直接写入' },
   { value: 'read', label: 'read · 仅允许只读访问' },
 ]
 
@@ -65,7 +60,7 @@ export function TeamForm({
 
   const teamName = asString(data.name)
   const memory = asRecord(data.memory)
-  const skills = asRecord(data.skills)
+  const repo = asRecord(data.repo)
   const workspace = asRecord(data.workspace)
   const superagent = asRecord(data.superagent)
   const roots = asRecord(data.roots)
@@ -88,7 +83,7 @@ export function TeamForm({
     .filter(Boolean)
   const commandKeys = [
     ...new Set(
-      Object.values(roots).flatMap((r) => Object.keys(asRecord(asRecord(r).commands))),
+      [repo, ...Object.values(roots)].flatMap((r) => Object.keys(asRecord(asRecord(r).commands))),
     ),
   ]
 
@@ -124,13 +119,6 @@ export function TeamForm({
               monospace
               placeholder="相对全局配置目录，如 rules/demo.md"
               onChange={(v) => onChange(['rules_file'], v, v === undefined ? null : tomlLiteral(v))}
-            />
-            <SelectField
-              label="技能来源 · skills.source"
-              value={typeof skills.source === 'string' ? skills.source : undefined}
-              unsetLabel="默认（local）"
-              options={SKILL_SOURCE_OPTIONS}
-              onChange={(v) => onChange(['skills', 'source'], v, v === undefined ? null : tomlLiteral(v))}
             />
           </div>
           <div className="form-grid">
@@ -272,8 +260,21 @@ export function TeamForm({
   if (tab === 'roots') {
     return (
       <div className="stack">
+        <SectionCard title="受管 Git 仓库 · [repo]">
+          <div className="form-grid">
+            {([['url', '仓库地址', 'Git URL 或本地路径'], ['branch', '业务分支', 'main'], ['meta_branch', '项目资料分支', 'banzi/meta'], ['setup_hook', '工作树初始化命令', '可选']] as const).map(([key,label,placeholder]) => (
+              <TextField key={key} label={label} value={typeof repo[key] === 'string' ? String(repo[key]) : undefined}
+                required={key === 'url'} placeholder={placeholder} monospace
+                onChange={(v) => onChange(['repo', key], v, v === undefined ? null : tomlLiteral(v))} />
+            ))}
+          </div>
+          <KeyValueField label="仓库命令 · commands" entries={asRecord(repo.commands) as Record<string,string>}
+            help="合并每个分派后执行 check。"
+            onSet={(k,v) => onChange(['repo','commands',k], v, tomlLiteral(v))}
+            onRemove={(k) => onChange(['repo','commands',k], undefined, null)} />
+        </SectionCard>
         <SectionCard
-          title="项目路径 · [roots.<目录名>]"
+          title="外部目录 · [roots.<目录名>]"
           subtitle="登记源码仓库或资料目录，成员与命令工具通过目录名引用。"
           badge={<span className="badge muted mono">{rootNames.length} 个路径</span>}
         >
@@ -368,26 +369,13 @@ export function TeamForm({
                         onChange={(v) => onChange(['roots', name, 'require_clean'], v, tomlLiteral(v))}
                         onReset={() => onChange(['roots', name, 'require_clean'], undefined, null)}
                       />
-                      <TextField
-                        label="Worktree 初始化命令 · setup_hook"
-                        value={typeof root.setup_hook === 'string' ? root.setup_hook : undefined}
-                        monospace
-                        placeholder="可选，如 ./scripts/setup"
-                        onChange={(v) =>
-                          onChange(
-                            ['roots', name, 'setup_hook'],
-                            v,
-                            v === undefined ? null : tomlLiteral(v),
-                          )
-                        }
-                      />
                     </div>
                     <KeyValueField
                       label="登记命令 · commands"
                       entries={commands}
                       keyPlaceholder="命令键（如 check、test）"
                       valuePlaceholder="Shell 命令（如 cargo test）"
-                      help="命令工具按成员工作目录查找键名；键名 check 会在每次合并后运行。"
+                      help="直接写入成员在此外部目录执行登记的命令。"
                       onSet={(k, v) => onChange(['roots', name, 'commands', k], v, tomlLiteral(v))}
                       onRemove={(k) => onChange(['roots', name, 'commands', k], undefined, null)}
                     />
@@ -417,7 +405,6 @@ export function TeamForm({
                   agent: globalAgents[0] ?? '',
                   mode: 'worktree',
                 }
-                if (rootNames[0]) init.workdir = rootNames[0]
                 onChange(['members', members.length], init, tomlLiteral(init))
                 setCollapsed((prev) => ({ ...prev, [`member:${members.length}`]: false }))
               }}
@@ -542,11 +529,15 @@ export function TeamForm({
                             value={typeof member.mode === 'string' ? member.mode : undefined}
                             unsetLabel="未设置"
                             options={WRITE_MODE_OPTIONS}
-                            onChange={(v) =>
+                            onChange={(v) => {
+                              if (v === 'worktree') {
+                                if (member.workdir !== undefined) onChange(['members', idx, 'workdir'], undefined, null)
+                                if (member.workdirs !== undefined) onChange(['members', idx, 'workdirs'], undefined, null)
+                              }
                               onChange(['members', idx, 'mode'], v, v === undefined ? null : tomlLiteral(v))
-                            }
+                            }}
                           />
-                          <SelectField
+                          {member.mode !== 'worktree' && <SelectField
                             label="固定工作目录 · workdir"
                             value={typeof member.workdir === 'string' ? member.workdir : undefined}
                             unsetLabel="未设置（使用 workdirs 或不绑定）"
@@ -558,7 +549,7 @@ export function TeamForm({
                                 v === undefined ? null : tomlLiteral(v),
                               )
                             }
-                          />
+                          />}
                           <NumberField
                             label="并发实例上限 · max_instances"
                             value={typeof member.max_instances === 'number' ? member.max_instances : undefined}
@@ -568,7 +559,7 @@ export function TeamForm({
                           />
                         </div>
                         <div className="form-grid">
-                          <StringListField
+                          {member.mode !== 'worktree' && <StringListField
                             label="候选工作目录 · workdirs"
                             values={asStringArray(member.workdirs)}
                             suggestions={rootNames}
@@ -580,7 +571,7 @@ export function TeamForm({
                                 remove ? null : tomlLiteral(next),
                               )
                             }
-                          />
+                          />}
                           <StringListField
                             label="追加只读路径 · read"
                             values={asStringArray(member.read)}

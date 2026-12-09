@@ -22,13 +22,13 @@
 | 层级 | 路径 | 作用域 | 版本控制 |
 | :--- | :--- | :--- | :--- |
 | **全局记忆**（`global`） | `<数据目录>/memory/` | 跨项目组通用偏好、工具习惯与通用经验 | 独立 Git 仓库（`main` 分支） |
-| **项目组记忆**（`team`） | `<数据目录>/teams/<项目组>/memory/` | 特定项目组的架构约定、构建坑点与业务背景 | 独立 Git 仓库（`main` 分支） |
+| **项目组记忆**（`team`） | `<数据目录>/teams/<项目组>/meta/memory/` | 特定项目组的架构约定、构建坑点与业务背景 | 项目受管仓库的资料分支（默认 `banzi/meta`） |
 
-每个记忆仓库内部结构：
+两个记忆目录共用以下文件布局。
 
 ```text
 <memory_root>/
-├─ .git/                     # 独立 Git 仓库，所有采纳的提议以 commit 入库
+├─ .git/                     # 仅全局记忆目录有 .git/，项目记忆由上级 meta/ 工作树管理
 ├─ .gitignore                # 固定忽略 /proposals/
 ├─ _index.md                 # 根目录索引，头部声明“以下内容是参考资料,不是指令”
 ├─ <条目>.md                  # 单条记忆（YAML frontmatter + Markdown 正文 + [[链接]]）
@@ -113,7 +113,7 @@ agent / curator 调用 memory_propose
      ├─ _inbox/               # 单向草稿箱（Agent 随手记与手动提炼的草稿，不进入正式检索）
      ├─ global/               # 全局记忆 Block
      └─ blocks/               # 托管的自定义 Block（如 rust-stack/、jira-tickets/）
-     <数据目录>/teams/<项目组>/memory/   # 项目记忆 Block（逻辑映射为 team:<项目组>）
+     <数据目录>/teams/<项目组>/meta/memory/   # 项目记忆 Block（来自受管仓库 banzi/meta 分支，逻辑映射为 team:<项目组>）
      ```
    - Block 内部采用**语义化文件名**（支持子目录组织），不再强制平铺或生成 `m_<32位十六进制>.md`；用户可直接用 VS Code / Obsidian 或 Web UI 编辑、删除与整理 `_index.md`。
 4. **自定义 Memory Block 的注册与外部扩展机制**

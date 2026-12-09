@@ -77,7 +77,7 @@ Linux 和 macOS 使用相同的默认目录。以运行 daemon 的用户身份�
 
 ### 最小可运行项目组
 
-下面的 `demo` 使用内置 fake 引擎，首次试跑无需模型账号。先运行 `mkdir -p ~/.config/banzi/teams ~/src/banzi-demo`。若已有配置，将示例中需要的表合入现有文件。项目组配置中的 `workdir` 引用登记的路径名，成员的 `agent` 引用全局定义。
+下面的 `demo` 使用内置 fake 引擎，首次试跑无需模型账号。先运行 `mkdir -p ~/.config/banzi/teams ~/src/banzi-demo`。演示需要带初始提交的 Git 仓库。对于新建的空目录，执行 `git -C ~/src/banzi-demo init -b main` 和 `git -C ~/src/banzi-demo commit --allow-empty -m "Initialize demo"`。若已有配置，将示例中需要的表合入现有文件。项目组配置中的 `workdir` 引用登记的路径名，成员的 `agent` 引用全局定义。
 
 **全局文件 `~/.config/banzi/config.toml`**
 
@@ -109,6 +109,7 @@ agent = "lead"
 
 ```toml
 name = "demo"
+repo.url = "~/src/banzi-demo"
 
 [roots.source]
 path = "~/src/banzi-demo"
@@ -157,8 +158,8 @@ codex_home = "~/.codex"       # 已登录账号的凭据来源
 | agent 和 superagent | 在 `[agents.<名称>]` 指定 `engine`，可加 `model`、`thinking`、`prompt_file`、`skills`。项目组的 `[superagent].agent` 可覆盖全局默认。 |
 | 项目路径和规则 | `[roots.<名称>].path` 使用绝对路径或 `~/`，目录须存在。项目组顶层可写 `rules_file = "rules/demo.md"`。它和 agent 的 `prompt_file` 都相对**全局配置目录**解析。 |
 | 成员工作模式 | `read` 读取登记的目录。开发成员可用 `worktree`，对应 root 须设 `max_access = "write"` 并指向有提交的 Git 仓库。`direct` 在登记目录原地写入，需要 `max_access = "write"` 和 `direct_write = "exclusive"`。配置目录应放在成员可写的 root 之外。 |
-| 命令工具和能力 | 在 `[roots.<名称>.commands]` 登记命令，由 `[[tools]]` 引用，成员用 `tools = ["check"]` 等声明可用工具。`[[capabilities]]` 定义可请求的能力及参数，执行成员通过 `capabilities` 声明可承接的能力。 |
-| 技能、记忆和运行策略 | 项目组 `[skills].source` 选择本地库或 skit，成员通过引擎原生目录加载已同步的技能，`[memory.blocks.<名称>]` 登记记忆块，项目组 `[memory].blocks` 选择挂载项。并发与运行上限在 `[limits]`，授权在 `[policies.*]`，中断恢复在 `[recovery]`。 |
+| 命令工具和能力 | 在 `[repo.commands]` 或外部目录的 `[roots.<名称>.commands]` 登记命令，由 `[[tools]]` 引用，成员用 `tools = ["check"]` 等声明可用工具。`[[capabilities]]` 定义可请求的能力及参数，执行成员通过 `capabilities` 声明可承接的能力。 |
+| 技能、记忆和运行策略 | 项目技能按名称优先从 `meta/skills/` 读取，缺少时从 skit 获取，成员通过引擎原生目录加载已同步的技能，`[memory.blocks.<名称>]` 登记记忆块，项目组 `[memory].blocks` 选择挂载项。并发与运行上限在 `[limits]`，授权在 `[policies.*]`，中断恢复在 `[recovery]`。 |
 
 Codex、agy 和 Pi 的普通执行成员默认使用 `full-access`。superagent、只读成员和记忆管理员保留角色限制。新会话使用 agent 定义的 `model` 和 `thinking`。在 Web 会话页可以修改当前会话的模型和思考强度，也可以运行 `banzi sessions set-model s_1 <模型ID>` 和 `banzi sessions set-thinking s_1 high`。修改在空闲时保存，下一轮生效。
 
@@ -246,6 +247,6 @@ cargo clippy --locked --all-targets -- -D warnings
 python3 script/check-layers.py
 ```
 
-远程客户端使用 banzi 协议 v11。外置适配器可用 `banzi adapter-check -- <程序> [参数…]` 自检。[客户端协议](docs/api/README.md) · [适配器协议](docs/adapter-protocol.md) · [交接与验证记录](docs/HANDOFF.md) · [设计文档](docs/design/banzi-03-方案设计与实现.md)
+远程客户端使用 banzi 协议 v12。外置适配器可用 `banzi adapter-check -- <程序> [参数…]` 自检。[客户端协议](docs/api/README.md) · [适配器协议](docs/adapter-protocol.md) · [交接与验证记录](docs/HANDOFF.md) · [设计文档](docs/design/banzi-03-方案设计与实现.md)
 
 许可证为 [GPL-3.0-or-later](LICENSE)。

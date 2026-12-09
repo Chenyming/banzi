@@ -198,8 +198,7 @@ description = "整理文档、笔记之类的轻量工作"
 agent = "orchestrator"
 
 [skills]
-local_library = "~/.config/banzi/skills"
-skit = "skit" # 项目组选择 skit 时，用于查询目录和手动同步
+skit = "skit" # 查询和同步项目技能目录中缺少的技能
 cache = "~/.cache/skit"
 
 [auth]
@@ -248,30 +247,26 @@ isolate_native = true
 ```toml
 name = "zed"
 aliases = ["编辑器"]
-rules_file = "rules/zed.md"
+rules_file = "rules/zed.md" # 兼容外置文件；受管仓库模式优先读取 meta/rules.md
 
-# ---- 路径 ----
-[roots.server]
-path = "/home/me/src/zed-editor"
-max_access = "write"
-direct_write = "exclusive" # off | exclusive
-require_clean = false
-commands = { check = "./script/clippy", checkpoint = "git add -A && git commit -m 'banzi: 工作提交' && git rev-parse HEAD" }
+# ---- 唯一受管 Git 仓库（拉取到数据目录 teams/<项目组>/repo/）----
+[repo]
+url = "git@github.com:me/zed-editor.git"
+branch = "main"                     # 业务代码默认基准分支
+meta_branch = "banzi/meta"          # 全局数据分支（检出到 teams/<项目组>/meta/，含 rules.md、memory/、skills/）
+setup_hook = "cargo fetch"
+commands = { check = "./script/clippy", test = "cargo test --workspace", checkpoint = "git add -A && git commit -m 'banzi: 工作提交' && git rev-parse HEAD" }
 
+# ---- 外部可访问目录（仅作附加目录暴露给指定的 agent，不用于创建 worktree）----
 [roots.server-build-src]
-path = "/home/me/src/zed-build" # 预先登记的构建源码目录
+path = "/home/me/src/zed-build"     # 外部构建/参考目录
 max_access = "write"
 direct_write = "exclusive"
+require_clean = false
 commands = { build = "cargo build -p acp_mux", checkout = "git switch --detach" }
 
-[roots.app]
-path = "/home/me/src/zed-acpmux-app"
-max_access = "write"
-direct_write = "off"
-commands = { test = "./gradlew :app:testDebugUnitTest" }
-
 [roots.notes]
-path = "/home/me/notes" # 不是 Git 仓库,只能直接写
+path = "/home/me/notes"             # 外部文档目录
 max_access = "write"
 direct_write = "exclusive"
 
@@ -296,8 +291,7 @@ skills = ["zed-team-conventions"] # 在 agent 定义的技能之外追加
 id = "server-dev"
 agent = "coder"
 description = "acp-mux 服务端的 Rust 开发" # 不写用 agent 定义的
-workdir = "server"
-mode = "worktree"
+mode = "worktree" # cwd 由 banzi 指向该实例在当前任务中的私有 worktree
 read = ["acp-spec"]
 tools = ["checkpoint"]
 max_instances = 2
@@ -325,21 +319,12 @@ max_instances = 1
 
 [[members]]
 id = "android-dev"
-agent = "coder" # 同一个 agent 定义,绑到另一个目录
+agent = "coder" # 同一个 agent 定义，各成员使用各自的私有 worktree
 description = "Android 客户端开发"
-workdir = "app"
 mode = "worktree"
-read = ["server", "acp-spec"]
+read = ["acp-spec"]
 tools = ["test"]
 cache_env = { GRADLE_USER_HOME = "{cache}/gradle" }
-
-[[members]]
-id = "hotfix"
-agent = "coder"
-description = "在服务端主目录中直接做小修复"
-workdir = "server"
-mode = "direct"
-tools = ["check"]
 
 [[members]]
 id = "doc-writer"
@@ -351,7 +336,7 @@ mode = "direct"
 [[members]]
 id = "reviewer"
 agent = "reviewer" # 职责说明用 agent 定义的
-workdirs = ["server", "app"] # 通用成员:分派时由驱动方指定
+workdirs = ["server-build-src", "acp-spec"] # 分派时选择外部只读工作目录，经 review_of 查阅被审 worktree
 mode = "read"
 
 [[members]]
@@ -406,7 +391,7 @@ command = "checkpoint"
 [[tools]]
 name = "check"
 description = "在当前 worktree 运行静态检查,返回退出码和错误摘要"
-command = "check" # 引用 roots.<workdir>.commands 中的键;按调用方的工作目录解析
+command = "check" # worktree 成员从 repo.commands 解析，direct 成员从对应 roots 的 commands 解析
 input_schema = { type = "object", properties = {} }
 tail_lines = 200 # 交回给调用方的输出尾部行数
 max_calls_per_task = 20
@@ -435,7 +420,7 @@ prompt = "审查 {版本} 相对上一个 tag 的改动，按需请求构建已�
 - **agent 定义和位置分开(R-TEAM-8、9):** 全局 `[agents.<名>]` 定义"一个 agent 是谁"(引擎、模型、思考深度、system prompt、技能、MCP、职责说明),不含项目相关的内容;项目组里 `[[members]]` 的每个条目是一个位置,引用一个定义,加上只属于本项目的绑定(工作目录、写入模式、命令工具、并发上限、放行规则)。同一个定义可以被引用多次。成员条目可以写自己的职责说明、追加技能,其余不覆盖定义。
 - **superagent 位置有且只有一个:** 项目组的 `[superagent] agent` 指定放哪个定义,不写用全局 `[superagent] agent`,两处都没有时配置无效。superagent 和成员用同一种定义;编排工具、禁改文件、禁执行命令、禁起子 agent 由系统按位置加上(第 4.1 节),不写在定义里,定义也不能叫 `superagent`。
 - **分层覆盖:** 全局 → 项目组 → 任务模板 → 这一次任务的临时修改。
-- **权限取最严:** `max_access = "read"` 的路径只允许 `read` 模式;`direct_write = "off"` 的路径不允许 `direct`;`worktree` 要求路径是 Git 仓库。每个成员只有一个工作目录(`workdirs` 的通用成员在分派时确定),`read` 中列出的其他路径只读。
+- **工作目录与权限。** `worktree` 成员的 `cwd` 由 banzi 指向本次分派的私有 worktree，成员配置只需选择 `mode = "worktree"`。`read` 和 `direct` 成员通过 `workdir` 或 `workdirs` 引用 `roots`。外部目录的 `max_access = "read"` 只允许 `read`，`direct` 要求 `direct_write = "exclusive"`。成员可用 `read` 列表声明只读附加目录。
 - **校验。** `banzi config check` 在本机用 daemon 的配置加载器检查磁盘文件，无需连接服务。它与 `banzi teams check`、手动重载（`banzi reload` / `daemon/reload`）共用校验规则，包括引用不存在的路径、agent 定义、成员或工具，模式与路径冲突，路径不存在，工具引用的命令在对应路径中未登记，`read` 模式的成员配置了命令工具，以及 schema 无效。出错的项目组标红并说明原因，其他项目组仍可用。`teams check` 连上 daemon 后还会查询引擎自检结果。
 - **能力目录校验。** `teams check` 校验能力 ID 和生成的工具名是否唯一，检查输入与结果 schema、请求方名单和成员声明的能力是否已登记。`history_match_fields` 中的字段须在输入 schema 中声明。成员声明能力表明它可以被分派该类工作，任务范围、工作目录及工具权限仍在分派时校验。需委派能力的请求方直接执行权限按第 4.7 节约束。
 - **手动重载。** 用户通过 CLI `banzi reload` 或 Web UI（`daemon/reload` RPC）手动触发重载后，新分派和工具请求使用新配置。成员的进程级设置在实例空闲后重启生效。各配置项的完整生效时机见第 3.4 节。
@@ -752,12 +737,13 @@ Codex、agy 和 Pi 的普通执行成员默认启用全权限原生工具。提�
 │ ├─ banzi.log
 │ └─ agents/<成员>-<实例>.log agent 进程的标准错误输出,按大小轮转
 └─ teams/<项目组>/
- ├─ memory/ 项目组记忆(Git 仓库)
- ├─ homes/<成员>/ 成员运行目录:设置、凭据链接、原生模式下的技能链接
+ ├─ repo/ 项目组唯一受管 Git 仓库（业务代码主干克隆）
+ ├─ meta/ 同仓库 `banzi/meta` 分支独立 worktree（rules.md、memory/、skills/，对 agent 不可直接挂载）
+ ├─ homes/<成员>/ 成员运行目录:设置、凭据链接、已同步的私有技能副本
  ├─ cache/<成员>-<实例>/ 构建缓存,跨任务复用
  └─ tasks/<任务>/
  ├─ PLAN.md、<成员>.<名称>.* 任务共享文件,本任务的 agent 可读写
- ├─ worktrees/<成员>-<实例>/ 分支 banzi/<项目组>/<任务>/<成员>-<实例>
+ ├─ worktrees/<成员>-<实例>/ 基于 repo/ 拉出的业务分支 banzi/<项目组>/<任务>/<成员>-<实例>
  ├─ worktrees/<请求>/ 配置为 worktree 的能力分派可用的临时目录
  ├─ scratch/<成员>-<实例>/ 草稿
  └─ records/
@@ -785,14 +771,17 @@ Codex、agy 和 Pi 的普通执行成员默认启用全权限原生工具。提�
 **创建:**
 
 ```
-git -C <源码路径> worktree add \
+git -C <数据目录>/teams/<项目组>/repo worktree add \
  <数据目录>/teams/<项目组>/tasks/<任务>/worktrees/<成员>-<实例> \
  -b banzi/<项目组>/<任务>/<成员>-<实例> <基准分支>
 ```
 
-- 任务创建时记录已有 Git 路径的基准（当前检出的分支或任务指定的分支及对应提交）。任务进行中登记的新仓库，首次为其创建 worktree 时记录起点。直接访问外部目录时读取磁盘上的文件。见[已有任务的外部路径](../agent-data-exchange.md)。
-- 放在数据目录,不出现在主仓库的 `git status`;仓库用 submodule 时自动 `git submodule update --init`;主仓库的 hooks 在 worktree 中同样生效。
+- 所有 `worktree` 统一从受管仓库 `<数据目录>/teams/<项目组>/repo/` 拉出；任务创建时记录受管仓库业务主干的基准提交（`repo.branch` 对应提交）。外部 `roots.<名称>` 仅作为附加目录（`add_dirs`）或 `direct` 独占访问路径，不再承载 `worktree`。
+- 同仓库通过**双轨分支**隔离：业务分支及任务 `worktree` 仅含业务代码；全局数据分支 `banzi/meta` 检出在 `teams/<项目组>/meta/`。当 `banzi/meta` 更新后，**不对已有业务分支做 `git merge`**，而是由运行时通道按原机制分别生效：`memory/` 由 `memory_search` / `memory_read` 实时读取；`skills/` 通过手动 `banzi skills sync` 空闲热更新到 `homes/<成员>/synced-skills/current/`；`rules.md` 经 `banzi reload` 刷新系统提示词、`team_info` 与受排除的兜底副本。
+- 普通分派的 `cwd` 是系统按任务和成员实例生成的私有 worktree 根目录。实例的引擎配置位于 `homes/<成员>/<成员>-<实例>/`，草稿位于任务的 `scratch/<成员>-<实例>/`。仓库用 submodule 时自动 `git submodule update --init`，主仓库的 hooks 在 worktree 中同样生效。
 - 同一任务里同一实例的后续分派(`continue_of`)复用 worktree 和分支。
+- daemon 启动和显式重载时准备本地仓库。首次克隆时复用远端资料分支，缺少时在本地创建有独立根提交的资料分支。之后由用户在对应工作树显式拉取和推送。
+- 本功能按新项目组初始化设计，无需迁移旧配置、项目记忆或任务工作树。
 
 **能力执行的 worktree。** 执行成员配置使用 `worktree` 时，banzi 按其路径和本次分派来源准备工作区。指定版本检出由获准承担源码准备的成员完成，结果须核对实际提交。能力独用的临时 worktree 不参与普通分派的自动提交、续接和合并。若交给其他成员继续使用，须在任务中登记该工作区和访问权限，共用同一工作区租约，并保留至依赖请求结束且进程退出。
 
@@ -801,7 +790,7 @@ git -C <源码路径> worktree add \
 **合并(R-WS-5):**
 1. superagent 调用 `propose_merge([分派 A, 分派 B])`,顺序即合并顺序;进入待处理项。我驱动时直接 `tasks merge`,从第 3 步开始。
 2. 我确认(App,或 `banzi attention answer`)。
-3. 系统在源码路径执行:要求工作区干净(否则停下通知我);按顺序 `git merge --no-ff banzi/... -m "merge: <任务> <分派>"`;每次合并后运行该路径的 `check` 命令。这个检查属于已获授权的合并事务。成员请求提交级验证时使用第 4.3 节的能力链路。冲突或 check 失败时停在当前步骤,记录事件,通知我,不回滚已合并的部分。
+3. 系统在项目组的 `repo/` 中执行，要求工作区干净(否则停下通知我)，按顺序 `git merge --no-ff banzi/... -m "merge: <任务> <分派>"`;每次合并后运行 `[repo].commands.check`。这个检查属于已获授权的合并事务。成员请求提交级验证时使用第 4.3 节的能力链路。冲突或 check 失败时停在当前步骤,记录事件,通知我,不回滚已合并的部分。
 4. 全部成功后 worktree 删除(`git worktree remove` + `prune`),分支保留,由我用 CLI 清理。
 5. 冲突的处理:superagent 可以续接该分派让成员在自己的分支上合并基准分支并解决冲突,或由我自己处理。
 
@@ -809,7 +798,7 @@ git -C <源码路径> worktree add \
 
 **构建缓存:** 按实例放在 `cache/`,通过 `cache_env` 注入;新任务的 worktree 可以增量编译。
 
-管理员可在可写的 `[roots.<名称>]` 中用 `setup_hook` 登记非空初始化命令。新建成员 worktree 后，在该目录执行一次，超时为 10 分钟。完整输出保存到任务的 `records/tools/setup-<分派 ID>.log`，结果进入 `tasks/trace`。初始化在后台运行，分派保持排队并预留成员实例。取消分派、取消任务或关闭服务时终止初始化进程组。命令失败、取消或结果未知时保留工作区及可用日志，阻止直接复用该目录。核对后移除 worktree，处理该路径关联的 Git 分支及成员熔断，再重新分派。已有且初始化成功的 worktree 续接时直接复用。
+管理员可在 `[repo]` 中用 `setup_hook` 登记非空初始化命令。新建成员 worktree 后，在该目录执行一次，超时为 10 分钟。完整输出保存到任务的 `records/tools/setup-<分派 ID>.log`，结果进入 `tasks/trace`。初始化在后台运行，分派保持排队并预留成员实例。取消分派、取消任务或关闭服务时终止初始化进程组。命令失败、取消或结果未知时保留工作区及可用日志，阻止直接复用该目录。核对后移除 worktree，处理该路径关联的 Git 分支及成员熔断，再重新分派。已有且初始化成功的 worktree 续接时直接复用。
 
 ### 5.4 直接写入模式
 
@@ -874,7 +863,7 @@ git -C <源码路径> worktree add \
 
 ### 6.2 项目组选配与同步
 
-项目组 `[skills].source` 默认为 `"local"`，也可设为 `"skit"`。用户在项目组中按名称选配技能，手动同步时将完整目录复制到成员私有位置并记录版本。成员有活跃会话时跳过同步，发布失败时保留上次内容。superagent 使用自己的清单。[分发流程及示例](../skills-integration.md)
+项目组按名称选配技能，解析时优先查 `meta/skills/`，缺少时查 skit。手动同步时将完整目录复制到成员私有位置并记录版本。成员有活跃会话时跳过同步，发布失败时保留上次内容。superagent 使用自己的清单。[分发流程及示例](../skills-integration.md)
 
 ### 6.3 会话原生加载
 
@@ -882,7 +871,7 @@ git -C <源码路径> worktree add \
 
 ## 7. 记忆
 
-- **两层:** 全局记忆 `<数据目录>/memory/`,项目组记忆 `teams/<项目组>/memory/`;都是 Git 仓库,任何成员不可写。一条记忆一个 Markdown 文件,frontmatter 记来源(任务、分派)和日期,`[[链接]]` 关联,根目录 `_index.md`。检索先用 grep。
+- **两层:** 全局记忆 `<数据目录>/memory/`（独立 Git 仓库）,项目组记忆 `teams/<项目组>/meta/memory/`（检出自项目组受管仓库 `banzi/meta` 分支）;任何成员均不可直接写入，只读 MCP 检索。一条记忆一个 Markdown 文件,frontmatter 记来源(任务、分派)和日期,`[[链接]]` 关联,根目录 `_index.md`。检索先用 grep。
 - **和配置的边界:** 配置是我写的、权威的;记忆是学到的、可能出错的。记忆可以建议改配置,不能直接改。
 - **写入:** `memory_propose(层, 内容, 依据)` 写入 `proposals/`;任务结束后记忆管理员(`role = "memory_curator"`)读取 `transcript.md` 和提议,整理成一组改动放进 `proposals/`;我用 `banzi memory accept/reject` 审阅,接受即提交。
 - **注入:** 系统推送(全局记忆 → 项目组记忆索引 → `PLAN.md`,2–4k token 内,系统提示词或首条 prompt);superagent 分派前 `memory_search` 挑选写进说明;成员用 `memory_search`、`memory_read` 拉取。记忆目录不作为附加目录挂载。

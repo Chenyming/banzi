@@ -1,7 +1,7 @@
 //! 记忆(方案第 7 节;R-MEM-*,阶段 3)。
 //!
-//! - 两层:全局 `<数据目录>/memory/`、项目组 `teams/<项目组>/memory/`;都是 Git 仓库,
-//!   **任何成员不可直接写**,目录也不挂载进任何会话,只通过 MCP 工具访问。
+//! - 全局记忆在独立仓库 `<数据目录>/memory/`，项目记忆在资料工作树的 `meta/memory/`。
+//!   成员通过工具访问记忆，正式记忆由用户审核后归档。
 //! - 一条记忆一个 Markdown 文件:frontmatter 记来源(任务、分派)和日期,`[[链接]]` 关联,
 //!   根目录 `_index.md`。检索先用 grep,不建索引(可加回功能)。
 //! - 新草稿投到 `_inbox/`，用户审核归档后写入正式记忆。
@@ -184,16 +184,30 @@ impl Memory {
             .map_err(Into::into)
     }
 
-    /// 两层仓库不存在时 `git init`。
+    fn check_team_memory(&self, team: &TeamId) -> Result<()> {
+        if let Some(config) = &self.config {
+            let config = config.current();
+            let branch = &config.team(team)?.repo.meta_branch;
+            crate::workspace::managed::verify_meta(&self.dirs, team, branch)?;
+        }
+        let root = self.dirs.team_memory(team);
+        if root.is_symlink() || root.join(".git").symlink_metadata().is_ok() {
+            return Err(Error::Denied("项目记忆须位于资料分支的普通子目录中".into()));
+        }
+        Ok(())
+    }
+
+    /// 初始化全局 Git 仓库和两层记忆的索引。
     pub async fn ensure_repos(&self, _team: Option<&TeamId>) -> Result<()> {
         let mut roots = vec![self.dirs.global_memory()];
         if let Some(team) = _team {
             valid_component(team.as_str())?;
+            self.check_team_memory(team)?;
             roots.push(self.dirs.team_memory(team));
         }
         for root in roots {
             std::fs::create_dir_all(&root)?;
-            if !root.join(".git").is_dir() {
+            if root == self.dirs.global_memory() && !root.join(".git").is_dir() {
                 git::run_ok(&root, &["init", "-b", "main"]).await?;
             }
             std::fs::create_dir_all(root.join("proposals"))?;
@@ -469,7 +483,7 @@ impl Memory {
                 for entry in std::fs::read_dir(teams)? {
                     let entry = entry?;
                     if entry.file_type()?.is_dir() {
-                        roots.push(entry.path().join("memory"));
+                        roots.push(entry.path().join("meta/memory"));
                     }
                 }
             }
@@ -522,6 +536,11 @@ impl Memory {
             root.join("proposals").join(_proposal)
         };
         if _accept {
+            if proposal.layer == Layer::Team
+                && let Some(team) = &proposal.team
+            {
+                self.check_team_memory(team)?;
+            }
             valid_component(&proposal.path)?;
             if !proposal.path.ends_with(".md") {
                 return Err(Error::InvalidParams("记忆文件必须是 Markdown".into()));

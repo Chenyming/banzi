@@ -13,7 +13,7 @@
 //! 不发权限请求的引擎(`Capabilities::permission_requests == false`)不会走到这里:
 //! 那种引擎的成员只能靠工具白名单、工作目录和沙箱约束,这里不为它做任何事。
 
-use crate::config::{MemberConfig, PolicyConfig, RootConfig};
+use crate::config::{MemberConfig, PolicyConfig};
 use crate::event::ToolAction;
 use std::path::Path;
 
@@ -73,7 +73,7 @@ pub struct PolicyContext<'a> {
     /// 会话的工作目录(worktree 或源码路径)。
     pub workdir: &'a Path,
     /// 工作目录所属的登记路径(取它的 `commands`)。
-    pub root: Option<&'a RootConfig>,
+    pub commands: Option<&'a std::collections::BTreeMap<String, String>>,
 }
 
 /// 规则文件不是可审批的记忆写入目标。此处只约束归一后的文件动作,不解析任意 shell。
@@ -127,8 +127,8 @@ pub fn classify(action: &ToolAction, _context: &PolicyContext<'_>) -> Category {
             {
                 return Category::NetworkWrite;
             }
-            if _context.root.is_some_and(|root| {
-                root.commands
+            if _context.commands.is_some_and(|commands| {
+                commands
                     .values()
                     .any(|registered| safe_command_prefix(command, registered))
             }) {
@@ -374,7 +374,7 @@ mod tests {
             policy: &policies.worktree,
             member: None,
             workdir: Path::new("/w"),
-            root: None,
+            commands: None,
         };
         assert_eq!(decide(&Category::Edit, None, &context), Decision::Allow);
         assert_eq!(
@@ -408,7 +408,7 @@ mod tests {
             policy: &policies.read,
             member: None,
             workdir: Path::new("/w"),
-            root: None,
+            commands: None,
         };
         let read = ToolAction::Read {
             paths: vec!["/w/a.rs".into()],
