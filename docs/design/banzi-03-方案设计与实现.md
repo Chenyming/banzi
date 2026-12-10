@@ -487,10 +487,10 @@ CLI 与已认证的 Web 设备共用 `daemon/reload`。响应和配置变更事�
 | 工具 | 作用 |
 |---|---|
 | `get_team`、`list_members` | 本项目组的路径、规则、名单(职责、已声明能力、工具、显式技能清单、当前占用) |
-| `assign(成员, 任务说明, 完成标准, 结果格式, workdir?, tools?, skills?, continue_of?, request?)` | 分派子任务，立即返回分派 ID。`request` 关联本任务中待分派的能力请求，由驱动方指定执行成员。`tools`、`skills` 只能收窄，`tools` 包含已授权的命令工具和能力请求工具。`continue_of` 指定本任务中同一成员实例的上一次分派,复用其会话和分支(R-TASK-5) |
+| `assign(成员, 任务说明, 完成标准, 结果格式, workdir?, tools?, skills?, continue_of?, request?, inputs?, after?, request_id?)` | 分派子任务，立即返回分派 ID。`request` 关联任务板上待编排的委派信封（或能力请求），由驱动方指定执行成员；`inputs` 传递上游只读产物引用；`after` 声明本任务内的前置依赖分派 ID 列表（轻量 DAG，前置未全完成时进入 `Queued(waiting_deps)`）；`request_id` 为可选幂等键（同 `task_id + request_id` 重试直接返回已有分派）。`tools`、`skills` 只能收窄，`continue_of` 复用同实例会话与分支(R-TASK-5) |
 | `status`、`get_result` | 分派、命令工具请求和能力请求的状态与结果。`status` 提供本任务的手动分派摘要，`get_result` 可按请求或分派 ID 查阅详情 |
 | `read_transcript(分派, 范围)` | 读取成员的部分记录 |
-| `send_message(分派, 内容)` | 补充说明或回答成员的问题 |
+| `send_message(分派, 内容, request_id?)` | 补充说明或回答成员的问题；可选 `request_id` 作为幂等键防重试重复投递 |
 | `ask_me(问题, 上下文)` | 把问题升级给我(R-AUTH-3);返回我的回答,异步唤醒 |
 | `cancel(分派)` | 取消 |
 | `cancel_tool(请求)` | 取消命令工具请求或能力请求 |
@@ -505,8 +505,8 @@ CLI 与已认证的 Web 设备共用 `daemon/reload`。响应和配置变更事�
 
 | 工具 | 作用 |
 |---|---|
-| `report(progress \| blocked \| done \| failed, 结构化结果, 产出文件)` | 唯一的上报途径;不解析回复文本 |
-| `request_<能力>` | 请求当前分派获准使用的项目组能力，立即返回请求 ID |
+| `report_task(status, summary, result?, request_id?, artifacts?)` | 唯一统一的结构化上报接口（`status`: `progress \| blocked \| done \| failed`），不解析回复文本（避免与自定义命令工具或外部工具撞名，取代旧裸名 `report`）。banzi 强校验当前活动分派、`sessions.generation`、所关联的 `request_id`（处理委派信封时必填且须与当前分派绑定）及 `artifacts`（全部位于允许的任务共享目录内且真实存在、无路径穿越/符号链接逃逸）；校验不通过直接拒绝并记入审计 |
+| `request_delegate(summary, brief, done_criteria, result_format?, refs?, target_hint?, kind?)` | 唯一统一的跨成员任务委派请求接口（收口并兼容既有 `request_<能力>` 预设模板）。子 agent 不直接向其他子 agent 投递任务，而是由 banzi 强校验后自动填充 `from` 并生成结构化**信封（Envelope）**投递至**任务板（Task Board）**，再由 `superagent` 或用户编排并调用 `assign` 分派，立即返回 `request_id` |
 | 该成员获准的命令工具 | 在执行成员的工作目录运行，第 4.3 节 |
 | `team_info` | 项目组规则、当前分派可请求的能力、任务 ID、任务目录、分派说明、`PLAN.md` 路径，可在上下文压缩后重新读取 |
 | `memory_search`、`memory_read`、`memory_propose` | 第 7 节 |
@@ -516,6 +516,7 @@ CLI 与已认证的 Web 设备共用 `daemon/reload`。响应和配置变更事�
 
 - **内带(默认):** 适配器把工具表登记给引擎,agent 的调用从适配器的通道上来。调用方就是这条通道所属的会话,不需要凭据,也没有额外进程。
 - **转接(退路):** 引擎只接受外部 MCP 服务时,由引擎启动 `banzi mcp` 转接程序,启动参数中带该会话的凭据,转接程序据此连接 daemon。凭据对 agent 进程可见(它负责启动转接程序),这不是防护边界,只用于区分会话。
+- **内置工具保留字校验:** 所有内置编排工具名（`report_task`、`request_delegate`、`team_info`、`memory_search`、`memory_read`、`memory_propose`、`diff` 及 superagent 编排工具名）均为配置保留字；配置加载与校验时禁止项目组自定义命令工具重名覆盖，防止内带扁平工具表或外部工具命名冲突。
 
 权限请求和提问不是工具,不走这里(R-ENG-9)。
 
@@ -543,7 +544,7 @@ sequenceDiagram
  S-->>D: 有待分派的检出请求
  D->>S: assign(server-checkout, request=检出请求 ID)
  S->>C: 分派检出，使用成员配置的目录
- C->>S: report（检出结果）
+ C->>S: report_task（检出结果）
  S-->>A: 检出请求完成，回送目录和实际版本
  end
  A->>S: request_build(target, checkout_request?)
@@ -558,14 +559,14 @@ sequenceDiagram
  S->>B: 启动分派，使用成员配置的源码目录
  B->>S: build()
  S-->>B: 命令结果（退出码、日志）
- B->>S: report（命令请求 ID、摘要）
+ B->>S: report_task（命令请求 ID、摘要）
  S-->>A: 回送请求 ID、实际源码信息、退出码、摘要、日志
 ```
 
-- **受理。** banzi 从会话取得项目组、任务和请求方分派，校验请求权限、参数和限额，持久化请求并返回 ID。引用检出结果时，校验它已成功、属于同一任务且调用方有权引用。
-- **分派。** 我或 superagent 查看请求、成员已声明的能力和占用，指定执行成员与分派说明。若任务开启历史代分派，则先按下述条件尝试沿用历史选择。需驱动方决定时，请求进入等待分派并按第 4.5 节通知。选中的成员暂忙时，分派在其队列等待。
-- **执行。** banzi 关联请求和分派，为执行成员提供请求参数和结果格式。引用独立检出结果时，校验驱动方选中的成员能访问对应工作区，按第 5 节核对源码状态。构建与检出分别使用相应的工具权限。
-- **结果。** 执行成员用 `report` 上报结果，banzi 按 `result_schema` 校验并回送原调用方。结果引用命令记录时，校验该记录属于本次执行分派。构建可回送非零退出码及日志。超时、取消和中断通过通用请求状态表达。
+- **统一委派接口与任务板信封（Envelope）。** 子 agent 请求他人协助或调用受控能力时，统一调用单个 MCP 工具 `request_delegate`（既有能力目录条目作为 `kind` / 预设 schema 模板兼容保留），**严禁子 agent 直接向另一个子 agent 投递任务**。`request_delegate` 采用统一结构化载荷：`from`（banzi 按调用会话自动写入请求方成员与分派 ID，防伪造）、`summary`（任务简介）、`brief`（具体目标与背景）、`done_criteria`（验收标准）、`result_format`（期望返回格式）、`refs`（关联的共享区参考文件，须通过真实路径校验）、可选 `target_hint`（建议角色/能力，仅作提示）与 `kind`。
+- **受理与投递任务板。** banzi 从会话取得项目组、任务和请求方分派，强校验权限、统一载荷必填项、`refs` 共享区合法性（真实存在且无路径穿越/符号链接逃逸）及限额，持久化生成带有唯一 `request_id` 的结构化**信封**并投递至**任务板（Task Board）**，立即向调用方返回 `request_id`。引用检出结果时，校验它已成功、属于同一任务且调用方有权引用。
+- **编排与分派。** `superagent` 或我审阅任务板中的待编排信封、成员能力与当前占用，决定是否合并/拆解、是否附带 `after` 前置依赖，再通过 `assign(..., request=request_id)` 指定执行成员与分派说明。若任务开启历史代分派，则先按条件尝试沿用历史选择。需驱动方决定时，信封在任务板处于 `awaiting_dispatch` 并按第 4.5 节通知。选中的成员暂忙时，分派在其队列等待。
+- **执行与强校验上报。** banzi 将信封 `request_id` 与执行分派绑定，向执行成员提供结构化请求信息与只读引用路径。执行成员完成后通过统一 `report_task` 接口上报，banzi 执行强校验：① 活动 `assignment_id` 与当前会话 `generation` 匹配（防止迟到或被围栏拦截的旧轮次覆盖）；② 若该分派绑定了委派信封，`report_task.request_id` 必须显式关联该 `request_id` 且信封未进入终态；③ `report_task.artifacts` 声明的全部共享区文件必须真实存在于允许的任务共享目录内（无路径穿越与符号链接逃逸）；④ 若定义了 `result_schema` 则按 schema 校验。任一项校验失败均直接拒绝本次上报并返回明确错误（同时写入失败审计事件）；校验通过后将结果回送原请求方会话并关闭信封。超时、取消和中断通过通用请求状态表达。
 
 工具发现与调用可使用 MCP 的 `tools/list`、`tools/call` 和 schema，工具投递沿用第 4.2 节的适配器内带及 MCP 转接。 [MCP Tools 规范](https://modelcontextprotocol.io/specification/2025-11-25/server/tools)
 
@@ -654,7 +655,9 @@ stateDiagram-v2
 
 **工具请求:** 排队 → 执行中 → 已完成 / 失败 / 超时 / 已取消。`tasks/cancel_tool {request}`(CLI `tasks cancel-tool`,superagent 工具 `cancel_tool`)只取消指定请求,运行中会回收其进程组,不影响其他请求;状态和终态事件同事务条件更新。失败在配置窗口内达到熔断阈值后通知 superagent 一次,等待我重置。
 
-**能力请求。** 受理 → 待分派 → 已分派（跟踪执行分派的排队和运行） → 已完成、失败、超时、已取消或已中断。待分派请求可由驱动方分派，或在开关开启时由 banzi 按历史代分派。创建执行分派和绑定请求同事务更新，重复分派同一请求时返回已有状态。保留请求方分派、执行方分派、分派者、输入和结果，终态与事件同事务更新。复用 `cancel_tool` 取消指定请求及其关联的执行分派和命令。取消请求方分派或任务时也取消其未终态请求。执行分派被单独取消时回送取消结果。迟到的上报无法覆盖终态。任务结束前，所有分派和请求须进入终态。
+**分派排队原因与任务内 DAG（`assign.after`）。** 当分派处于 `Queued` 时，显式记录 `wait_reason` 以区分卡点：`waiting_deps`（等待 `assign.after` 中声明的前置分派全部进入 `Done`；若任一前置分派进入 `Failed`/`Cancelled`/`Interrupted`，后继分派不自动启动并通知驱动方决策）、`waiting_slot`（等待全局/任务/成员并发槽位）、`waiting_setup`（等待 worktree `setup_hook` 完成）或 `breaker_open`（目标成员熔断器打开）。
+
+**委派信封 / 能力请求。** 受理（生成任务板信封 `open` / `awaiting_dispatch`） → 已分派（`dispatched`，绑定执行分派并跟踪其排队与运行） → 终态（`completed`、`failed`、`timeout`、`cancelled` 或 `interrupted`）。待编排信封可由驱动方通过 `assign(..., request=request_id)` 认领分派，或在开关开启时由 banzi 按历史代分派。创建执行分派和绑定信封同事务更新，重复分派同一 `request_id` 时返回已有状态。保留请求方分派、执行方分派、分派者、统一载荷输入、关联共享区产物和结果，终态与事件同事务更新。复用 `cancel_tool` 取消指定信封及其关联的执行分派和命令。取消请求方分派或任务时也取消其未终态信封。执行分派被单独取消时回送取消结果。迟到或 `generation` 过期的上报无法覆盖终态。任务结束前，所有分派和信封须进入终态。
 
 - daemon 异常退出后,运行中的分派和工具请求标记"已中断",任务转"等待我",按第 9 节恢复。非幂等操作(发送、合并)不自动重试。
 - 续接(`continue_of`)只允许指向本任务中同一实例的、处于"已完成"或"失败"状态的分派;实例已被回收时重新启动进程并用引擎的 resume 恢复会话,不可用时作为新会话并附上上次的结果。
@@ -664,8 +667,14 @@ stateDiagram-v2
 - 需要驱动方处理的能力请求由 banzi 发送通知。任务由我驱动时出现在「需要我处理」，由 superagent 驱动时唤醒它并提供请求 ID、请求参数和来源分派。分派、取消或超时后更新相应的待处理项。代分派成功后，可通过任务状态查看所选成员与依据。
 - 普通分派进入终态、受阻或提问时唤醒 superagent。命令工具请求结束时唤醒命令调用方。能力执行分派的终态由关联请求处理，结果送达原调用会话。执行成员的受阻或提问继续走第 4.7 节。`ask_me` 得到回答时唤醒 superagent。
 - 驱动方为 `me` 时没有 superagent 可唤醒:成员的终态、受阻和提问改为待处理项和通知,由我处理。
-- 被唤醒方空闲时立即投递一条标注为"系统"的消息;正在运行时排队,轮次结束后合并成一条投递。
-- 每个事件只投递一次;投递结果不明时不重发,标记为待确认。
+- **6 态投递账本（Delivery Ledger）与代次围栏（`sessions.generation`）：** 所有向 agent 投递的唤醒与系统消息（`session_prompts`）均纳入显式 6 态持久化账本管理，驱动 UI 展示与崩溃恢复：
+  1. `pending`：前置条件未满足而挂起（例如目标会话尚未就绪/离线，或 `driver = me` 暂缓自动唤醒 `superagent`）；
+  2. `queued`：投递条件已就绪，但目标会话正在执行当前轮次，等待轮次结束后按序合并注入；
+  3. `in_flight`：已注入引擎当前轮次，绑定具体 `turn_id` 与当前 `sessions.generation`；
+  4. `acknowledged`：目标轮次正常结束，确认消息已被消费；
+  5. `uncertain`：投递处于 `in_flight` 期间发生进程崩溃或连接断开，无法确认引擎是否已执行副作用；**严禁自动重发**，标记为待人工核查确认；
+  6. `fenced`：因会话重启/重置导致 `sessions.generation` 递增、分派被取消或关联信封已关闭，旧投递记录被代次围栏作废，不再投递。
+- **幂等与合并规则：** 被唤醒方空闲时直接从 `queued` 推进至 `in_flight` 投递一条标注为"系统"的消息；正在运行时保持 `queued`，轮次结束后合并成一条投递。`assign` 与 `send_message` 支持可选 `request_id` 幂等键，防止网络或重试导致重复建单/重复注入。
 - 每个任务的唤醒次数有上限(`default_task_max_wakeups`),达到后任务转"等待我"。
 
 ### 4.6 限额
@@ -689,7 +698,7 @@ stateDiagram-v2
 | 来源 | 类型 | 处理 |
 |---|---|---|
 | 成员 | 权限请求(执行命令、改文件) | 按写入模式的默认策略(`[policies.*]`)→ 成员的 `auto_approve`、`auto_approve_commands` 覆盖 → 推送给我(App、ntfy)。superagent 不能批准 |
-| 成员 | 问题(elicitation 或 `report blocked`) | 唤醒 superagent 回答;它可用 `ask_me` 升级给我。我随时可在成员会话里直接回答,先回答的生效 |
+| 成员 | 问题(elicitation 或 `report_task blocked`) | 唤醒 superagent 回答;它可用 `ask_me` 升级给我。我随时可在成员会话里直接回答,先回答的生效 |
 | 成员 | 能力请求 | banzi 校验权限。具备代分派条件时按历史选择，其余交给当前驱动方 |
 | 成员 | 命令工具调用 | 校验当前分派的执行权限，在执行成员的工作目录运行 |
 | superagent | 编排工具调用 | 系统直接放行,由限额和状态机约束 |
@@ -759,8 +768,8 @@ Codex、agy 和 Pi 的普通执行成员默认启用全权限原生工具。提�
 
 | 内容 | 放在哪 | 别人怎么知道 |
 |---|---|---|
-| 本次任务的产出 | 任务目录,文件名以成员名开头 | `report` 附路径;superagent 写进其他分派的说明或 `send_message` |
-| 各方的约定 | `PLAN.md` | 驱动方用 `shared_write`(我用 `tasks plan-write`)写;系统在分派说明中告诉每个成员 |
+| 本次任务的产出 | 任务目录,文件名以成员名开头 | `report_task` 附路径;superagent 写进其他分派的说明或 `send_message` |
+| 各方的约定 | `PLAN.md` | 驱动方用 `shared_write`(我用 `tasks plan-write`)写;仅在 `PLAN.md` 非空时于首条 prompt 附带中性路径，是否参考及关注哪部分由驱动方在 `brief` 中自行决定 |
 | 跨任务的知识 | 项目组记忆 | `memory_propose` → 审阅 |
 | 代码改动 | 自己的分支或源码路径 | `diff(分派)` 或 Git |
 
@@ -853,11 +862,12 @@ git -C <数据目录>/teams/<项目组>/repo worktree add \
 | 层 | 注入方式 | 内容 | 说明 |
 |---|---|---|---|
 | 会话参数 | 适配器的启动参数(第 2.1 节):系统提示词、允许 / 禁止的工具、附加目录、MCP 服务、权限模式、模型、轮次上限 | banzi 的 MCP 服务、目录、权限、模型、角色说明 | 两种引擎都有官方参数,是主干 |
-| 首条 prompt | 第一条用户消息 | 分派说明、完成标准、结果格式、`PLAN.md` 路径、预加载技能、挑选的记忆 | 任务级信息 |
+| 首条 prompt | 第一条用户消息 | 分派说明、完成标准、结果格式、任务目录、非空时的 `PLAN.md` 路径（中性元信息，不强迫阅读）、预加载技能、挑选的记忆 | 任务级信息；`PLAN.md` 为空时不注入，是否引用由驱动方在 `brief` 中自行发挥 |
 | 进程级 | 成员实例 home 作为 agent 配置目录（`CLAUDE_CONFIG_DIR`、`CODEX_HOME`） | agent 自己的设置、hooks、沙箱和权限规则、凭据链接、隔离原生记忆、原生模式的技能链接 | 每种引擎一个生成器 |
 
 - 项目组通用规则由用户维护，通过 `system_prompt` 送达，成员可用 `team_info` 重读。仓库已有的 `AGENTS.md` 可按需追加符合通用规则的说明。见[规则注入设计](../prompt-constraints.md)。
-- 项目组的委派规则从同一份能力目录生成，注入所有成员的系统提示词，`team_info` 提供重读。统一规则为「需要其他成员完成目录中需委派的工作时，调用本会话提供的 `request_<能力>`。拿到请求编号后可结束本轮，由任务驱动方安排执行，收到最终结果后继续。工具缺失或请求被拒绝时，向任务驱动方报告。收到能力执行分派时，按分派执行并用 `report` 上报」。具体用法由工具描述提供，实际授权由 banzi 按分派检查。
+- **任务分派与直连会话拆分系统提示词：** 任务分派成员的系统提示词只声明通用约束（如“读取任务共享文件须使用分派中给出的完整路径，不猜测路径”），不再硬绑定 `PLAN.md`；直连会话（无任务上下文）不注入任务级 `report_task` 上报与 `PLAN.md` 约定。
+- 项目组的委派规则从同一份能力目录生成，注入所有成员的系统提示词，`team_info` 提供重读。统一规则为「需要其他成员协助或完成目录中需委派的工作时，调用本会话提供的 `request_delegate`。拿到请求编号后可结束本轮，由任务驱动方在任务板编排执行，收到最终结果后继续。工具缺失或请求被拒绝时，向任务驱动方报告。收到执行分派时，按分派执行并用 `report_task` 上报（处理委派信封时须关联对应 `request_id` 与产出文件）」。具体用法由工具描述提供，实际授权由 banzi 按分派检查。
 - 引擎适配器负责:配置目录生成、权限规则映射(第 4.7 节的类别)、工具关闭、原生记忆隔离、能力自检(第 13 节)。核心验收使用 Codex，随后接入 agy，Claude Code 排在后续。
 - 凭据:`[auth]` 中的登录目录内凭据文件以符号链接方式放入每个成员运行目录;多个进程共享一个刷新令牌的行为是实测项。
 
@@ -874,7 +884,7 @@ git -C <数据目录>/teams/<项目组>/repo worktree add \
 - **两层:** 全局记忆 `<数据目录>/memory/`（独立 Git 仓库）,项目组记忆 `teams/<项目组>/meta/memory/`（检出自项目组受管仓库 `banzi/meta` 分支）;任何成员均不可直接写入，只读 MCP 检索。一条记忆一个 Markdown 文件,frontmatter 记来源(任务、分派)和日期,`[[链接]]` 关联,根目录 `_index.md`。检索先用 grep。
 - **和配置的边界:** 配置是我写的、权威的;记忆是学到的、可能出错的。记忆可以建议改配置,不能直接改。
 - **写入:** `memory_propose(层, 内容, 依据)` 写入 `proposals/`;任务结束后记忆管理员(`role = "memory_curator"`)读取 `transcript.md` 和提议,整理成一组改动放进 `proposals/`;我用 `banzi memory accept/reject` 审阅,接受即提交。
-- **注入:** 系统推送(全局记忆 → 项目组记忆索引 → `PLAN.md`,2–4k token 内,系统提示词或首条 prompt);superagent 分派前 `memory_search` 挑选写进说明;成员用 `memory_search`、`memory_read` 拉取。记忆目录不作为附加目录挂载。
+- **注入:** 系统推送(全局记忆 → 项目组记忆索引 → 非空 `PLAN.md` 路径,2–4k token 内,系统提示词或首条 prompt);superagent 分派前 `memory_search` 挑选写进说明;成员用 `memory_search`、`memory_read` 拉取。记忆目录不作为附加目录挂载。
 - **风险措施。** 用户审核后归档，可用 `tags` 为条目组合多个自定义标签。每条记忆标注来源，注入时说明其参考性质。记忆管理员丢弃指令性内容，提交草稿前扫描形似 token、私钥的内容。引擎原生记忆使用独立配置目录，长期记忆只归入记忆库。
 
 ## 8. 运行记录
@@ -887,7 +897,7 @@ banzi 处在所有 agent 和客户端中间,引擎的每条原始消息都经过
 | 原始消息流 | `records/sessions/<会话>.ndjson.zst`,每行 `{"ts","dir","msg"}`,会话结束后压缩 | 排查问题、完整还原、按需统计 |
 | 业务事件 | SQLite `events`(追加式):任务和分派状态变化、审批、唤醒、工具请求、租约、合并、配置变化、熔断、技能加载 | 任务树、审计、"需要我处理" |
 
-能力请求的事件通过请求 ID 串起原调用会话、请求方分派、实际分派者、执行成员与分派、工作目录、实际源码状态、终态、结果和日志路径。引用了独立检出结果时记录对应请求 ID。任务树在请求方下显示待分派的请求及关联执行分派。
+**全链路审计与记忆整理输入。** 所有任务信息变更、`request_delegate` 信封创建与流转、`assign` 分派（含 `after` 依赖、`inputs` 与绑定的 `request_id`）、投递账本 6 态迁徙（`pending` / `queued` / `in_flight` / `acknowledged` / `uncertain` / `fenced`）、以及每一次 `report_task` 上报（含关联 `request_id`、经强校验的共享区 `artifacts` 清单与校验拒绝记录）均作为追加式审计事件持久化写入 SQLite `events`。委派信封事件通过 `request_id` 串起原调用会话、请求方分派、实际分派者、执行成员与分派、工作目录、实际源码状态、终态、结果、产出文件与日志路径。任务结束时（及按需导出时）将全链路审计物化为 `records/transcript.md` 与结构化 `records/manifest.json`，既支撑 `tasks trace` 全链路溯源，也作为 `memory_curator` / `banzi memory extract` 提炼长期记忆的权威输入。任务树在请求方下显示待编排的信封及关联执行分派。
 
 分派成功时，在创建分派和绑定请求的事务中追加分派事件。事件记录时间、分派来源（`me`、`superagent` 或 `system`）、所选成员、分派 ID、关联请求 ID（如有）、分派说明和完成标准。若分派说明包含选择理由，保留原文。由系统代分派时，另记匹配所依据的历史事件 ID 或模板版本和步骤。`tasks trace` 按时间展示开关变更、分派关系和结果。
 

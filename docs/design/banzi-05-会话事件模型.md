@@ -92,8 +92,9 @@
 | `type` | 产生方 | 字段 | 说明 |
 |---|---|---|---|
 | `assignment_brief` | daemon | `assignment_id`: string、`brief`: string、`criteria?`: string、`result_format?`: string、`workdir`: string、`plan_path`: string、`continue_of?`: string | 成员会话开头注入的分派说明卡片 |
-| `member_report` | daemon | `assignment_id`: string、`status`: `progress` \| `blocked` \| `done` \| `failed`、`summary`: string、`result?`: any、`artifacts?`: string[] | 成员调用 `report` 工具后生成的结构化结果卡片 |
-| `capability_request_updated` | daemon | `request_id`: string、`capability`: string、`status`: `accepted` \| `awaiting_dispatch` \| `dispatched` \| `completed` \| `failed` \| `timeout` \| `cancelled` \| `interrupted`、`executor_member?`: string、`executor_assignment?`: string、`summary?`: string、`log_path?`: string | 能力请求在调用方和驱动方会话流中的状态推进卡片 |
+| `member_report` | daemon | `assignment_id`: string、`request_id?`: string、`generation`: uint64、`status`: `progress` \| `blocked` \| `done` \| `failed`、`summary`: string、`result?`: any、`artifacts?`: string[] | 成员调用统一 `report_task` 工具并通过强校验（`request_id` 归属、`generation` 围栏与共享区 `artifacts` 路径）后生成的结构化结果卡片 |
+| `delegate_envelope_updated` | daemon | `request_id`: string、`from_member`: string、`from_assignment`: string、`kind?`: string、`summary`: string、`status`: `open` \| `awaiting_dispatch` \| `dispatched` \| `completed` \| `failed` \| `timeout` \| `cancelled` \| `interrupted`、`executor_member?`: string、`executor_assignment?`: string、`refs?`: string[]、`artifacts?`: string[]、`log_path?`: string | 成员调用统一 `request_delegate` 生成任务板信封及其编排、执行、回传的状态推进卡片（兼容旧版 `capability_request_updated`） |
+| `delivery_state_changed` | daemon | `delivery_id`: string、`session_id`: string、`assignment_id?`: string、`generation`: uint64、`turn_id?`: string、`state`: `pending` \| `queued` \| `in_flight` \| `acknowledged` \| `uncertain` \| `fenced`、`reason?`: string | 6 态投递账本状态迁徙事件，用于驱动前端双维度状态徽章、信箱预览与 `uncertain` 人工核查提示 |
 
 ## 4. 适配器产出边界
 
@@ -104,7 +105,7 @@
 | 流式输出与轮次 | `assistant_delta`、`thought_delta`、`turn_started`、`turn_completed` | `user_message`、分配 `seq` 与 `ts`、填充 `source` / `assignment` |
 | 工具与设置 | `tool_call_started`、`tool_call_updated`、`plan_updated`、`settings_changed`、`usage_updated` | 编排工具进度更新（`tool_call_updated`） |
 | 交互控制 | 通过独立控制通道提交原始权限请求 / 提问（带一次性回答通道） | 判定策略，必要时生成待处理项并写入 `attention_ref` |
-| 编排语义 | 不产出 | `assignment_brief`、`member_report`、`capability_request_updated` |
+| 编排语义 | 不产出 | `assignment_brief`、`member_report`、`delegate_envelope_updated`（含旧 `capability_request_updated`）、`delivery_state_changed` |
 
 - **缺失能力不伪造**：引擎不提供思考块、计划或费用时，适配器直接不发对应事件，不构造空字段占位。
 - **纯函数翻译与契约测试**：各适配器的“原生引擎帧 → banzi 事件”翻译逻辑须写成纯函数，以脱敏后的真实录制作为契约测试 fixtures。

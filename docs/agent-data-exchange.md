@@ -21,10 +21,10 @@
 
 | 通道 | 载体与接口 | 适用数据 |
 | :--- | :--- | :--- |
-| **控制面结构化消息** | `assign(brief, done_criteria, result_format)` / `send_message` → `report(status, summary, artifacts)` → `get_result` | 任务简报、验收标准、结构化结果摘要 |
+| **控制面结构化消息** | `assign(brief, done_criteria, result_format)` / `send_message` → `report_task(status, summary, artifacts)` → `get_result` | 任务简报、验收标准、结构化结果摘要 |
 | **任务共享文件** | `tasks/<task>/PLAN.md`（仅驱动方可写，带 `PLAN.md.saved` 防篡改校验）、`tasks/<task>/<member>.<name>`、`tasks/<task>/scratch/` | 任务计划、非代码产出物、临时草稿 |
 | **代码分支与审查** | 各成员独立 worktree（`tasks/<task>/worktrees/<instance>`）+ `assign(..., review_of)` + 按序 `tasks/merge` | 源码改动与代码审查 |
-| **受控能力委派** | `request_capability(capability, arguments)` → 专员执行并回传 `report` + `artifacts` | 构建、测试等跨成员专职能力调用 |
+| **受控任务委派** | `request_delegate(summary, brief, done_criteria, result_format?, refs?, kind?)` → 任务板信封 → 驱动方 `assign` → `report_task(request_id, artifacts)` | 跨成员协作与构建/测试等专职能力请求（统一单接口） |
 
 **v1 在多轮协作中的两个核心痛点**：
 1. **产出物根目录平铺易冲突**：`shared::validate_artifact` 强制要求产出物必须直属 `tasks/<task>/` 根目录且文件名以 `<member>.` 开头。同一成员多轮分派容易互相覆盖，且难以交付一组相关文件（如契约文档 + Schema + 测试报告）。
@@ -37,10 +37,10 @@
 ### 3.1 通道收敛：保持 4 条受控通道，不开放自由 P2P
 
 维持 Hub-and-Spoke 架构不变，成员之间不直接互发自由对话消息；跨成员数据流转严格走以下 4 条可审计路径：
-- **中枢分派与上报**：`assign` / `send_message` / `report` / `get_result`；
+- **中枢分派与上报**：`assign` / `send_message` / `report_task` / `get_result`；
 - **按分派存放的产物**：上游向 `tasks/<task>/artifacts/<assignment_id>/` 交付，下游按 Prompt 约定读取；
 - **代码分支与审查**：独立 worktree + `review_of` + 按序 `tasks/merge`；
-- **结构化能力请求**：`request_capability`（唯一允许的跨成员请求通道，仍由编排器管控并留痕）。
+- **统一结构化委派信封**：`request_delegate`（唯一允许的跨成员任务委派接口，兼容既有能力模板）。子 agent 不直接向另一子 agent 投递任务，而是由 banzi 强校验后生成结构化信封投递至任务板，由 `superagent` 或用户统一编排分派并全链路留痕。
 
 ### 3.2 产出物按分派存放（`artifacts/<assignment_id>/`）
 
@@ -61,8 +61,8 @@ tasks/<task_id>/
 └─ records/                         # 审计记录、transcript.md 与工具日志
 ```
 
-- **上报校验。** v2 在 `report` 入口按当前分派解析并校验每个产物的真实路径，仅接受位于自身 `artifacts/<assignment_id>/` 内的交付物。成员通过编辑器或 shell 直接改写其他文件仍可能成功；上报校验只决定哪些文件可以登记为本次交付。
-- **支持成组交付**：单次分派可交付多个文件或完整报告目录，`report.artifacts` 仅需记录相对该分派目录的路径。
+- **统一契约与强校验。** `request_delegate` 与 `report_task` 均采用统一结构化载荷并由 banzi 执行强校验：`report_task` 必须校验当前活动分派与会话 `generation`；若本次分派用于处理任务板上的委派信封，必须显式关联对应 `request_id` 且确认归属未终态；同时解析并校验 `artifacts` 中每个共享区文件的真实路径，仅接受真实存在于自身 `artifacts/<assignment_id>/`（或授权任务共享区）内且无路径穿越/符号链接逃逸的交付物。任一项校验不通过均直接拒绝上报并写入审计日志。
+- **支持成组交付**：单次分派可交付多个文件或完整报告目录，`report_task.artifacts` 仅需记录相对该分派目录的路径。
 - **生命周期**：`scratch/` 仍在 `finish_task` 时自动清理；`artifacts/` 与 `PLAN.md`、`records/` 一并保留，随 `archive_task` 打包归档。
 
 ### 3.3 按引用传递（`assign.inputs` Pass-by-Reference）
@@ -85,7 +85,7 @@ tasks/<task_id>/
   - 分派创建前，编排器校验每个 `from_assignment` 属于当前任务且目标 `artifact` 文件存在；
   - 在下游成员的首条 prompt 中自动生成 `# 上游输入（只读参考）` 区块，附带规范化路径和上游分派的一句话 `summary`；
   - 下游成员按需自行读取完整文件，彻底避免 `superagent` 在 `brief` 中重复抄录大段内容。
-- **数据与指令边界**：首条 prompt 明确标注上游 `inputs` 与 `artifacts` 仅作为参考数据，最终执行目标与验收标准仍以本次 `assign.brief`、`done_criteria` 及 `PLAN.md` 为准。
+- **数据与指令边界**：首条 prompt 明确标注上游 `inputs` 与 `artifacts` 仅作为参考数据，最终执行目标与验收标准仍以本次 `assign.brief`、`done_criteria` 及（如有且被引用的）`PLAN.md` 为准；`PLAN.md` 为空时不注入，非空时仅附带中性路径，是否阅读由驱动方在 `brief` 中决定。
 - **有关联的分派顺序交接。** 例如，小王上报接口说明后暂停工作，小李按引用读取原文件并开发。小李上报结果后，驱动方再让小王检查。每次交接传递已上报的文件路径，下游直接读取，省去为交接复制文件或冻结版本的步骤。
 
 ### 3.4 代码级上下游依赖策略
@@ -109,7 +109,8 @@ tasks/<task_id>/
 ### 3.6 与长期记忆系统的边界
 
 - 任务内的 `PLAN.md`、`artifacts/`、`records/` 全部属于**任务工作态**，随任务归档，**不自动写入任何长期记忆 Block**；
-- 仅在用户认为某次任务产出具有跨任务长期价值时，手动触发 `banzi memory extract <task>`（或人工将某份 `artifact` 整理归档）单向沉淀至长期记忆（详见 [记忆系统设计与演进方案](memory-system.md)）。
+- 全链路的委派信封（`request_delegate`）、分派（`assign` 含 `inputs`/`after`）、投递账本迁徙与强校验 `report_task`（含关联 `request_id` 与共享区文件清单）均持久化记入 SQLite `events`，并在任务结束时物化为 `records/transcript.md` 与 `records/manifest.json`，供溯源与记忆整理使用。
+- 仅在用户认为某次任务产出具有跨任务长期价值时，手动触发 `banzi memory extract <task>`（或由 `memory_curator` 基于 `transcript.md` / `manifest.json` 提炼草稿并经人工审阅）单向沉淀至长期记忆（详见 [记忆系统设计与演进方案](memory-system.md)）。
 
 ---
 
