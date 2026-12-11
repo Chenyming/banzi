@@ -34,6 +34,8 @@ event_kinds! {
     // 分派
     AssignmentCreated => "assignment_created",
     AssignmentStateChanged => "assignment_state_changed",
+    ReportRejected => "report_rejected",
+    DeliveryStateChanged => "delivery_state_changed",
     AssignmentReported => "assignment_reported",
     MessageSent => "message_sent",
     AutoCommitted => "auto_committed",

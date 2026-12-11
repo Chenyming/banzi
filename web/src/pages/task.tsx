@@ -7,6 +7,7 @@ import type { AttentionActions } from '../components/attention'
 import { Changes } from '../components/changes'
 import { display, pathFrom, PathChip, RichText } from '../components/content'
 import { WorkspaceFiles } from '../components/files'
+import { Mailbox } from '../components/delivery'
 import { Agents } from '../components/session'
 import { Blank, Button, clock, dollars, elapsed, explain, IconButton, Problem, Status, terminalAssignment, terminalTask } from '../components/ui'
 import type { Assignment, CapabilityRequest, Root, TaskTree, Trace } from '../protocol/types'
@@ -42,7 +43,7 @@ function ExecutionTree({ tree, openSession, actions, dialog }: {
     const delegate = assignments.find(item => item.id === request.assignment)
     return <div className="delegate-row stack" key={request.id}>
       <div className="row spread wrap">
-        <div className="row wrap"><GitBranch size={14} /><code>{request.capability}</code>
+        <div className="row wrap"><GitBranch size={14} /><strong>{request.envelope.summary}</strong><code>{request.capability || "协助"}</code>
           {delegate && <span className="mono">→ {delegate.instance ?? delegate.member}</span>}<Status state={request.state} /></div>
         <div className="row wrap">
           {request.state === 'pending' && <Button disabled={!ready} onClick={() => dialog({ kind: 'assign', request: request.id })}>分派</Button>}
@@ -50,6 +51,9 @@ function ExecutionTree({ tree, openSession, actions, dialog }: {
         </div>
       </div>
       <details className="detail"><summary>请求 {request.id}{request.reason && ` · ${request.reason}`}</summary>
+        <small>来源分派 {request.requester}{request.envelope.result_format && ` · 期望格式 ${request.envelope.result_format}`}</small>
+        <p>{request.envelope.brief}</p><small>验收 · {request.envelope.done_criteria}</small>
+        {request.envelope.refs.map(ref=><code key={ref}>{ref}</code>)}
         <pre className="payload">{display(request.args)}</pre>
         {request.report && <RichText text={request.report.summary} />}
       </details>
@@ -59,7 +63,14 @@ function ExecutionTree({ tree, openSession, actions, dialog }: {
   function memberRow(item: Assignment) {
     const permission = tree.attention.some(att => att.kind === 'permission' && att.assignment === item.id)
     const activity = item.wait_reason ?? item.activity ?? item.report?.summary ?? item.brief
-    return <div className="member-record" key={item.id}>
+    const deliveries = tree.deliveries.filter(d => d.assignment_id === item.id)
+    const requester = requests.find(request => request.assignment === item.id)?.requester
+    const predecessors = Array.from(new Set([...item.after, ...(requester ? [requester] : [])]))
+    const milestones: [string, boolean][] = [
+      ['已受理', true], ['环境就绪', !!item.session], ['已执行', !!item.started_at],
+      ['投递已确认', deliveries.some(d => d.state === 'acknowledged')], ['已结束', terminalAssignment(item.state)],
+    ]
+    return <div className="member-record" key={item.id} id={`assignment-${item.id}`}>
       <div className="member-row">
         <div className="row wrap min-zero">
           <button className="member-title mono" type="button" onClick={() => item.session && openSession(item.session)} disabled={!item.session}>
@@ -76,10 +87,17 @@ function ExecutionTree({ tree, openSession, actions, dialog }: {
             <IconButton label={`续接分派 ${item.id}`} disabled={!ready} onClick={() => dialog({ kind: 'assign', continueOf: item.id })}><RotateCcw size={15} /></IconButton>}
         </div>
       </div>
+      <div className="row wrap"><code>{item.id}</code>
+        {predecessors.map(id => <Button key={id} variant="ghost" onClick={() => document.getElementById(`assignment-${id}`)?.scrollIntoView({ block: 'center' })}>
+          {id === requester ? '委派来自' : '前置分派'} {id}</Button>)}
+      </div>
+      <ul className="assignment-milestones" aria-label="分派进程">{milestones.map(([label, reached]) =>
+        <li key={label} data-reached={reached} aria-label={`${label}：${reached ? '是' : '否'}`}>{label}</li>)}</ul>
+      <Mailbox task={task.id} deliveries={deliveries} />
       {item.report && <details className="detail report-detail"><summary>上报结果 <Status state={item.report.status} /></summary>
         <RichText text={item.report.summary} />
         {item.report.artifacts?.map(artifact => {
-          const path = pathFrom(artifact, task.task_dir)
+          const path = pathFrom(artifact, `${task.task_dir}/artifacts/${item.id}`)
           return path && <PathChip key={path} path={path} open={actions.openFile} />
         })}
       </details>}
@@ -91,7 +109,7 @@ function ExecutionTree({ tree, openSession, actions, dialog }: {
         {['running', 'queued'].includes(tool.state) && <IconButton label={`取消工具请求 ${tool.id}`} disabled={!ready}
           onClick={() => dialog({ kind: 'cancel-request', id: tool.id })}><CircleStop size={15} /></IconButton>}
       </div>)}
-      {requests.filter(request => request.requester === item.id).map(requestRow)}
+      {requests.filter(request => request.requester === item.id && request.state!=='pending').map(requestRow)}
     </div>
   }
 
@@ -99,8 +117,9 @@ function ExecutionTree({ tree, openSession, actions, dialog }: {
     <div className="row spread wrap"><h2 className="section-title"><ListTree size={18} />执行成员与委派树</h2>
       <Button variant="primary" disabled={!ready || task.state !== 'running'} onClick={() => dialog({ kind: 'assign' })}><Plus size={16} />分派成员</Button>
     </div>
+    {requests.some(r=>r.state==='pending') && <section className="card padded stack"><h3>待分派信封</h3>{requests.filter(r=>r.state==='pending').map(requestRow)}</section>}
     {assignments.length ? <div className="card member-tree">{assignments.map(memberRow)}</div> : <Blank>尚未分派执行成员。</Blank>}
-    {requests.filter(request => !assignments.some(item => item.id === request.requester)).map(requestRow)}
+    {requests.filter(request => request.state!=='pending' && !assignments.some(item => item.id === request.requester)).map(requestRow)}
   </section>
 }
 
@@ -179,6 +198,11 @@ export function TaskPage({ id, tab, session, branch, pendingRequest, clearReques
   const configuredRequest = current?.kind === 'assign' && current.request ? tree.capability_requests.find(item => item.id === current.request) : undefined
   const titles = { recover: '恢复任务', cancel: '取消任务', finish: '结束任务', fail: '标记任务失败',
     'cancel-request': '取消请求', 'cancel-assignment': '取消分派' }
+  const stages=['新建','规划','执行','等待处理','终态']
+  const stage=end ? 4 : task.state==='new' ? 0 : task.state==='waiting_for_me' ? 3 : task.state==='running' ? 2 : 1
+  const bottlenecks=[...new Set(tree.assignments.filter(a=>a.state==='queued' && a.wait_reason).map(a=>a.wait_reason))]
+  const uncertain=tree.deliveries.filter(d=>d.state==='uncertain').length
+  const awaiting=tree.capability_requests.filter(r=>r.state==='pending').length
   const worktreeActions = <>
     {end && <Button disabled={!ready || busy} onClick={() => void mutate("memory/extract")}>提炼记忆草稿</Button>}
     {!end && <details className="task-operations">
@@ -205,6 +229,10 @@ export function TaskPage({ id, tab, session, branch, pendingRequest, clearReques
       </div>
       <div className="row wrap">{worktreeActions}</div>
     </header>
+    <nav className="row wrap task-stages" aria-label="任务阶段">{stages.map((label,i)=><span key={label} aria-current={i===stage?'step':undefined}>{label}</span>)}</nav>
+    {(uncertain>0 || awaiting>0 || bottlenecks.length>0) && <button className="notice warning" onClick={()=>navigate('summary')}>
+      {[uncertain ? `${uncertain} 条投递待核查` : '',awaiting ? `${awaiting} 个信封待分派` : '',...bottlenecks].filter(Boolean).join(' · ')}
+    </button>}
     <Tabs.Root value={tab} onValueChange={value => navigate(value as TaskTab)} className="task-tabs">
       <div className="tabs-bar">
         <Tabs.List className="tabs-list" aria-label="任务视图">
@@ -234,13 +262,14 @@ export function TaskPage({ id, tab, session, branch, pendingRequest, clearReques
         {task.summary && <section className="card padded stack"><h2>任务总结</h2><RichText text={task.summary} /></section>}
         {mergedAttention.length > 0 && <section className="stack"><h2 className="section-title">待处理 <span className="count">{mergedAttention.filter(item => !item.resolution).length}</span></h2>
           <AttentionList items={mergedAttention} actions={actions} empty={false} /></section>}
+        <Mailbox task={id} deliveries={tree.deliveries.filter(d=>!d.assignment_id)}/>
         <ExecutionTree tree={tree} openSession={chat} actions={actions} dialog={show} />
       </Tabs.Content>
-      <Tabs.Content value="agents" className="page-body"><Agents task={task} assignments={tree.assignments} selected={session}
+      <Tabs.Content value="agents" className="page-body"><Agents tree={tree} task={task} assignments={tree.assignments} selected={session}
         select={id => navigate('agents', id)} actions={actions} /></Tabs.Content>
       <Tabs.Content value="files" className="page-body"><WorkspaceFiles task={task} roots={roots} openFile={actions.openFile} /></Tabs.Content>
       <Tabs.Content value="changes" className="page-body"><Changes tree={tree} initialAssignment={branch} /></Tabs.Content>
-      <Tabs.Content value="timeline" className="page-body"><Timeline id={id} cursor={tree.cursor} open={actions.openFile} /></Tabs.Content>
+      <Tabs.Content value="timeline" className="page-body stack"><ExecutionTree tree={tree} openSession={chat} actions={actions} dialog={show} /><Timeline id={id} cursor={tree.cursor} open={actions.openFile} /></Tabs.Content>
     </Tabs.Root>
     {current?.kind === 'assign' && (!current.request || configuredRequest) && <AssignDialog key={current.request ?? current.continueOf ?? 'assign'}
       tree={tree} team={team} request={configuredRequest || undefined} continuation={current.continueOf} close={close} />}

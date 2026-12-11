@@ -305,10 +305,11 @@ impl Orchestrator {
         })?;
         Ok(())
     }
-    pub(super) async fn handle_session_event(
+    pub(crate) async fn handle_session_event(
         &self,
         session: &SessionId,
         event: EngineEvent,
+        observed_turn: Option<String>,
     ) -> Result<()> {
         match event {
             EngineEvent::Permission(request) => self.authorize(session, request).await,
@@ -318,11 +319,17 @@ impl Orchestrator {
                 error,
                 stop_reason,
             } => {
+                let Some(turn) = observed_turn else {
+                    return Ok(());
+                };
+                if self.router.active_turn(session)?.as_ref() != Some(&turn) {
+                    return Ok(());
+                }
                 self.clear_pending(session)?;
                 self.finish_curation(session, error.as_deref()).await?;
                 self.account_turn(session, cost_usd, error.clone()).await?;
                 self.router
-                    .on_turn_ended(session, stop_reason, error)
+                    .end_observed_turn(session, &turn, stop_reason, error)
                     .await?;
                 self.flush_wakes(session).await?;
                 self.schedule().await
@@ -418,8 +425,8 @@ impl Orchestrator {
                     .find(|capability| capability.allows(member))
             {
                 let reason = format!(
-                    "该成员通过登记工具执行，任务协作用 {}",
-                    capability.tool_name()
+                    "该成员通过登记工具执行，任务协作用 request_delegate（kind={}）",
+                    capability.id
                 );
                 let mut event = BusinessEvent::new(EventKind::PermissionDecided, Actor::System);
                 event.task = info.task.clone();

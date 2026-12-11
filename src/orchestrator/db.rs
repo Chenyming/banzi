@@ -25,6 +25,38 @@ pub(super) fn decode<T: DeserializeOwned>(value: String) -> rusqlite::Result<T> 
     serde_json::from_str(&value).map_err(from_sql_text_error)
 }
 
+/// 在创建操作结果的事务内保存幂等键。参数比较使用结构化 JSON。
+pub(super) struct OperationKey<'a> {
+    pub task: &'a TaskId,
+    pub operation: &'static str,
+    pub key: Option<&'a str>,
+    pub params: Value,
+}
+impl OperationKey<'_> {
+    pub fn lookup(&self, conn: &Connection) -> Result<Option<String>> {
+        let Some(key) = self.key else { return Ok(None) };
+        if key.trim().is_empty() {
+            return Err(Error::InvalidParams("幂等键不能为空".into()));
+        }
+        let row:Option<(String,String)>=conn.query_row(
+            "SELECT params,result_id FROM operation_keys WHERE task_id=? AND operation=? AND key=?",
+            params![id(self.task.as_str(),"t_")?,self.operation,key],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
+        match row {
+            Some((params, result)) if serde_json::from_str::<Value>(&params)? == self.params => {
+                Ok(Some(result))
+            }
+            Some(_) => Err(Error::InvalidState("幂等键已用于不同参数".into())),
+            None => Ok(None),
+        }
+    }
+    pub fn record(&self, conn: &Connection, result: &str) -> Result<()> {
+        if let Some(key) = self.key {
+            conn.execute("INSERT INTO operation_keys(task_id,operation,key,params,result_id) VALUES(?,?,?,?,?)",
+                params![id(self.task.as_str(),"t_")?,self.operation,key,self.params.to_string(),result])?;
+        }
+        Ok(())
+    }
+}
 pub(super) fn actor(caller: &Caller) -> Actor {
     match caller {
         Caller::Me { .. } => Actor::Me,
@@ -78,7 +110,7 @@ pub(super) fn assignment_on(
     let mut info=conn.query_row("SELECT a.*, s.activity, c.id AS capability_request, c.replay_basis FROM assignments a LEFT JOIN sessions s ON a.session_id=s.id LEFT JOIN capability_requests c ON c.assignment_id=a.id WHERE a.id=?",[seq],|r| {
         let p:AssignParams=decode(r.get("params")?)?;
         let member:String=r.get("member")?;
-        Ok(AssignmentInfo {id:assignment.clone(),task:TaskId::from_seq(r.get("task_id")?),member:member.clone().into(),instance:r.get::<_,Option<u32>>("instance")?.map(|i|format!("{member}-{i}")),session:r.get::<_,Option<i64>>("session_id")?.map(SessionId::from_seq),continue_of:r.get::<_,Option<i64>>("continue_of")?.map(AssignmentId::from_seq),created_by:r.get("created_by")?,created_at:r.get("created_at")?,request:p.request,replay_basis:r.get::<_,Option<String>>("replay_basis")?.map(decode).transpose()?,done_criteria:p.done_criteria,state:decode_name(r.get("state")?)?,wait_reason:r.get("wait_reason")?,brief:p.brief,workdir:r.get("workdir")?,mode:r.get::<_,Option<String>>("mode")?.map(decode_name).transpose()?,branch:r.get("branch")?,turns:r.get("turns")?,report:r.get::<_,Option<String>>("report")?.map(decode).transpose()?,merged:r.get::<_,Option<String>>("merged_at")?.is_some(),activity:r.get("activity")?,started_at:r.get("started_at")?,ended_at:r.get("ended_at")?,tool_requests:vec![]})
+        Ok(AssignmentInfo {inputs:p.inputs,after:p.after,id:assignment.clone(),task:TaskId::from_seq(r.get("task_id")?),member:member.clone().into(),instance:r.get::<_,Option<u32>>("instance")?.map(|i|format!("{member}-{i}")),session:r.get::<_,Option<i64>>("session_id")?.map(SessionId::from_seq),continue_of:r.get::<_,Option<i64>>("continue_of")?.map(AssignmentId::from_seq),created_by:r.get("created_by")?,created_at:r.get("created_at")?,request:p.request,replay_basis:r.get::<_,Option<String>>("replay_basis")?.map(decode).transpose()?,done_criteria:p.done_criteria,state:decode_name(r.get("state")?)?,wait_reason:r.get("wait_reason")?,brief:p.brief,workdir:r.get("workdir")?,mode:r.get::<_,Option<String>>("mode")?.map(decode_name).transpose()?,branch:r.get("branch")?,turns:r.get("turns")?,report:r.get::<_,Option<String>>("report")?.map(decode).transpose()?,merged:r.get::<_,Option<String>>("merged_at")?.is_some(),activity:r.get("activity")?,started_at:r.get("started_at")?,ended_at:r.get("ended_at")?,tool_requests:vec![]})
     }).optional()?.ok_or_else(||Error::NotFound(format!("分派 {assignment}")))?;
     info.tool_requests = conn
         .prepare("SELECT * FROM tool_requests WHERE assignment_id=? ORDER BY id")?
@@ -98,6 +130,31 @@ pub(super) fn assignment_on(
     Ok(info)
 }
 impl Orchestrator {
+    pub(super) fn record_delivery(
+        conn: &Connection,
+        delivery: &crate::event::Delivery,
+        reviewed: bool,
+    ) -> Result<Option<(TaskId, i64)>> {
+        let (task, team): (Option<i64>, String) = conn.query_row(
+            "SELECT task_id,team FROM sessions WHERE id=?",
+            [id(delivery.session_id.as_str(), "s_")?],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let Some(task) = task.map(TaskId::from_seq) else {
+            return Ok(None);
+        };
+        let mut event = BusinessEvent::new(
+            EventKind::DeliveryStateChanged,
+            if reviewed { Actor::Me } else { Actor::System },
+        );
+        event.task = Some(task.clone());
+        event.team = Some(team.into());
+        event.session = Some(delivery.session_id.clone());
+        event.assignment = delivery.assignment_id.clone();
+        event.data = serde_json::to_value(delivery)?;
+        let seq = Store::append_event_on(conn, &event)?;
+        Ok(Some((task, seq)))
+    }
     pub(super) fn task_info(&self, task: &TaskId) -> Result<TaskInfo> {
         task_on(&self.store.conn(), &self.dirs, task)
     }
@@ -200,24 +257,32 @@ impl Orchestrator {
         mut event: BusinessEvent,
         write: impl FnOnce(&Connection, &mut BusinessEvent) -> Result<T>,
     ) -> Result<T> {
-        let (value, seq) = {
+        let value = {
             let conn = self.store.conn();
             let tx = conn.unchecked_transaction()?;
             let value = write(&tx, &mut event)?;
+            if let Some(a) = &event.assignment
+                && matches!(
+                    event.kind,
+                    EventKind::AssignmentReported | EventKind::AssignmentStateChanged
+                )
+            {
+                tx.execute("UPDATE session_prompts SET state='fenced',reason='分派已结束' WHERE assignment_id=?1 AND state IN ('pending','queued')
+                    AND EXISTS (SELECT 1 FROM assignments WHERE id=?1 AND state IN ('done','failed','cancelled','interrupted'))",[id(a.as_str(),"a_")?])?;
+            }
             let seq = Store::append_event_on(&tx, &event)?;
             let cards = super::capabilities::session_cards(&tx, &event)?;
-            tx.commit()?;
-            for card in cards {
-                self.router
-                    .push(crate::router::Push::SessionEvent(std::sync::Arc::new(card)));
+            let mut pushes: Vec<_> = cards
+                .into_iter()
+                .map(|card| crate::router::Push::SessionEvent(std::sync::Arc::new(card)))
+                .collect();
+            if let Some(task) = event.task {
+                pushes.push(crate::router::Push::TaskUpdated { task, seq });
             }
-            (value, seq)
+            pushes.push(crate::router::Push::BoardUpdated { seq });
+            self.router.commit_with_pushes(tx, pushes)?;
+            value
         };
-        if let Some(task) = event.task {
-            self.router
-                .push(crate::router::Push::TaskUpdated { task, seq });
-        }
-        self.router.push(crate::router::Push::BoardUpdated { seq });
         Ok(value)
     }
     pub(super) fn change_task(

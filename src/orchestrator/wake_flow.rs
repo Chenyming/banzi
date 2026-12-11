@@ -4,6 +4,7 @@ use super::capabilities::WAITING_FOR_CAPABILITY;
 use super::db::id;
 use super::task::{Driver, TaskEvent as TE, TaskState as TS};
 use super::*;
+use crate::Error;
 use crate::event::Source;
 use crate::host::SessionRole;
 use crate::router::TurnState;
@@ -15,6 +16,28 @@ use serde_json::json;
 use super::task_flow::prompt;
 
 impl Orchestrator {
+    pub(super) fn save_wake(
+        conn: &rusqlite::Connection,
+        session: &SessionId,
+        wake: &wake::Wake,
+    ) -> Result<()> {
+        let inserted = conn.execute("INSERT INTO session_prompts(session_id,prompt,generation,assignment_id,state)
+            SELECT s.id,?2,s.generation,(SELECT max(id) FROM assignments WHERE session_id=s.id),'pending'
+            FROM sessions s WHERE s.id=?1 AND s.closed_at IS NULL",
+            params![id(session.as_str(),"s_")?,serde_json::to_string(&prompt(wake.render(),Source::System))?])?;
+        if inserted != 1 {
+            return Err(Error::InvalidState("唤醒目标已关闭".into()));
+        }
+        Ok(())
+    }
+
+    pub(super) fn enqueue_wake(&self, session: &SessionId, wake: &wake::Wake) -> Result<()> {
+        let conn = self.store.conn();
+        let tx = conn.unchecked_transaction()?;
+        Self::save_wake(&tx, session, wake)?;
+        self.router.commit_deliveries(tx)
+    }
+
     pub(super) async fn collab_notice(
         &self,
         caller: &Caller,
@@ -36,13 +59,7 @@ impl Orchestrator {
             && let Some(session) = &task.superagent_session
             && self.host.is_running(session)
         {
-            self.runtime
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .wake_queues
-                .entry(session.clone())
-                .or_default()
-                .push(wake);
+            self.enqueue_wake(session, &wake)?;
             self.flush_wakes(session).await?;
         } else {
             let (kind, data) = match &wake {
@@ -69,16 +86,25 @@ impl Orchestrator {
         Ok(())
     }
     pub(super) async fn flush_wakes(&self, session: &SessionId) -> Result<()> {
+        let _guard = self.flushing_wakes.lock().await;
         if self.router.turn_state(session) != TurnState::Idle {
             return Ok(());
         }
-        let wakes = self
-            .runtime
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .wake_queues
-            .remove(session)
-            .unwrap_or_default();
+        let seq = id(session.as_str(), "s_")?;
+        let pending = {
+            let conn = self.store.conn();
+            let mut stmt = conn.prepare("SELECT p.id,json_extract(p.prompt,'$.content[0].text')
+                FROM session_prompts p JOIN sessions s ON s.id=p.session_id
+                WHERE p.session_id=? AND p.state='pending' AND p.generation=s.generation ORDER BY p.id")?;
+            stmt.query_map([seq], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    wake::Wake::Notice { text: row.get(1)? },
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        let (ids, wakes): (Vec<_>, Vec<_>) = pending.into_iter().unzip();
         if wakes.is_empty() {
             return Ok(());
         }
@@ -111,27 +137,25 @@ impl Orchestrator {
                     )?;
                     return Ok(());
                 }
-                self.mutate(
-                    self.event(
-                        &Caller::System,
-                        &task,
-                        None,
-                        EK::WakeDelivered,
-                        json!({"text":wake::merge(&wakes)}),
-                    ),
-                    |tx| {
-                        tx.execute(
-                            "UPDATE tasks SET wakeups=wakeups+1 WHERE id=?",
-                            [id(task.id.as_str(), "t_")?],
-                        )?;
-                        Ok(())
-                    },
-                )?;
             }
+            let text = wake::merge(&wakes);
+            let payload = serde_json::to_string(&prompt(text.clone(), Source::System))?;
+            self.mutate(self.event(&Caller::System,&task,info.assignment,EK::WakeDelivered,
+                json!({"text":text,"deliveries":ids})), |tx| {
+                for id in &ids {
+                    if tx.execute("UPDATE session_prompts SET state='queued', batch_id=?1, batch_prompt=CASE WHEN id=?1 THEN ?2 END
+                        WHERE id=?3 AND state='pending' AND generation=(SELECT generation FROM sessions WHERE id=?4)",
+                        params![ids[0],payload,id,seq])? != 1 {
+                        return Err(Error::InvalidState("唤醒队列已变更".into()));
+                    }
+                }
+                if info.role == SessionRole::Superagent {
+                    tx.execute("UPDATE tasks SET wakeups=wakeups+1 WHERE id=?",[id(task.id.as_str(),"t_")?])?;
+                }
+                Ok(())
+            })?;
         }
-        self.router
-            .prompt(session, prompt(wake::merge(&wakes), Source::System))
-            .await
+        self.router.dispatch_queued(session).await
     }
     pub(super) async fn account_turn(
         &self,
@@ -204,7 +228,7 @@ impl Orchestrator {
                     )
                     .await?;
                 } else if a.state == AS::Running && a.turns == 1 {
-                    self.wake_driver(&task,wake::Wake::Notice{text:format!("分派 {aid} 本轮结束但未 report done;仍为运行中,需要时用 send_message 补充说明。")}).await?;
+                    self.wake_driver(&task,wake::Wake::Notice{text:format!("分派 {aid} 本轮结束但未通过 report_task 上报 done，仍为运行中,需要时用 send_message 补充说明。")}).await?;
                 }
             }
         }
@@ -260,4 +284,68 @@ impl Orchestrator {
     }
 }
 
-impl Orchestrator {}
+impl Orchestrator {
+    pub async fn review_delivery(&self, caller: Caller, p: ReviewDeliveryParams) -> Result<String> {
+        Self::require_me(&caller)?;
+        let seq = id(&p.delivery_id, "dl_")?;
+        let task = id(p.task.as_str(), "t_")?;
+        if p.reason.trim().is_empty() {
+            return Err(Error::InvalidParams("请填写人工核查依据".into()));
+        }
+        let session = {
+            let conn = self.store.conn();
+            let tx = conn.unchecked_transaction()?;
+            let (s, state, allowed): (i64, String, bool) = tx.query_row(
+                "SELECT p.session_id,p.state,p.retry_allowed FROM session_prompts p
+                JOIN sessions s ON s.id=p.session_id WHERE p.id=? AND s.task_id=?",
+                params![seq, task],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
+            match p.decision {
+                DeliveryDecision::Delivered | DeliveryDecision::Undelivered => {
+                    if state != "uncertain" {
+                        return Err(Error::InvalidState("仅能核查结果未知的投递".into()));
+                    }
+                    let delivered = matches!(p.decision, DeliveryDecision::Delivered);
+                    tx.execute(
+                        "UPDATE session_prompts SET state=?,reason=?,retry_allowed=(? AND answer_to IS NULL) WHERE id=?",
+                        params![
+                            if delivered { "acknowledged" } else { "fenced" },
+                            p.reason,
+                            !delivered,
+                            seq
+                        ],
+                    )?;
+                    tx.execute("UPDATE delivery_history SET reviewed=1 WHERE delivery_id=? AND published=0", [seq])?;
+                    self.router.commit_deliveries(tx)?;
+                    return Ok(p.delivery_id);
+                }
+                DeliveryDecision::Retry => {
+                    if !allowed || state != "fenced" {
+                        return Err(Error::InvalidState("仅能重发经核查确认未送达的投递".into()));
+                    }
+                    let count=tx.execute("INSERT INTO session_prompts(session_id,prompt,assignment_id,generation,state,retry_of,reason)
+                        SELECT s.id,p.prompt,p.assignment_id,s.generation,'queued',p.id,?3 FROM session_prompts p
+                        JOIN sessions s ON s.id=p.session_id JOIN tasks t ON t.id=s.task_id LEFT JOIN assignments a ON a.id=p.assignment_id
+                        WHERE p.id=?1 AND s.id=?2 AND s.closed_at IS NULL AND t.ended_at IS NULL AND
+                        (p.assignment_id IS NULL OR a.state IN ('running','waiting','blocked')) AND NOT
+                        (s.role='superagent' AND t.driver='me' AND json_extract(p.prompt,'$.source')='system')
+                        AND NOT EXISTS(SELECT 1 FROM session_prompts WHERE retry_of=p.id)",params![seq,s,p.reason])?;
+                    if count == 0 {
+                        return Err(Error::InvalidState("目标已失效或已有重发记录".into()));
+                    }
+                    let new = tx.last_insert_rowid();
+                    tx.execute(
+                        "UPDATE session_prompts SET retry_allowed=0 WHERE id=?",
+                        [seq],
+                    )?;
+                    tx.execute("UPDATE delivery_history SET reviewed=1 WHERE delivery_id=? AND published=0", [new])?;
+                    self.router.commit_deliveries(tx)?;
+                    (SessionId::from_seq(s), new)
+                }
+            }
+        };
+        self.router.dispatch_queued(&session.0).await?;
+        Ok(format!("dl_{}", session.1))
+    }
+}

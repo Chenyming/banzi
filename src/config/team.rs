@@ -282,10 +282,6 @@ pub struct CapabilityConfig {
 }
 
 impl CapabilityConfig {
-    pub fn tool_name(&self) -> String {
-        format!("request_{}", self.id)
-    }
-
     pub fn allows(&self, member: &MemberConfig) -> bool {
         self.requesters.contains(&member.id)
     }

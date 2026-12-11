@@ -157,7 +157,7 @@ agent 程序不支持 banzi 给的版本时,返回错误 `-32001`,`data` 里带�
      "home":"/data/banzi/teams/zed/homes/server-dev",
      "mcp_servers":{"docs":{"command":"docs-mcp","args":["--stdio"],"env":{}}},
      "skill_dirs":[],
-     "tools":[{"name":"report","description":"上报进展或结果……","input_schema":{"type":"object","properties":{}}}],
+     "tools":[{"name":"report_task","description":"上报进展或结果……","input_schema":{"type":"object","properties":{}}}],
      "resume":null}}
 ← {"id":2,"result":{"session_id":"7f3c…"}}
 ```
@@ -306,7 +306,7 @@ daemon 根据应答发布一次 `settings_changed`，并在同一事务中保存
 banzi 给 agent 提供工具:superagent 的编排工具(`assign`、`status`、`propose_merge`……),成员的 `report`、`team_info` 和命令工具。工具表在 `session/start` 的 `tools` 里:
 
 ```json
-{"name":"report",
+{"name":"report_task",
  "description":"上报进展或结果。这是唯一的上报途径……",
  "input_schema":{"type":"object","properties":{"status":{"type":"string"}},"required":["status"]}}
 ```
@@ -315,7 +315,7 @@ agent 程序把它们登记给模型(怎么命名、怎么呈现由 agent 决定
 
 ```json
 ← {"id":"t1","method":"session/tool_call","params":{
-     "name":"report","arguments":{"status":"done","summary":"……"}}}
+     "name":"report_task","arguments":{"status":"done","summary":"……"}}}
 → {"id":"t1","result":{"text":"{\"assignment\":\"a_7\",\"state\":\"done\"}","is_error":false}}
 ```
 
@@ -394,7 +394,7 @@ JSON-RPC 错误对象:`{"code":…,"message":"…","data":…}`。`message` 会�
 ```text
 → {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":3,"host":{"name":"banzi","version":"0.1.0"}}}
 ← {"jsonrpc":"2.0","id":1,"result":{"protocol_version":3,"agent":{"name":"myagent","version":"0.3.0"},"capabilities":{"permission_requests":true,"questions":false,"cancel":true,"set_model":true,"set_mode":false,"set_thinking":true,"resume":true,"fork":false,"external_mcp":false,"banzi_tools":"in_band","live_tool_update":true,"reports_cost":true}}}
-→ {"jsonrpc":"2.0","id":2,"method":"session/start","params":{"cwd":"/w/server-dev-1","add_dirs":[],"system_prompt":"……","allow_tools":[],"deny_tools":[],"deny_actions":[],"permission_mode":null,"model":null,"thinking":"high","options":{},"max_turns":50,"home":"/h/server-dev","mcp_servers":{},"skill_dirs":[],"tools":[{"name":"report","description":"……","input_schema":{"type":"object"}}],"resume":null}}
+→ {"jsonrpc":"2.0","id":2,"method":"session/start","params":{"cwd":"/w/server-dev-1","add_dirs":[],"system_prompt":"……","allow_tools":[],"deny_tools":[],"deny_actions":[],"permission_mode":null,"model":null,"thinking":"high","options":{},"max_turns":50,"home":"/h/server-dev","mcp_servers":{},"skill_dirs":[],"tools":[{"name":"report_task","description":"……","input_schema":{"type":"object"}}],"resume":null}}
 ← {"jsonrpc":"2.0","id":2,"result":{"session_id":"7f3c"}}
 → {"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"source":"superagent","content":[{"type":"text","text":"给 config 加热加载……"}]}}
 ← {"jsonrpc":"2.0","method":"session/update","params":{"event":{"type":"assistant_delta","text":"先跑一遍现有测试。"}}}
@@ -402,7 +402,7 @@ JSON-RPC 错误对象:`{"code":…,"message":"…","data":…}`。`message` 会�
 ← {"jsonrpc":"2.0","id":"p1","method":"session/permission","params":{"tool_call_id":"c1","tool_name":"shell","input":{"command":"cargo test -p config"},"action":{"kind":"execute","command":"cargo test -p config"}}}
 → {"jsonrpc":"2.0","id":"p1","result":{"decision":"allow"}}
 ← {"jsonrpc":"2.0","method":"session/update","params":{"event":{"type":"tool_call_updated","call_id":"c1","status":"completed"}}}
-← {"jsonrpc":"2.0","id":"t1","method":"session/tool_call","params":{"name":"report","arguments":{"status":"done","summary":"热加载已实现,测试通过"}}}
+← {"jsonrpc":"2.0","id":"t1","method":"session/tool_call","params":{"name":"report_task","arguments":{"status":"done","summary":"热加载已实现,测试通过"}}}
 → {"jsonrpc":"2.0","id":"t1","result":{"text":"{\"assignment\":\"a_7\",\"state\":\"done\"}","is_error":false}}
 ← {"jsonrpc":"2.0","id":3,"result":{"stop_reason":"end_turn","cost_usd":0.42}}
 → {"jsonrpc":"2.0","id":4,"method":"shutdown"}

@@ -6,11 +6,8 @@
 //!   计数按“投递的消息条数”算(合并后的一条算一次),只计发给 superagent 的;
 //! - 驱动方为我时没有 superagent 可唤醒:改为待处理项和通知。
 //!
-//! 机制:唤醒先进 `Runtime` 里按会话分的队列。目标会话空闲(`router.turn_state`)时立即把
-//! 队列里的全部唤醒用 [`merge`] 合成一条,经 `router.prompt`(`Source::System`)投递;
-//! 会话忙时留在队列里,等 `on_engine_event(TurnEnded)` 时再合并投递。
-//! router 自己的排队发送队列只管我发的消息,两个队列不需要协调:router.prompt 在会话忙时
-//! 本来就会排队,最坏情况是一条唤醒排在我的一条消息后面。
+//! 唤醒先写入 SQLite 投递账本。会话空闲时用 [`merge`] 合并同一代次的待发唤醒，
+//! 每条原始投递保留自己的编号，并关联实际发送的批次与轮次。
 
 use crate::ids::{AssignmentId, ToolRequestId};
 

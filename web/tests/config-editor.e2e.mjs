@@ -51,6 +51,7 @@ try {
   const errors = []
   page.on('pageerror', (e) => errors.push(e.message))
   await page.goto(url)
+  await page.locator('.stage-toolbar').getByText(execFileSync(binary, ['--version'], { encoding: 'utf8' }).trim(), { exact: true }).waitFor()
 
   // 0. 桌面布局断言：侧栏居左、主舞台居右且占据剩余宽度
   const layout = await page.evaluate(() => {

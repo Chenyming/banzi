@@ -33,7 +33,7 @@ test('曾成功连接的网络错误可以限频探测，认证错误停止重�
       queueMicrotask(() => this.onmessage?.({ data: JSON.stringify({ id, jsonrpc: '2.0', ...hello }) }))
     }
   }
-  let hello: object = { result: { protocol: 12 } }
+  let hello: object = { result: { protocol: 13 } }
   const original = globalThis.WebSocket
   const document = Object.getOwnPropertyDescriptor(globalThis, 'document')
   const storage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
@@ -141,11 +141,11 @@ test('能力请求和权限事件就地更新，跨轮次保留累计用量', ()
   const history = applyFrames(emptyTranscript, [
     frame(1, { type: 'usage_updated', total: { input_tokens: 10, output_tokens: 2, cost_usd: 0.03 } }),
     frame(2, { type: 'attention_ref', attention_id: 'n_1', kind: 'permission', summary: '待审批', status: 'pending' }),
-    frame(3, { type: 'capability_request_updated', request_id: 'c_1', capability: 'test', status: 'accepted' }),
+    frame(3, { type: 'delegate_envelope_updated', request_id: 'c_1', kind: 'test', from_member:'dev', from_assignment:'a_1', refs:[], artifacts:[], status: 'open' }),
   ], true)
   const live = applyFrames(history, [
     frame(4, { type: 'attention_ref', attention_id: 'n_1', kind: 'permission', summary: '已审批', status: 'resolved' }),
-    frame(5, { type: 'capability_request_updated', request_id: 'c_1', capability: 'test', status: 'completed' }),
+    frame(5, { type: 'delegate_envelope_updated', request_id: 'c_1', kind: 'test', from_member:'dev', from_assignment:'a_1', refs:[], artifacts:[], status: 'completed' }),
     frame(6, { type: 'turn_started' }, 'turn-2'),
     frame(7, { type: 'usage_updated', turn: { input_tokens: 5, output_tokens: 0, context_used: 5, context_window: 20 } }, 'turn-2'),
   ])

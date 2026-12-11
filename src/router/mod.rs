@@ -17,6 +17,7 @@
 //! 拆成 `mod.rs`(登记、prompt 队列)、`snapshot.rs`、`attention.rs` 三个文件即可。
 
 pub mod attention;
+pub mod delivery;
 pub mod snapshot;
 
 use crate::error::{Error, Result};
@@ -125,6 +126,7 @@ pub struct Router {
     pushes: broadcast::Sender<Push>,
     pub attention: attention::Attention,
     operations: Mutex<HashMap<SessionId, Arc<tokio::sync::Mutex<()>>>>,
+    pub(crate) delivery_recorder: std::sync::OnceLock<delivery::RecordDelivery>,
     stopping: std::sync::atomic::AtomicBool,
 }
 
@@ -137,6 +139,7 @@ impl Router {
             host,
             pushes,
             operations: Mutex::new(HashMap::new()),
+            delivery_recorder: Default::default(),
             stopping: std::sync::atomic::AtomicBool::new(false),
         }
     }
@@ -176,6 +179,23 @@ impl Router {
         self.host.launch(request).await?;
         self.push(Push::SessionsChanged(Arc::new(self.get_session(&id)?)));
         Ok(())
+    }
+    pub(crate) fn generation(&self, session: &SessionId) -> Result<i64> {
+        Ok(self.store.conn().query_row(
+            "SELECT generation FROM sessions WHERE id=?",
+            [seq_of(session.as_str())],
+            |r| r.get(0),
+        )?)
+    }
+    pub(crate) fn is_current_generation(&self, session: &SessionId, generation: i64) -> bool {
+        self.store
+            .conn()
+            .query_row(
+                "SELECT generation=?2 FROM sessions WHERE id=?1",
+                params![seq_of(session.as_str()), generation],
+                |row| row.get(0),
+            )
+            .unwrap_or(false)
     }
     pub fn get_session(&self, id: &SessionId) -> Result<SessionInfo> {
         let seq = crate::ids::parse_seq(id.as_str(), SessionId::PREFIX)?;
@@ -325,11 +345,11 @@ impl Router {
             EventPayload::AssistantDelta { .. } => Some("输出中".into()),
             EventPayload::ThoughtDelta { .. } => Some("思考中".into()),
             EventPayload::ToolCallStarted { title, .. } => Some(title.clone()),
-            EventPayload::CapabilityRequestUpdated {
-                capability,
+            EventPayload::DelegateEnvelopeUpdated {
+                kind,
                 status: crate::event::CapabilityStatus::AwaitingDispatch,
                 ..
-            } => Some(format!("等待能力 {capability}")),
+            } => Some(format!("等待委派 {}", kind.as_deref().unwrap_or("协助"))),
             _ => None,
         };
         if let EventPayload::SettingsChanged(changes) = &event.event {
@@ -384,23 +404,33 @@ impl Router {
         if !self.host.is_running(session) {
             return Err(Error::NotFound(format!("会话 {session} 的实例未运行")));
         }
-        self.store.conn().execute(
-            "INSERT INTO session_prompts(session_id,prompt)
-             SELECT s.id,?2 FROM sessions s LEFT JOIN tasks t ON t.id=s.task_id
-             WHERE s.id=?1 AND NOT (s.role='superagent' AND t.driver='me' AND ?3)",
+        {
+            let conn = self.store.conn();
+            let tx = conn.unchecked_transaction()?;
+            tx.execute(
+            "INSERT INTO session_prompts(session_id,prompt,generation,assignment_id)
+             SELECT s.id,?2,s.generation,(SELECT max(id) FROM assignments WHERE session_id=s.id) FROM sessions s LEFT JOIN tasks t ON t.id=s.task_id
+             WHERE s.id=?1 AND s.closed_at IS NULL AND NOT (s.role='superagent' AND t.driver='me' AND ?3)",
             params![
                 seq_of(session.as_str()),
                 serde_json::to_string(&prompt)?,
                 prompt.source == Source::System
             ],
         )?;
+            self.commit_deliveries(tx)?;
+        }
+        self.deliver_next(session).await
+    }
+    pub(crate) async fn dispatch_queued(&self, session: &SessionId) -> Result<()> {
+        let operation = self.operation(session);
+        let _guard = operation.lock().await;
         self.deliver_next(session).await
     }
     async fn deliver_next(&self, session: &SessionId) -> Result<()> {
         if self.is_stopping() {
             return Ok(());
         }
-        let prompt = {
+        let (prompt, generation) = {
             let conn = self.store.conn();
             let tx = conn.unchecked_transaction()?;
             let state: String = tx.query_row(
@@ -411,14 +441,14 @@ impl Router {
             if state != "idle" {
                 return Ok(());
             }
-            let next: Option<(i64, String)> = tx
+            let next: Option<(i64, String,i64)> = tx
                 .query_row(
-                    "SELECT id,prompt FROM session_prompts WHERE session_id=?1 ORDER BY id LIMIT 1",
+                    "SELECT id,coalesce(batch_prompt,prompt),generation FROM session_prompts WHERE session_id=?1 AND state='queued' AND generation=(SELECT generation FROM sessions WHERE id=?1) ORDER BY id LIMIT 1",
                     [seq_of(session.as_str())],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?,r.get(2)?)),
                 )
                 .optional()?;
-            let Some((id, json)) = next else {
+            let Some((id, json, generation)) = next else {
                 return Ok(());
             };
             let prompt: Prompt = serde_json::from_str(&json)?;
@@ -427,7 +457,8 @@ impl Router {
                 [seq_of(session.as_str())],
                 |row| row.get(0),
             )?;
-            tx.execute("DELETE FROM session_prompts WHERE id=?", [id])?;
+            tx.execute("UPDATE session_prompts SET state='in_flight',turn_id=?1 WHERE (id=?2 OR batch_id=?2) AND state='queued'",
+                params![format!("t_{id}"),id])?;
             tx.execute(
                 "UPDATE sessions SET turn='running',merge_boundary=1,turn_id=?,turn_source=? WHERE id=?",
                 params![format!("t_{id}"), serde_json::to_value(prompt.source)?.as_str(), seq_of(session.as_str())],
@@ -454,19 +485,25 @@ impl Router {
                 None,
                 EventPayload::TurnStarted(serde_json::from_str(&settings)?),
             )?;
-            tx.commit()?;
-            self.push(Push::TurnState {
-                session: session.clone(),
-                state: TurnState::Running,
-                stop_reason: None,
-                error: None,
-            });
-            self.push(Push::SessionEvent(Arc::new(input)));
-            self.push(Push::SessionEvent(Arc::new(start)));
-            prompt
+            self.commit_with_pushes(
+                tx,
+                vec![
+                    Push::TurnState {
+                        session: session.clone(),
+                        state: TurnState::Running,
+                        stop_reason: None,
+                        error: None,
+                    },
+                    Push::SessionEvent(Arc::new(input)),
+                    Push::SessionEvent(Arc::new(start)),
+                ],
+            )?;
+            (prompt, generation)
         };
-        if let Err(error) = self.host.prompt(session, prompt).await {
-            self.finish_turn(session, StopReason::Error, Some(error.to_string()))?;
+        if let Err(error) = self.host.prompt_at(session, generation, prompt).await {
+            if self.is_current_generation(session, generation) {
+                self.finish_turn(session, None, StopReason::Error, Some(error.to_string()))?;
+            }
             return Err(error);
         }
         Ok(())
@@ -537,32 +574,60 @@ impl Router {
         let op = self.operation(session);
         let _guard = op.lock().await;
         self.get_session(session)?;
-        self.store.conn().execute(
-            "DELETE FROM session_prompts WHERE session_id=?1",
+        {
+            let conn = self.store.conn();
+            let tx = conn.unchecked_transaction()?;
+            tx.execute(
+            "UPDATE session_prompts SET state='fenced',reason='会话取消或关闭' WHERE session_id=?1 AND state IN ('pending','queued')",
             [seq_of(session.as_str())],
         )?;
+            self.commit_deliveries(tx)?;
+        }
         if self.turn_state(session) != TurnState::Idle {
             self.host.cancel(session).await?;
         }
         Ok(())
     }
-    pub async fn on_turn_ended(
-        &self,
-        session: &SessionId,
-        reason: crate::event::StopReason,
-        error: Option<String>,
-    ) -> Result<()> {
-        let op = self.operation(session);
-        let _guard = op.lock().await;
-        self.finish_turn(session, reason, error)?;
-        self.deliver_next(session).await
+    pub(crate) fn active_turn(&self, session: &SessionId) -> Result<Option<String>> {
+        Ok(self.store.conn().query_row(
+            "SELECT turn_id FROM sessions WHERE id=?",
+            [seq_of(session.as_str())],
+            |row| row.get(0),
+        )?)
     }
-    fn finish_turn(
+    pub async fn on_turn_ended(
         &self,
         session: &SessionId,
         reason: StopReason,
         error: Option<String>,
     ) -> Result<()> {
+        if let Some(turn) = self.active_turn(session)? {
+            self.end_observed_turn(session, &turn, reason, error)
+                .await?;
+        }
+        Ok(())
+    }
+    pub(crate) async fn end_observed_turn(
+        &self,
+        session: &SessionId,
+        turn: &str,
+        reason: StopReason,
+        error: Option<String>,
+    ) -> Result<()> {
+        let op = self.operation(session);
+        let _guard = op.lock().await;
+        if self.finish_turn(session, Some(turn), reason, error)? {
+            self.deliver_next(session).await?;
+        }
+        Ok(())
+    }
+    fn finish_turn(
+        &self,
+        session: &SessionId,
+        expected: Option<&str>,
+        reason: StopReason,
+        error: Option<String>,
+    ) -> Result<bool> {
         let completion = match reason {
             StopReason::EndTurn if error.is_some() => CompletionReason::Error,
             StopReason::EndTurn => CompletionReason::Completed,
@@ -573,6 +638,16 @@ impl Router {
         };
         let conn = self.store.conn();
         let tx = conn.unchecked_transaction()?;
+        if let Some(turn) = expected {
+            let current: Option<String> = tx.query_row(
+                "SELECT turn_id FROM sessions WHERE id=?",
+                [seq_of(session.as_str())],
+                |row| row.get(0),
+            )?;
+            if current.as_deref() != Some(turn) {
+                return Ok(false);
+            }
+        }
         let event = Self::append_event(
             &tx,
             session,
@@ -583,16 +658,22 @@ impl Router {
                 error: error.clone(),
             },
         )?;
+        let confirmed = reason == StopReason::EndTurn && error.is_none();
+        tx.execute(
+            "UPDATE session_prompts SET state=?2,reason=?3 WHERE session_id=?1 AND state='in_flight'
+             AND (generation,turn_id)=(SELECT generation,turn_id FROM sessions WHERE id=?1)",
+            params![seq_of(session.as_str()),if confirmed { "acknowledged" } else { "uncertain" },
+                error.as_deref().or((!confirmed).then_some("轮次未正常结束"))],
+        )?;
         tx.execute("UPDATE sessions SET turn='idle',turn_id=NULL,turn_source=NULL,merge_boundary=1,activity=NULL,stop_reason=?,turn_error=? WHERE id=?",params![serde_json::to_value(reason)?.as_str(),error,seq_of(session.as_str())])?;
-        tx.commit()?;
-        self.push(Push::SessionEvent(Arc::new(event)));
+        self.commit_with_pushes(tx, vec![Push::SessionEvent(Arc::new(event))])?;
         self.push(Push::TurnState {
             session: session.clone(),
             state: TurnState::Idle,
             stop_reason: Some(reason),
             error,
         });
-        Ok(())
+        Ok(true)
     }
     pub fn set_turn(&self, session: &SessionId, state: TurnState) -> Result<()> {
         self.store.conn().execute("UPDATE sessions SET turn=?1,merge_boundary=CASE WHEN ?1='idle' THEN 1 ELSE merge_boundary END,activity=CASE WHEN ?1='idle' THEN NULL ELSE activity END WHERE id=?2",params![serde_json::to_value(state)?.as_str(),seq_of(session.as_str())])?;
@@ -611,16 +692,22 @@ impl Router {
     }
     pub fn close_session(&self, session: &SessionId) -> Result<()> {
         if self.turn_state(session) != TurnState::Idle {
-            self.finish_turn(session, StopReason::Error, Some("引擎进程已退出".into()))?;
+            self.finish_turn(
+                session,
+                None,
+                StopReason::Error,
+                Some("引擎进程已退出".into()),
+            )?;
         }
         let conn = self.store.conn();
         let tx = conn.unchecked_transaction()?;
-        tx.execute("UPDATE sessions SET closed_at=?1,turn='idle',turn_source=NULL,merge_boundary=1,activity=NULL WHERE id=?2",params![chrono::Utc::now().to_rfc3339(),seq_of(session.as_str())])?;
+        tx.execute("UPDATE sessions SET closed_at=?1,mcp_token_hash=NULL,turn='idle',turn_source=NULL,merge_boundary=1,activity=NULL WHERE id=?2",params![chrono::Utc::now().to_rfc3339(),seq_of(session.as_str())])?;
         tx.execute(
-            "DELETE FROM session_prompts WHERE session_id=?1",
+            "UPDATE session_prompts SET state='fenced',reason='会话取消或关闭' WHERE session_id=?1 AND state IN ('pending','queued')",
             [seq_of(session.as_str())],
         )?;
-        tx.commit()?;
+        tx.execute("UPDATE session_prompts SET state='uncertain',reason='实例已关闭，投递结果待核查' WHERE session_id=? AND state='in_flight'", [seq_of(session.as_str())])?;
+        self.commit_deliveries(tx)?;
         drop(conn);
         let info = self.get_session(session)?;
         self.push(Push::SessionsChanged(Arc::new(info)));

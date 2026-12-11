@@ -19,6 +19,7 @@ pub(super) const WAITING_FOR_CAPABILITY: &str = "等待能力请求";
 
 fn read_request(row: &Row<'_>) -> rusqlite::Result<CapabilityRequestInfo> {
     Ok(CapabilityRequestInfo {
+        envelope: decode(row.get("envelope")?)?,
         id: CapabilityRequestId::from_seq(row.get("id")?),
         task: TaskId::from_seq(row.get("task_id")?),
         requester: AssignmentId::from_seq(row.get("requester_id")?),
@@ -75,6 +76,8 @@ pub(super) fn session_cards(
             let report: ReportParams = serde_json::from_value(event.data["report"].clone())?;
             let payload = EventPayload::MemberReport {
                 assignment_id: a.to_string(),
+                generation: event.data["generation"].as_i64().unwrap_or_default(),
+                request_id: report.request_id.map(|id| id.to_string()),
                 status: report.status,
                 summary: report.summary,
                 result: (!report.result.is_null()).then_some(report.result),
@@ -103,17 +106,18 @@ pub(super) fn session_cards(
     ) {
         return Ok(out);
     }
-    let mut stmt=conn.prepare("SELECT c.*, a.session_id AS requester_session, e.member AS executor, (SELECT max(s.id) FROM sessions s WHERE s.task_id=c.task_id AND s.role='superagent' AND t.driver<>'me') AS lead FROM capability_status c JOIN assignments a ON a.id=c.requester_id JOIN tasks t ON t.id=c.task_id LEFT JOIN assignments e ON e.id=c.assignment_id WHERE c.task_id=?")?;
+    let mut stmt=conn.prepare("SELECT c.*, a.member AS from_member, a.session_id AS requester_session, e.member AS executor, (SELECT max(s.id) FROM sessions s WHERE s.task_id=c.task_id AND s.role='superagent' AND t.driver<>'me') AS lead FROM capability_status c JOIN assignments a ON a.id=c.requester_id JOIN tasks t ON t.id=c.task_id LEFT JOIN assignments e ON e.id=c.assignment_id WHERE c.task_id=?")?;
     let rows = stmt.query_map([id(task.as_str(), "t_")?], |r| {
         Ok((
             read_request(r)?,
             r.get::<_, Option<i64>>("requester_session")?,
             r.get::<_, Option<i64>>("lead")?,
             r.get::<_, Option<String>>("executor")?,
+            r.get::<_, String>("from_member")?,
         ))
     })?;
     for row in rows {
-        let (request, member, lead, executor) = row?;
+        let (request, member, lead, executor, from_member) = row?;
         let status = match request.state {
             State::Pending => C::AwaitingDispatch,
             State::Assigned => C::Dispatched,
@@ -124,14 +128,22 @@ pub(super) fn session_cards(
             State::Cancelled => C::Cancelled,
         };
         for session in [member, lead].into_iter().flatten() {
-            let current:Option<String>=conn.query_row("SELECT json_extract(event,'$.event.status') FROM snapshot_entries WHERE session_id=? AND event_type='capability_request_updated' AND card_id=? ORDER BY seq DESC LIMIT 1",params![session,request.id.as_str()],|r|r.get(0)).optional()?;
+            let current:Option<String>=conn.query_row("SELECT json_extract(event,'$.event.status') FROM snapshot_entries WHERE session_id=? AND event_type='delegate_envelope_updated' AND card_id=? ORDER BY seq DESC LIMIT 1",params![session,request.id.as_str()],|r|r.get(0)).optional()?;
             if current.as_deref() == Some(&name(&status)?) {
                 continue;
             }
             let session = SessionId::from_seq(session);
-            let payload = |status| EventPayload::CapabilityRequestUpdated {
+            let payload = |status| EventPayload::DelegateEnvelopeUpdated {
                 request_id: request.id.to_string(),
-                capability: request.capability.clone(),
+                kind: request.envelope.kind.clone(),
+                from_member: from_member.clone(),
+                from_assignment: request.requester.to_string(),
+                refs: request.envelope.refs.clone(),
+                artifacts: request
+                    .report
+                    .as_ref()
+                    .map(|r| r.artifacts.clone())
+                    .unwrap_or_default(),
                 status,
                 executor_member: executor.clone(),
                 executor_assignment: request.assignment.as_ref().map(ToString::to_string),
@@ -139,7 +151,8 @@ pub(super) fn session_cards(
                     .report
                     .as_ref()
                     .map(|r| r.summary.clone())
-                    .or_else(|| request.reason.clone()),
+                    .or_else(|| request.reason.clone())
+                    .or_else(|| Some(request.envelope.summary.clone())),
                 log_path: None,
             };
             if current.is_none() && status == C::AwaitingDispatch {
@@ -210,11 +223,23 @@ impl Orchestrator {
         )?)
     }
 
-    pub async fn request_capability(
+    pub async fn request_delegate(
         &self,
         caller: Caller,
-        capability: &str,
-        args: Value,
+        envelope: DelegateParams,
+    ) -> Result<CapabilityRequestInfo> {
+        let Caller::Member { session, .. } = &caller else {
+            return Err(Error::Denied("只有成员能发起委派请求".into()));
+        };
+        let generation = self.router.generation(session)?;
+        self.request_delegate_at(caller, generation, envelope).await
+    }
+
+    pub(crate) async fn request_delegate_at(
+        &self,
+        caller: Caller,
+        generation: i64,
+        envelope: DelegateParams,
     ) -> Result<CapabilityRequestInfo> {
         let Caller::Member {
             task,
@@ -236,21 +261,54 @@ impl Orchestrator {
         }
         let config = self.config.current();
         let team = config.team(&task.team)?;
-        let capability = team
-            .capability(capability)
-            .filter(|capability| capability.requesters.contains(&requester.member.0))
-            .ok_or_else(|| Error::Denied("该能力不在成员的请求范围内".into()))?;
+        if [&envelope.summary, &envelope.brief, &envelope.done_criteria]
+            .iter()
+            .any(|s| s.trim().is_empty())
+        {
+            return Err(Error::InvalidParams(
+                "委派摘要、说明和验收标准不能为空".into(),
+            ));
+        }
         if self
             .assignment_params(assignment)?
             .tools
             .as_ref()
-            .is_some_and(|tools| !tools.contains(&capability.tool_name()))
+            .is_some_and(|tools| !tools.iter().any(|n| n == "request_delegate"))
         {
-            return Err(Error::Denied("该能力不在分派的请求范围内".into()));
+            return Err(Error::Denied("分派未授权委派工具".into()));
         }
-        validate(&capability.input_schema, &args)?;
+        let capability = envelope
+            .kind
+            .as_ref()
+            .map(|kind| {
+                team.capability(kind)
+                    .filter(|c| c.requesters.contains(&requester.member.0))
+                    .ok_or_else(|| Error::Denied("该能力不在成员的请求范围内".into()))
+            })
+            .transpose()?;
+        let args = envelope.args.clone().unwrap_or_else(|| json!({}));
+        if let Some(c) = capability {
+            validate(&c.input_schema, &args)?;
+        } else if envelope.args.is_some() {
+            return Err(Error::InvalidParams("args 需要指定能力 kind".into()));
+        }
+        let root = self.dirs.task(&task.team, &task.id);
+        for path in &envelope.refs {
+            let file = crate::workspace::shared::checked_path(&root, Path::new(path))?;
+            let task_root = root.canonicalize()?;
+            if !file.is_file()
+                || !(file == task_root.join("PLAN.md")
+                    || file.starts_with(task_root.join("artifacts"))
+                    || file.starts_with(task_root.join("records")))
+            {
+                return Err(Error::Denied(
+                    "refs 必须引用任务计划、交付文件或任务记录".into(),
+                ));
+            }
+        }
+        let kind = envelope.kind.as_deref().unwrap_or("");
         self.checkout_source(&task.id, assignment, &args)?;
-        if capability.id == "checkout"
+        if kind == "checkout"
             && let Some(revision) = args["revision"].as_str()
             && (!(revision.len() == 40 || revision.len() == 64)
                 || !revision.bytes().all(|byte| byte.is_ascii_hexdigit()))
@@ -263,29 +321,30 @@ impl Orchestrator {
         let requester_seq = id(assignment.as_str(), "a_")?;
         let request = self.mutate_event(
             self.event(&caller, &task, Some(assignment.clone()), EK::CapabilityRequested, json!({
-                "capability": capability.id, "args": args
+                "capability": kind, "args": args, "envelope":envelope
             })),
             |tx, event| {
                 let running: bool = tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM assignments a JOIN tasks t ON t.id=a.task_id
-                    WHERE a.id=? AND a.state='running' AND t.state='running')",
-                    [requester_seq], |row| row.get(0),
+                    JOIN sessions s ON s.id=a.session_id
+                    WHERE a.id=?1 AND s.id=?2 AND s.generation=?3 AND s.closed_at IS NULL AND a.state='running' AND t.state='running')",
+                    params![requester_seq,id(session.as_str(),"s_")?,generation], |row| row.get(0),
                 )?;
                 if !running {
                     return Err(Error::InvalidState("分派已停止接受能力请求".into()));
                 }
                 let count: u32 = tx.query_row(
                     "SELECT count(*) FROM capability_requests WHERE task_id=? AND capability=?",
-                    params![task_seq, capability.id], |row| row.get(0),
+                    params![task_seq, kind], |row| row.get(0),
                 )?;
-                if count >= capability.max_calls_per_task {
+                if capability.is_some_and(|c|count >= c.max_calls_per_task) {
                     return Err(Error::LimitExceeded("能力已达到任务请求上限".into()));
                 }
                 let now = chrono::Utc::now();
-                let deadline = capability.timeout_minutes.map(|minutes| now.timestamp() + i64::from(minutes) * 60);
+                let deadline = capability.and_then(|c| c.timeout_minutes).map(|minutes| now.timestamp() + i64::from(minutes) * 60);
                 tx.execute(
-                    "INSERT INTO capability_requests(task_id,requester_id,capability,args,result_schema,deadline,created_at) VALUES(?,?,?,?,?,?,?)",
-                    params![task_seq, requester_seq, capability.id, args.to_string(), capability.result_schema.to_string(), deadline, now.to_rfc3339()],
+                    "INSERT INTO capability_requests(task_id,requester_id,capability,args,result_schema,deadline,created_at,envelope) VALUES(?,?,?,?,?,?,?,?)",
+                    params![task_seq, requester_seq, kind, args.to_string(), capability.map_or_else(||"{}".to_owned(),|c|c.result_schema.to_string()), deadline, now.to_rfc3339(),serde_json::to_string(&envelope)?],
                 )?;
                 let request = CapabilityRequestId::from_seq(tx.last_insert_rowid());
                 event.data["request"] = json!(request);
@@ -346,10 +405,10 @@ impl Orchestrator {
         self.abort_capability(&caller, &task, &info, State::Cancelled, "已取消")
             .await?;
         self.schedule().await?;
-        Ok(RequestResult::Capability(request_on(
+        Ok(RequestResult::Capability(Box::new(request_on(
             &self.store.conn(),
             &request,
-        )?))
+        )?)))
     }
 
     pub async fn set_assignment_replay(
@@ -457,6 +516,9 @@ impl Orchestrator {
         };
         Ok(Some((
             AssignParams {
+                inputs: vec![],
+                after: vec![],
+                idempotency_key: None,
                 task: Some(request.task.clone()),
                 request: Some(request.id.clone()),
                 member: member.into(),
@@ -559,17 +621,18 @@ impl Orchestrator {
                             serde_json::to_string(&request)?
                         ),
                     };
-                    self.runtime
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .wake_queues
-                        .entry(session.clone())
-                        .or_default()
-                        .push(wake);
-                    self.store.conn().execute(
-                        "UPDATE capability_requests SET delivered=1 WHERE id=?",
-                        [seq],
-                    )?;
+                    {
+                        let conn = self.store.conn();
+                        let tx = conn.unchecked_transaction()?;
+                        if tx.execute(
+                            "UPDATE capability_requests SET delivered=1 WHERE id=? AND delivered=0",
+                            [seq],
+                        )? == 1
+                        {
+                            Self::save_wake(&tx, session, &wake)?;
+                        }
+                        self.router.commit_deliveries(tx)?;
+                    }
                     self.flush_wakes(session).await?;
                 } else {
                     self.store.conn().execute(
@@ -596,18 +659,22 @@ impl Orchestrator {
         if notified == Some(driver) {
             return Ok(());
         }
-        let title = format!("能力请求 {}（{}）等待分派", request.id, request.capability);
+        let title = format!(
+            "委派请求 {} 等待分派：{}",
+            request.id, request.envelope.summary
+        );
         if driver == "me" {
             self.task_attention(task, CapabilityRequest, &title,
-                json!({"request":request.id,"assignment":request.requester,"capability":request.capability,"args":request.args}), &[])?;
+                json!({"request":request.id,"assignment":request.requester,"capability":request.capability,"args":request.args,"envelope":request.envelope}), &[])?;
         } else {
             self.close_capability_notice(&Caller::System, &request.id, "hand_over")?;
             self.wake_driver(
                 task,
                 wake::Wake::Notice {
                     text: format!(
-                        "{title}。来源分派 {}，参数 {}。请用带 request 的 assign 指定执行成员。",
-                        request.requester, request.args
+                        "{title}。来源分派 {}，参数 {}。请用带 request_id 的 assign 指定执行成员。",
+                        request.requester,
+                        serde_json::to_string(&request.envelope)?
                     ),
                 },
             )

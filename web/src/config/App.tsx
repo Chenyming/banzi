@@ -128,7 +128,7 @@ export default function ConfigApp() {
   const { theme, setTheme, resolved } = useTheme()
   const [showNav, setShowNav] = useState(false)
   const [busy, setBusy] = useState(false)
-  const [catalog, setCatalog] = useState<Catalog>({ directory: '', files: ['config.toml'], team_files: {} })
+  const [catalog, setCatalog] = useState<Catalog>({ version: '', directory: '', files: ['config.toml'], team_files: {} })
   const [globalSnapshot, setGlobalSnapshot] = useState<Record<string, unknown>>({})
   const [parentTeamSnapshot, setParentTeamSnapshot] = useState<Record<string, unknown>>({})
   const [doc, setDoc] = useState<EditorDoc>({
@@ -590,6 +590,7 @@ export default function ConfigApp() {
               <Menu size={19} />
             </IconButton>
             <span className="stage-context muted">配置编辑器</span>
+            {catalog.version && <span className="mono muted small">banzi {catalog.version}</span>}
           </div>
           <Button variant="ghost" onClick={handleCheck} disabled={busy}>
             <ShieldCheck size={15} /> 检查磁盘配置

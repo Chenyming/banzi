@@ -829,7 +829,7 @@ export function TeamForm({
 
         <SectionCard
           title="能力请求 · [[capabilities]]"
-          subtitle="定义成员可发起的跨成员能力请求（如 request_build），由驱动方分派给具备该能力的成员。"
+          subtitle="定义成员可发起的跨成员能力请求（通过 request_delegate 选择能力），由驱动方分派给具备该能力的成员。"
           badge={<span className="badge muted mono">{capabilities.length} 项能力</span>}
           actions={
             <Button

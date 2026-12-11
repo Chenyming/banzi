@@ -20,7 +20,8 @@ function eventKey({ turn_id, event, seq }: SessionEvent) {
     case 'tool_call_started':
     case 'tool_call_updated': return JSON.stringify(['tool', turn_id, event.call_id])
     case 'attention_ref': return `attention:${event.attention_id}`
-    case 'capability_request_updated': return `request:${event.request_id}`
+    case 'delivery_state_changed': return `delivery:${event.delivery_id}`
+    case 'delegate_envelope_updated': return `request:${event.request_id}`
     case 'plan_updated': return 'plan'
     default: return String(seq)
   }

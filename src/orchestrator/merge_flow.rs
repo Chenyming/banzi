@@ -110,7 +110,7 @@ impl Orchestrator {
         for aid in assignments {
             let a = self.assignment_info(aid)?;
             if !seen.insert(aid)
-                || a.request.is_some()
+                || a.branch.is_none()
                 || a.task != task.id
                 || a.mode != Some(WriteMode::Worktree)
                 || a.state != AS::Done

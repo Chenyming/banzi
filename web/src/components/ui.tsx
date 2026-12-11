@@ -68,6 +68,8 @@ const statuses: Record<string, [string, string, string]> = {
   declined: ['✕', '已拒绝', 'muted'], timeout: ['✕', '已超时', 'danger'], timed_out: ['✕', '已超时', 'danger'],
   permission: ['⚠', '等待授权', 'danger'], breaker_opened: ['⛔', '熔断中', 'danger'],
   connected: ['●', '已连接', 'success'], disconnected: ['○', '已断开', 'muted'],
+  in_flight: ['↗', '投递中', 'accent'], acknowledged: ['✓','已确认','success'],
+  uncertain: ['?', '待核查','warning'], fenced: ['×','已失效','muted'],
   online: ['●', '在线待命', 'success'], ok: ['✓', '配置正常', 'success'],
 }
 

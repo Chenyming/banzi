@@ -94,7 +94,8 @@ pub fn validate_team(global: &GlobalConfig, team: &TeamConfig, check_fs: bool) -
             errors.push(format!("工具 {} 的 JSON Schema 无效:{error}", tool.name));
         }
         if [
-            "report",
+            "report_task",
+            "request_delegate",
             "team_info",
             "memory_search",
             "memory_read",
@@ -145,12 +146,10 @@ pub fn validate_team(global: &GlobalConfig, team: &TeamConfig, check_fs: bool) -
     for capability in &team.capabilities {
         let name = &capability.id;
         if name.is_empty()
-            || name == "access"
             || !name
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
             || !capabilities.insert(name.as_str())
-            || tool_names.contains(capability.tool_name().as_str())
         {
             errors.push(format!("能力 {name} 的 ID 无效、重复或与命令工具冲突"));
         }

@@ -1,6 +1,6 @@
 # banzi 协议接口文档
 
-协议版本 **12**,与 `src/api/mod.rs::PROTOCOL_VERSION` 一致。客户端和服务端必须同时升级,不兼容旧版本。真实引擎及整体验收范围见 [HANDOFF](../HANDOFF.md)。[fake 环境](06-fake.md) 可用于客户端开发。
+协议版本 **13**,与 `src/api/mod.rs::PROTOCOL_VERSION` 一致。客户端和服务端必须同时升级,不兼容旧版本。真实引擎及整体验收范围见 [HANDOFF](../HANDOFF.md)。[fake 环境](06-fake.md) 可用于客户端开发。
 
 ## 连接、身份和错误
 
@@ -11,8 +11,8 @@
 连接后先调用 `hello`:
 
 ```json
-{"jsonrpc":"2.0","id":1,"method":"hello","params":{"protocol":12,"client":{"name":"banzi-android","version":"0.1.0"},"token":"设备令牌"}}
-{"jsonrpc":"2.0","id":1,"result":{"server_id":"服务端持久ID","version":"0.1.0","protocol":12,"device":"phone","capabilities":["teams","sessions","attention","tasks","board","memory","files","breakers","skills","prompts"]}}
+{"jsonrpc":"2.0","id":1,"method":"hello","params":{"protocol":13,"client":{"name":"banzi-android","version":"0.1.0"},"token":"设备令牌"}}
+{"jsonrpc":"2.0","id":1,"result":{"server_id":"服务端持久ID","version":"0.1.0","protocol":13,"device":"phone","capabilities":["teams","sessions","attention","tasks","board","memory","files","breakers","skills","prompts"]}}
 ```
 
 本机不需要 `token`,身份为 `local`;WebSocket 必填设备令牌。设备令牌只在创建时返回一次,服务端保存哈希。`server_id` 变更时客户端不能沿用旧游标。服务能力表示接口已接线,运行中会话的引擎能力见 `SessionInfo.capabilities`。转接程序在本机通过 `mcp:{session,token}` 握手,随后只能调用 `mcp/message`。
@@ -102,8 +102,9 @@ SessionInfo 字段: `id,team,member,instance,task,assignment,role,driver,taken_o
 | `tasks/save_template` | `{task,id}` | 生成的模板路径字符串 |
 | `tasks/trace` | `{task}` | TaskTrace |
 | `tasks/export` / `tasks/archive` | `{task}` | `{path}`;仅终态任务,export 额外扫描疑似凭据 |
-| `tasks/assign` | `{task,member,brief,done_criteria?,result_format?,workdir?,tools?,skills?,continue_of?,review_of?,max_turns?,max_minutes?,request?}` | `{assignment,state}`;启动可排队 |
-| `tasks/send_message` | `{assignment,content}` | `null` |
+| `tasks/assign` | `{task,member,brief,done_criteria?,result_format?,workdir?,tools?,skills?,continue_of?,review_of?,max_turns?,max_minutes?,request_id?,idempotency_key?,inputs?,after?}` | `{assignment,state}`;启动可排队 |
+| `tasks/send_message` | `{assignment,content,idempotency_key?}` | 投递 ID（`dl_…`） |
+| `tasks/review_delivery` | `{task,delivery_id,decision,reason}` | 投递 ID。核查 `uncertain` 时填 `delivered` 或 `undelivered` 及依据。确认未送达且目标仍有效时，可对普通消息显式提交 `retry`，成功返回新 ID。引擎提问的应答只能通过原提问通道提交。 |
 | `tasks/cancel_tool` | `{request}` | ToolRequestInfo 或 CapabilityRequestInfo。已终态请求返回状态错误 |
 | `tasks/cancel_assignment` | `{assignment}` | AssignmentInfo |
 | `tasks/get_result` | `{assignment}` 或 `{request}` | AssignmentInfo 或 CapabilityRequestInfo，含最后一次上报 |
@@ -117,7 +118,7 @@ SessionInfo 字段: `id,team,member,instance,task,assignment,role,driver,taken_o
 
 TeamSummary 的 `roots` 是登记根目录数组，每项包含 `name` 和展开 `~` 后的 `path`，配置损坏的项目组返回空数组。`repo` 返回受管仓库的 `url`、`branch`、`meta_branch`、`commands` 和可选 `setup_hook`，配置损坏时为 null。worktree 分派可省略 `workdir`，系统在分派记录中用 `@repo` 标识受管仓库。任务创建后即可使用 `task_dir` 浏览工作区，或使用 `plan_path` 读取 `PLAN.md`。
 
-TaskTree 为 `{task:TaskInfo,assignments:[AssignmentInfo],capability_requests:[CapabilityRequestInfo],attention:[AttentionItem],cursor}`。TaskInfo 含 `id,team,task_dir,plan_path,title,driver,state,wait_reason,plan_approval,plan_approved,assignment_replay,superagent_session,cost_usd,wakeups,created_at,updated_at,ended_at,summary`。TaskState: `new/planning/awaiting_plan/running/waiting_for_me/done/failed/cancelled`。AssignmentState: `queued/running/waiting/blocked/done/failed/cancelled/interrupted`。`report done` 才算分派完成,普通回复结束不算。
+TaskTree 为 `{task:TaskInfo,assignments:[AssignmentInfo],deliveries:[Delivery],capability_requests:[CapabilityRequestInfo],attention:[AttentionItem],cursor}`。TaskInfo 含 `id,team,task_dir,plan_path,title,driver,state,wait_reason,plan_approval,plan_approved,assignment_replay,superagent_session,cost_usd,wakeups,created_at,updated_at,ended_at,summary`。TaskState: `new/planning/awaiting_plan/running/waiting_for_me/done/failed/cancelled`。AssignmentState: `queued/running/waiting/blocked/done/failed/cancelled/interrupted`。成员通过 `report_task` 上报 `done` 后分派完成。
 
 任务进入运行阶段时启动 superagent，会话占用一个实例名额。`me` 模式下可直接向其会话发 `sessions/prompt`。只读工具允许查询本任务，修改性编排调用仅在用户直接发起的轮次内放行。切回 `me` 时清理待投递的自动唤醒，切回自动编排时向常驻会话发送自上次切到 `me` 以来的分派与合并摘要。
 
@@ -125,9 +126,13 @@ TaskTree 为 `{task:TaskInfo,assignments:[AssignmentInfo],capability_requests:[C
 
 ### 能力请求与代分派
 
-项目组配置的 `[[capabilities]]` 以 `request_<id>` 投递给其 `requesters`。执行成员在 `[[members]].capabilities` 声明能承接的能力。命令工具使用 `r_…`，能力请求使用 `c_…`。CLI 用 `tasks result c_1` 查看结果。能力请求字段为 `id,task,requester,assignment,capability,args,state,report,reason,created_at`。状态为 `pending/assigned/done/failed/cancelled/timed_out/interrupted`。
+成员调用 `request_delegate(summary,brief,done_criteria,result_format?,refs?,target_hint?,kind?,args?)`，返回 `{request_id}`。`kind` 选择项目组登记且授权的能力，`args` 遵循能力的输入 schema。普通协助省略这两个字段。信封保存在任务板的 `capability_requests` 中，`envelope` 保留完整请求。CLI 用 `tasks result c_1` 查结果，驱动方通过 `assign.request_id` 将信封绑定到唯一执行分派。
 
-驱动方通过 `tasks/assign` 的 `request` 关联能力请求，重复分派返回已关联的分派。分派详情返回 `request`、`created_by`、分派说明及 `replay_basis`。任务级 `assignment_replay` 默认关闭，由用户在进行中切换，与驱动方无关。开启后，可根据本任务明确完成的分派，或创建时所选的已审阅模板，为符合条件的请求代分派。冲突和无匹配交给当前驱动方。
+`report_task(status,summary,result?,request_id?,artifacts?)` 校验活动分派和调用会话代次。信封执行分派必须传回绑定的 ID。进展和受阻保持开放，完成和失败关闭信封。产物一律使用相对 `tasks/<任务>/artifacts/<分派>/` 的路径。下游通过 `inputs: [{from_assignment,artifact}]` 引用，`after` 为本任务的前置分派 ID 数组。
+
+`assign` 和 `send_message` 的可选 `idempotency_key` 按任务和操作名隔离。同键同参返回已有分派或投递 ID，异参返回状态冲突。重启后通过 `tasks/get.deliveries` 查阅各次投递的状态、代次、轮次和原因，关联会话通过 `delivery_state_changed` 事件同步。分派详情中的 `request` 指向绑定的信封；`created_by` 和 `replay_basis` 记录分派来源。
+
+任务级 `assignment_replay` 默认关闭，由用户在进行中切换，与驱动方无关。开启后，可根据本任务明确完成的分派，或创建时所选的已审阅模板，为符合条件的请求代分派。冲突和无匹配交给当前驱动方。
 
 `tasks/trace` 返回业务事件的 `seq` 和 `assignment`。分派事件包括 `params` 和 `replay_basis`，依据形如 `{event}` 或 `{template,version,step}`。开关变化记录在 `assignment_replay_changed`，能力请求的事件为 `capability_requested` 和 `capability_state_changed`。
 

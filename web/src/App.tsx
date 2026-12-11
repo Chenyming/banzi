@@ -130,7 +130,9 @@ function Sidebar({ route, go, newSession, settings, theme, setTheme }: {
     </div>
     <div className="sidebar-foot stack">
       <div className="row spread wrap"><Status state={ready ? 'connected' : 'disconnected'} />
-        <span className="mono muted small">{status.hello && `协议 v${status.hello.protocol}`}</span></div>
+        {status.hello && <div className="row wrap mono muted small">
+          <span>banzi {status.hello.version}</span><span>协议 v{status.hello.protocol}</span>
+        </div>}</div>
       <div className="row spread">
         <div className="theme-picker row"><Monitor size={15} /><Picker label="主题" options={themes} value={theme} change={value => setTheme(value as Theme)} /></div>
         <IconButton label="连接设置" onClick={settings}><Settings size={17} /></IconButton>

@@ -62,17 +62,18 @@ pub fn build(dirs: Dirs, config: ConfigHandle, store: Store) -> Arc<Services> {
     })
 }
 
+type SessionEventQueues = std::collections::HashMap<
+    (SessionId, i64),
+    tokio::sync::mpsc::UnboundedSender<(EngineEvent, Option<String>)>,
+>;
+
 /// 引擎事件的去向(`host::SessionSink`)。同一会话的事件必须按到达顺序处理,
 /// 所以实现时每个会话一个顺序队列(或在 host 的事件泵里直接 await),不能每个事件各起一个任务。
 struct EventWiring {
     router: Arc<Router>,
     orchestrator: Arc<Orchestrator>,
     tools: Arc<ToolService>,
-    queues: Arc<
-        std::sync::Mutex<
-            std::collections::HashMap<SessionId, tokio::sync::mpsc::UnboundedSender<EngineEvent>>,
-        >,
-    >,
+    queues: Arc<std::sync::Mutex<SessionEventQueues>>,
 }
 
 impl SessionSink for EventWiring {
@@ -85,7 +86,8 @@ impl SessionSink for EventWiring {
                 .queues
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .contains_key(session)
+                .keys()
+                .any(|(s, _)| s == session)
             {
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
@@ -107,12 +109,13 @@ impl SessionSink for EventWiring {
         })
     }
 
-    fn on_event(&self, session: &SessionId, event: EngineEvent) {
+    fn on_event(&self, session: &SessionId, generation: i64, event: EngineEvent) {
         let mut queues = self
             .queues
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let sender = queues.entry(session.clone()).or_insert_with(|| {
+        let entry = queues.entry((session.clone(), generation));
+        let sender = entry.or_insert_with(|| {
             let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
             let (router, orchestrator, tools, session) = (
                 self.router.clone(),
@@ -122,10 +125,28 @@ impl SessionSink for EventWiring {
             );
             let queues = self.queues.clone();
             tokio::spawn(async move {
+                let mut last_caller = tools.caller(&session).ok();
                 let mut raw: Option<crate::records::raw::RawWriter> = None;
                 let mut raw_disabled = false;
-                while let Some(event) = receiver.recv().await {
+                while let Some((event, turn)) = receiver.recv().await {
                     let exited = matches!(event, EngineEvent::Exited { .. });
+                    if !router.is_current_generation(&session, generation) {
+                        if let EngineEvent::ToolCall(request) = event {
+                            let caller = last_caller
+                                .clone()
+                                .ok_or_else(|| crate::Error::Denied("原会话身份已失效".into()));
+                            tools
+                                .on_tool_call(&session, generation, caller, request)
+                                .await;
+                        }
+                        if exited {
+                            break;
+                        }
+                        continue;
+                    }
+                    if matches!(event, EngineEvent::ToolCall(_)) {
+                        last_caller = tools.caller(&session).ok();
+                    }
                     if matches!(event, EngineEvent::TurnEnded { .. })
                         && let Some(raw) = &raw
                         && let Err(error) = raw.flush().await
@@ -181,12 +202,21 @@ impl SessionSink for EventWiring {
                         }
                         EngineEvent::ToolCall(request) => {
                             let (tools, session) = (tools.clone(), session.clone());
+                            let caller = last_caller.clone().ok_or_else(|| {
+                                crate::Error::Denied("当前会话无成员工具身份".into())
+                            });
                             tokio::spawn(async move {
-                                tools.on_tool_call(&session, request).await;
+                                tools
+                                    .on_tool_call(&session, generation, caller, request)
+                                    .await;
                             });
                             Ok(())
                         }
-                        other => orchestrator.on_engine_event(&session, other).await,
+                        other => {
+                            orchestrator
+                                .handle_session_event(&session, other, turn)
+                                .await
+                        }
                     };
                     if let Err(error) = result {
                         tracing::error!(%session,%error,"处理会话事件失败");
@@ -211,11 +241,20 @@ impl SessionSink for EventWiring {
                 queues
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .remove(&session);
+                    .remove(&(session, generation));
             });
             sender
         });
-        let _ = sender.send(event);
+        // 在接收结束事件时绑定轮次，队列积压后的旧回执不能确认下一条投递。
+        let turn = if matches!(event, EngineEvent::TurnEnded { .. }) {
+            self.router.active_turn(session).unwrap_or_else(|error| {
+                tracing::warn!(%session,%error,"读取轮次失败");
+                None
+            })
+        } else {
+            None
+        };
+        let _ = sender.send((event, turn));
     }
 }
 

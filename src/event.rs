@@ -68,6 +68,7 @@ pub enum CardStatus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CapabilityStatus {
+    #[serde(rename = "open")]
     Accepted,
     AwaitingDispatch,
     Dispatched,
@@ -201,6 +202,20 @@ pub enum ReportStatus {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Delivery {
+    pub delivery_id: String,
+    pub session_id: SessionId,
+    pub assignment_id: Option<crate::ids::AssignmentId>,
+    pub generation: i64,
+    pub turn_id: Option<String>,
+    pub state: String,
+    pub reason: Option<String>,
+    pub retry_of: Option<String>,
+    pub retry_allowed: bool,
+    pub preview: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum EventPayload {
     UserMessage {
@@ -265,6 +280,8 @@ pub enum EventPayload {
         continue_of: Option<String>,
     },
     MemberReport {
+        generation: i64,
+        request_id: Option<String>,
         assignment_id: String,
         status: ReportStatus,
         summary: String,
@@ -273,9 +290,14 @@ pub enum EventPayload {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         artifacts: Vec<String>,
     },
-    CapabilityRequestUpdated {
+    DeliveryStateChanged(Delivery),
+    DelegateEnvelopeUpdated {
         request_id: String,
-        capability: String,
+        kind: Option<String>,
+        from_member: String,
+        from_assignment: String,
+        refs: Vec<String>,
+        artifacts: Vec<String>,
         status: CapabilityStatus,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         executor_member: Option<String>,

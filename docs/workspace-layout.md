@@ -50,7 +50,7 @@
    ├─ cache/<成员>-<实例>/                        子 agent 实例构建缓存（跨任务复用）
    └─ tasks/<任务>/                              单个任务的完整目录树
       ├─ PLAN.md                                 任务计划书（仅驱动方可写，带防篡改校验）
-      ├─ <成员>.<名称>.*                          成员共享产出文件（强制成员名前缀）
+      ├─ artifacts/<assignment_id>/              本分派的正式交付目录
       ├─ worktrees/
       │  ├─ <成员>-<实例>/                        普通分派私有 worktree（分支 banzi/<项目组>/<任务>/<成员>-<实例>）
       │  └─ <请求>/                              能力委派临时 worktree（detached，不参与普通合并）
@@ -114,7 +114,7 @@
 ```text
 tasks/<任务>/
 ├─ PLAN.md                  # 任务共享计划书
-├─ <成员>.<名称>.*           # 成员共享产出文件
+├─ artifacts/<assignment_id>/ # 本分派的正式交付目录
 ├─ worktrees/               # 本任务的 worktree 根目录
 ├─ scratch/                 # 本任务的草稿根目录
 └─ records/                 # 本任务的不可变审计与运行记录
@@ -125,9 +125,7 @@ tasks/<任务>/
 - **`PLAN.md`（受保护共享文件）**：
   - 仅当前任务驱动方（用户或处于驱动态的 `superagent`）可通过 `shared_write` / `tasks plan-write` 写入。
   - 写入时同步保存一份权威副本至 `records/PLAN.md.saved`。每次唤醒前执行 `check_plan` 字节比对，若被其他途径篡改则产生 `PlanTampered` 提醒并支持从副本恢复。
-- **成员产出文件（`<成员>.<名称>.*`）**：
-  - 成员通过 `report` 上报产物路径时，`validate_artifact` 强制校验两项约束：必须直接位于 `tasks/<任务>/` 根目录下，且文件名必须以 `<成员名>.` 开头（例如 `reviewer.findings.md`）。
-  - 由此在共享目录内形成轻量命名空间，避免多成员并行写入时相互覆盖。
+- **分派交付目录（第 78 项目标布局）**。例如两次审查分别交付 `artifacts/a_1/findings.md` 和 `artifacts/a_2/findings.md`。每次调用 `report_task` 都以自己的交付目录为基准上报 `findings.md`。下游通过来源分派 ID 和相对路径引用；完整校验规则见[数据交换设计](agent-data-exchange.md)。
 - **运行记录（`records/`）**：
   - `sessions/<会话>.ndjson[.zst]`：每个会话一条原始引擎消息流，每轮结束落盘，会话结束后压缩为 `.zst`。
   - `tools/<请求>.log` 与 `tools/setup-<分派>.log`：命令工具及 worktree `setup_hook` 的完整输出，调用方按需查阅。
@@ -209,7 +207,7 @@ banzi 将“成员角色”与“运行实例”分离：同一成员可配置 `
 | `tasks/<任务>/worktrees/<成员>-<实例>/` | 合并或放弃后清理 | `finish_task` 仅删除工作区干净的 worktree；**存在未提交改动时保留现场并报错，不强制删除** |
 | `tasks/<任务>/worktrees/<请求>/` | 随能力请求结束清理 | 依赖请求与命令全部退出后删除 |
 | `tasks/<任务>/scratch/` | 随任务结束清理 | `finish_task` 自动整目录删除 |
-| `tasks/<任务>/PLAN.md`、`<成员>.*`、`transcript.md`、`records/tools/` | 长期保留 | CLI 手动归档（`archive_task` 打包为 `<任务>.tar.gz`）或手动删除 |
+| `tasks/<任务>/PLAN.md`、`artifacts/<assignment_id>/`、`records/transcript.md`、`records/tools/` | 长期保留 | CLI 手动归档（`archive_task` 打包为 `<任务>.tar.gz`）或手动删除 |
 | `records/sessions/*.ndjson.zst` | 按 `raw_retention_days`（默认 90 天） | 定期按保留天数清理 |
 | `tmp/checkpoints/` 与 `refs/banzi/checkpoints/*` | 索引即时删除 / Git ref 保留 7 天 | `Drop` 删临时索引，`direct::purge` 定期清理超 7 天引用 |
 | 任务分支 `banzi/<项目组>/<任务>/<成员>-<实例>` | 合并后可删；放弃任务保留 | 不自动强删，由用户通过 CLI 清理 |

@@ -50,9 +50,10 @@ pub(crate) fn persist(conn: &Connection, event: &SessionEvent, boundary: bool) -
     use EventPayload::*;
     let mut next = event.clone();
     let key = match &event.event {
+        DeliveryStateChanged(d) => Some(("delivery_state_changed", Some(&d.delivery_id))),
         AttentionRef { attention_id, .. } => Some(("attention_ref", Some(attention_id))),
-        CapabilityRequestUpdated { request_id, .. } => {
-            Some(("capability_request_updated", Some(request_id)))
+        DelegateEnvelopeUpdated { request_id, .. } => {
+            Some(("delegate_envelope_updated", Some(request_id)))
         }
         PlanUpdated { .. } => Some(("plan_updated", None)),
         UsageUpdated { .. } => Some(("usage_updated", None)),
@@ -68,7 +69,7 @@ pub(crate) fn persist(conn: &Connection, event: &SessionEvent, boundary: bool) -
         conn.query_row(
             "SELECT event FROM snapshot_entries WHERE session_id=?1 AND seq=(
                 SELECT seq FROM session_events WHERE session_id=?1 AND seq<?2
-                AND json_extract(event, '$.event.type') NOT IN ('usage_updated', 'settings_changed')
+                AND json_extract(event, '$.event.type') NOT IN ('usage_updated', 'settings_changed','delivery_state_changed')
                 ORDER BY seq DESC LIMIT 1
             )",
             params![id, event.seq as i64],

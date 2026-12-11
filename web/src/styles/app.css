@@ -488,3 +488,12 @@ button.diff-code:hover { background: color-mix(in srgb, var(--brand) 17%, transp
 @media (prefers-reduced-motion: reduce) {
   *, *::after, *::before { animation: none !important; scroll-behavior: auto !important; transition: none !important; }
 }
+
+.task-stages { padding: .4rem 1rem; color: var(--muted-foreground); }
+.task-stages [aria-current=step] { font-weight: 700; color: var(--foreground); text-decoration: underline; text-underline-offset: .3em; }
+.mailbox-entry { padding: .6rem; border-top: 1px solid var(--border); }
+.worker-dock { position: sticky; bottom: 0; background: var(--background); overflow-x: auto; }
+
+.assignment-milestones { display: flex; flex-wrap: wrap; gap: .65rem; padding: 0; margin: .35rem 0; list-style: none; font-size: .75rem; }
+.assignment-milestones li::before { content: "○"; margin-right: .25em; }
+.assignment-milestones li[data-reached="true"]::before { content: "●"; color: var(--accent); }

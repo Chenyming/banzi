@@ -76,6 +76,7 @@ fn entries(dir: &Path) -> Result<Vec<fs::DirEntry>> {
 
 #[derive(Serialize)]
 pub(super) struct Catalog {
+    version: &'static str,
     directory: PathBuf,
     files: Vec<String>,
     team_files: BTreeMap<String, String>,
@@ -125,6 +126,7 @@ pub(super) fn index(dirs: &Dirs) -> Result<Catalog> {
         }
     }
     Ok(Catalog {
+        version: env!("CARGO_PKG_VERSION"),
         directory: dirs.config.clone(),
         files,
         team_files,

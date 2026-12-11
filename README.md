@@ -31,7 +31,7 @@ export PATH="$HOME/.local/bin:$PATH"
 banzi --version
 ```
 
-`file` 应显示 `Mach-O 64-bit executable arm64`。
+`file` 应显示 `Mach-O 64-bit executable arm64`。`banzi --version` 显示编译时写入的版本号，格式为 `banzi X.Y.Z`。发布新版本时更新 `Cargo.toml` 的 `[package].version` 并重新构建。
 
 ### x86_64 Linux 静态版
 
@@ -124,7 +124,7 @@ mode = "read"
 
 **演示成员脚本 `~/.config/banzi/member.json`**
 
-成员收到第一次分派时会调用 `report` 上报完成。
+成员收到第一次分派时会调用 `report_task` 上报完成。
 
 ```json
 {
@@ -132,7 +132,7 @@ mode = "read"
   "turns": [{
     "steps": [{
       "type": "tool",
-      "name": "report",
+      "name": "report_task",
       "arguments": {"status": "done", "summary": "演示任务已执行"}
     }]
   }]
@@ -247,6 +247,6 @@ cargo clippy --locked --all-targets -- -D warnings
 python3 script/check-layers.py
 ```
 
-远程客户端使用 banzi 协议 v12。外置适配器可用 `banzi adapter-check -- <程序> [参数…]` 自检。[客户端协议](docs/api/README.md) · [适配器协议](docs/adapter-protocol.md) · [交接与验证记录](docs/HANDOFF.md) · [设计文档](docs/design/banzi-03-方案设计与实现.md)
+远程客户端使用 banzi 协议 v13。外置适配器可用 `banzi adapter-check -- <程序> [参数…]` 自检。[客户端协议](docs/api/README.md) · [适配器协议](docs/adapter-protocol.md) · [交接与验证记录](docs/HANDOFF.md) · [设计文档](docs/design/banzi-03-方案设计与实现.md)
 
 许可证为 [GPL-3.0-or-later](LICENSE)。

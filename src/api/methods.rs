@@ -33,6 +33,7 @@ pub const TASKS_ARCHIVE: &str = "tasks/archive";
 
 // ---- 编排(与 superagent 的 MCP 工具同名同参;MCP 工具名是去掉 `tasks/` 前缀的部分)----
 pub const TASKS_SET_ASSIGNMENT_REPLAY: &str = "tasks/set_assignment_replay";
+pub const TASKS_REVIEW_DELIVERY: &str = "tasks/review_delivery";
 pub const TASKS_ASSIGN: &str = "tasks/assign";
 pub const TASKS_SEND_MESSAGE: &str = "tasks/send_message";
 pub const TASKS_CANCEL_TOOL: &str = "tasks/cancel_tool";

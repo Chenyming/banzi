@@ -15,16 +15,16 @@
 
 ---
 
-## 2. 当前实现基线（v1 现状与痛点）
+## 2. 实施第 78 项前的基线（v1）
 
-当前代码已提供 4 条受控通道：
+v1 提供以下 4 条受控通道：
 
 | 通道 | 载体与接口 | 适用数据 |
 | :--- | :--- | :--- |
-| **控制面结构化消息** | `assign(brief, done_criteria, result_format)` / `send_message` → `report_task(status, summary, artifacts)` → `get_result` | 任务简报、验收标准、结构化结果摘要 |
+| **控制面结构化消息** | `assign(brief, done_criteria, result_format)` / `send_message` → `report(status, summary, artifacts)` → `get_result` | 任务简报、验收标准、结构化结果摘要 |
 | **任务共享文件** | `tasks/<task>/PLAN.md`（仅驱动方可写，带 `PLAN.md.saved` 防篡改校验）、`tasks/<task>/<member>.<name>`、`tasks/<task>/scratch/` | 任务计划、非代码产出物、临时草稿 |
 | **代码分支与审查** | 各成员独立 worktree（`tasks/<task>/worktrees/<instance>`）+ `assign(..., review_of)` + 按序 `tasks/merge` | 源码改动与代码审查 |
-| **受控任务委派** | `request_delegate(summary, brief, done_criteria, result_format?, refs?, kind?)` → 任务板信封 → 驱动方 `assign` → `report_task(request_id, artifacts)` | 跨成员协作与构建/测试等专职能力请求（统一单接口） |
+| **能力请求** | 项目组能力工具 `request_<id>` → 驱动方分派 → 执行成员上报 | v1 的构建、检出等能力请求 |
 
 **v1 在多轮协作中的两个核心痛点**：
 1. **产出物根目录平铺易冲突**：`shared::validate_artifact` 强制要求产出物必须直属 `tasks/<task>/` 根目录且文件名以 `<member>.` 开头。同一成员多轮分派容易互相覆盖，且难以交付一组相关文件（如契约文档 + Schema + 测试报告）。
@@ -40,11 +40,11 @@
 - **中枢分派与上报**：`assign` / `send_message` / `report_task` / `get_result`；
 - **按分派存放的产物**：上游向 `tasks/<task>/artifacts/<assignment_id>/` 交付，下游按 Prompt 约定读取；
 - **代码分支与审查**：独立 worktree + `review_of` + 按序 `tasks/merge`；
-- **统一结构化委派信封**：`request_delegate`（唯一允许的跨成员任务委派接口，兼容既有能力模板）。子 agent 不直接向另一子 agent 投递任务，而是由 banzi 强校验后生成结构化信封投递至任务板，由 `superagent` 或用户统一编排分派并全链路留痕。
+- **统一结构化委派信封**：`request_delegate`（第 78 项的新接口；能力请求以 `kind` 指定目录条目，以 `args` 传递符合其 schema 的参数）。子 agent 不直接向另一子 agent 投递任务，而是由 banzi 强校验后生成结构化信封投递至任务板，由 `superagent` 或用户统一编排分派并全链路留痕。
 
 ### 3.2 产出物按分派存放（`artifacts/<assignment_id>/`）
 
-产物从任务根目录移入各分派的子目录。各路径的用途如下。
+新分派直接使用自己的交付目录。本设计没有存量文件迁移。各路径的用途如下。
 
 ```text
 tasks/<task_id>/
@@ -61,8 +61,8 @@ tasks/<task_id>/
 └─ records/                         # 审计记录、transcript.md 与工具日志
 ```
 
-- **统一契约与强校验。** `request_delegate` 与 `report_task` 均采用统一结构化载荷并由 banzi 执行强校验：`report_task` 必须校验当前活动分派与会话 `generation`；若本次分派用于处理任务板上的委派信封，必须显式关联对应 `request_id` 且确认归属未终态；同时解析并校验 `artifacts` 中每个共享区文件的真实路径，仅接受真实存在于自身 `artifacts/<assignment_id>/`（或授权任务共享区）内且无路径穿越/符号链接逃逸的交付物。任一项校验不通过均直接拒绝上报并写入审计日志。
-- **支持成组交付**：单次分派可交付多个文件或完整报告目录，`report_task.artifacts` 仅需记录相对该分派目录的路径。
+- 成员将私有工作目录中的正式交付物写入 `tasks/<task>/artifacts/<assignment_id>/`。例如分派 `a_101` 交付 `artifacts/a_101/reports/build.md` 时，`report_task.artifacts` 填 `["reports/build.md"]`。
+- 每项必须是相对本分派交付目录的路径。拒绝绝对路径、含 `..` 的路径、缺失的条目及经符号链接解析后越界的路径。允许多个文件或整个子目录；上报目录时也须核对其内容，拒绝逃逸链接。全部条目通过才接受本次上报并记录清单。请求归属、代次与上报终态规则见[方案第 4.3 节](design/banzi-03-方案设计与实现.md)。
 - **生命周期**：`scratch/` 仍在 `finish_task` 时自动清理；`artifacts/` 与 `PLAN.md`、`records/` 一并保留，随 `archive_task` 打包归档。
 
 ### 3.3 按引用传递（`assign.inputs` Pass-by-Reference）
@@ -74,6 +74,7 @@ tasks/<task_id>/
   "task": "t_42",
   "member": "web-dev",
   "brief": "按最新协议契约实现记忆工作台前端视图",
+  "after": ["a_101"],
   "inputs": [
     { "from_assignment": "a_101", "artifact": "api-contract.md" },
     { "from_assignment": "a_101", "artifact": "schema.json" }
@@ -82,7 +83,8 @@ tasks/<task_id>/
 ```
 
 - **系统自动校验与注入**：
-  - 分派创建前，编排器校验每个 `from_assignment` 属于当前任务且目标 `artifact` 文件存在；
+  - 创建时校验 `from_assignment` 和 `after` 引用本任务中已创建的分派，并校验 `artifact` 的相对路径格式。尚未完成的来源必须列入 `after`，此时允许产物尚未生成。
+  - 前置分派全部完成、准备启动下游时，逐项核对引用属于上游已上报的交付清单（含已交付目录内的文件），并重新检查真实路径和存在性。前置失败、取消或中断，或输入缺失、越界时，保留下游分派并通知驱动方，暂停启动。
   - 在下游成员的首条 prompt 中自动生成 `# 上游输入（只读参考）` 区块，附带规范化路径和上游分派的一句话 `summary`；
   - 下游成员按需自行读取完整文件，彻底避免 `superagent` 在 `brief` 中重复抄录大段内容。
 - **数据与指令边界**：首条 prompt 明确标注上游 `inputs` 与 `artifacts` 仅作为参考数据，最终执行目标与验收标准仍以本次 `assign.brief`、`done_criteria` 及（如有且被引用的）`PLAN.md` 为准；`PLAN.md` 为空时不注入，非空时仅附带中性路径，是否阅读由驱动方在 `brief` 中决定。
@@ -119,7 +121,7 @@ tasks/<task_id>/
 | 阶段 | 目标 | 核心改动 |
 | :--- | :--- | :--- |
 | **Phase 1（按分派交付）** | 避免同一成员多次交付时默认路径重名 | 创建 `artifacts/<assignment_id>/`，在分派 Prompt 给出读写约定，更新 `shared::validate_artifact` 的上报校验、目录文档与归档清理逻辑 |
-| **Phase 2（按引用传递）** | 消除 `superagent` 手工搬运大文本与路径拼错 | `tasks/assign` 新增 `inputs` 结构化参数；分派前校验引用存在性并在首条 prompt 自动注入只读路径与上游摘要 |
+| **Phase 2（按引用传递）** | 消除 `superagent` 手工搬运大文本与路径拼错 | `tasks/assign` 新增 `inputs` 结构化参数；创建时校验来源和依赖，启动前校验清单和真实路径，并在首条 prompt 注入只读路径与上游摘要 |
 | **Phase 3（Web UI 溯源展示）** | 提升多 Agent 数据流转的可观测性 | 任务「文件」Tab 按分派分组展示 `artifacts/`；分派说明卡与时间线展示 `inputs` 上游引用路径芯片（点击直达文件预览） |
 
 ### 明确取消 / 暂缓项

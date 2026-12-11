@@ -88,8 +88,6 @@ pub struct Runtime {
     >,
     pending_questions:
         std::collections::HashMap<AttentionId, (SessionId, tokio::sync::oneshot::Sender<String>)>,
-    wake_queues: std::collections::HashMap<SessionId, Vec<wake::Wake>>,
-    // wake_queues:         HashMap<SessionId, Vec<wake::Wake>>,      // 忙时排队,轮次结束合并投递
     tool_workers: std::collections::HashMap<SessionId, tokio::task::AbortHandle>,
     worktree_setups: std::collections::HashMap<AssignmentId, worktree_setup::WorktreeSetup>,
     command_cancellations: std::collections::HashMap<
@@ -111,6 +109,8 @@ pub struct Orchestrator {
     reloading: std::sync::Mutex<()>,
     runtime: Mutex<Runtime>,
     pub(crate) self_ref: std::sync::OnceLock<std::sync::Weak<Self>>,
+    flushing_wakes: tokio::sync::Mutex<()>,
+    submitting_assignment: std::sync::Mutex<()>,
     scheduling: tokio::sync::Mutex<()>,
     launching: tokio::sync::Mutex<()>,
     merging: tokio::sync::Mutex<()>,
@@ -237,6 +237,7 @@ impl Orchestrator {
         memory: Arc<Memory>,
         notifier: Notifier,
     ) -> Self {
+        let _ = router.delivery_recorder.set(Self::record_delivery);
         Self {
             dirs,
             config,
@@ -247,6 +248,8 @@ impl Orchestrator {
             notifier,
             runtime: Mutex::new(Runtime::default()),
             self_ref: std::sync::OnceLock::new(),
+            flushing_wakes: Default::default(),
+            submitting_assignment: std::sync::Mutex::new(()),
             scheduling: tokio::sync::Mutex::new(()),
             reloading: std::sync::Mutex::new(()),
             launching: tokio::sync::Mutex::new(()),
@@ -385,7 +388,11 @@ impl Orchestrator {
 
     /// 补充说明或回答成员的问题。会话被我接管时 superagent 调用返回 `Denied`(R-AUTH-6)。
     /// 分派处于 Blocked 时视为回答(→ Running),并关闭对应的 `Question` 待处理项(先到者生效)。
-    pub async fn send_message(&self, _caller: Caller, _params: SendMessageParams) -> Result<()> {
+    pub async fn send_message(
+        &self,
+        _caller: Caller,
+        _params: SendMessageParams,
+    ) -> Result<String> {
         self.send_message_flow(_caller, _params).await
     }
 
@@ -504,7 +511,31 @@ impl Orchestrator {
     ///   自动提交(R-WS-3)→ 唤醒驱动方(或 `AssignmentEnded` 待处理项)→ 调度。
     ///   实例不立即回收,留给 `continue_of`。
     pub async fn report(&self, _caller: Caller, _params: ReportParams) -> Result<()> {
-        self.report_flow(_caller, _params).await
+        let Caller::Member { session, .. } = &_caller else {
+            return Err(crate::Error::Denied("只有成员可以上报".into()));
+        };
+        let generation = self.router.generation(session)?;
+        self.report_at(_caller, generation, _params).await
+    }
+
+    pub(crate) async fn report_at(
+        &self,
+        caller: Caller,
+        generation: i64,
+        report: ReportParams,
+    ) -> Result<()> {
+        let result = self
+            .report_flow(caller.clone(), generation, report.clone())
+            .await;
+        if let Err(reason) = &result
+            && let Caller::Member {
+                task, assignment, ..
+            } = &caller
+        {
+            self.mutate(self.event(&caller,&self.task_info(task)?,Some(assignment.clone()),
+                crate::store::events::EventKind::ReportRejected,serde_json::json!({"generation":generation,"request_id":report.request_id,"reason":reason.to_string()})),|_|Ok(()))?;
+        }
+        result
     }
 
     pub async fn team_info(&self, _caller: Caller) -> Result<TeamInfo> {
@@ -539,7 +570,8 @@ impl Orchestrator {
     /// `Update` 和 `Raw` 不经过这里(直接去 router 和 records);`ToolCall` 去 `tools`,
     /// 再由它调回这里的编排操作。
     pub async fn on_engine_event(&self, _session: &SessionId, _event: EngineEvent) -> Result<()> {
-        self.handle_session_event(_session, _event).await
+        let turn = self.router.active_turn(_session)?;
+        self.handle_session_event(_session, _event, turn).await
     }
 
     /// 权限请求(方案 4.7;R-AUTH-1、2)。所有引擎的权限请求都是适配器事件,从
@@ -631,11 +663,13 @@ impl Orchestrator {
                 .send_message(
                     _caller,
                     SendMessageParams {
+                        idempotency_key: None,
                         assignment,
                         content: text,
                     },
                 )
-                .await;
+                .await
+                .map(|_| ());
         }
         self.router
             .prompt(

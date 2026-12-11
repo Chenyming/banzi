@@ -1,6 +1,6 @@
 import type { Hello } from './types'
 
-export const PROTOCOL = 12
+export const PROTOCOL = 13
 const MAX_FRAME = 16 * 1024 * 1024
 const HANDSHAKE_TIMEOUT = 9_000
 const NETWORK_PROBE_INTERVAL = 60_000

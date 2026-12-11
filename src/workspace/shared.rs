@@ -5,7 +5,13 @@ use std::path::Path;
 
 /// 创建任务目录骨架:`worktrees/`、`scratch/`、`records/{sessions,tools}/`、空的 `PLAN.md`。
 pub fn create_task_dir(task_dir: &Path) -> Result<()> {
-    for sub in ["worktrees", "scratch", "records/sessions", "records/tools"] {
+    for sub in [
+        "artifacts",
+        "worktrees",
+        "scratch",
+        "records/sessions",
+        "records/tools",
+    ] {
         std::fs::create_dir_all(task_dir.join(sub))?;
     }
     let plan = task_dir.join("PLAN.md");
@@ -50,30 +56,97 @@ pub fn check_plan(_task_dir: &Path) -> Result<PlanStatus> {
     })
 }
 
-/// `report` 附带的产出文件必须在任务目录下,文件名以成员名开头(R-TASK-7)。
-pub fn validate_artifact(task_dir: &Path, member: &str, artifact: &Path) -> Result<()> {
-    let name = artifact
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or_default();
-    if artifact.parent() != Some(task_dir) || !name.starts_with(&format!("{member}.")) {
+/// 输入和上报均使用交付目录内的相对路径。
+pub fn relative_path(path: &Path) -> Result<()> {
+    if path.as_os_str().is_empty()
+        || path
+            .components()
+            .any(|part| !matches!(part, std::path::Component::Normal(_)))
+    {
         return Err(crate::Error::InvalidParams(format!(
-            "产出文件必须直接放在任务目录下,文件名以 `{member}.` 开头:{}",
-            artifact.display()
+            "需要目录内的相对路径：{}",
+            path.display()
         )));
     }
     Ok(())
 }
 
+pub fn checked_path(root: &Path, path: &Path) -> Result<std::path::PathBuf> {
+    relative_path(path)?;
+    let root = root.canonicalize()?;
+    let resolved = root.join(path).canonicalize()?;
+    if resolved == root || !resolved.starts_with(&root) {
+        return Err(crate::Error::Denied(format!(
+            "引用超出目录：{}",
+            path.display()
+        )));
+    }
+    Ok(resolved)
+}
+
+pub fn artifact_dir(
+    task: &Path,
+    assignment: &crate::ids::AssignmentId,
+) -> Result<std::path::PathBuf> {
+    crate::ids::parse_seq(assignment.as_str(), "a_")?;
+    let mut root = task.canonicalize()?;
+    for part in ["artifacts", assignment.as_str()] {
+        root.push(part);
+        match std::fs::create_dir(&root) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
+            result => result?,
+        }
+        if !std::fs::symlink_metadata(&root)?.is_dir() {
+            return Err(crate::Error::Denied(format!(
+                "交付目录必须为真实目录：{}",
+                root.display()
+            )));
+        }
+    }
+    Ok(root)
+}
+
+pub fn validate_artifact(
+    task: &Path,
+    assignment: &crate::ids::AssignmentId,
+    path: &Path,
+) -> Result<std::path::PathBuf> {
+    let root = artifact_dir(task, assignment)?;
+    let resolved = checked_path(&root, path)?;
+    let mut pending = vec![resolved.clone()];
+    let mut visited = std::collections::HashSet::new();
+    while let Some(entry) = pending.pop() {
+        if !entry.starts_with(&root) || entry == root {
+            return Err(crate::Error::Denied("产物目录中存在越界链接".into()));
+        }
+        if !visited.insert(entry.clone()) || entry.is_file() {
+            continue;
+        }
+        if !entry.is_dir() {
+            return Err(crate::Error::InvalidParams("产物必须为文件或目录".into()));
+        }
+        for child in std::fs::read_dir(entry)? {
+            pending.push(child?.path().canonicalize()?);
+        }
+    }
+    Ok(resolved)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[test]
-    fn artifact_must_be_prefixed_with_member_name() {
-        let dir = Path::new("/d/tasks/t_1");
-        assert!(validate_artifact(dir, "reviewer", &dir.join("reviewer.findings.md")).is_ok());
-        assert!(validate_artifact(dir, "reviewer", &dir.join("findings.md")).is_err());
-        assert!(validate_artifact(dir, "reviewer", Path::new("/etc/reviewer.x")).is_err());
+    fn validates_nested_deliveries_and_rejects_escaping_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let assignment = crate::ids::AssignmentId::from_seq(1);
+        let root = artifact_dir(dir.path(), &assignment).unwrap();
+        std::fs::create_dir(root.join("reports")).unwrap();
+        std::fs::write(root.join("reports/result"), "ok").unwrap();
+        let check = |path: &str| validate_artifact(dir.path(), &assignment, Path::new(path));
+        assert!(check("reports").is_ok());
+        assert!(check("../reports").is_err());
+        assert!(check("missing").is_err());
+        std::os::unix::fs::symlink(dir.path(), root.join("reports/escape")).unwrap();
+        assert!(check("reports").is_err());
     }
 }

@@ -124,10 +124,21 @@ pub fn write_transcript(_store: &Store, _task: &TaskId, _path: &std::path::Path)
             merged.unwrap_or_else(|| "未合并".into())
         );
     }
+    drop(stmt);
+    drop(conn);
+    let trace = task_trace(_store, _task)?;
+    let _ = writeln!(text, "## 编排记录");
+    for entry in &trace.entries {
+        let _ = writeln!(text, "- {} {} {}", entry.seq, entry.kind, entry.data);
+    }
     let _ = writeln!(text, "## 总结\n\n{}", summary.unwrap_or_default());
     if let Some(parent) = _path.parent() {
         std::fs::create_dir_all(parent)?;
     }
+    std::fs::write(
+        _path.with_file_name("manifest.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({"task":_task,"trace":trace}))?,
+    )?;
     std::fs::write(_path, text)?;
     Ok(())
 }

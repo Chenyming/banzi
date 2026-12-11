@@ -633,15 +633,20 @@ fn project_event_to_acp_v1(envelope: &SessionEvent) -> Vec<Value> {
             "agent_message_chunk",
             &format!("成员上报 {assignment_id} · {summary}"),
         )),
-        CapabilityRequestUpdated {
+        DeliveryStateChanged(d) => out.push(message_chunk(
+            "agent_message_chunk",
+            &format!("投递 {} · {}", d.delivery_id, d.state),
+        )),
+        DelegateEnvelopeUpdated {
             request_id,
-            capability,
+            kind,
             status,
             summary,
             ..
         } => {
             let text = format!(
-                "能力请求 {request_id} · {capability} · {status:?} {}",
+                "委派请求 {request_id} · {} · {status:?} {}",
+                kind.as_deref().unwrap_or("协助"),
                 summary.as_deref().unwrap_or_default()
             );
             out.push(message_chunk("agent_message_chunk", &text));

@@ -10,7 +10,7 @@
 
 1. **全收口到 `system_prompt`（跨引擎唯一最大公约数）**：不依赖仓库级统一 `AGENTS.md`，也不往成员 worktree 动态写入角色规则文件（避免弄脏 `git status` / `git diff`、防误提交、避免跨引擎文件名分裂）。
 2. **静态约束与动态上下文严格分离**：高权威、跨轮稳定的约束全部进入 `system_prompt`（保住 Prompt Cache 前缀命中、上下文压缩不丢失）；任务/分派级动态数据一律放首条 User Prompt。
-3. **任务目录采用 `full-access` 加 Prompt 约束。** 执行成员的 `system_prompt` 说明目录使用规则，每次分派给出具体路径。原生文件工具和 shell 仍可能写到约定范围外。工具授权、MCP 路径校验、`report` 产物归属校验及合并前规则文件检查分别在对应操作入口执行。按分派强制限制文件系统写入的设计见[目录白名单备选方案](workspace-write-allowlist.md)。
+3. **任务目录采用 `full-access` 加 Prompt 约束。** 执行成员的 `system_prompt` 说明目录使用规则，每次分派给出具体路径。原生文件工具和 shell 仍可能写到约定范围外。工具授权、MCP 路径校验、`report_task` 产物归属校验及合并前规则文件检查分别在对应操作入口执行。按分派强制限制文件系统写入的设计见[目录白名单备选方案](workspace-write-allowlist.md)。
 4. **可观测与可回溯**：每次会话启动时，最终拼装的完整 `system_prompt` 落盘留痕，便于排查约束失效与监控 token 长度。
 
 ---
@@ -43,7 +43,7 @@
 
 L1 公共段要求每个 Agent 遵守当前位置的职责，通过编排器协作，将记忆和上游产物作为参考资料。随后按会话角色追加协议。
 
-- **执行成员**按分派的写入模式使用工作目录。有写入职责的成员可向仓库 `AGENTS.md` / `CLAUDE.md` 末尾追加符合项目组通用规则的说明，须保留原文。通用规则由用户维护。在任务共享目录中，将交付物放入本分派的 `artifacts/<assignment_id>/`，草稿放入自己的 scratch 目录，只读参考 `PLAN.md`、上游产物和审计记录。需要跨角色协作时使用本次获授的能力工具，完成或遇阻时调用 `report` 上报。
+- **执行成员**按分派的写入模式使用工作目录。有写入职责的成员可向仓库 `AGENTS.md` / `CLAUDE.md` 末尾追加符合项目组通用规则的说明，须保留原文。通用规则由用户维护。在任务共享目录中，将交付物放入本分派的 `artifacts/<assignment_id>/`，草稿放入自己的 scratch 目录，只读参考 `PLAN.md`、上游产物和审计记录。需要跨角色协作时通过 `request_delegate` 提交请求，指定能力时须在本次授权范围内，完成或遇阻时调用 `report_task` 上报。
 - **superagent** 通过编排工具分派和收集结果，通过 `shared_write` 维护计划，通过任务结束工具收尾。
 - **直接对话与记忆整理会话**使用各自的职责说明及获授工具。
 
@@ -69,7 +69,7 @@ L1 `system_prompt` 在上下文压缩（compaction）时不会丢失，但 L2 �
 1. **最终 Prompt 落盘留痕**：每次会话启动时，将最终拼装完成（脱敏后）的 `system_prompt` 快照写入 `tasks/<task_id>/records/sessions/<session_id>.system-prompt.md`，便于人工核查实际生效约束并监控 token 长度。
 2. **Web UI 在线修改与拼装预览**：
    - **可编辑对象**：支持在 Web UI 直接编辑并保存各 Agent 角色定义（`prompt_file` Markdown）以及项目组规则（`team rules` / `superagent.extra_rules`）；
-   - **平台硬协议只读保护**：顶层的「平台通用团队协作协议」在 UI 中以**只读区块**展示，防止误删 `report` / 禁私聊等基础约束导致编排失效；
+   - **平台硬协议只读保护**：顶层的「平台通用团队协作协议」在 UI 中以**只读区块**展示，防止误删 `report_task` / 禁私聊等基础约束导致编排失效；
    - **完整拼装预览与生效时机**：提供单成员完整 System Prompt 预览与估算字符/token 数。保存将修改写回对应文件；用户在 Web UI 点击重载（`daemon/reload`）或执行 `banzi reload` 后，新启动的会话采用更新后的规则。已有会话保留启动时的系统提示词。
 
 ---

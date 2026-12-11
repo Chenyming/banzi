@@ -22,10 +22,10 @@ pub fn member_system_prompt(
 ) -> String {
     format!(
         "你是项目组「{team}」的成员 {id}。职责:{description}\n\
-         - 完成分派后必须调用 banzi 的 report 工具上报(done / failed / blocked);不上报不算完成。\n\
-         - 你不能联系其他成员;需要协作时在 report 里说明,由带头人安排。\n\
+         - 完成分派后必须调用 banzi 的 report_task 工具上报(done / failed / blocked);不上报不算完成。\n\
+         - 你不能联系其他成员;需要协作时通过 request_delegate 向任务板提交协助请求。\n\
          - 跑检查和测试请用 banzi 提供的命令工具,结果会以系统消息送回。\n\
-         - 原生读取命令请一次只执行一项(例如 cat、sed -n 或 rg --files),避免 shell 组合、重定向或猜测路径的回退命令;复杂命令会要求我审批。读取 PLAN.md 使用分派给出的完整路径。\n\
+         - 原生读取命令请一次只执行一项(例如 cat、sed -n 或 rg --files),避免 shell 组合、重定向或猜测路径的回退命令;复杂命令会要求我审批。读取任务共享文件时使用分派给出的完整路径。\n\
          - 上下文被压缩后,用 team_info 重新读取任务信息。\n\n\
          # 项目组规则\n{rules}",
         team = team.name,
@@ -94,17 +94,19 @@ pub struct FirstPrompt<'a> {
 pub fn assignment_first_prompt(input: &FirstPrompt<'_>) -> String {
     let params = input.params;
     let mut text = format!(
-        "# 分派\n{brief}\n\n任务 {task};任务目录 {dir};共同约定见 {plan}。\n",
+        "# 分派\n{brief}\n\n任务 {task};任务目录 {dir};\n",
         brief = params.brief,
         task = input.task_id,
         dir = input.task_dir,
-        plan = input.plan_path,
     );
+    if std::fs::read_to_string(input.plan_path).is_ok_and(|s| !s.trim().is_empty()) {
+        text.push_str(&format!("任务计划路径：{}\n", input.plan_path));
+    }
     if let Some(done) = &params.done_criteria {
         text.push_str(&format!("\n# 完成标准\n{done}\n"));
     }
     if let Some(format) = &params.result_format {
-        text.push_str(&format!("\n# report 的结果格式\n{format}\n"));
+        text.push_str(&format!("\n# report_task 的结果格式\n{format}\n"));
     }
     if let Some(previous) = input.previous_result {
         text.push_str(&format!("\n# 上一次分派的结果\n{previous}\n"));

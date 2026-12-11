@@ -71,6 +71,7 @@ impl Orchestrator {
                 .collect()
         };
         Ok(TaskTree {
+            deliveries: self.router.deliveries(&task)?,
             task: info,
             assignments: self.task_assignments(&task)?,
             capability_requests: self.capability_requests(&task)?,
@@ -618,10 +619,19 @@ impl Orchestrator {
         &self,
         caller: Caller,
         p: SendMessageParams,
-    ) -> Result<()> {
+    ) -> Result<String> {
         let a = self.assignment_info(&p.assignment)?;
         let task = self.task_info(&a.task)?;
         self.authorize_task(&caller, &task)?;
+        let key = db::OperationKey {
+            task: &task.id,
+            operation: "send_message",
+            key: p.idempotency_key.as_deref(),
+            params: serde_json::to_value(&p)?,
+        };
+        if let Some(result) = key.lookup(&self.store.conn())? {
+            return Ok(result);
+        }
         if a.state.is_terminal() || a.state == AS::Queued {
             return Err(Error::InvalidState("分派当前不接受消息".into()));
         }
@@ -641,6 +651,33 @@ impl Orchestrator {
             .open_items()?
             .into_iter()
             .find(|i| i.kind == AK::Question && i.session.as_ref() == Some(session));
+        let source = if matches!(caller, Caller::Superagent { .. }) {
+            Source::Superagent
+        } else {
+            Source::Me
+        };
+        let payload = serde_json::to_string(&prompt(p.content.clone(), source))?;
+        let seq = id(session.as_str(), "s_")?;
+        let delivery = {
+            let conn = self.store.conn();
+            let tx = conn.unchecked_transaction()?;
+            if let Some(result) = key.lookup(&tx)? {
+                return Ok(result);
+            }
+            let changed=tx.execute("INSERT INTO session_prompts(session_id,prompt,assignment_id,generation,state,turn_id,answer_to)
+                SELECT s.id,?1,a.id,s.generation,?2,CASE WHEN ?3 IS NOT NULL THEN s.turn_id END,?3
+                FROM sessions s JOIN assignments a ON a.session_id=s.id
+                WHERE s.id=?4 AND s.closed_at IS NULL AND a.id=?5 AND a.state IN ('running','waiting','blocked')
+                AND NOT (?6 AND s.taken_over=1)",
+                params![payload,if pending.is_some(){"in_flight"}else{"queued"},pending.as_ref().map(|item|item.id.as_str()),seq,id(a.id.as_str(),"a_")?,matches!(caller,Caller::Superagent{..})])?;
+            if changed != 1 {
+                return Err(Error::InvalidState("分派已停止接受消息".into()));
+            }
+            let delivery = tx.last_insert_rowid();
+            key.record(&tx, &format!("dl_{delivery}"))?;
+            self.router.commit_deliveries(tx)?;
+            delivery
+        };
         if let Some(item) = pending {
             let by = if matches!(caller, Caller::Superagent { .. }) {
                 "superagent"
@@ -651,7 +688,7 @@ impl Orchestrator {
                 .runtime
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            self.router.attention.resolve(
+            let resolution = self.router.attention.resolve(
                 &item.id,
                 by,
                 Answer {
@@ -659,20 +696,26 @@ impl Orchestrator {
                     text: Some(p.content.clone()),
                     updated_input: None,
                 },
-            )?;
+            );
+            if let Err(error) = resolution {
+                self.router
+                    .record_send_failure(delivery, "fenced", &error.to_string())?;
+                return Err(error);
+            }
             if let Some((_, responder)) = runtime.pending_questions.remove(&item.id) {
-                let _ = responder.send(p.content.clone());
+                if responder.send(p.content.clone()).is_err() {
+                    self.router
+                        .record_send_failure(delivery, "uncertain", "回答通道已关闭")?;
+                    return Err(Error::InvalidState("回答通道已关闭".into()));
+                }
                 self.router.set_turn(session, TurnState::Running)?;
+            } else {
+                self.router
+                    .record_send_failure(delivery, "fenced", "提问应答通道已失效")?;
+                return Err(Error::InvalidState("提问应答通道已失效".into()));
             }
         } else {
-            let source = if matches!(caller, Caller::Superagent { .. }) {
-                Source::Superagent
-            } else {
-                Source::Me
-            };
-            self.router
-                .prompt(session, prompt(p.content.clone(), source))
-                .await?;
+            self.router.dispatch_queued(session).await?;
         }
         if a.state == AS::Blocked {
             self.change_assignment(&caller, &a, AE::Answered, None)?;
@@ -683,7 +726,7 @@ impl Orchestrator {
                 &task,
                 Some(a.id),
                 EK::MessageSent,
-                json!({"content":p.content}),
+                json!({"content":p.content,"delivery_id":format!("dl_{delivery}")}),
             ),
             |_| Ok(()),
         )?;
@@ -692,7 +735,8 @@ impl Orchestrator {
             &task,
             format!("向 {} 发送消息:{}", a.member, p.content),
         )
-        .await
+        .await?;
+        Ok(format!("dl_{delivery}"))
     }
     pub(super) async fn write_plan_flow(&self, caller: Caller, p: SharedWriteParams) -> Result<()> {
         let task = self.task_info(&task_required(p.task)?)?;
@@ -797,7 +841,7 @@ impl Orchestrator {
                 }
                 if driver == Driver::Me {
                     tx.execute(
-                        "DELETE FROM session_prompts WHERE session_id IN
+                        "UPDATE session_prompts SET state='fenced',reason='切换为手动驱动' WHERE state IN ('pending','queued') AND session_id IN
                          (SELECT id FROM sessions WHERE task_id=? AND role='superagent')
                          AND json_extract(prompt,'$.source')='system'",
                         [task_seq],
@@ -806,15 +850,7 @@ impl Orchestrator {
                 Ok(())
             },
         )?;
-        if driver == Driver::Me {
-            if let Some(session) = &task.superagent_session {
-                self.runtime
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .wake_queues
-                    .remove(session);
-            }
-        } else if resume_auto {
+        if driver != Driver::Me && resume_auto {
             if task.driver == Driver::Me && already_running {
                 self.notify_superagent_handover(&task).await?;
             } else if !already_running {
@@ -1023,6 +1059,7 @@ impl Orchestrator {
                         self.send_message_flow(
                             caller,
                             SendMessageParams {
+                                idempotency_key: None,
                                 assignment: a,
                                 content: text,
                             },

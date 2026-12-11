@@ -53,6 +53,7 @@ pub enum Identity {
     /// `banzi mcp` 转接程序,代表一个 agent 会话;只能调 `mcp/message`。
     Agent {
         session: SessionId,
+        token_hash: String,
     },
 }
 
@@ -106,7 +107,11 @@ pub async fn dispatch(
     }
     let device = match conn.identity.clone() {
         None => return Err(Error::Unauthorized),
-        Some(Identity::Agent { session }) => {
+        Some(Identity::Agent {
+            session,
+            token_hash,
+        }) => {
+            services.tools.verify_hash(&session, &token_hash)?;
             if method != m::MCP_MESSAGE {
                 return Err(Error::Denied("agent 连接只能调用 mcp/message".into()));
             }
@@ -234,6 +239,7 @@ pub async fn dispatch(
             json(orch.set_assignment_replay(me(), parse(params)?).await?)
         }
         m::TASKS_ASSIGN => json(orch.assign(me(), parse(params)?).await?),
+        m::TASKS_REVIEW_DELIVERY => json(orch.review_delivery(me(), parse(params)?).await?),
         m::TASKS_SEND_MESSAGE => json(orch.send_message(me(), parse(params)?).await?),
         m::TASKS_CANCEL_TOOL => json(orch.cancel_request(me(), parse(params)?).await?),
         m::TASKS_CANCEL_ASSIGNMENT => json(orch.cancel_assignment(me(), parse(params)?).await?),
@@ -482,6 +488,7 @@ fn hello(services: &Services, conn: &mut Conn, params: HelloParams) -> Result<Va
         (Origin::Local, Some(mcp), _) => {
             services.tools.verify(&mcp.session, &mcp.token)?;
             Identity::Agent {
+                token_hash: crate::store::devices::token_hash(&mcp.token),
                 session: mcp.session,
             }
         }
@@ -496,7 +503,7 @@ fn hello(services: &Services, conn: &mut Conn, params: HelloParams) -> Result<Va
     };
     let device = match &identity {
         Identity::Me { device } => device.clone(),
-        Identity::Agent { session } => format!("agent:{session}"),
+        Identity::Agent { session, .. } => format!("agent:{session}"),
     };
     conn.identity = Some(identity);
     json(HelloResult {

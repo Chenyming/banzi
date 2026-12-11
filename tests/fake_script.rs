@@ -402,7 +402,7 @@ async fn config_to_host_runs_relative_script_without_blocking_cancel() {
     use std::sync::Arc;
     struct Sink(mpsc::UnboundedSender<EngineEvent>);
     impl SessionSink for Sink {
-        fn on_event(&self, _session: &SessionId, event: EngineEvent) {
+        fn on_event(&self, _session: &SessionId, _generation: i64, event: EngineEvent) {
             let _ = self.0.send(event);
         }
     }

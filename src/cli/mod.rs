@@ -140,6 +140,12 @@ pub enum TeamsCommand {
     List,
 }
 
+fn parse_artifact_input(
+    input: &str,
+) -> serde_json::Result<crate::orchestrator::ops::ArtifactInput> {
+    serde_json::from_str(input)
+}
+
 #[derive(Subcommand, Debug)]
 pub enum TasksCommand {
     // ---- 任务管理 ----
@@ -228,7 +234,14 @@ pub enum TasksCommand {
         workdir: Option<String>,
         /// 要承接的能力请求。
         #[arg(long)]
-        request: Option<String>,
+        request_id: Option<String>,
+        #[arg(long)]
+        after: Vec<String>,
+        /// JSON 对象，包含 from_assignment 和 artifact，可重复指定。
+        #[arg(long="input",value_parser=parse_artifact_input)]
+        inputs: Vec<crate::orchestrator::ops::ArtifactInput>,
+        #[arg(long)]
+        idempotency_key: Option<String>,
         /// 续接上一次分派。
         #[arg(long)]
         continue_of: Option<String>,
@@ -240,8 +253,22 @@ pub enum TasksCommand {
         #[arg(long)]
         max_minutes: Option<u32>,
     },
+    /// 核查未确认的投递；确认未送达后可显式重发。
+    ReviewDelivery {
+        task: String,
+        delivery_id: String,
+        #[arg(value_parser=["delivered","undelivered","retry"])]
+        decision: String,
+        #[arg(long)]
+        reason: String,
+    },
     /// 给分派发消息。
-    Msg { assignment: String, content: String },
+    Msg {
+        assignment: String,
+        content: String,
+        #[arg(long)]
+        idempotency_key: Option<String>,
+    },
     /// 取消分派。
     CancelAssignment { assignment: String },
     /// 取消单个命令工具请求。
@@ -643,7 +670,10 @@ fn tasks_request(command: TasksCommand) -> Result<(&'static str, Value)> {
             done,
             result_format,
             workdir,
-            request,
+            request_id,
+            after,
+            inputs,
+            idempotency_key,
             continue_of,
             review_of,
             max_turns,
@@ -651,7 +681,10 @@ fn tasks_request(command: TasksCommand) -> Result<(&'static str, Value)> {
         } => (
             m::TASKS_ASSIGN,
             to_value(&AssignParams {
-                request: request.map(Into::into),
+                request: request_id.map(Into::into),
+                after: after.into_iter().map(Into::into).collect(),
+                inputs,
+                idempotency_key,
                 task: Some(task.as_str().into()),
                 member: member.as_str().into(),
                 brief,
@@ -667,12 +700,23 @@ fn tasks_request(command: TasksCommand) -> Result<(&'static str, Value)> {
                 max_minutes,
             })?,
         ),
+        TasksCommand::ReviewDelivery {
+            task,
+            delivery_id,
+            decision,
+            reason,
+        } => (
+            m::TASKS_REVIEW_DELIVERY,
+            json!({ "task":task,"delivery_id":delivery_id,"decision":decision,"reason":reason}),
+        ),
         TasksCommand::Msg {
+            idempotency_key,
             assignment,
             content,
         } => (
             m::TASKS_SEND_MESSAGE,
             to_value(&SendMessageParams {
+                idempotency_key,
                 assignment: assignment.as_str().into(),
                 content,
             })?,

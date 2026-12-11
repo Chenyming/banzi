@@ -8,6 +8,7 @@ export interface ConfigChange {
 export type FileKind = 'global' | 'team' | 'blueprint' | 'template'
 
 export interface Catalog {
+  version: string
   directory: string
   files: string[]
   team_files: Record<string, string>

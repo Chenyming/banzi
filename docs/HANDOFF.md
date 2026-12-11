@@ -13,8 +13,8 @@
 | 真实 Codex | 0.156.0 + `gpt-5.6-luna`:有效配置基线通过;原生记忆 v1/v2 正负 canary、options 冲突拒绝、resume/换模式通过。旧 workspace requirements 失败是探针配置错误,不是已证实的上游阻塞 |
 | 真实任务 | 用户驱动和 superagent 驱动的并行、审查、续接与合并均通过。会话及任务接管、插话、分派轮次上限和构建请求往返已实测 |
 | ACP | macOS 上 fake 与真实 Codex 均通过空闲重启和活动输出、审批等待、工具等待期间的强杀，以及持续离线的验收。重连期限覆盖握手和恢复，旧 prompt 不重发，迟到审批失效 |
-| 数据库 | 追加迁移 v2–v9，覆盖事件与队列、检查点、attention 通知流、整理队列、resume 签名、能力请求和自研会话快照 |
-| 协议 | banzi v12，外置适配器 v3。接口目录见 [协议文档](api/README.md) |
+| 数据库 | 当前 schema 为 v11，包含会话快照、委派信封、投递账本和调用幂等记录 |
+| 协议 | banzi v13，外置适配器 v3。接口目录见 [协议文档](api/README.md) |
 | 能力请求 | 已实现手动分派、superagent 分派、默认关闭的任务级历史代分派、检出与构建交接，由 fake 集成测试覆盖。Android 客户端仍使用 acp-mux |
 | 运行辅助 | stderr 轮转、周期清理、配置重载事件、drain、adapter-check 已实现;systemd/launchd/CI 模板已提供,未安装或远端运行 |
 
@@ -54,7 +54,7 @@ banzi fake-agent                              # 说适配器协议的参考程�
 | 方案设计与实现 | [design/banzi-03-方案设计与实现.md](design/banzi-03-方案设计与实现.md) | 配置、机制、协议、实测清单 |
 | 开发计划 | [design/banzi-04-开发计划.md](design/banzi-04-开发计划.md) | 阶段划分和每阶段的验收 |
 | 本文 | `HANDOFF.md` | 设计要点、目录、分阶段指南和验证记录 |
-| 接口文档 | [api/README.md](api/README.md) | banzi 协议 v9，含方法目录与游标规则 |
+| 接口文档 | [api/README.md](api/README.md) | banzi 协议 v13，含方法目录与游标规则 |
 | 适配器协议 | [adapter-protocol.md](adapter-protocol.md) | 外置适配器（自研 agent、边车）与 banzi 之间的协议 v3，banzi 一侧已实现 |
 
 规则(来自方向讨论):下层文档与上层冲突时以上层为准。代码注释里的 `R-TASK-5` 指需求编号,"方案 4.3"指方案文档的章节。
@@ -448,8 +448,8 @@ Web 首版遵循 `gui-spec.md` v0.15 的五标签与全宽 Agents 布局。`web-
 | 74 | 手动分发技能与提炼记忆（R-SKILL-3、R-MEM-3） | 通过 CLI 或 Web 手动同步成员私有技能，忙碌成员返回活跃会话。结束任务后可手动提炼草稿，用户审核归档后才进入正式记忆。 | CLI 与 Web 共用协议 v10。 | 已接通，自动化验收使用 fake 引擎。 |
 | 75 | 会话默认值与工具开放范围 | Codex、agy 和 Pi 的普通执行成员默认全权限。特殊角色按位置限权。Web 或 CLI 在空闲时修改会话模型和思考强度，同一会话重启后保留覆盖值。 | 客户端协议 v11 | 已实现 |
 | 76 | 项目组唯一受管仓库与双轨分支（2026-12-09） | 项目组唯独配置一个 Git 仓库地址拉取到 `teams/<项目组>/repo/`；同仓库通过双轨分支隔离：业务分支与任务 `worktree` 仅含业务代码，独立全局数据分支 `banzi/meta` 检出至 `teams/<项目组>/meta/` 存放规则、项目记忆与项目级技能，经运行时通道动态投递给已有业务分支（不做 `git merge`）。`roots.<名称>` 收口为仅作外部可访问目录暴露给 agent。 | 把项目代码、记忆、技能与规则统一纳管于单仓库且不污染业务分支 `git status`。 | 设计文档已更新（`banzi-01/02/03`、`workspace-layout.md`、`memory-system.md`、`skills-integration.md`），已接通配置、仓库初始化、分派、合并、规则重载、记忆归档和技能同步。普通 worktree 分派以成员实例的私有 worktree 为工作目录。技能先查项目级目录，再查 skit。按新项目组初始化，无需存量迁移。 |
-| 77 | 分派提示词去固定化与 `PLAN.md` 按需注入（2026-12-10） | 首条分派 prompt 去掉固定的“共同约定见 `PLAN.md`”强引导：`PLAN.md` 为空时不注入，非空时仅附带中性路径元信息，是否参考由驱动方（`superagent` 或用户）在 `brief` 中自行决定。成员系统提示词弱化为“读取任务共享文件须使用分派中给出的完整路径”，且与直连会话拆分（直连会话不注入任务级 `report_task` 与 `PLAN.md` 约定）。 | 避免手动或简单分派时误导子 agent 读取空 `PLAN.md`，给 `superagent` 留出按需组织 `brief` 的空间，同时保留完整路径防猜路径撞审批。 | 设计文档已更新（`banzi-02`、`banzi-03`、`agent-data-exchange.md`），运行时 `prompts.rs` / `assign_flow.rs` / `orchestrator/mod.rs` 待实现。 |
-| 78 | 统一委派信封、6 态投递账本、强校验审计与执行流可视化（2026-12-10） | 吸收 Orca 编排与账本思路优化 banzi 设计：① 成员跨协作收口为单一 `request_delegate` 接口，子 agent 不直投其他子 agent，由 banzi 强校验生成结构化信封投递至任务板，再由 `superagent`/用户调用 `assign` 编排；② `request_delegate` 与 `report_task`（原 `report` 改名防撞名，且所有内置编排工具名纳入配置保留字禁止自定义命令工具覆盖）统一结构化契约并由 banzi 强校验（`report_task` 须关联 `request_id`、活动分派、`sessions.generation` 及真实存在的共享区 `artifacts`，不合法直接拒绝）；③ 投递账本升级为 6 态（`pending`/`queued`/`in_flight`/`acknowledged`/`uncertain`/`fenced`），`assign` 支持任务内轻量 DAG `after`（细分 `wait_reason`）与 `request_id` 幂等键；④ 全链路请求/分派/投递/上报/任务变更写入 SQLite `events` 并物化为 `records/transcript.md` 与 `manifest.json` 供溯源与 `memory_curator` 整理；⑤ GUI 增补顶部 Stage Stepper + Bottleneck Strip、执行态×投递态双徽章与信箱预览、任务板信封+拓扑树 5 段圆点及 Agents 常驻 Worker Dock。 | 消除多成员委派接口碎片化与暗箱投递，防止崩溃重复发包和越界/无关联上报，为全链路溯源与长期记忆提炼提供结构化审计底座。 | 设计文档已更新（`banzi-03`、`banzi-05`、`agent-data-exchange.md`、`gui-spec.md`），后端编排/账本/协议与 Web UI 待实现。 |
+| 77 | 分派提示词去固定化与 `PLAN.md` 按需注入（2026-12-10） | 首条分派 prompt 去掉固定的“共同约定见 `PLAN.md`”强引导：`PLAN.md` 为空时不注入，非空时仅附带中性路径元信息，是否参考由驱动方（`superagent` 或用户）在 `brief` 中自行决定。成员系统提示词弱化为“读取任务共享文件须使用分派中给出的完整路径”，且与直连会话拆分（直连会话不注入任务级 `report_task` 与 `PLAN.md` 约定）。 | 避免手动或简单分派时误导子 agent 读取空 `PLAN.md`，给 `superagent` 留出按需组织 `brief` 的空间，同时保留完整路径防猜路径撞审批。 | 首条分派按计划内容注入路径，成员提示词按分派提供的路径读取共享文件。 |
+| 78 | 统一委派、投递账本与执行流可视化（2026-12-10 定稿） | 成员通过新接口 `request_delegate` 提交信封（能力参数为 `kind`、`args`），通过 `report_task` 上报。系统生成的 `request_id` 关联信封，调用方提供的 `idempotency_key` 用于分派和发消息去重。先持久化投递意图再发送，结果未知时保留 `uncertain` 待人工核查。进展和受阻保持信封开放。按分派目录交付产物，创建下游分派时校验依赖，启动前校验输入清单和真实路径。 | 每次分派、投递与上报可追溯；任务板、信箱、执行状态和投递状态由持久化记录驱动，审计可导出到 `records/`。 | 运行时、CLI 和 Web 已接入协议 v13。fake 引擎集成测试覆盖信封上报、上游产物交接、重启后保留待核查投递、幂等去重和人工核查后显式重发。见方案第 4.2–4.5、5.2 节及数据交换设计第 3 节。 |
 
 任意回复分叉尚需确定历史截点及引擎能力契约。现行引擎接口可处理会话级恢复与分叉，未提供从指定回复截断后分叉的统一语义。
 
@@ -486,6 +486,12 @@ App 是独立开发线;pi/opencode/自研 agent 和定期记忆整理仍属于�
 - **第 8 节里标"待确认"的各条。**
 
 ## 10. 验证记录
+
+### 2026-12-10 委派与投递账本
+
+- fake 引擎覆盖普通委派、关联上报、按依赖交付文件、幂等冲突、重启后待核查，以及人工确认未送达后显式重发。原记录、核查人和依据可在任务时间线复查。
+- macOS 上 199 项 Rust 用例通过，14 项按原配置跳过。Pi 双进程冷缓存用例在工作区的 120 秒时限内未完成。保留相同输入与空 PATH 单独观察，两进程均在约 328 秒完成握手，共用同一安装目录。
+- Clippy、模块分层、Web 构建与 12 项前端测试通过，Chrome 与真实 daemon 联调通过。
 
 ### 2026-12-09 受管仓库审核修复
 

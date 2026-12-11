@@ -74,6 +74,8 @@ export interface Report {
 }
 
 export interface Assignment {
+  after: string[]
+  inputs: {from_assignment:string; artifact:string}[]
   id: string
   member: string
   instance: string | null
@@ -96,6 +98,7 @@ export interface Assignment {
 }
 
 export interface CapabilityRequest {
+  envelope:{ summary:string; brief:string; done_criteria:string; result_format?:string; refs:string[]; target_hint?:string; kind?:string }
   id: string
   requester: string
   assignment: string | null
@@ -123,7 +126,20 @@ export interface Attention {
   resolution?: { by: string; at: string; answer: Answer }
 }
 
+export interface Delivery {
+  delivery_id: string
+  session_id: string
+  assignment_id?: string
+  generation: number
+  turn_id?: string
+  state: 'pending' | 'queued' | 'in_flight' | 'acknowledged' | 'uncertain' | 'fenced'
+  reason?: string
+  preview: string
+  retry_allowed: boolean
+}
+
 export interface TaskTree {
+  deliveries: Delivery[]
   task: Task
   assignments: Assignment[]
   capability_requests: CapabilityRequest[]
@@ -198,7 +214,8 @@ export type EventData =
   | { type: 'attention_ref'; attention_id: string; kind: string; summary: string; status: string; resolution?: { by: string; at: string; choice: string } }
   | { type: 'assignment_brief'; assignment_id: string; brief: string; criteria?: string; result_format?: string; workdir: string; plan_path: string; continue_of?: string }
   | ({ type: 'member_report'; assignment_id: string } & Report)
-  | { type: 'capability_request_updated'; request_id: string; capability: string; status: string; executor_member?: string; executor_assignment?: string; summary?: string; log_path?: string }
+  | { type: 'delegate_envelope_updated'; request_id: string; kind?: string; from_member:string; from_assignment:string; refs:string[]; artifacts:string[]; status: string; executor_member?: string; executor_assignment?: string; summary?: string; log_path?: string }
+  | ({ type: 'delivery_state_changed' } & Delivery)
   | { type: 'unknown' }
 
 export interface SessionEvent {

@@ -59,6 +59,20 @@ impl Orchestrator {
     ) -> Result<(AssignmentId, bool)> {
         let task = self.task_info(&task_required(p.task.clone())?)?;
         self.authorize_task(caller, &task)?;
+        let _guard = self
+            .submitting_assignment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let key_string = p.idempotency_key.clone();
+        let key = db::OperationKey {
+            task: &task.id,
+            operation: "assign",
+            key: key_string.as_deref(),
+            params: serde_json::to_value(&p)?,
+        };
+        if let Some(a) = key.lookup(&self.store.conn())? {
+            return Ok((a.into(), false));
+        }
         let request = p
             .request
             .as_ref()
@@ -69,7 +83,7 @@ impl Orchestrator {
                 return Err(Error::Denied("能力请求不属于此任务".into()));
             }
             if let Some(assignment) = &request.assignment {
-                return Ok((assignment.clone(), false));
+                return Err(Error::InvalidState(format!("信封已绑定分派 {assignment}")));
             }
             if request.state != CapabilityRequestState::Pending || p.continue_of.is_some() {
                 return Err(Error::InvalidState(
@@ -112,7 +126,8 @@ impl Orchestrator {
             root
         };
         if let Some(request) = &request {
-            if !member.capabilities.contains(&request.capability) {
+            if !request.capability.is_empty() && !member.capabilities.contains(&request.capability)
+            {
                 return Err(Error::Denied(format!(
                     "成员 {} 未声明能力 {}",
                     p.member, request.capability
@@ -124,17 +139,16 @@ impl Orchestrator {
             {
                 return Err(Error::Denied("分派工作区与检出结果不一致".into()));
             }
-            p.result_format = Some(self.capability_result_schema(&request.id)?);
+            if request.envelope.kind.is_some() {
+                p.result_format = Some(self.capability_result_schema(&request.id)?);
+            } else if p.result_format.is_none() {
+                p.result_format = request.envelope.result_format.clone();
+            }
         }
         p.workdir = Some(root);
         if p.tools.as_ref().is_some_and(|tools| {
             tools.iter().any(|s| {
-                !member.tools.contains(s)
-                    && (request.is_some()
-                        || !team
-                            .capabilities
-                            .iter()
-                            .any(|c| c.allows(member) && c.tool_name() == *s))
+                !member.tools.contains(s) && (request.is_some() || s != "request_delegate")
             })
         }) {
             return Err(Error::Denied("工具只能收窄".into()));
@@ -165,6 +179,22 @@ impl Orchestrator {
             {
                 return Err(Error::InvalidState(
                     "续接必须是本任务同成员同目录、未合并且已完成或失败的分派".into(),
+                ));
+            }
+        }
+        for dep in &p.after {
+            if self.assignment_info(dep)?.task != task.id {
+                return Err(Error::InvalidParams(
+                    "after 只接受本任务中已有的分派".into(),
+                ));
+            }
+        }
+        for input in &p.inputs {
+            shared::relative_path(std::path::Path::new(&input.artifact))?;
+            let source = self.assignment_info(&input.from_assignment)?;
+            if source.task != task.id || source.state != AS::Done && !p.after.contains(&source.id) {
+                return Err(Error::InvalidParams(
+                    "输入必须来自本任务已完成或列入 after 的分派".into(),
                 ));
             }
         }
@@ -224,20 +254,12 @@ impl Orchestrator {
                         params![seq, replay_basis.as_ref().map(Value::to_string), id(request.as_str(), "c_")?])?;
                 }
                 let assignment = AssignmentId::from_seq(seq);
+                key.record(tx,assignment.as_str())?;
                 event.assignment = Some(assignment.clone());
                 Ok(assignment)
             },
         );
-        match (created, &p.request) {
-            (Err(Error::InvalidState(message)), Some(request)) => {
-                let info = request_on(&self.store.conn(), request)?;
-                match info.assignment {
-                    Some(assignment) => Ok((assignment, false)),
-                    None => Err(Error::InvalidState(message)),
-                }
-            }
-            (result, _) => result.map(|assignment| (assignment, true)),
-        }
+        created.map(|assignment| (assignment, true))
     }
     pub(super) async fn schedule_flow(&self) -> Result<()> {
         if self.router.is_stopping() {
@@ -310,7 +332,7 @@ impl Orchestrator {
                     continue;
                 }
                 if let Some(reason) = self.member_breaker(&task.team, a.member.as_str())? {
-                    self.queue_reason(&a, &format!("成员熔断:{reason}"))?;
+                    self.queue_reason(&a, &format!("breaker_open：{reason}"))?;
                     continue;
                 }
                 if let Err(error) = self.start_assignment(&task, &a).await {
@@ -350,6 +372,12 @@ impl Orchestrator {
     }
 
     fn queue_reason(&self, a: &AssignmentInfo, reason: &str) -> Result<()> {
+        let reason = if reason.starts_with("waiting_deps") || reason.starts_with("breaker_open") {
+            reason.to_owned()
+        } else {
+            format!("waiting_slot：{reason}")
+        };
+
         self.store.conn().execute(
             "UPDATE assignments SET wait_reason=? WHERE id=? AND state='queued'",
             params![reason, id(a.id.as_str(), "a_")?],
@@ -401,6 +429,68 @@ impl Orchestrator {
             .member(a.member.as_str())
             .ok_or_else(|| Error::Config("成员已从配置删除".into()))?;
         let p = self.assignment_params(&a.id)?;
+        let task_dir = self.dirs.task(&task.team, &task.id);
+        for dep in &p.after {
+            let source = self.assignment_info(dep)?;
+            if source.state != AS::Done {
+                let reason = format!("waiting_deps：{} {:?}", dep, source.state);
+                if source.state.is_terminal() && a.wait_reason.as_deref() != Some(&reason) {
+                    self.task_attention(
+                        task,
+                        AK::TaskWaiting,
+                        &reason,
+                        json!({"assignment":a.id,"dependency":dep}),
+                        &[("ack", "已读")],
+                    )?;
+                }
+                return self.queue_reason(a, &reason);
+            }
+        }
+        let mut input_paths = Vec::new();
+        for input in &p.inputs {
+            let upstream = self.assignment_info(&input.from_assignment)?;
+            let path = std::path::Path::new(&input.artifact);
+            let declared = {
+                let conn = self.store.conn();
+                let mut stmt=conn.prepare("SELECT DISTINCT j.value FROM events e, json_each(e.data,'$.report.artifacts') j
+                    WHERE e.assignment_id=? AND e.kind='assignment_reported'")?;
+                let mut entries = stmt.query([id(upstream.id.as_str(), "a_")?])?;
+                let mut found = false;
+                while let Some(entry) = entries.next()? {
+                    if path.starts_with(entry.get::<_, String>(0)?) {
+                        found = true;
+                        break;
+                    }
+                }
+                found
+            };
+            match shared::validate_artifact(&task_dir, &upstream.id, path) {
+                Ok(file) if declared => input_paths.push(format!(
+                    "{}：{} ({})",
+                    upstream.id,
+                    file.display(),
+                    upstream.report.map(|r| r.summary).unwrap_or_default()
+                )),
+                _ => {
+                    let reason = format!(
+                        "waiting_deps：{} 缺少已上报的产物 {}",
+                        upstream.id, input.artifact
+                    );
+                    if a.wait_reason.as_deref() != Some(&reason) {
+                        self.task_attention(
+                            task,
+                            AK::TaskWaiting,
+                            &reason,
+                            json!({"assignment":a.id}),
+                            &[("ack", "已读")],
+                        )?;
+                    }
+                    return self.queue_reason(a, &reason);
+                }
+            }
+        }
+        let artifact_dir = shared::artifact_dir(&task_dir, &a.id)?;
+
         let (preparing, reserved) =
             self.worktree_setup_slots(Some(&task.id), &task.team, &a.member);
         let active = self
@@ -542,7 +632,8 @@ impl Orchestrator {
                 WriteMode::Read => source.clone(),
                 WriteMode::Worktree => {
                     let (_, base) = self.base(task, crate::config::MANAGED_REPO)?;
-                    let path = if let Some(request) = &request {
+                    let dedicated = request.as_ref().filter(|r| r.envelope.kind.is_some());
+                    let path = if let Some(request) = dedicated {
                         self.dirs
                             .task(&task.team, &task.id)
                             .join("worktrees")
@@ -550,7 +641,7 @@ impl Orchestrator {
                     } else {
                         self.dirs.worktree(&task.team, &task.id, &instance)
                     };
-                    if request.is_none() {
+                    if dedicated.is_none() {
                         branch = Some(
                             previous
                                 .as_ref()
@@ -806,10 +897,22 @@ impl Orchestrator {
             memory: &memory,
             previous_result: previous_result.as_deref(),
         });
+        text.push_str(&format!(
+            "\n本分派交付目录：{}。上报 artifacts 使用该目录内的相对路径。",
+            artifact_dir.display()
+        ));
+        if !input_paths.is_empty() {
+            text.push_str(&format!(
+                "\n# 上游输入（只读参考）\n{}",
+                input_paths.join("\n")
+            ));
+        }
         if let Some(request) = &request {
             text.push_str(&format!(
-                "\n能力请求 {}（{}）的参数：{}。执行后用 report 回报结构化结果。",
-                request.id, request.capability, request.args
+                "\n委派信封 {}：{}。用 report_task 上报并填写 request_id={}。",
+                request.id,
+                serde_json::to_string(&request.envelope)?,
+                request.id
             ));
         }
         if a.session.is_some() {
@@ -875,7 +978,12 @@ impl Orchestrator {
         self.release_lease(a)?;
         Ok(next)
     }
-    pub(super) async fn report_flow(&self, caller: Caller, report: ReportParams) -> Result<()> {
+    pub(super) async fn report_flow(
+        &self,
+        caller: Caller,
+        generation: i64,
+        report: ReportParams,
+    ) -> Result<()> {
         let (session, task_id, aid) = match &caller {
             Caller::Member {
                 session,
@@ -886,7 +994,8 @@ impl Orchestrator {
         };
         let a = self.assignment_info(aid)?;
         let task = self.task_info(task_id)?;
-        if a.task != *task_id
+        if !self.router.is_current_generation(session, generation)
+            || a.task != *task_id
             || a.session.as_ref() != Some(session)
             || a.state != AS::Running
             || task.state.is_terminal()
@@ -894,20 +1003,11 @@ impl Orchestrator {
             return Err(Error::InvalidState("分派不是此成员当前运行中的工作".into()));
         }
         let task_dir = self.dirs.task(&task.team, &task.id);
+        if a.request != report.request_id {
+            return Err(Error::Denied("上报的 request_id 与当前分派绑定不符".into()));
+        }
         for artifact in &report.artifacts {
-            let path = PathBuf::from(artifact);
-            let path = if path.is_absolute() {
-                path
-            } else {
-                task_dir.join(path)
-            };
-            shared::validate_artifact(&task_dir, a.member.as_str(), &path)?;
-            let canonical = std::fs::canonicalize(&path)?;
-            if canonical.parent() != Some(std::fs::canonicalize(&task_dir)?.as_path())
-                || !canonical.is_file()
-            {
-                return Err(Error::Denied("产出文件必须是任务目录中的普通文件".into()));
-            }
+            shared::validate_artifact(&task_dir, aid, std::path::Path::new(artifact))?;
         }
         let next = match report.status {
             ReportStatus::Progress => a.state,
@@ -941,13 +1041,13 @@ impl Orchestrator {
         };
         let mut commit = None;
         let mut commit_intent = None;
-        if next.is_terminal() && a.mode == Some(WriteMode::Worktree) && a.request.is_none() {
-            let intent=self.intent("auto_commit",json!({"task":task.id,"assignment":aid,"cwd":self.assignment_cwd(&a)?,"message":report.summary,"report":report,"state":next}))?;
+        if next.is_terminal() && a.mode == Some(WriteMode::Worktree) && a.branch.is_some() {
+            let intent=self.intent("auto_commit",json!({"task":task.id,"assignment":aid,"session":session,"generation":generation,"cwd":self.assignment_cwd(&a)?,"message":report.summary,"report":report,"state":next}))?;
             commit_intent = Some(intent);
             commit = worktree::auto_commit(&self.assignment_cwd(&a)?, &report.summary).await?;
         }
-        self.mutate(self.event(&caller,&task,Some(a.id.clone()),EK::AssignmentReported,json!({"report":report,"state":next,"commit":commit})),|tx|{
-            if tx.execute("UPDATE assignments SET report=?,state=?,commit_sha=COALESCE(?,commit_sha),ended_at=CASE WHEN ? THEN ? ELSE ended_at END WHERE id=? AND state='running' AND NOT EXISTS(SELECT 1 FROM capability_requests WHERE assignment_id=assignments.id AND state<>'assigned')",params![serde_json::to_string(&report)?,name(&next)?,commit,next.is_terminal(),chrono::Utc::now().to_rfc3339(),id(aid.as_str(),"a_")?])?!=1{return Err(Error::InvalidState("分派在上报期间已结束".into()));}
+        self.mutate(self.event(&caller,&task,Some(a.id.clone()),EK::AssignmentReported,json!({"generation":generation,"report":report,"state":next,"commit":commit})),|tx|{
+            if tx.execute("UPDATE assignments SET report=?,state=?,commit_sha=COALESCE(?,commit_sha),ended_at=CASE WHEN ? THEN ? ELSE ended_at END WHERE id=? AND state='running' AND EXISTS(SELECT 1 FROM sessions WHERE id=assignments.session_id AND generation=? AND closed_at IS NULL) AND NOT EXISTS(SELECT 1 FROM capability_requests WHERE assignment_id=assignments.id AND state<>'assigned')",params![serde_json::to_string(&report)?,name(&next)?,commit,next.is_terminal(),chrono::Utc::now().to_rfc3339(),id(aid.as_str(),"a_")?,generation])?!=1{return Err(Error::InvalidState("分派在上报期间已结束".into()));}
             if let Some(intent) = commit_intent { tx.execute("DELETE FROM intents WHERE id=?", [intent])?; }
             Ok(())
         })?;
@@ -1035,8 +1135,12 @@ impl Orchestrator {
                     team.capabilities
                         .iter()
                         .filter(|c| c.allows(member))
-                        .map(|c| c.tool_name())
-                        .filter(|name| p.tools.as_ref().is_none_or(|tools| tools.contains(name)))
+                        .filter(|_| {
+                            p.tools
+                                .as_ref()
+                                .is_none_or(|tools| tools.iter().any(|n| n == "request_delegate"))
+                        })
+                        .map(|c| c.id.clone())
                         .collect()
                 })
                 .unwrap_or_default(),

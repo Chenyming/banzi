@@ -151,13 +151,7 @@ impl Orchestrator {
             if a.state == AS::Waiting {
                 self.change_assignment(&Caller::System, &a, AE::Woken, None)?;
             }
-            self.runtime
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .wake_queues
-                .entry(session.clone())
-                .or_default()
-                .push(wake);
+            self.enqueue_wake(session, &wake)?;
             self.flush_wakes(session).await?;
         }
         Ok(())

@@ -117,7 +117,13 @@ pub struct AssignParams {
     pub task: Option<TaskId>,
     /// 成员 ID,只能从项目组名单中选。
     pub member: MemberId,
-    /// 关联待分派的能力请求。
+    #[serde(default)]
+    pub after: Vec<AssignmentId>,
+    #[serde(default)]
+    pub inputs: Vec<ArtifactInput>,
+    pub idempotency_key: Option<String>,
+    /// 关联待分派的委派信封。
+    #[serde(rename = "request_id")]
     pub request: Option<CapabilityRequestId>,
     /// 任务说明:要做什么、背景、相关文件。成员看不到你的对话,说明要自足。
     pub brief: String,
@@ -190,6 +196,7 @@ impl CapabilityRequestState {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CapabilityRequestInfo {
+    pub envelope: DelegateParams,
     pub id: CapabilityRequestId,
     pub task: TaskId,
     pub requester: AssignmentId,
@@ -205,7 +212,7 @@ pub struct CapabilityRequestInfo {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum RequestResult {
-    Capability(CapabilityRequestInfo),
+    Capability(Box<CapabilityRequestInfo>),
     Command(ToolRequestInfo),
 }
 
@@ -216,8 +223,24 @@ pub enum LookupResult {
     Assignment(Box<AssignmentInfo>),
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeliveryDecision {
+    Delivered,
+    Undelivered,
+    Retry,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReviewDeliveryParams {
+    pub task: TaskId,
+    pub delivery_id: String,
+    pub decision: DeliveryDecision,
+    pub reason: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct SendMessageParams {
+    pub idempotency_key: Option<String>,
     pub assignment: AssignmentId,
     /// 补充说明,或对成员问题的回答。
     pub content: String,
@@ -286,16 +309,37 @@ pub struct RequestAccessParams {
 
 pub use crate::event::ReportStatus;
 
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ArtifactInput {
+    pub from_assignment: AssignmentId,
+    pub artifact: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DelegateParams {
+    pub summary: String,
+    pub brief: String,
+    pub done_criteria: String,
+    pub result_format: Option<String>,
+    #[serde(default)]
+    pub refs: Vec<String>,
+    pub target_hint: Option<String>,
+    pub kind: Option<String>,
+    pub args: Option<serde_json::Value>,
+}
+
 /// 唯一的上报途径;系统不解析回复文本(R-TASK-7)。
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ReportParams {
+    pub request_id: Option<CapabilityRequestId>,
     pub status: ReportStatus,
     /// 一句话总结;分派结束时用作自动提交的提交信息。
     pub summary: String,
     /// 结构化结果,按分派说明里的结果格式填写。
     #[serde(default)]
     pub result: serde_json::Value,
-    /// 产出文件:放在任务目录下,文件名以你的成员名开头。
+    /// 产出文件:相对于本分派交付目录的文件或子目录。
     #[serde(default)]
     pub artifacts: Vec<String>,
 }
@@ -352,6 +396,8 @@ pub struct TaskInfo {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AssignmentInfo {
+    pub after: Vec<AssignmentId>,
+    pub inputs: Vec<ArtifactInput>,
     pub id: AssignmentId,
     pub task: TaskId,
     pub member: MemberId,
@@ -398,6 +444,7 @@ pub struct ToolRequestInfo {
 /// `status` / `tasks/get` 的返回:任务树(分派、工具请求、待处理项、驱动方)。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TaskTree {
+    pub deliveries: Vec<crate::event::Delivery>,
     pub task: TaskInfo,
     pub assignments: Vec<AssignmentInfo>,
     pub capability_requests: Vec<CapabilityRequestInfo>,

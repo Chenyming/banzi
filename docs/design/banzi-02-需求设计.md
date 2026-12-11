@@ -29,7 +29,7 @@
 1. 我在编辑器中对项目组 `zed` 的 superagent 说"把会话改名同步到所有客户端"。系统新建任务和任务工作区。
 2. superagent 读项目组信息和记忆,提交计划。我在 App 上批准。
 3. superagent 分派 `server-dev` 实现服务端、`android-dev` 实现客户端。系统为两者各建 worktree 和分支,启动成员会话。
-4. `server-dev` 调用项目组的 `request_build`。banzi 通知 superagent，由 superagent 把请求分派给 `server-build`。该成员在自己配置的源码目录执行编译，banzi 回送目录、可确认的源码状态、退出码和日志。若任务要求验证指定提交，`server-dev` 可先提交 `request_checkout`，由 superagent 另行分派，再提交引用检出结果的编译请求。
+4. `server-dev` 调用 `request_delegate`，传入 `kind="build"` 和构建参数。banzi 通知 superagent，由 superagent 把请求分派给 `server-build`。该成员在自己配置的源码目录执行编译，banzi 回送目录、可确认的源码状态、退出码和日志。若任务要求验证指定提交，`server-dev` 可先通过同一接口提交 `kind="checkout"` 的请求，由 superagent 另行分派，再提交引用检出结果的编译请求。
 5. `server-dev` 上报完成。系统在它的分支上自动提交,唤醒 superagent。
 6. superagent 分派 `reviewer` 审查两个分支的 diff。审查提出问题,superagent 续接 `server-dev` 的上一次分派让它修改。
 7. superagent 提出合并,顺序为服务端、客户端。我在 App 上确认,系统逐个合并并跑 `check`。
@@ -71,7 +71,7 @@
 | R-TASK-4 | 分派异步返回;成员进入终态、受阻或提问时唤醒 superagent;唤醒消息标注为"系统",被唤醒方忙时合并为一条 | 2a | 两个成员同时完成时 superagent 只收到一条合并消息 |
 | R-TASK-5 | `assign` 可以续接同一成员实例在本任务中的上一次分派,保留会话上下文和分支 | 2a | 审查后修改的场景能看到上一次的对话 |
 | R-TASK-6 | 驱动方(我或 superagent)用 `finish(总结)` / `fail(原因)` 结束任务。未终态的分派和能力请求须先取消或等待。我可以随时取消任务 | 2a | 任务状态机的每条边都可触发 |
-| R-TASK-7 | 结果靠 `report_task` 结构化上报,不解析回复文本;产出文件放任务共享目录,文件名以成员名开头 | 2a | 成员未调用 `report_task` 时分派不进入完成 |
+| R-TASK-7 | 成员通过 `report_task` 上报进展、受阻、完成或失败。产物路径相对于本分派的 `artifacts/<assignment_id>/` | 2a | 轮次结束、进展或受阻均不构成完成；通过校验的 `done` / `failed` 上报关闭关联信封 |
 | R-TASK-8 | 任务模板:成员范围 + 带参数的提示词 + 可选的参考流程(R-TASK-16),一键发起 | 2b | 模板任务可从 CLI 和 App 发起 |
 | R-TASK-9 | 一个项目组可以同时进行多个任务,超过并发上限时排队 | 2a | 第 N+1 个任务显示排队 |
 | R-TASK-10 | superagent 不读成员全文,只拿结构化结果;需要时用 `read_transcript` 读一段 | 2a | superagent 上下文不随成员输出线性增长 |
@@ -93,7 +93,7 @@
 | R-TOOL-4 | 同一实例同一时间只执行一个命令工具;需要独占的外部资源通过 `max_instances = 1` 的成员串行 | 2a | 并发调用排队 |
 | R-TOOL-5 | 每个任务的工具调用次数上限;可选的超时,默认不限时 | 2a | 超限返回错误 |
 | R-TOOL-6 | 工具请求显示在任务树中调用方的下面,superagent 可见、可取消;多次失败才唤醒 superagent | 2b | App 和 `banzi status` 中可见 |
-| R-TOOL-7 | 项目组配置声明成员具备的能力以及提供给成员的请求列表、请求权限、参数和结果格式。成员共享委派规则，系统按分派权限提供工具 | 2a | 两个获准成员收到同名、同参数的工具。通过配置可以新增、移除或调整请求工具 |
+| R-TOOL-7 | 项目组配置声明成员具备的能力以及提供给成员的请求列表、请求权限、参数和结果格式。成员共享委派规则，系统按分派权限提供工具 | 2a | 两个获准成员使用同一个 `request_delegate`。调整能力目录后，按新的 `kind` 授权与 `args` 格式校验请求 |
 | R-TOOL-8 | banzi 受理请求，默认通知当前驱动方，由我或 superagent 指定执行成员。banzi 校验权限、关联分派并回送结构化结果。按历史代分派由 R-TOOL-12 控制 | 2a | 代分派关闭时，只有一名合格成员也等待分派。调用方直接执行构建被拒绝 |
 | R-TOOL-9 | 编译使用执行成员配置的路径、工作区模式和工具，支持直接使用登记源码目录和在 worktree 中执行。取消或超时停止关联执行，等待释放执行所需的任务名额 | 2a | 不传提交也能构建配置目录里的源码。`max_workers = 1` 时，调用方结束本轮后执行方能启动。取消后不会回送成功 |
 | R-TOOL-10 | 任务树显示能力请求及关联的执行分派，支持查状态和取消。daemon 中断后保留请求与分派的关联 | 2b | 能定位原调用与执行日志。重启后在途请求标记中断，无自动重复执行 |
@@ -109,7 +109,7 @@
 | R-WS-3 | 普通 worktree 分派结束时，系统在成员分支上自动提交改动，提交信息含任务和分派 | 2a | 普通 worktree 分派结束后分支无未提交改动 |
 | R-WS-4 | `diff(分派)` 返回分支相对基准分支的改动;审查类成员可以把被审分支的 worktree 以只读方式加入目录列表 | 2a | reviewer 能读到被审文件 |
 | R-WS-5 | 合并:superagent `propose_merge(分派列表, 顺序)` → 我确认 → 系统在项目组受管仓库 `repo/` 中按顺序 `merge --no-ff`;我驱动时 `merge` 直接执行。每次合并后运行仓库登记的 `check` 命令;冲突或 check 失败时停下通知我,不回滚 | 2a | 两个分支的合并顺序与提议一致 |
-| R-WS-6 | 任务共享文件:`PLAN.md` 只由驱动方通过 `shared_write` 维护(我用 `tasks plan-write`),被改动时提醒;其余文件平铺,文件名以成员名开头 | 2a | 外部改动 `PLAN.md` 后系统提醒 |
+| R-WS-6 | 任务共享文件:`PLAN.md` 只由驱动方通过 `shared_write` 维护(我用 `tasks plan-write`),被改动时提醒;正式产物按分派存入 `artifacts/<assignment_id>/`，通过 `assign.inputs` 只读引用 | 2a | 外部改动 `PLAN.md` 后系统提醒，同成员两次分派可交付同名文件 |
 | R-WS-7 | 构建缓存按成员实例放在项目组层,跨任务复用;超出磁盘上限时按最久未用清理 | 2a | 新任务的 worktree 增量编译 |
 | R-WS-8 | `direct` 模式使用独占租约。支持开始和结束检查点及 `require_clean` 选项，检查点适用于 Git 目录 | 2a 租约，2b 检查点和选项 | 同一目录中的检出、构建和其他直接写入分派串行 |
 | R-WS-9 | 多任务共享外部资源:每个实例固定的 `BANZI_INSTANCE`、`BANZI_PORT_BASE` 环境变量;任务 ID 通过首条 prompt 和 `team_info` 提供 | 2b | 两个任务同时跑测试不抢端口 |
@@ -137,7 +137,7 @@
 | R-LIM-3 | 每个分派:轮次上限、墙钟上限;超出时分派标记失败并通知驱动方(唤醒 superagent,或进入待处理项) | 2a | 循环的成员在上限处被停下 |
 | R-LIM-4 | 每个工具:每任务调用次数、可选超时 | 2a | — |
 | R-LIM-5 | 费用只在 agent 报告 `usage_updated` 时统计;超出时暂停而不是失败 | 2b | — |
-| R-LIM-6 | 普通成员可请求获准的能力，执行分派最多一层。编排工具仅由驱动方使用 | 2a | 普通成员看不到编排工具。能力执行分派不能继续发能力请求 |
+| R-LIM-6 | 普通成员通过 `request_delegate` 提交协助或获准的能力请求，信封执行分派最多一层。编排工具仅由驱动方使用 | 2a | 普通成员看不到编排工具。信封执行分派不能继续请求委派 |
 
 ### 2.7 技能
 
@@ -302,7 +302,7 @@ CLI 是开发期间的主要操作方式,App 能做的审批和查看都要有 C
 superagent ● 等待成员结果 · 3 分钟前
  上一步:分派给 server-dev、reviewer
 ────────────────────────────────────────────────────
-server-dev-1 ◐ 等待能力结果 request_build
+server-dev-1 ◐ 等待能力结果 kind=build
  └ build → server-build-1 ● 执行中 1:05
 android-dev-1 ◐ 等待工具结果 test(app)
 reviewer-1 ○ 排队 等 server-dev 完成

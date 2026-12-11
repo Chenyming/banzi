@@ -141,7 +141,7 @@ public_url = ${JSON.stringify(endpoint)}
   ] }))
   await writeFile(join(config, 'builder.json'), JSON.stringify({ version: 2, turns: [
     { steps: [{ type: 'message', text: '成员分派已接收。' }] },
-    { steps: [{ type: 'tool', name: 'report', arguments: { status: 'done', summary: '测试改动完成' } }] },
+    { steps: [{ type: 'tool', name: 'report_task', arguments: { status: 'done', summary: '测试改动完成' } }] },
   ] }))
   await writeFile(join(config, 'teams', 'banzi.toml'), `
 name = "banzi"
@@ -199,6 +199,7 @@ role = "memory_curator"
   await shot(page, 'login.png')
   await page.getByLabel('设备连接链接').fill(device.link)
   await page.getByRole('button', { name: '连接工作台' }).click()
+  await page.locator('.sidebar-foot').getByText(execFileSync(cliPath, ['--version'], { encoding: 'utf8' }).trim(), { exact: true }).waitFor()
   await page.getByRole('heading', { name: 'Teams 状态' }).waitFor()
   await page.getByRole('heading', { name: 'banzi', exact: true }).waitFor()
   const globalPath = join(config, 'config.toml')

@@ -98,7 +98,7 @@ TMPDIR="$PWD/docs/tmp" TEMP="$PWD/docs/tmp" TMP="$PWD/docs/tmp" \
 
 ```json
 {
-  "type": "tool", "name": "report", "arguments": {"status": "done"},
+  "type": "tool", "name": "report_task", "arguments": {"status": "done"},
   "echo_result": true,
   "on_success": [{"type": "message", "text": "工具成功"}],
   "on_error": [{"type": "message", "text": "工具失败"}]

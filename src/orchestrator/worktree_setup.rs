@@ -106,7 +106,7 @@ impl Orchestrator {
             let conn = self.store.conn();
             let tx = conn.unchecked_transaction()?;
             if tx.execute(
-                "UPDATE assignments SET wait_reason='worktree 初始化中'
+                "UPDATE assignments SET wait_reason='waiting_setup：worktree 初始化中'
                  WHERE id=? AND state='queued' AND task_id IN (SELECT id FROM tasks WHERE state='running')",
                 [assignment_seq],
             )? == 0 {

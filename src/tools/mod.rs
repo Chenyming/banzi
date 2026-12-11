@@ -72,17 +72,41 @@ impl ToolService {
 
     /// 适配器送上来的一次工具调用:执行并把结果交还给适配器。
     /// 出错也要回答(`is_error`),否则 agent 那边的调用会一直挂着。
-    pub async fn on_tool_call(&self, session: &SessionId, request: ToolCallRequest) {
-        let result = self.run(session, &request.name, request.arguments).await;
-        // 适配器已经不在等了(会话结束)就丢掉结果。
-        let _ = request.responder.send(result);
-    }
-
-    async fn run(&self, session: &SessionId, name: &str, arguments: Value) -> ToolCallResult {
-        match self.call(session, name, arguments).await {
+    pub(crate) async fn on_tool_call(
+        &self,
+        session: &SessionId,
+        generation: i64,
+        caller: Result<Caller>,
+        request: ToolCallRequest,
+    ) {
+        let outcome = match (request.name.as_str(), caller) {
+            (catalog::REPORT, Ok(caller)) => match parse(request.arguments) {
+                Ok(params) => self
+                    .orchestrator
+                    .report_at(caller, generation, params)
+                    .await
+                    .map(|_| Value::Null),
+                Err(error) => Err(error),
+            },
+            (catalog::REQUEST_DELEGATE, Ok(caller)) => match parse(request.arguments) {
+                Ok(params) => self
+                    .orchestrator
+                    .request_delegate_at(caller, generation, params)
+                    .await
+                    .map(|request| json!({"request_id": request.id})),
+                Err(error) => Err(error),
+            },
+            (catalog::REPORT | catalog::REQUEST_DELEGATE, Err(error)) => Err(error),
+            _ if !self.router.is_current_generation(session, generation) => {
+                Err(Error::Denied("会话代次已失效".into()))
+            }
+            _ => self.call(session, &request.name, request.arguments).await,
+        };
+        let result = match outcome {
             Ok(value) => ToolCallResult::ok(&value),
             Err(error) => ToolCallResult::error(error.to_string()),
-        }
+        };
+        let _ = request.responder.send(result);
     }
 
     // ---- 转接投递 ----
@@ -107,6 +131,9 @@ impl ToolService {
 
     /// 握手时校验转接程序带来的凭据。
     pub fn verify(&self, _session: &SessionId, _token: &str) -> Result<()> {
+        self.verify_hash(_session, &crate::store::devices::token_hash(_token))
+    }
+    pub(crate) fn verify_hash(&self, _session: &SessionId, expected: &str) -> Result<()> {
         use rusqlite::OptionalExtension;
         let hash: Option<Option<String>> = self
             .orchestrator
@@ -118,10 +145,7 @@ impl ToolService {
                 |r| r.get(0),
             )
             .optional()?;
-        if hash
-            .flatten()
-            .is_some_and(|hash| crate::store::devices::matches_token(&hash, _token))
-        {
+        if hash.flatten().is_some_and(|hash| hash == expected) {
             Ok(())
         } else {
             Err(Error::Unauthorized)
@@ -159,7 +183,10 @@ impl ToolService {
                 name,
                 arguments,
             } => {
-                let result = self.run(session, &name, arguments).await;
+                let result = match self.call(session, &name, arguments).await {
+                    Ok(value) => ToolCallResult::ok(&value),
+                    Err(error) => ToolCallResult::error(error.to_string()),
+                };
                 Some(mcp_frame::call_reply(&id, &result))
             }
         }
@@ -168,7 +195,7 @@ impl ToolService {
     // ---- 共用 ----
 
     /// 会话 → 调用方身份。从 `sessions` 和 `assignments` 表查:角色、任务、当前分派。
-    fn caller(&self, _session: &SessionId) -> Result<Caller> {
+    pub(crate) fn caller(&self, _session: &SessionId) -> Result<Caller> {
         let info = self.router.get_session(_session)?;
         match (info.role, info.task, info.assignment) {
             (crate::host::SessionRole::Superagent, Some(task), _) => Ok(Caller::Superagent {
@@ -268,20 +295,9 @@ impl ToolService {
         }
         let caller = self.caller(session)?;
         let orch = &self.orchestrator;
-        if let Some(capability) = name.strip_prefix("request_") {
-            let info = self.router.get_session(session)?;
-            if self
-                .config
-                .current()
-                .team(&info.team)?
-                .capability(capability)
-                .is_some()
-            {
-                return json_of(
-                    orch.request_capability(caller, capability, arguments)
-                        .await?,
-                );
-            }
+        if name == c::REQUEST_DELEGATE {
+            let request = orch.request_delegate(caller, parse(arguments)?).await?;
+            return Ok(serde_json::json!({"request_id":request.id}));
         }
         // 按会话填入 task;入口层保证进入 orchestrator 时 task 为 Some(见 ops.rs 开头的说明)。
         let with_task = |mut arguments: Value| -> Value {

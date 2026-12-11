@@ -45,7 +45,7 @@ pub enum SessionRole {
 /// `Permission` / `Question` / `TurnEnded` / `Exited` → orchestrator(再由它驱动 router);
 /// `ToolCall` → tools。
 pub trait SessionSink: Send + Sync + 'static {
-    fn on_event(&self, session: &SessionId, event: EngineEvent);
+    fn on_event(&self, session: &SessionId, generation: i64, event: EngineEvent);
     fn flush(&self) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
         Box::pin(async {})
     }
@@ -100,6 +100,7 @@ pub struct InstanceInfo {
 }
 
 struct Running {
+    generation: i64,
     team: TeamId,
     instance: InstanceId,
     /// 异步锁:prompt / cancel 要跨 await 持有会话。
@@ -318,23 +319,27 @@ impl Host {
                 return Err(error.into());
             }
         }
-        if let Some(store) = self.store.get() {
-            store.conn().execute(
-                "UPDATE sessions SET launch_signature=?,tool_schema=?,settings=? WHERE id=?",
+        let generation = if let Some(store) = self.store.get() {
+            store.conn().query_row(
+                "UPDATE sessions SET launch_signature=?,tool_schema=?,settings=?,generation=generation+1 WHERE id=? RETURNING generation",
                 rusqlite::params![
                     definition,
                     serde_json::to_string(&tools)?,
                     serde_json::to_string(&settings)?,
                     crate::store::seq_of(request.session.as_str())
                 ],
-            )?;
-        }
+                |row| row.get::<_,i64>(0),
+            )?
+        } else {
+            0
+        };
         self.running
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(
                 request.session.clone(),
                 Running {
+                    generation,
                     team: request.team.clone(),
                     instance: request.instance.clone(),
                     session: Arc::new(tokio::sync::Mutex::new(session)),
@@ -356,7 +361,7 @@ impl Host {
             while let Some(event) = receiver.recv().await {
                 let exited = matches!(event, EngineEvent::Exited { .. });
                 if let Some(sink) = &sink {
-                    sink.on_event(&session_id, event);
+                    sink.on_event(&session_id, generation, event);
                 }
                 if exited {
                     break;
@@ -367,12 +372,17 @@ impl Host {
             {
                 let _ = store
                     .conn()
-                    .execute("DELETE FROM instances WHERE session_id=?", [id]);
+                    .execute("DELETE FROM instances WHERE session_id=?1 AND EXISTS(SELECT 1 FROM sessions WHERE id=?1 AND generation=?2)", [id,generation]);
             }
-            running
+            let mut running = running
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .remove(&session_id);
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if running
+                .get(&session_id)
+                .is_some_and(|entry| entry.generation == generation)
+            {
+                running.remove(&session_id);
+            }
         });
         let mut pumps = self
             .pumps
@@ -403,6 +413,23 @@ impl Host {
     /// 除 router 之外的模块不要直接调这个方法。
     pub async fn prompt(&self, session: &SessionId, prompt: Prompt) -> Result<()> {
         self.session(session)?.lock().await.prompt(prompt).await
+    }
+
+    pub(crate) async fn prompt_at(
+        &self,
+        session: &SessionId,
+        generation: i64,
+        prompt: Prompt,
+    ) -> Result<()> {
+        let handle = self
+            .running
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(session)
+            .filter(|entry| entry.generation == generation)
+            .map(|entry| entry.session.clone())
+            .ok_or_else(|| Error::InvalidState("投递目标会话代次已失效".into()))?;
+        handle.lock().await.prompt(prompt).await
     }
 
     pub async fn cancel(&self, session: &SessionId) -> Result<()> {

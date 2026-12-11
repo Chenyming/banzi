@@ -117,7 +117,7 @@ role = "memory_curator"
 
 # ---- 项目组能力目录(第 4.3 节)----
 [[capabilities]]
-id = "build"                      # 生成 request_build
+id = "build"                      # 使用 request_delegate 的 kind="build"
 description = "请求构建执行成员配置的服务端源码。可引用已完成的检出请求。返回请求 ID，结果由 banzi 回送"
 requesters = ["server-dev", "reviewer"]
 input_schema = { type = "object", required = ["target"], additionalProperties = false, properties = { target = { enum = ["acp_mux"] }, checkout_request = { type = "string" } } }
@@ -127,7 +127,7 @@ timeout_minutes = 20              # 从受理起算，包含排队
 max_calls_per_task = 20
 
 [[capabilities]]
-id = "checkout"                   # 生成 request_checkout
+id = "checkout"                   # 使用 request_delegate 的 kind="checkout"
 description = "请求在配置好的构建源码目录检出授权的 Git 提交。返回请求 ID，成功后可交给编译请求引用"
 requesters = ["server-dev"]
 input_schema = { type = "object", required = ["revision"], additionalProperties = false, properties = { revision = { type = "string" } } }

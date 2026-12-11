@@ -10,6 +10,13 @@ use rusqlite::params;
 use serde_json::json;
 
 pub async fn recover_on_start(orch: &Orchestrator) -> Result<usize> {
+    {
+        let conn = orch.store.conn();
+        let tx = conn.unchecked_transaction()?;
+        tx.execute("UPDATE session_prompts SET state='uncertain',reason='daemon 重启，投递结果待核查' WHERE state='in_flight'",[])?;
+        tx.execute("UPDATE session_prompts SET state='fenced',reason='原会话已结束' WHERE state IN ('pending','queued')",[])?;
+        orch.router.commit_deliveries(tx)?;
+    }
     orch.reconcile_local_intents().await?;
     orch.store.conn().execute("UPDATE curator_runs SET state='failed',error='daemon 重启中断整理' WHERE state IN ('starting','running')",[])?;
     let mut interrupted = 0;
@@ -188,12 +195,23 @@ impl Orchestrator {
                         let a = self.assignment_info(&aid)?;
                         if a.state.is_terminal() && a.state != AS::Interrupted { return Ok(true); }
                         let report: ReportParams = serde_json::from_value(data["report"].clone())?;
+                        if let Some(generation) = data["generation"].as_i64() {
+                            let Some(session) = a.session.as_ref() else { return Ok(false); };
+                            if data["session"].as_str() != Some(session.as_str()) ||
+                                !self.router.is_current_generation(session, generation) || report.request_id != a.request {
+                                return Ok(false);
+                            }
+                        }
+                        if let Some(request) = &a.request
+                            && super::capabilities::request_on(&self.store.conn(), request)?.state != CapabilityRequestState::Assigned {
+                            return Ok(false);
+                        }
                         let state: AS = serde_json::from_value(data["state"].clone())?;
                         if !matches!(state,AS::Done|AS::Failed) { return Ok(false); }
                         let cwd = self.assignment_cwd(&a)?;
                         crate::workspace::worktree::auto_commit(&cwd,&report.summary).await?;
                         let commit = crate::workspace::git::run_ok(&cwd,&["rev-parse","HEAD"]).await?.trim().to_owned();
-                        self.mutate(self.event(&Caller::System,&task,Some(aid.clone()),EK::AssignmentReported,json!({"report":report,"state":state,"commit":commit,"recovered":true})), |tx| {
+                        self.mutate(self.event(&Caller::System,&task,Some(aid.clone()),EK::AssignmentReported,json!({"report":report,"state":state,"commit":commit,"recovered":true,"generation":data["generation"]})), |tx| {
                             tx.execute("UPDATE assignments SET report=?,state=?,commit_sha=?,ended_at=? WHERE id=?",params![serde_json::to_string(&report)?,name(&state)?,commit,chrono::Utc::now().to_rfc3339(),id(aid.as_str(),"a_")?])?;
                             tx.execute("DELETE FROM intents WHERE id=?",[intent])?;
                             Ok(())

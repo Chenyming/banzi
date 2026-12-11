@@ -66,7 +66,8 @@ pub const PROPOSE_MERGE: &str = "propose_merge";
 pub const FINISH_TASK: &str = "finish_task";
 pub const FAIL_TASK: &str = "fail_task";
 // 成员的工具名。
-pub const REPORT: &str = "report";
+pub const REPORT: &str = "report_task";
+pub const REQUEST_DELEGATE: &str = "request_delegate";
 pub const TEAM_INFO: &str = "team_info";
 // 两者都有。
 pub const MEMORY_SEARCH: &str = "memory_search";
@@ -163,24 +164,22 @@ pub fn member_tools(
             });
         }
     }
-    if !executing_request {
-        for capability in team
+    if !executing_request
+        && narrowed_tools.is_none_or(|names| names.iter().any(|n| n == REQUEST_DELEGATE))
+    {
+        let kinds = team
             .capabilities
             .iter()
-            .filter(|capability| capability.allows(member))
-        {
-            let name = capability.tool_name();
-            if narrowed_tools.is_none_or(|tools| tools.contains(&name)) {
-                tools.push(ToolSpec {
-                    name,
-                    description: format!(
-                        "{}。发起后返回请求编号，结束本轮可让出名额，最终结果由系统送回。",
-                        capability.description
-                    ),
-                    input_schema: capability.input_schema.clone(),
-                });
-            }
-        }
+            .filter(|c| c.allows(member))
+            .map(|c| format!("{}：{}；args {}", c.id, c.description, c.input_schema))
+            .collect::<Vec<_>>();
+        tools.push(tool::<DelegateParams>(
+            REQUEST_DELEGATE,
+            &format!(
+                "向任务板申请协助。能力请求可用条目：{}。成功后返回 request_id。",
+                kinds.join("；")
+            ),
+        ));
     }
     if is_review {
         tools.push(tool::<AssignmentRef>(DIFF, "被审查分派的代码改动。"));
@@ -261,7 +260,7 @@ mod tests {
         assert_eq!(
             names,
             [
-                "report",
+                "report_task",
                 "team_info",
                 "check",
                 "memory_search",

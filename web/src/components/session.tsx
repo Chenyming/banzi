@@ -1,3 +1,4 @@
+import { Mailbox } from './delivery'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { Bot, ChevronDown, GitBranch, Maximize2, Minimize2, Pencil, Send, Square, Terminal } from 'lucide-react'
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
@@ -111,12 +112,14 @@ const EventRow = memo(function EventRow({ row, cwd, taskDir, actions, attached, 
       return <div className="event-card stack">
         <span className="row"><strong>成员上报</strong><Status state={event.status} /></span>
         <RichText text={event.summary} cwd={cwd} open={actions.openFile} />
-        {filePaths(event.artifacts ?? [], taskDir, actions.openFile)}
+        {filePaths(event.artifacts ?? [], taskDir && `${taskDir}/artifacts/${event.assignment_id}`, actions.openFile)}
         {event.result != null && <details className="detail"><summary>结构化结果</summary><pre className="payload">{display(event.result)}</pre></details>}
       </div>
-    case 'capability_request_updated':
+    case 'delivery_state_changed':
+      return <details className="detail"><summary>投递 {event.delivery_id} <Status state={event.state} /></summary><p>{event.preview}</p><small>代次 {event.generation} · {event.turn_id} {event.reason}</small></details>
+    case 'delegate_envelope_updated':
       return <div className="event-card stack">
-        <span className="row"><strong>能力请求</strong><code>{event.capability}</code><Status state={event.status} /></span>
+        <span className="row"><strong>委派请求</strong><code>{event.kind ?? "协助"}</code><Status state={event.status} /></span>
         {event.executor_member && <span className="muted">{event.executor_member} · {event.executor_assignment}</span>}
         {event.summary && <p>{event.summary}</p>}{filePaths([event.log_path], taskDir, actions.openFile)}
       </div>
@@ -409,9 +412,10 @@ export const SessionPanel = memo(function SessionPanel({ id, title, assignment, 
   </section>
 })
 
-export function Agents({ task, assignments, selected, select, actions }: {
-  task: Task; assignments: Assignment[]; selected?: string; select: (id?: string) => void; actions: AttentionActions
+export function Agents({ task, assignments, selected, select, actions, tree }: {
+  tree: import('../protocol/types').TaskTree; task: Task; assignments: Assignment[]; selected?: string; select: (id?: string) => void; actions: AttentionActions
 }) {
+  const views=useData(s=>s.sessions)
   const unique = new Map(assignments.flatMap(assignment => assignment.session ? [[assignment.session, assignment] as const] : []))
   const panels = [
     ...(task.superagent_session ? [{ id: task.superagent_session, name: 'superagent', assignment: undefined }] : []),
@@ -420,15 +424,27 @@ export function Agents({ task, assignments, selected, select, actions }: {
   if (!panels.length) return <Blank>{task.state === 'new' ? '任务排队中，获得 Slots 后会启动 superagent。' : '当前任务尚无可查看的会话。'}</Blank>
   const current = panels.some(item => item.id === selected) ? selected : undefined
   return <div className="agents-view stack">
-    <div className="agents-nav row" role="group" aria-label="选择 Agent">
-      <Button variant="ghost" aria-pressed={!current} onClick={() => select(undefined)}>全部平铺</Button>
-      {panels.map(item => <Button key={item.id} variant="ghost" aria-pressed={item.id === current} onClick={() => select(item.id)}>{item.name}</Button>)}
-    </div>
     <div className={`agents-grid ${current ? 'focused' : ''}`}>
       {panels.map(item => <div hidden={!!current && current !== item.id} key={item.id}>
         <SessionPanel id={item.id} title={item.name} assignment={item.assignment} task={task}
           actions={actions} expanded={current === item.id} focus={() => select(current === item.id ? undefined : item.id)} />
+        <Mailbox task={task.id} deliveries={tree.deliveries.filter(d => d.session_id === item.id)} />
       </div>)}
     </div>
+    <nav className="agents-nav row worker-dock" aria-label="成员工作台">
+      <Button variant="ghost" aria-pressed={!current} onClick={() => select(undefined)}>全部平铺</Button>
+      {panels.map(item => {
+        const deliveries=tree.deliveries.filter(d=>d.session_id===item.id)
+        const latest=deliveries.find(d=>d.state==='uncertain') ?? deliveries.at(-1)
+        const usage=views[item.id]?.stream.turnUsage ?? views[item.id]?.stream.totalUsage
+        const attention=tree.attention.filter(a=>a.session===item.id && !a.resolution).length
+        const requests=tree.capability_requests.filter(r=>r.state==='pending' && (!item.assignment || r.requester===item.assignment.id)).length
+        return <Button key={item.id} variant="ghost" aria-pressed={item.id === current} onClick={() => select(item.id)}>
+          {item.name} {item.assignment && <Status state={item.assignment.state} />} {latest && <Status state={latest.state}/>}
+          {usage?.context_used != null && usage.context_window ? <small>上下文 {Math.round(100*usage.context_used/usage.context_window)}%</small> : null}
+          {(attention+requests)>0 && <small>{attention+requests} 待处理</small>}
+        </Button>
+      })}
+    </nav>
   </div>
 }
