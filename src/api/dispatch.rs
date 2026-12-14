@@ -135,9 +135,11 @@ pub async fn dispatch(
         && matches!(
             method,
             m::SESSIONS_CREATE
+                | m::SESSIONS_REOPEN
                 | m::SESSIONS_PROMPT
                 | m::TASKS_CREATE
                 | m::TASKS_SET_ASSIGNMENT_REPLAY
+                | m::TASKS_EDIT_BOARD
                 | m::TASKS_ASSIGN
                 | m::TASKS_HAND_OVER
                 | m::TASKS_RECOVER
@@ -198,7 +200,6 @@ pub async fn dispatch(
             let params: TaskRef = parse(params)?;
             json(orch.cancel_task(me(), params.task).await?)
         }
-        m::TASKS_APPROVE_PLAN => json(orch.approve_plan(me(), parse(params)?).await?),
         m::TASKS_TAKE_OVER => {
             let params: TaskRef = parse(params)?;
             json(orch.take_over_task(me(), params.task).await?)
@@ -210,8 +211,11 @@ pub async fn dispatch(
             json(orch.trace(params.task).await?)
         }
         m::TASKS_RECOVER => {
-            let params: TaskRef = parse(params)?;
-            json(orch.recover_task(me(), params.task).await?)
+            let params: RecoverParams = parse(params)?;
+            json(
+                orch.recover_task_flow(me(), params.task, params.allow_fresh)
+                    .await?,
+            )
         }
         m::TASKS_EXPORT | m::TASKS_ARCHIVE => {
             let params: TaskRef = parse(params)?;
@@ -238,7 +242,19 @@ pub async fn dispatch(
         m::TASKS_SET_ASSIGNMENT_REPLAY => {
             json(orch.set_assignment_replay(me(), parse(params)?).await?)
         }
-        m::TASKS_ASSIGN => json(orch.assign(me(), parse(params)?).await?),
+        m::TASKS_VALIDATE_BOARD => json(orch.validate_board(me(), parse(params)?)?),
+        m::TASKS_EDIT_BOARD => json(orch.edit_board(me(), parse(params)?).await?),
+        m::TASKS_ASSIGN => {
+            if ["skills", "tools", "add_dirs", "workdir"]
+                .iter()
+                .any(|key| params.get(key).is_some())
+            {
+                return Err(Error::InvalidParams(
+                    "技能、工具和目录由成员配置决定".into(),
+                ));
+            }
+            json(orch.assign_card(me(), parse(params)?).await?)
+        }
         m::TASKS_REVIEW_DELIVERY => json(orch.review_delivery(me(), parse(params)?).await?),
         m::TASKS_SEND_MESSAGE => json(orch.send_message(me(), parse(params)?).await?),
         m::TASKS_CANCEL_TOOL => json(orch.cancel_request(me(), parse(params)?).await?),
@@ -246,7 +262,10 @@ pub async fn dispatch(
         m::TASKS_GET_RESULT => json(orch.lookup_result(me(), parse(params)?).await?),
         m::TASKS_READ_TRANSCRIPT => json(orch.read_transcript(me(), parse(params)?).await?),
         m::TASKS_DIFF => json(orch.diff(me(), parse(params)?).await?),
-        m::TASKS_SHARED_WRITE => json(orch.shared_write(me(), parse(params)?).await?),
+        m::TASKS_CLEANUP_WORKTREES => json(
+            orch.cleanup_worktrees(me(), parse::<TaskRef>(params)?.task)
+                .await?,
+        ),
         m::TASKS_MERGE => json(orch.merge(me(), parse(params)?).await?),
         m::TASKS_FINISH => json(orch.finish(me(), parse(params)?).await?),
         m::TASKS_FAIL => json(orch.fail(me(), parse(params)?).await?),
@@ -297,6 +316,13 @@ pub async fn dispatch(
         m::SESSIONS_CANCEL => {
             let params: SessionRef = parse(params)?;
             json(router.cancel(&params.session).await?)
+        }
+        m::SESSIONS_CLOSE | m::SESSIONS_REOPEN => {
+            let params: SessionRef = parse(params)?;
+            json(
+                orch.change_member_session(me(), params.session, method == m::SESSIONS_REOPEN)
+                    .await?,
+            )
         }
         m::SESSIONS_SET_MODEL => {
             let params: SessionsSetModelParams = parse(params)?;
@@ -558,10 +584,10 @@ fn team_summaries(services: &Services) -> Vec<TeamSummary> {
                             .get(&member.agent)
                             .map(|agent| agent.engine.clone())
                             .unwrap_or_default(),
-                        mode: member.mode,
+                        add_dirs: member.external_access(team),
+                        role: member.role,
                         tools: member.tools.clone(),
                         capabilities: member.capabilities.clone(),
-                        max_instances: member.max_instances,
                     })
                     .collect(),
                 repo: Some(team.repo.clone()),

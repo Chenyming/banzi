@@ -47,7 +47,7 @@ banzi 和 App 分开开发,只通过**接口文档**约定:完全自研的 banzi
 
 | 内容 | 对应需求 |
 |---|---|
-| 任务、分派状态机;驱动方(默认我;`hand-over` 让 superagent 接入、`take-over` 拿回);任务工作区目录;`max_concurrent_tasks`、`max_workers`、`max_instances`、`max_agents_total` | R-TASK-1、R-TASK-9、R-TASK-11、R-TASK-14、R-LIM-1 |
+| 任务、分派状态机;驱动方(默认我;`hand-over` 让 superagent 接入、`take-over` 拿回);任务工作区目录;`max_concurrent_tasks`、`max_workers` | R-TASK-1、R-TASK-9、R-TASK-11、R-TASK-14、R-LIM-1 |
 | **编排接口(内部操作 + banzi 协议 `tasks/*` + CLI `tasks assign/msg/…`)**;桥接参数 `--task --member` 等价分派;我驱动的任务全流程 | R-TASK-12、R-TASK-15 |
 | superagent(方案 A):提示词、工具关闭;编排 MCP 作为同一接口的第二种暴露:`get_team`、`list_members`、`assign`(含 `continue_of`)、`status`、`get_result`、`read_transcript`、`send_message`、`cancel`、`diff`、`shared_write`、`propose_merge`、`finish_task`、`fail_task`、`ask_me`;协作模式下我的操作告知 superagent | R-TASK-3…7、R-TASK-10、R-TASK-13、R-AUTH-3 |
 | 成员工具包括 `report`、`team_info` 和命令工具 | R-TASK-7、R-TOOL-1…5 |
@@ -78,7 +78,7 @@ banzi 和 App 分开开发,只通过**接口文档**约定:完全自研的 banzi
 | 内容 | 对应需求 |
 |---|---|
 | 原始消息流 NDJSON、压缩、保留期;`transcript.md`;`tasks trace/export`、`sessions log --raw` 按需统计 | R-REC-2、R-REC-4、R-REC-6 |
-| 异常恢复:残留进程清理、副作用核对、标记中断、`recover`、`restart --drain`、`auto_resume`、磁盘写满处理 | R-REC0-2…6 |
+| 异常恢复:残留进程清理、副作用核对、标记中断、`recover`、`restart --drain`、显式恢复确认、磁盘写满处理 | R-REC0-2…6 |
 | 熔断:成员进程、命令工具;手动重置 | R-BRK-1…3 |
 | 直接写入模式的检查点和 `require_clean` | R-WS-8 |
 | 会话级接管与交还 | R-AUTH-6 |
@@ -102,11 +102,11 @@ banzi 和 App 分开开发,只通过**接口文档**约定:完全自研的 banzi
 | 内容 | 对应需求 |
 |---|---|
 | 全局和项目组记忆仓库;`memory_search/read/propose` MCP;密钥扫描 | R-MEM-1、R-MEM-5 |
-| 任务结束后记忆管理员整理;`proposals/`;`memory list/accept/reject` | R-MEM-2、R-MEM-3 |
-| 推送注入、superagent 挑选 | R-MEM-4 |
-| `memory/proposals`、`memory/decide` 方法;接口文档补充记忆部分 | N-API-1 |
+| 终态任务手动发布专用整理卡，`_inbox/` 人工审阅，保留修订来源及恢复凭据 | R-MEM-2、R-MEM-3 |
+| 任务记录视图、限长参考资料和按需批量读取 | R-MEM-4 |
+| `memory/extract`、`memory/inbox_*`、`memory/proposals`、`memory/decide`，同步接口文档 | N-API-1 |
 
-**验收:** 一次任务结束后出现提议,接受后下一个任务的首条 prompt 中包含该记忆;含 token 样式的提议被拒绝。
+**验收:** 任务记录可直接检索。手动整理后按需提交草稿，接受后下一个任务可查阅。命中疑似密钥的提议被拒绝。派发历史独立保留。
 
 ### 阶段 4：核心验收后的适配器与后续功能
 

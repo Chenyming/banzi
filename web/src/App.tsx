@@ -93,7 +93,7 @@ function Sidebar({ route, go, newSession, settings, theme, setTheme }: {
   const direct = Object.values(directs).sort((a, b) => b.updated_at.localeCompare(a.updated_at))
   return <aside className="sidebar" aria-label="主导航">
     <div className="sidebar-brand row spread"><button type="button" className="plain" onClick={() => go({ page: 'board' })}><Brand /></button>
-      {board && <span className="badge muted mono">Slots {board.agents_running}/{board.agents_max}</span>}</div>
+      {board && <span className="badge muted mono">运行实例 {board.agents_running}</span>}</div>
     <div className="sidebar-scroll stack">
       <nav className="stack nav-main">
         <button type="button" className="nav-row" aria-current={route.page === 'board' ? 'page' : undefined} onClick={() => go({ page: 'board' })}>
@@ -221,6 +221,7 @@ function Workbench({ theme, setTheme }: { theme: Theme; setTheme: (theme: Theme)
   const openFile = useCallback((path: string) => setFile(path), [])
   const actions = useMemo<AttentionActions>(() => ({
     openFile,
+    openPlan: id => { setInbox(false); go({ page: 'task', id, tab: 'summary' }) },
     openChanges: id => { setInbox(false); go({ page: 'task', id, tab: 'changes' }) },
     assignRequest: (id, request) => { setInbox(false); setRequest(request); go({ page: 'task', id, tab: 'summary' }) },
   }), [go, openFile])
@@ -256,7 +257,7 @@ function Workbench({ theme, setTheme }: { theme: Theme; setTheme: (theme: Theme)
           <Button disabled={!ready || !teams.some(team => team.ok && team.members.length)} onClick={() => setNewSession(true)}><Plus size={16} />新建对话</Button>
         </header>
         <div className="page-body direct-page"><Problem message={directError} retry={() => void loadDirect()} />
-          {route.id ? <SessionPanel key={route.id} id={route.id} actions={actions} /> : <Blank>从导航选择一个对话，或新建对话。</Blank>}
+          {route.id ? <SessionPanel key={route.id} id={route.id} actions={actions} onReopen={id => go({ page: 'direct', id })} /> : <Blank>从导航选择一个对话，或新建对话。</Blank>}
         </div>
       </>}
     </main>

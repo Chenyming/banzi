@@ -1,7 +1,7 @@
 //! 项目组配置校验(方案 3.3;R-TEAM-2、3、4)。`teams check` 和热加载共用。
 //! 返回所有错误而不是遇到第一个就停,方便一次改完。
 
-use super::{Access, DirectWrite, GlobalConfig, MemberRole, TeamConfig, WriteMode};
+use super::{Access, GlobalConfig, MemberRole, TeamConfig};
 use crate::paths::expand_tilde;
 use std::collections::BTreeSet;
 
@@ -20,6 +20,7 @@ pub fn validate_team(global: &GlobalConfig, team: &TeamConfig, check_fs: bool) -
             if !seen.insert(block)
                 || !(block == "global"
                     || block == &project
+                    || block == &format!("tasks:{}", team.name)
                     || global.memory.blocks.contains_key(block))
             {
                 errors.push(format!("无效或重复挂载的记忆块: {block}"));
@@ -55,6 +56,11 @@ pub fn validate_team(global: &GlobalConfig, team: &TeamConfig, check_fs: bool) -
         }
     }
     // 每个项目组有且只有一个 superagent:位置是固定的,这里只检查放上去的 agent 定义。
+    if let Some(name) = &team.dispatcher_agent
+        && !global.agents.contains_key(name)
+    {
+        errors.push(format!("dispatcher_agent 引用了不存在的定义 {name}"));
+    }
     if let Err(error) = global.superagent_agent(team) {
         errors.push(error.to_string());
     }
@@ -101,6 +107,10 @@ pub fn validate_team(global: &GlobalConfig, team: &TeamConfig, check_fs: bool) -
             "memory_read",
             "memory_propose",
             "assign",
+            "edit_board",
+            "validate_board",
+            "dispatch_choice",
+            "propose_card",
             "get_team",
             "list_members",
             "send_message",
@@ -114,7 +124,6 @@ pub fn validate_team(global: &GlobalConfig, team: &TeamConfig, check_fs: bool) -
             "cancel",
             "request_access",
             "diff",
-            "shared_write",
             "propose_merge",
             "fail_task",
         ]
@@ -182,6 +191,9 @@ pub fn validate_team(global: &GlobalConfig, team: &TeamConfig, check_fs: bool) -
         if !member_ids.insert(member.id.as_str()) {
             errors.push(format!("{who} 重复定义"));
         }
+        if member.id == "dispatcher" {
+            errors.push(format!("{who}: dispatcher 是保留名"));
+        }
         if member.id == crate::ids::MemberId::SUPERAGENT {
             errors.push(format!("{who}:`superagent` 是保留名"));
         }
@@ -195,85 +207,34 @@ pub fn validate_team(global: &GlobalConfig, team: &TeamConfig, check_fs: bool) -
             }
             Some(_) => {}
         }
-        if member.max_instances == 0 {
-            errors.push(format!("{who} 的 max_instances 不能为 0"));
-        }
-        if member.workdir.is_some() && !member.workdirs.is_empty() {
-            errors.push(format!("{who} 不能同时配置 workdir 和 workdirs"));
-        }
-
-        let workdirs: Vec<&str> = member.candidate_workdirs().collect();
+        let access = member.external_access(team);
         if member.role == Some(MemberRole::MemoryCurator) {
-            // 记忆管理员没有工作目录,只读任务的可读记录(R-MEM-3)。
-            if !workdirs.is_empty() || !member.tools.is_empty() {
-                errors.push(format!("{who} 是记忆管理员,不能配置工作目录或命令工具"));
+            if !access.is_empty() || !member.tools.is_empty() {
+                errors.push(format!(
+                    "{who} 是记忆管理员，不能附加外部目录或登记命令工具"
+                ));
             }
             continue;
         }
-        if workdirs.is_empty() && member.mode != Some(WriteMode::Worktree) {
-            errors.push(format!("{who} 没有配置 workdir 或 workdirs"));
-        }
-        let Some(mode) = member.mode else {
-            errors.push(format!("{who} 没有配置 mode"));
-            continue;
-        };
-
-        if mode == WriteMode::Worktree {
-            if !workdirs.is_empty() {
-                errors.push(format!(
-                    "{who} 的私有工作树由系统分配，请移除 workdir 和 workdirs"
-                ));
-            }
-            for name in &member.tools {
-                if let Some(tool) = team.tool(name)
-                    && !team.repo.commands.contains_key(&tool.command)
-                {
+        for (name, permission) in access {
+            match team.roots.get(&name) {
+                None => errors.push(format!("{who} 的 add_dirs 引用了未登记的路径 {name}")),
+                Some(root) if permission == Access::Write && root.max_access != Access::Write => {
                     errors.push(format!(
-                        "{who} 的工具 {name} 引用的命令未登记在 repo.commands 中"
+                        "{who} 的 add_dirs.{name} 超过外部目录的只读权限上限"
                     ));
                 }
+                Some(_) => {}
             }
         }
-        // 权限取最严:模式不能超过路径允许的范围。
-        for name in &workdirs {
-            let Some(root) = team.roots.get(*name) else {
-                errors.push(format!("{who} 的工作目录引用了未登记的路径 {name}"));
-                continue;
-            };
-            if mode == WriteMode::Direct && root.max_access == Access::Read {
-                errors.push(format!("{who}:路径 {name} 只读,只允许 read 模式"));
+        for name in &member.tools {
+            match team.tool(name) {
+                None => errors.push(format!("{who} 引用了未定义的工具 {name}")),
+                Some(tool) if !team.repo.commands.contains_key(&tool.command) => errors.push(
+                    format!("{who} 的工具 {name} 引用的命令未登记在 repo.commands 中"),
+                ),
+                Some(_) => {}
             }
-            if mode == WriteMode::Direct && root.direct_write == DirectWrite::Off {
-                errors.push(format!(
-                    "{who}:路径 {name} 不允许直接写入(direct_write = \"off\")"
-                ));
-            }
-            // 工具引用的命令必须在每个可能的工作目录里都登记过。
-            for tool_name in &member.tools {
-                if let Some(tool) = team.tool(tool_name)
-                    && !root.commands.contains_key(&tool.command)
-                {
-                    errors.push(format!(
-                        "{who}:工具 {tool_name} 引用的命令 {} 没有在路径 {name} 的 commands 中登记",
-                        tool.command
-                    ));
-                }
-            }
-        }
-        for name in &member.read {
-            if !team.roots.contains_key(name) {
-                errors.push(format!("{who} 的 read 引用了未登记的路径 {name}"));
-            }
-        }
-        for tool_name in &member.tools {
-            if team.tool(tool_name).is_none() {
-                errors.push(format!("{who} 引用了未定义的工具 {tool_name}"));
-            }
-        }
-        if mode == WriteMode::Read && !member.tools.is_empty() {
-            errors.push(format!(
-                "{who} 是 read 模式,不能配置命令工具(cwd 是源码路径本身,不能在那里跑编译)"
-            ));
         }
     }
 
@@ -361,62 +322,40 @@ mod tests {
     }
 
     #[test]
-    fn read_member_cannot_have_command_tools() {
-        let team = team(
+    fn readonly_external_directory_keeps_worktree_command_tools() {
+        let mut config = team(
             r#"
             [[members]]
             id = "reviewer"
             agent = "p"
-            description = "审查"
-            workdir = "src"
-            mode = "read"
+            add_dirs = { spec = "read", src = "write" }
             tools = ["check"]
             "#,
         );
-        let errors = validate_team(&global(), &team, false);
-        assert!(
-            errors.iter().any(|error| error.contains("read 模式")),
-            "{errors:?}"
-        );
+        config.repo.commands.insert("check".into(), "true".into());
+        let errors = validate_team(&global(), &config, false);
+        assert!(errors.is_empty(), "{errors:?}");
     }
 
     #[test]
-    fn mode_cannot_exceed_root_access() {
-        let team = team(
+    fn external_access_must_reference_registered_root_and_respect_limit() {
+        let config = team(
             r#"
             [[members]]
             id = "dev"
             agent = "p"
-            description = "开发"
-            workdir = "spec"
-            mode = "worktree"
-            [[members]]
-            id = "hotfix"
-            agent = "p"
-            description = "直接写"
-            workdir = "src"
-            mode = "direct"
-            [[members]]
-            id = "ghost"
-            agent = "p"
-            description = "引用未登记路径"
-            workdir = "nowhere"
-            mode = "read"
+            add_dirs = { spec = "write", nowhere = "read" }
             "#,
         );
-        let errors = validate_team(&global(), &team, false);
-        assert!(
-            errors.iter().any(|error| error.contains("私有工作树")),
-            "{errors:?}"
-        );
-        assert!(
-            errors.iter().any(|error| error.contains("不允许直接写入")),
-            "{errors:?}"
-        );
+        let errors = validate_team(&global(), &config, false);
         assert!(
             errors
                 .iter()
-                .any(|error| error.contains("未登记的路径 nowhere")),
+                .any(|e| e.contains("超过外部目录的只读权限上限")),
+            "{errors:?}"
+        );
+        assert!(
+            errors.iter().any(|e| e.contains("未登记的路径 nowhere")),
             "{errors:?}"
         );
     }
@@ -450,11 +389,9 @@ mod tests {
             [[members]]
             id = "dev"
             agent = "p"
-            mode = "worktree"
             [[members]]
             id = "nameless"
             agent = "lead"
-            mode = "worktree"
             "#,
         );
         assert_eq!(global.description_of(team.member("dev").unwrap()), "开发");

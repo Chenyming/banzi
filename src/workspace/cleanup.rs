@@ -50,13 +50,13 @@ pub fn evict_caches(dir: &Path, limit_gb: u64, in_use: &[String]) -> Result<u64>
     }
     Ok(removed)
 }
-pub async fn finish_task(task_dir: &Path) -> Result<()> {
+pub async fn cleanup_worktrees(task_dir: &Path) -> Result<Vec<std::path::PathBuf>> {
     let dir = task_dir.join("worktrees");
     let mut retained = Vec::new();
-    if dir.is_dir() {
+    if dir.is_dir() && !dir.is_symlink() {
         for entry in std::fs::read_dir(&dir)? {
             let path = entry?.path();
-            if !path.join(".git").is_file() {
+            if path.is_symlink() || path.join(".git").is_symlink() || !path.join(".git").is_file() {
                 continue;
             }
             if !super::git::is_clean(&path).await? {
@@ -70,21 +70,7 @@ pub async fn finish_task(task_dir: &Path) -> Result<()> {
             .await?;
         }
     }
-    if !retained.is_empty() {
-        return Err(Error::InvalidState(format!(
-            "未提交改动仍保留在:{}",
-            retained
-                .iter()
-                .map(|p| p.to_string_lossy())
-                .collect::<Vec<_>>()
-                .join("、")
-        )));
-    }
-    let scratch = task_dir.join("scratch");
-    if scratch.is_dir() {
-        std::fs::remove_dir_all(scratch)?;
-    }
-    Ok(())
+    Ok(retained)
 }
 pub fn archive_task(task_dir: &Path, delete: bool) -> Result<()> {
     if delete {

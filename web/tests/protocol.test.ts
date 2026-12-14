@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { Connection, parseDeviceLink, socketUrl } from '../src/protocol/connection'
+import { Connection, PROTOCOL, parseDeviceLink, socketUrl } from '../src/protocol/connection'
 import type { ConnectionStatus } from '../src/protocol/connection'
 import { assignmentDiffSelection, diffGroups, parseDiff } from '../src/protocol/diff'
 import { applyFrames, emptyTranscript, prependHistory } from '../src/protocol/transcript'
@@ -33,7 +33,7 @@ test('曾成功连接的网络错误可以限频探测，认证错误停止重�
       queueMicrotask(() => this.onmessage?.({ data: JSON.stringify({ id, jsonrpc: '2.0', ...hello }) }))
     }
   }
-  let hello: object = { result: { protocol: 13 } }
+  let hello: object = { result: { protocol: PROTOCOL } }
   const original = globalThis.WebSocket
   const document = Object.getOwnPropertyDescriptor(globalThis, 'document')
   const storage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')

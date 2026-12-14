@@ -275,7 +275,6 @@ pub enum EventPayload {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         result_format: Option<String>,
         workdir: String,
-        plan_path: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         continue_of: Option<String>,
     },

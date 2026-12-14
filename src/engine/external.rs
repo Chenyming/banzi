@@ -42,7 +42,7 @@ use tokio::io::BufReader;
 use tokio::sync::{mpsc, oneshot, watch};
 
 /// 本适配器说的协议版本,对应 `docs/adapter-protocol.md`。
-pub const ADAPTER_PROTOCOL_VERSION: u32 = 3;
+pub const ADAPTER_PROTOCOL_VERSION: u32 = 4;
 
 /// 握手要快:协议要求 `initialize` 里不做昂贵的事。
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);

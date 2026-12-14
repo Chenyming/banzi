@@ -35,6 +35,7 @@ use tokio::sync::mpsc;
 #[serde(rename_all = "lowercase")]
 pub enum SessionRole {
     Superagent,
+    Dispatcher,
     Member,
     /// 不属于任何任务的直接对话(`sessions/create`)。
     Direct,
@@ -73,12 +74,12 @@ pub struct LaunchRequest {
     pub instance: InstanceId,
     pub role: SessionRole,
     pub task: Option<TaskId>,
-    /// worktree 模式下是实例的 worktree;直接写入和只读模式下是源码路径;superagent 是任务目录。
+    /// 普通成员使用系统分配的 worktree，superagent 和记忆管理员使用各自的专用目录。
     pub cwd: PathBuf,
     pub add_dirs: Vec<AddDir>,
     /// 追加在 agent 定义提示词之后:角色说明、项目组规则、superagent 的 extra_rules。
     pub system_prompt: String,
-    /// 分派时收窄后的引擎工具禁用列表(只能在 agent 定义基础上增加)。
+    /// 位置附加的引擎工具禁用列表(只能在 agent 定义基础上增加)。
     pub extra_deny_tools: Vec<String>,
     /// 除 agent 定义引用的 MCP 之外要注入的外部 MCP。
     /// banzi 自己的工具不用调用方管,host 在启动时向 [`ToolProvider`] 取;技能走 `skills`。
@@ -191,7 +192,7 @@ impl Host {
         result
     }
 
-    /// 当前实例进程数,`max_agents_total` 按它计(方案 4.6)。
+    /// 当前实例进程数，仅用于展示。
     pub fn running_count(&self) -> usize {
         self.running
             .lock()
@@ -215,6 +216,47 @@ impl Host {
             .collect()
     }
 
+    fn port_for_launch(
+        &self,
+        request: &LaunchRequest,
+        in_use: impl Fn(u32) -> bool,
+    ) -> Result<u32> {
+        use rusqlite::OptionalExtension;
+        let unavailable = || Error::LimitExceeded("没有可用的端口段".into());
+        let Some(store) = self.store.get() else {
+            return (0..455).find(|slot| !in_use(*slot)).ok_or_else(unavailable);
+        };
+        let conn = store.conn();
+        let member = request.instance.member.as_str();
+        let team = request.team.as_str();
+        let permanent = request.role != SessionRole::Superagent;
+        if permanent
+            && let Some(slot) = conn
+                .query_row(
+                    "SELECT slot FROM member_port_slots WHERE team=? AND member=?",
+                    rusqlite::params![team, member],
+                    |row| row.get::<_, u32>(0),
+                )
+                .optional()?
+        {
+            return Ok(slot);
+        }
+        let reserved = conn
+            .prepare("SELECT slot FROM member_port_slots")?
+            .query_map([], |row| row.get::<_, u32>(0))?
+            .collect::<rusqlite::Result<std::collections::HashSet<_>>>()?;
+        let slot = (0..455)
+            .find(|slot| !reserved.contains(slot) && !in_use(*slot))
+            .ok_or_else(unavailable)?;
+        if permanent {
+            conn.execute(
+                "INSERT INTO member_port_slots(team,member,slot) VALUES(?,?,?)",
+                rusqlite::params![team, member, slot],
+            )?;
+        }
+        Ok(slot)
+    }
+
     /// 启动实例进程并建立会话。事件泵把引擎事件转给 [`SessionSink`],直到进程退出。
     pub async fn launch(&self, request: LaunchRequest) -> Result<()> {
         let _launch = self.launches.lock().await;
@@ -222,21 +264,22 @@ impl Host {
             return Err(Error::InvalidState("会话已有运行实例".into()));
         }
         let config = self.config.current();
-        let slot = {
+        let occupied_slots = {
             let running = self
                 .running
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if running
-                .values()
-                .any(|i| i.team == request.team && i.instance == request.instance)
-            {
+            if running.values().any(|i| {
+                i.team == request.team
+                    && i.instance.member == request.instance.member
+                    && (request.role != SessionRole::Superagent
+                        || i.instance.index == request.instance.index)
+            }) {
                 return Err(Error::InvalidState("成员实例已占用".into()));
             }
-            (0..config.global.limits.max_agents_total.min(455))
-                .find(|n| !running.values().any(|r| r.slot == *n))
-                .ok_or_else(|| Error::LimitExceeded("没有空闲实例槽位".into()))?
+            running.values().map(|r| r.slot).collect::<Vec<_>>()
         };
+        let slot = self.port_for_launch(&request, |slot| occupied_slots.contains(&slot))?;
         let definition = definition(
             &self.dirs,
             &config,
@@ -274,7 +317,9 @@ impl Host {
                 ToolDelivery::Relay => {
                     spec.banzi_tools.relay = Some(provider.relay(&request.session)?);
                 }
-                ToolDelivery::None if request.role != SessionRole::Direct => {
+                ToolDelivery::None
+                    if request.role != SessionRole::Direct || request.task.is_some() =>
+                {
                     return Err(Error::Config(format!(
                         "引擎 {engine_name} 接收不了 banzi 工具,只能用于直接对话"
                     )));
@@ -321,7 +366,7 @@ impl Host {
         }
         let generation = if let Some(store) = self.store.get() {
             store.conn().query_row(
-                "UPDATE sessions SET launch_signature=?,tool_schema=?,settings=?,generation=generation+1 WHERE id=? RETURNING generation",
+                "UPDATE sessions SET launch_signature=?,tool_schema=?,settings=?,generation=generation+1,closed_at=NULL WHERE id=? AND user_closed=0 RETURNING generation",
                 rusqlite::params![
                     definition,
                     serde_json::to_string(&tools)?,
@@ -493,7 +538,7 @@ impl Host {
         Ok(confirmed)
     }
 
-    /// 重新取该会话的 banzi 工具表并交给引擎。分派开始(工具被收窄、审查类分派)和
+    /// 重新取该会话的 banzi 工具表并交给引擎。分派开始（如审查类分派）和
     /// 分派结束时由 orchestrator 调用。
     pub async fn refresh_tools(&self, session: &SessionId) -> Result<()> {
         let Some(provider) = self.tools.get() else {
@@ -619,7 +664,7 @@ impl Host {
         let row: Option<(Option<String>, Option<String>, Option<String>)> = store
             .conn()
             .query_row(
-                "SELECT engine_session_id,launch_signature,tool_schema FROM sessions WHERE id=?",
+                "SELECT engine_session_id,launch_signature,tool_schema FROM sessions WHERE id=? AND user_closed=0",
                 [crate::store::seq_of(old.as_str())],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
@@ -712,9 +757,12 @@ fn definition(
     let (_, agent) = config.global.agent_for(team, member)?;
     use sha2::{Digest, Sha256};
     let member = team.member(member);
-    let bindings=member.map(|m|{
-        let paths=m.candidate_workdirs().chain(m.read.iter().map(String::as_str)).map(|n|(n,team.roots.get(n).map(|r|(&r.path,r.max_access)))).collect::<BTreeMap<_,_>>();
-        serde_json::json!({"workdir":m.workdir,"workdirs":m.workdirs,"read":m.read,"paths":paths,"mode":m.mode,"role":m.role,"env":m.cache_env,"worker":team.capabilities.iter().any(|c|c.allows(m))})
+    let bindings = member.map(|m| {
+        let paths = m.external_access(team).into_iter().map(|(name, access)| {
+            let root = team.roots.get(&name).map(|r| (&r.path, r.max_access));
+            (name, (access, root))
+        }).collect::<BTreeMap<_, _>>();
+        serde_json::json!({"add_dirs":paths,"role":m.role,"env":m.cache_env,"worker":team.capabilities.iter().any(|c|c.allows(m))})
     });
     let servers = agent
         .mcp

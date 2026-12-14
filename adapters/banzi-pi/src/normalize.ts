@@ -164,6 +164,9 @@ export function toolKind(name: string, inBand: boolean): ToolKind {
 export function activeBuiltins(spec: StartSpec, currentMode: Mode, permissions: boolean) {
   const allow = new Set(spec.allow_tools)
   const deny = new Set(spec.deny_tools)
+  if (spec.deny_actions.includes('read')) {
+    for (const name of ['read', 'grep', 'find', 'ls']) deny.add(name)
+  }
   if (currentMode === 'read-only' || spec.deny_actions.includes('edit')) {
     deny.add('edit')
     deny.add('write')

@@ -14,7 +14,7 @@ pub struct MergeStep {
     pub branch: String,
     /// 任务的基准分支;合并前要求 repo 当前检出的就是它,且工作区干净。
     pub base: String,
-    /// `merge: <任务> <分派>`
+    /// `merge(<任务>/<成员>)` 和源提交信息。
     pub message: String,
     /// 路径 `commands.check` 的命令全文;没登记则跳过。
     pub check: Option<String>,
@@ -42,7 +42,7 @@ pub enum MergeOutcome {
 }
 
 /// 执行一步。调用方(`orchestrator`)负责:先写意图、每步写事件(`MergeStepDone` /
-/// `MergeStopped`)、第一个非成功结果处停下并通知我、全部成功后删 worktree。
+/// `MergeStopped`)、第一个非成功结果处停下并通知我、保留 worktree。
 /// 冲突时这里执行 `git merge --abort` 把仓库恢复到这一步之前,已合并的前序步骤保留。
 pub async fn merge_one(_step: &MergeStep) -> Result<MergeOutcome> {
     if git::current_branch(&_step.repo).await? != _step.base || !git::is_clean(&_step.repo).await? {

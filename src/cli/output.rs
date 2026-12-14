@@ -39,6 +39,18 @@ fn task_line(task: &Value) -> String {
         field(task, "title")
     )
 }
+fn attention_title(item: &Value) -> String {
+    let mut title = field(item, "title");
+    if item["payload"]["processing"] == true {
+        title.push_str("（处理中）");
+    } else if let Some(reason) = item["payload"]
+        .get("last_error")
+        .or_else(|| item["payload"].get("reason"))
+    {
+        title.push_str(&format!("  {}", text(reason)));
+    }
+    title
+}
 fn task_tree(tree: &Value) -> String {
     let mut lines = vec![format!(
         "{}  历史代分派:{}",
@@ -49,6 +61,38 @@ fn task_tree(tree: &Value) -> String {
             "关闭"
         }
     )];
+    let board = &tree["board"];
+    if let Some(revision) = board["revision"].as_i64() {
+        lines.push(format!(
+            "  任务板版本 {revision} · 草稿 {} 张 · 已发布 {} 张",
+            rows(&board["draft"]).count(),
+            rows(&board["published"]).count()
+        ));
+    }
+    if let Some(reason) = board["reason"].as_str() {
+        lines.push(format!(
+            "  任务板暂停 · {}",
+            text(&Value::String(reason.into()))
+        ));
+    }
+    for card in rows(&board["published"]) {
+        if let Some(state) = card["curation_state"].as_str() {
+            lines.push(format!(
+                "  记忆整理 · {} · {state} · {} · {}",
+                field(&card["card"], "member"),
+                field(card, "curation_session"),
+                field(card, "issue")
+            ));
+            continue;
+        }
+        lines.push(format!(
+            "  卡片 {} · {} · 分派 {} · {}",
+            field(&card["card"], "key"),
+            field(&card["card"], "brief"),
+            field(card, "assignment"),
+            field(card, "issue")
+        ));
+    }
     for a in rows(&tree["assignments"]) {
         lines.push(format!(
             "  {}  {}  [{}] {}",
@@ -88,7 +132,7 @@ fn task_tree(tree: &Value) -> String {
             "  待处理 {}  [{}] {}",
             field(item, "id"),
             field(item, "kind"),
-            field(item, "title")
+            attention_title(item)
         ));
     }
     lines.join("\n")
@@ -101,9 +145,8 @@ pub(super) fn render(method: &str, value: &Value, json: bool) -> Result<String> 
     let lines: Vec<String> = match method {
         m::BOARD_GET => {
             let mut lines = vec![format!(
-                "运行实例 {}/{}  直接会话 {}",
+                "运行实例 {}  直接会话 {}",
                 field(value, "agents_running"),
-                field(value, "agents_max"),
                 field(value, "direct_sessions")
             )];
             lines.extend(rows(&value["running"]).map(task_tree));
@@ -132,7 +175,7 @@ pub(super) fn render(method: &str, value: &Value, json: bool) -> Result<String> 
                     "{}  [{}]  {}\n  任务:{} 会话:{}  {}",
                     field(v, "id"),
                     field(v, "kind"),
-                    field(v, "title"),
+                    attention_title(v),
                     field(v, "task"),
                     field(v, "session"),
                     options

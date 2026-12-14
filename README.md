@@ -6,6 +6,7 @@ banzi 是自托管的智能体管理系统。服务端、CLI、Web 界面和 Pi 
 - **运行**　[写配置](#写配置) → [启动和验证](#启动和验证)
 - **配置参考**　[全部 TOML 字段、可选值和配置示例](docs/configuration.md)
 - **使用**　[打开 Web 界面](#打开-web-界面) · [参数与环境变量](#命令行参数和环境变量)
+- **开发**　[源码目录和文件说明](docs/source-guide.md)
 
 ## 编译并安装
 
@@ -118,8 +119,7 @@ max_access = "read"
 [[members]]
 id = "reader"
 agent = "reader"
-workdir = "source"
-mode = "read"
+add_dirs = { source = "read" }
 ```
 
 **演示成员脚本 `~/.config/banzi/member.json`**
@@ -157,11 +157,13 @@ codex_home = "~/.codex"       # 已登录账号的凭据来源
 | --- | --- |
 | agent 和 superagent | 在 `[agents.<名称>]` 指定 `engine`，可加 `model`、`thinking`、`prompt_file`、`skills`。项目组的 `[superagent].agent` 可覆盖全局默认。 |
 | 项目路径和规则 | `[roots.<名称>].path` 使用绝对路径或 `~/`，目录须存在。项目组顶层可写 `rules_file = "rules/demo.md"`。它和 agent 的 `prompt_file` 都相对**全局配置目录**解析。 |
-| 成员工作模式 | `read` 读取登记的目录。开发成员可用 `worktree`，对应 root 须设 `max_access = "write"` 并指向有提交的 Git 仓库。`direct` 在登记目录原地写入，需要 `max_access = "write"` 和 `direct_write = "exclusive"`。配置目录应放在成员可写的 root 之外。 |
-| 命令工具和能力 | 在 `[repo.commands]` 或外部目录的 `[roots.<名称>.commands]` 登记命令，由 `[[tools]]` 引用，成员用 `tools = ["check"]` 等声明可用工具。`[[capabilities]]` 定义可请求的能力及参数，执行成员通过 `capabilities` 声明可承接的能力。 |
+| 成员工作目录与外部目录 | 普通成员始终在 banzi 分配的独立 Git worktree 中工作。可在 `banzi config` 的成员页勾选已登记的外部目录，并逐项选只读或读写。TOML 用 `add_dirs = { source = "read" }`。 |
+| 命令工具和能力 | 在 `[repo.commands]` 登记 worktree 中执行的命令，由 `[[tools]]` 引用，成员用 `tools = ["check"]` 等声明可用工具。`[[capabilities]]` 定义可请求的能力及参数，执行成员通过 `capabilities` 声明可承接的能力。 |
 | 技能、记忆和运行策略 | 项目技能按名称优先从 `meta/skills/` 读取，缺少时从 skit 获取，成员通过引擎原生目录加载已同步的技能，`[memory.blocks.<名称>]` 登记记忆块，项目组 `[memory].blocks` 选择挂载项。并发与运行上限在 `[limits]`，授权在 `[policies.*]`，中断恢复在 `[recovery]`。 |
 
-Codex、agy 和 Pi 的普通执行成员默认使用 `full-access`。superagent、只读成员和记忆管理员保留角色限制。新会话使用 agent 定义的 `model` 和 `thinking`。在 Web 会话页可以修改当前会话的模型和思考强度，也可以运行 `banzi sessions set-model s_1 <模型ID>` 和 `banzi sessions set-thinking s_1 high`。修改在空闲时保存，下一轮生效。
+项目任务记录自动按组可查。任务结束后可用 `banzi memory extract <任务ID>` 手动发布整理卡，专用成员提议，用户审核归档。派发历史独立保留。[记忆系统设计](docs/memory-system.md)
+
+普通成员的引擎权限由 Agent 定义和附加目录权限共同约束。superagent 和记忆管理员使用各自的工具限制。新会话使用 agent 定义的 `model` 和 `thinking`。在 Web 会话页可以修改当前会话的模型和思考强度，也可以运行 `banzi sessions set-model s_1 <模型ID>` 和 `banzi sessions set-thinking s_1 high`。修改在空闲时保存，下一轮生效。
 
 多成员配置可参考[全局示例](config.example/config.toml)和[项目组示例](config.example/teams/zed.toml)。照用这组示例时，须替换 `/home/me/…`，并创建示例引用的 `prompts/reviewer.md`、`rules/zed.md`，或删去相应的可选字段。Antigravity 使用 `agy-headless`，Pi 使用 `adapter = "pi"`，daemon 自动启动同一可执行文件的 `banzi pi` 子命令。从旧版升级时先用新二进制重启 daemon。首次探测或启动 Pi 时，程序将内置运行包解压至 `<数据目录>/runtime/pi/<SHA-256>/`。后续实例共用运行环境，各自使用独立的会话目录。[Pi 构建和配置](docs/pi-adapter.md)
 
@@ -227,13 +229,17 @@ banzi devices add web --url ws://127.0.0.1:8765/ws
 | --- | --- |
 | `banzi status --watch` | 持续查看运行中的任务和待处理项 |
 | `banzi tasks create --team demo --driver collab "任务说明"` | 选择驱动方，可用 `me`、`collab`、`superagent` |
+| `banzi tasks board t_1 0 save --cards cards.json`、`banzi tasks board t_1 1 publish` | 保存完整草稿并发布。版本号取自任务状态。卡片格式、暂停与重做见[任务编排设计](docs/design/banzi-06-任务编排.md)。 |
 | `banzi tasks hand-over t_1 --driver collab`、`banzi tasks take-over t_1` | 将任务交给 superagent 或收回驱动权 |
 | `banzi attention list`、`banzi attention answer <ID> --option <选项>` | 查看和应答审批或提问，自由文本用 `--text` |
 | `banzi sessions log <会话 ID>`、`banzi tasks trace t_1` | 查看会话记录或任务时间线 |
 | `banzi skills sync <项目组> [成员]` | 同步指定空闲成员的技能，省略成员时处理全组 |
 | `banzi memory extract <任务 ID>`、`banzi memory list` | 从已结束的任务提炼草稿，查看待审条目 |
 | `banzi acp --team demo` | 将本机 daemon 作为 stdio agent 接入 ACP 编辑器 |
-| `banzi recover <任务 ID>` | 核对工作区后恢复中断任务 |
+| `banzi recover <任务 ID>` | 核对工作区后恢复当前发布的中断执行。确认可新建会话时加 `--allow-fresh` |
+| `banzi tasks validate-board <任务> <版本>` | 预检已保存草稿并查看重排影响 |
+| `banzi tasks merge <任务> [成员…]` | 顺序合并成员分支，包括失败时留下的提交 |
+| `banzi tasks cleanup-worktrees <任务>` | 终态后手动清理干净工作树，目录内 Git 忽略文件也会永久删除 |
 
 能力请求可用 `banzi tasks assign <任务> <执行成员> --request <请求 ID> --brief "说明"` 分派，`tasks result <请求 ID>` 可查看交付结果。`tasks assignment-replay <任务> on|off` 切换历史代分派，`tasks save-template <任务> --id <模板>` 将任务保存为模板。[任务、能力请求与模板](docs/api/README.md)
 
@@ -247,6 +253,6 @@ cargo clippy --locked --all-targets -- -D warnings
 python3 script/check-layers.py
 ```
 
-远程客户端使用 banzi 协议 v13。外置适配器可用 `banzi adapter-check -- <程序> [参数…]` 自检。[客户端协议](docs/api/README.md) · [适配器协议](docs/adapter-protocol.md) · [交接与验证记录](docs/HANDOFF.md) · [设计文档](docs/design/banzi-03-方案设计与实现.md)
+远程客户端使用 banzi 协议 v21。外置适配器可用 `banzi adapter-check -- <程序> [参数…]` 自检。[客户端协议](docs/api/README.md) · [适配器协议](docs/adapter-protocol.md) · [交接与验证记录](docs/HANDOFF.md) · [设计文档](docs/design/banzi-03-方案设计与实现.md)
 
 许可证为 [GPL-3.0-or-later](LICENSE)。

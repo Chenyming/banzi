@@ -8,7 +8,7 @@
 
 ## 1. 架构总览与边界原则
 
-banzi 后端已通过 `src/gateway/remote.rs` 与 `src/api/dispatch.rs` 提供完整的 **banzi 协议 over WebSocket**（当前 v11，含 JSON-RPC 2.0 文本帧、设备令牌认证、四条独立游标订阅流、16MiB 帧上限、心跳与吊销检查）。
+banzi 后端已通过 `src/gateway/remote.rs` 与 `src/api/dispatch.rs` 提供完整的 **banzi 协议 over WebSocket**（当前 v21，含 JSON-RPC 2.0 文本帧、设备令牌认证、四条独立游标订阅流、16MiB 帧上限、心跳与吊销检查）。
 
 本机浏览器直接访问 daemon，远程浏览器可通过反向代理访问同一个端口。
 
@@ -175,14 +175,14 @@ stateDiagram-v2
 | 待处理（W1） | 全局待处理列表与实时增删 | `attention/list` + `subscribe("attention")` | 覆盖 11 类 `AttentionKind` |
 | 待处理（W1） | 审批/回答/确认 | `attention/answer` | 注意参数**平铺** `{ id, option?, text?, updated_input? }`；先答生效，后到遇 `-32004` 提示“已由其他端处理” |
 | 会话（W1） | 直接对话创建/列表/重命名 | `sessions/list`、`sessions/create`、`sessions/rename` | 仅直接对话走 `sessions/create` |
-| 会话（W1） | 会话流、历史、发消息、取消 | `sessions/get`、`sessions/history`、`sessions/prompt`、`sessions/cancel` | 首版 `content` 发送 `PromptBlock::Text` |
+| 会话（W1） | 会话流、历史、发消息、取消、关闭/重开 | `sessions/get`、`sessions/history`、`sessions/prompt`、`sessions/cancel`、`sessions/close`、`sessions/reopen` | 首版 `content` 发送 `PromptBlock::Text`。成员在项目组内有未终态分派时，「新开会话」置灰，服务端拒绝 `sessions/reopen`。可重开时在原工作区创建空上下文的会话 |
 | 会话（W1） | 切换模型/模式/思考深度 | `sessions/set_model`、`sessions/set_mode`、`sessions/set_thinking` | 依 `SessionInfo.capabilities` 展示操作，空闲时可输入模型 ID 或思考强度，保存后对当前会话生效 |
 | 会话（W1） | 会话级接管/交回 | `sessions/take_over`、`sessions/hand_back` | — |
 | 任务（W2） | 新建/列表/详情/取消/恢复/结束/失败 | `tasks/create`、`tasks/list`、`tasks/get`、`tasks/cancel`、`tasks/recover`、`tasks/finish`、`tasks/fail` | — |
-| 任务（W2） | 驱动权切换、计划审批、代分派开关 | `tasks/take_over`、`tasks/hand_over`、`tasks/approve_plan`、`tasks/set_assignment_replay` | — |
+| 任务（W2） | 驱动权切换、代分派开关 | `tasks/take_over`、`tasks/hand_over`、`tasks/set_assignment_replay` | 已移除 `tasks/approve_plan` |
 | 任务（W2） | 分派、发消息、取消分派/工具/能力请求、查结果 | `tasks/assign`、`tasks/send_message`、`tasks/cancel_assignment`、`tasks/cancel_tool`、`tasks/get_result` | `tasks/assign` 支持 `continue_of`、`review_of`、`request` |
 | 改动与文件（W2） | 成员分支 Diff 与按序合并 | `tasks/diff`、`tasks/merge` | 合并失败停住不回滚，前端清晰展示失败位置 |
-| 改动与文件（W2） | 工作区浏览、文件读取、`PLAN.md` 覆写 | `workspace/browse`、`files/read`、`tasks/shared_write` | `files/read` 默认 64KiB 分段续读；`tasks/shared_write` 仅在 `Planning`/`Running` 态允许（`AwaitingPlan` 走 `tasks/approve_plan`） |
+| 改动与文件（W2） | 工作区浏览、文件读取 | `workspace/browse`、`files/read` | `files/read` 默认 64KiB 分段续读（已移除 `PLAN.md` 与 `tasks/shared_write`） |
 | 时间线（W2） | 任务业务事件轨迹 | `tasks/trace` | 含分派参数、代分派依据、能力请求状态变化 |
 
 ---
@@ -209,14 +209,15 @@ stateDiagram-v2
 
 1. **未知枚举前向降级约定（客户端规范）**：
    - 协议端保持 `EventPayload` 已有 `Unknown` 兜底；客户端对 `AttentionKind`、`CardKind` 等枚举同样实现「未知变体通用卡片降级」（展示 `title` + `payload` + `options` 按钮），确保后续新增审批类型时前端不会白屏。
+当前记忆接口与[记忆系统设计](memory-system.md)一致。`memory/inbox_list`、`memory/inbox_read`、`memory/inbox_archive`、`memory/inbox_discard` 供用户审阅草稿。归档时可编辑正文和标签，新建时可指定层和相对路径。用户对终态任务调用 `memory/extract {task}` 发布专用整理卡，在原板查看状态和历史。草稿须审核后才进入正式检索。
+
 2. **未来功能的独立扩展点（首版不实现，保持命名空间清晰）**：
    - **代码/文件名搜索**：后续可在 `workspace/*` 下新增 `workspace/search { root, query, limit? }`，不改动 `workspace/browse`。
    - **浏览器图片/文件附件**：避免把大文件 base64 塞进 16MiB JSON-RPC 帧；后续如需 Web 端发图，建议通过反代受令牌保护的上传端点或 `files/stage` 落盘至受控临时目录，再将返回的路径/ID 传入 `PromptBlock::Attachment`。
    - **记忆工作台专用接口（`memory/*`，W3 规划，对齐 `docs/memory-system.md`）**：
      - `memory/blocks`（列出已注册及项目组挂载的 Block 清单、优先级、描述与是否外部只读目录）；
-     - `memory/browse`、`memory/read`、`memory/search`。检索走 SQLite FTS5，`tags` 可传多个标签，匹配同时具备这些标签的条目。空查询按更新时间倒序。
+     - `memory/browse`、`memory/read`、`memory/search`。暂缓 FTS5，`tags` 可传多个标签，匹配同时具备这些标签的条目。空查询按更新时间倒序。
      - `memory/write`、`memory/delete`（仅限托管 Block 人工编辑/删除，提交落入 Git 历史）；
-     - `memory/inbox_list`、`memory/inbox_archive`、`memory/inbox_discard` 供用户审核草稿，归档时可保存正文和自定义 `tags` 列表。`memory/extract { task }` 供用户手动触发任务记忆提炼。
      - 记忆目录继续保持不进入通用 `files/read` 白名单。
    - **项目组技能选配与空闲同步接口（`skills/*`，W3 规划，对齐 `docs/skills-integration.md`）**：
      - `skills/catalog { team, member }`（查询项目组配置的来源，返回可用技能和成员已选择的名称供筛选、勾选）；

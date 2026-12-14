@@ -4,7 +4,7 @@ import { Bot, ChevronDown, GitBranch, Maximize2, Minimize2, Pencil, Send, Square
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import type { Row } from '../protocol/transcript'
-import type { Assignment, Attention, Settings, Task } from '../protocol/types'
+import type { Assignment, Attention, Session, Settings, Task } from '../protocol/types'
 import { openResource, olderHistory, refreshSession, reloadResource, rpc, useData } from '../store'
 import { AttentionCard } from './attention'
 import type { AttentionActions } from './attention'
@@ -51,8 +51,8 @@ function filePaths(paths: (string | undefined)[], cwd: string | undefined, open:
   return [...new Set(resolved)].map(path => <PathChip key={path} path={path} open={open} />)
 }
 
-const EventRow = memo(function EventRow({ row, cwd, taskDir, actions, attached, attention }: {
-  row: Row; cwd?: string; taskDir?: string; actions: AttentionActions
+const EventRow = memo(function EventRow({ row, cwd, taskDir, legacyArtifacts, actions, attached, attention }: {
+  row: Row; cwd?: string; taskDir?: string; legacyArtifacts?: boolean; actions: AttentionActions
   attached?: Attention[]; attention?: Attention
 }) {
   const { event, source, ts } = row.frame
@@ -105,14 +105,13 @@ const EventRow = memo(function EventRow({ row, cwd, taskDir, actions, attached, 
         {event.criteria && <><strong>验收标准</strong><RichText text={event.criteria} cwd={event.workdir} open={actions.openFile} /></>}
         {event.result_format && <p>结果格式：{event.result_format}</p>}
         <code className="muted">工作目录 {event.workdir}</code>
-        {filePaths([event.plan_path], taskDir, actions.openFile)}
         {event.continue_of && <small className="muted">续接 {event.continue_of}</small>}
       </div>
     case 'member_report':
       return <div className="event-card stack">
         <span className="row"><strong>成员上报</strong><Status state={event.status} /></span>
         <RichText text={event.summary} cwd={cwd} open={actions.openFile} />
-        {filePaths(event.artifacts ?? [], taskDir && `${taskDir}/artifacts/${event.assignment_id}`, actions.openFile)}
+        {filePaths(event.artifacts ?? [], taskDir && `${taskDir}/artifacts${legacyArtifacts ? "/" + event.assignment_id : ""}`, actions.openFile)}
         {event.result != null && <details className="detail"><summary>结构化结果</summary><pre className="payload">{display(event.result)}</pre></details>}
       </div>
     case 'delivery_state_changed':
@@ -136,9 +135,62 @@ const EventRow = memo(function EventRow({ row, cwd, taskDir, actions, attached, 
 
 const settingsLabels: Record<keyof Settings, string> = { model: '模型', mode: '权限模式', thinking: '思考强度' }
 
-export const SessionPanel = memo(function SessionPanel({ id, title, assignment, task, actions, expanded, focus }: {
+export function MemberSessionActions({ session, onReopen, taskEnded = false }: {
+  session: Session; onReopen: (id: string) => void; taskEnded?: boolean
+}) {
+  const ready = useData(s => s.connection.phase === 'ready')
+  const busyMember = useData(s => s.board
+    ? s.board.running.some(tree => tree.task.team === session.team && tree.assignments.some(
+      item => item.member === session.member && !terminalAssignment(item.state)))
+    : session.reopen_blocked)
+  const currentAssignment = useData(s => s.board?.running.some(tree => tree.assignments.some(
+    item => item.session === session.id && !terminalAssignment(item.state))) ?? false)
+  const [request, setRequest] = useState<'close' | 'reopen'>()
+  const [busy, setBusy] = useState(false)
+  if (session.role === 'dispatcher' || session.role === 'superagent' || (session.role === 'direct' && session.task !== null) || taskEnded) return null
+
+  async function change(action: 'close' | 'reopen') {
+    setBusy(true)
+    try {
+      const next = await rpc<Session>(`sessions/${action}`, { session: session.id })
+      if (session.task) reloadResource(`task:${session.task}`)
+      if (action === 'reopen') onReopen(next.id)
+      else await refreshSession(session.id)
+    } catch (error) {
+      toast.error(explain(error))
+      if (session.task) reloadResource(`task:${session.task}`)
+      reloadResource('board')
+    } finally {
+      setBusy(false)
+      setRequest(undefined)
+    }
+  }
+  function choose(action: 'close' | 'reopen') {
+    if (session.turn !== 'idle') setRequest(action)
+    else void change(action)
+  }
+  return <>
+    {session.status === 'active' && <Button disabled={!ready || busy || currentAssignment}
+      title={currentAssignment ? '请先结束当前分派' : '关闭会话，保留只读历史'}
+      onClick={() => choose('close')}>关闭会话</Button>}
+    <Button disabled={!ready || busy || busyMember} title={busyMember ? '该成员还有未结束的分派' : '在原工作区开启空上下文的会话'}
+      onClick={() => choose('reopen')}>新开会话</Button>
+    {request && <Modal title={request === 'close' ? '关闭会话' : '新开会话'} close={() => setRequest(undefined)}>
+      <div className="stack">
+        <p>当前轮次将中断，旧会话会归档供只读回看。工作区和未提交改动会保留。</p>
+        <div className="row actions">
+          <Button onClick={() => setRequest(undefined)}>取消</Button>
+          <Button variant="primary" disabled={busy || (request === 'reopen' ? busyMember : currentAssignment)}
+            onClick={() => void change(request)}>确认</Button>
+        </div>
+      </div>
+    </Modal>}
+  </>
+}
+
+export const SessionPanel = memo(function SessionPanel({ id, title, assignment, task, actions, expanded, focus, metadata, onReopen }: {
   id: string; title?: string; assignment?: Assignment; task?: Task; actions: AttentionActions
-  expanded?: boolean; focus?: () => void
+  expanded?: boolean; focus?: () => void; metadata?: Session; onReopen?: (id: string) => void
 }) {
   const view = useData(state => state.sessions[id])
   const connected = useData(state => state.connection.phase === 'ready')
@@ -147,7 +199,7 @@ export const SessionPanel = memo(function SessionPanel({ id, title, assignment, 
   const initialSnapshot = useData(state => state.direct[id])
   const allAttention = useData(state => state.attention)
   const attention = useMemo(() => Object.values(allAttention).filter(item => item.session === id), [allAttention, id])
-  const info = view?.info ?? initialSnapshot
+  const info = view?.info ?? initialSnapshot ?? metadata
   const rows = view?.stream.rows ?? noRows
   const draftKey = `banzi.draft:${serverId}:${id}`
   const [draft, setDraft] = useState(() => getDraft(draftKey))
@@ -253,7 +305,7 @@ export const SessionPanel = memo(function SessionPanel({ id, title, assignment, 
     } catch (error) { anchor.current = undefined; toast.error(explain(error)) } finally { setPaging(false) }
   }
 
-  const available = !!info && (info.role === 'direct' || (task && !task.ended_at && (assignment ? !terminalAssignment(assignment.state) : !!info.capabilities)))
+  const available = !!info && info.status !== 'closed' && (info.role === 'direct' || (task && !task.ended_at && (assignment ? !terminalAssignment(assignment.state) : !!info.capabilities)))
   async function send() {
     if (!draft.trim() || busy || !connected || !available) return
     const text = draft
@@ -319,15 +371,17 @@ export const SessionPanel = memo(function SessionPanel({ id, title, assignment, 
   const cost = view?.stream.turnUsage?.cost_usd
   const driven = task?.driver ?? info?.driver
   const name = title ?? info?.title ?? id
+  const dispatcher = info?.role === 'dispatcher'
   const superagent = info?.role === 'superagent' || title === 'superagent'
 
   return <section className="card session-panel" aria-label={`${name} 会话`}>
     <div className="session-head stack">
       <div className="row spread min-zero">
         <div className="row min-zero"><Bot size={18} /><h2 className="ellipsis" title={name}>{name}</h2>
-          {info && <Status state={superagent && turn === 'idle' && info.capabilities ? 'online' : turn} />}</div>
+          {info && <Status state={info.status === 'closed' ? 'closed' : superagent && turn === 'idle' && info.capabilities ? 'online' : turn} />}</div>
         <div className="row">
-          {info?.role === 'direct' && <IconButton label="重命名对话" disabled={!connected} onClick={() => { setValue(info.title); setRenaming(true) }}><Pencil size={15} /></IconButton>}
+          {info && onReopen && <MemberSessionActions session={info} onReopen={onReopen} taskEnded={!!task?.ended_at} />}
+          {info?.role === 'direct' && info.status !== 'closed' && <IconButton label="重命名对话" disabled={!connected} onClick={() => { setValue(info.title); setRenaming(true) }}><Pencil size={15} /></IconButton>}
           {focus && <IconButton label={expanded ? '恢复平铺' : '聚焦会话'} onClick={focus}>{expanded ? <Minimize2 size={16} /> : <Maximize2 size={16} />}</IconButton>}
         </div>
       </div>
@@ -338,9 +392,9 @@ export const SessionPanel = memo(function SessionPanel({ id, title, assignment, 
           {assignment?.branch && <><span className="separator" /><span className="row"><GitBranch size={13} /><code>{assignment.branch}</code></span></>}
         </div>
         {task && <div className="session-ownership row spread wrap">
-          <span>{superagent ? driven === 'me' ? '手动 (me) · 仅响应我的对话' : '自动编排 · 可直接发消息'
+          <span>{dispatcher ? '派发会话 · 选择承接成员' : superagent ? driven === 'me' ? '手动 (me) · 仅响应我的对话' : '自动编排 · 可直接发消息'
             : info.taken_over ? '会话已接管' : driven === 'me' ? '手动 (me) · 直连成员' : '自动编排 · 可直连或接管'}</span>
-          {!superagent && (info.taken_over || driven !== 'me') && <Button disabled={!connected} onClick={() => void control(info.taken_over ? 'sessions/hand_back' : 'sessions/take_over')}>{info.taken_over ? '交回会话' : '接管会话'}</Button>}
+          {!dispatcher && !superagent && info.status !== 'closed' && (info.taken_over || driven !== 'me') && <Button disabled={!connected} onClick={() => void control(info.taken_over ? 'sessions/hand_back' : 'sessions/take_over')}>{info.taken_over ? '交回会话' : '接管会话'}</Button>}
         </div>}
       </>}
     </div>
@@ -359,15 +413,15 @@ export const SessionPanel = memo(function SessionPanel({ id, title, assignment, 
           const row = visibleRows[item.index]
           const event = row.frame.event
           return <div className="virtual-row" key={item.key} data-index={item.index} ref={virtual.measureElement} style={{ transform: `translateY(${item.start}px)` }}>
-            <EventRow row={row} cwd={info?.cwd} taskDir={task?.task_dir} actions={actions}
+            <EventRow row={row} cwd={info?.cwd} taskDir={task?.task_dir} legacyArtifacts={task?.legacy_artifacts} actions={actions}
               attached={attachedByRow.get(row.key)} attention={event.type === 'attention_ref' ? attentionById.get(event.attention_id) : undefined} />
           </div>
         })}
-      </div> : <Blank>{view?.loaded ? '发送消息即可开始对话。' : error ? '会话暂不可用。' : '正在加载会话…'}</Blank>}
+      </div> : <Blank>{view?.loaded ? (info?.status === 'closed' ? '这段会话已关闭。' : '发送消息即可开始对话。') : error ? '会话暂不可用。' : '正在加载会话…'}</Blank>}
     </div>
     {jump && <Button className="jump-bottom" onClick={() => { pinned.current = true; end() }}><ChevronDown size={14} />最新消息</Button>}
     <Problem message={view?.turnNotice?.error} />
-    <form className="composer" onSubmit={event => { event.preventDefault(); void send() }}>
+    {!dispatcher && <form className="composer" onSubmit={event => { event.preventDefault(); void send() }}>
       <textarea value={draft} rows={2} disabled={!available && !!info} aria-label={`发消息给 ${name}`} placeholder={available || !info ? '输入消息…' : '会话当前为只读'}
         onChange={event => { setDraft(event.target.value); saveDraft(draftKey, event.target.value) }}
         onKeyDown={event => {
@@ -391,7 +445,7 @@ export const SessionPanel = memo(function SessionPanel({ id, title, assignment, 
           </Button>
         </div>
       </div>
-    </form>
+    </form>}
     {(editSetting || renaming) && <Modal title={renaming ? '重命名对话' : `修改${settingsLabels[editSetting!]}`} close={() => { setEditSetting(undefined); setRenaming(false) }}>
       <form className="stack" onSubmit={async event => {
         event.preventDefault()
@@ -415,35 +469,51 @@ export const SessionPanel = memo(function SessionPanel({ id, title, assignment, 
 export function Agents({ task, assignments, selected, select, actions, tree }: {
   tree: import('../protocol/types').TaskTree; task: Task; assignments: Assignment[]; selected?: string; select: (id?: string) => void; actions: AttentionActions
 }) {
-  const views=useData(s=>s.sessions)
-  const unique = new Map(assignments.flatMap(assignment => assignment.session ? [[assignment.session, assignment] as const] : []))
+  const views = useData(s => s.sessions)
+  const sessions = tree.sessions.filter(session => session.role === 'member')
+  const selectedSession = sessions.find(item => item.id === selected)
+  const latest = new Map(sessions.map(session => [session.member, session]))
   const panels = [
-    ...(task.superagent_session ? [{ id: task.superagent_session, name: 'superagent', assignment: undefined }] : []),
-    ...Array.from(unique, ([id, assignment]) => ({ id, name: assignment.instance ?? assignment.member, assignment })),
+    ...(task.superagent_session ? [{ id: task.superagent_session, name: 'superagent', assignment: undefined, info: undefined }] : []),
+    ...Array.from(latest.values(), session => {
+      const info = selectedSession?.member === session.member ? selectedSession : session
+      return { id: info.id, name: info.member, assignment: assignments.find(item => item.id === info.assignment), info }
+    }),
   ]
-  if (!panels.length) return <Blank>{task.state === 'new' ? '任务排队中，获得 Slots 后会启动 superagent。' : '当前任务尚无可查看的会话。'}</Blank>
+  if (!panels.length) return <Blank>{task.state === 'new' ? '任务排队中，获得名额后会启动 superagent。' : '当前任务尚无可查看的会话。'}</Blank>
   const current = panels.some(item => item.id === selected) ? selected : undefined
   return <div className="agents-view stack">
     <div className={`agents-grid ${current ? 'focused' : ''}`}>
-      {panels.map(item => <div hidden={!!current && current !== item.id} key={item.id}>
-        <SessionPanel id={item.id} title={item.name} assignment={item.assignment} task={task}
-          actions={actions} expanded={current === item.id} focus={() => select(current === item.id ? undefined : item.id)} />
-        <Mailbox task={task.id} deliveries={tree.deliveries.filter(d => d.session_id === item.id)} />
-      </div>)}
+      {panels.map(item => {
+        const history = item.info ? sessions.filter(session => session.member === item.info?.member) : []
+        return <div hidden={!!current && current !== item.id} key={item.id}>
+          {history.length > 1 && <Picker label={`${item.name} 会话历史`} value={item.id}
+            options={history.map(session => ({ value: session.id, label: `${session.id} · ${session.status === 'closed' ? '已关闭' : '当前会话'}` }))}
+            change={select} />}
+          <SessionPanel id={item.id} title={item.name} assignment={item.assignment} task={task} metadata={item.info}
+            actions={actions} expanded={current === item.id} focus={() => select(current === item.id ? undefined : item.id)}
+            onReopen={item.info && latest.get(item.name)?.id === item.id ? select : undefined} />
+          <Mailbox task={task.id} deliveries={tree.deliveries.filter(d => d.session_id === item.id)} />
+        </div>
+      })}
     </div>
     <nav className="agents-nav row worker-dock" aria-label="成员工作台">
       <Button variant="ghost" aria-pressed={!current} onClick={() => select(undefined)}>全部平铺</Button>
       {panels.map(item => {
-        const deliveries=tree.deliveries.filter(d=>d.session_id===item.id)
-        const latest=deliveries.find(d=>d.state==='uncertain') ?? deliveries.at(-1)
-        const usage=views[item.id]?.stream.turnUsage ?? views[item.id]?.stream.totalUsage
-        const attention=tree.attention.filter(a=>a.session===item.id && !a.resolution).length
-        const requests=tree.capability_requests.filter(r=>r.state==='pending' && (!item.assignment || r.requester===item.assignment.id)).length
-        return <Button key={item.id} variant="ghost" aria-pressed={item.id === current} onClick={() => select(item.id)}>
-          {item.name} {item.assignment && <Status state={item.assignment.state} />} {latest && <Status state={latest.state}/>}
-          {usage?.context_used != null && usage.context_window ? <small>上下文 {Math.round(100*usage.context_used/usage.context_window)}%</small> : null}
-          {(attention+requests)>0 && <small>{attention+requests} 待处理</small>}
-        </Button>
+        const deliveries = tree.deliveries.filter(d => d.session_id === item.id)
+        const delivery = deliveries.find(d => d.state === 'uncertain') ?? deliveries.at(-1)
+        const usage = views[item.id]?.stream.turnUsage ?? views[item.id]?.stream.totalUsage
+        const attention = tree.attention.filter(a => a.session === item.id && !a.resolution).length
+        const requests = tree.capability_requests.filter(r => r.state === 'pending' && (!item.assignment || r.requester === item.assignment.id)).length
+        const info = views[item.id]?.info ?? item.info
+        return <div className="row wrap" key={item.id}>
+          <Button variant="ghost" aria-pressed={item.id === current} onClick={() => select(item.id)}>
+            {item.name} {item.assignment && <Status state={item.assignment.state} />} {delivery && <Status state={delivery.state} />}
+            {usage?.context_used != null && usage.context_window ? <small>上下文 {Math.round(100 * usage.context_used / usage.context_window)}%</small> : null}
+            {(attention + requests) > 0 && <small>{attention + requests} 待处理</small>}
+          </Button>
+          {info && latest.get(item.name)?.id === item.id && <MemberSessionActions session={info} onReopen={select} taskEnded={!!task.ended_at} />}
+        </div>
       })}
     </nav>
   </div>

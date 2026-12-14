@@ -271,10 +271,12 @@ impl EngineAdapter for CodexAppServer {
         } else {
             &mode
         };
+        let has_readonly_dirs = spec.add_dirs.iter().any(|dir| !dir.writable);
         let sandbox = if forced_read {
             "read-only"
         } else {
             match mode {
+                "danger-full-access" if has_readonly_dirs => "workspace-write",
                 "read-only" | "workspace-write" | "danger-full-access" => mode,
                 _ => return Err(Error::Config(format!("不支持的 Codex 权限模式 {mode}"))),
             }
@@ -288,6 +290,9 @@ impl EngineAdapter for CodexAppServer {
         }
         if no_shell {
             overrides.insert("features.shell_tool".into(), json!(false));
+        }
+        if spec.deny_actions.contains(&ActionKind::Read) {
+            overrides.insert("web_search".into(), json!("disabled"));
         }
         let tools:Vec<_>=spec.banzi_tools.tools.iter().map(|t|json!({"type":"function","name":t.name,"description":t.description,"inputSchema":t.input_schema})).collect();
         let mut params = json!({"cwd":spec.cwd,"model":spec.model,"approvalPolicy":approval_policy(sandbox),"approvalsReviewer":"user","sandbox":sandbox,"developerInstructions":spec.system_prompt,"config":overrides});
@@ -322,6 +327,7 @@ impl EngineAdapter for CodexAppServer {
             thinking: spec.thinking,
             mode: sandbox.into(),
             forced_read,
+            has_readonly_dirs,
             roots,
             tools: spec.banzi_tools.tools,
         }))
@@ -381,6 +387,7 @@ struct Session {
     thinking: Option<String>,
     mode: String,
     forced_read: bool,
+    has_readonly_dirs: bool,
     roots: Vec<PathBuf>,
     tools: Vec<ToolSpec>,
 }
@@ -463,6 +470,7 @@ impl EngineSession for Session {
         };
         if !matches!(mode, "read-only" | "workspace-write" | "danger-full-access")
             || self.forced_read && mode != "read-only"
+            || self.has_readonly_dirs && mode == "danger-full-access"
         {
             return Err(Error::Denied("该会话不能切换到此权限模式".into()));
         }

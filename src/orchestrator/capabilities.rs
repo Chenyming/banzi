@@ -1,6 +1,6 @@
 //! 项目组能力请求：驱动方分派、历史代分派和结构化回送。
 
-use super::assignment::{AssignmentEvent as AE, AssignmentState as AS};
+use super::assignment::AssignmentState as AS;
 use super::db::{decode, decode_name, id, name};
 use super::*;
 use crate::config::{FlowRequest, TeamConfig};
@@ -94,7 +94,8 @@ pub(super) fn session_cards(
     }
     if !matches!(
         event.kind,
-        EK::CapabilityRequested
+        EK::BoardChanged
+            | EK::CapabilityRequested
             | EK::CapabilityStateChanged
             | EK::AssignmentCreated
             | EK::AssignmentStateChanged
@@ -191,13 +192,11 @@ fn args_match(fields: Option<&[String]>, previous: &Value, current: &Value) -> b
     }
 }
 
-fn unique_choice(
-    candidates: impl IntoIterator<Item = (String, Option<String>, Value)>,
-) -> Option<(String, Option<String>, Value)> {
+fn unique_choice(candidates: impl IntoIterator<Item = (String, Value)>) -> Option<(String, Value)> {
     let mut candidates = candidates.into_iter();
     let first = candidates.next()?;
     candidates
-        .all(|candidate| candidate.0 == first.0 && candidate.1 == first.1)
+        .all(|candidate| candidate.0 == first.0)
         .then_some(first)
 }
 
@@ -218,8 +217,9 @@ impl Orchestrator {
 
     pub(super) fn has_open_capability(&self, assignment: &AssignmentId) -> Result<bool> {
         Ok(self.store.conn().query_row(
-            "SELECT EXISTS(SELECT 1 FROM capability_status WHERE requester_id=? AND status IN ('pending','assigned'))",
-            [id(assignment.as_str(), "a_")?], |row| row.get(0),
+            "SELECT EXISTS(SELECT 1 FROM capability_status WHERE requester_id=? AND delivered=0)",
+            [id(assignment.as_str(), "a_")?],
+            |row| row.get(0),
         )?)
     }
 
@@ -269,14 +269,6 @@ impl Orchestrator {
                 "委派摘要、说明和验收标准不能为空".into(),
             ));
         }
-        if self
-            .assignment_params(assignment)?
-            .tools
-            .as_ref()
-            .is_some_and(|tools| !tools.iter().any(|n| n == "request_delegate"))
-        {
-            return Err(Error::Denied("分派未授权委派工具".into()));
-        }
         let capability = envelope
             .kind
             .as_ref()
@@ -297,13 +289,10 @@ impl Orchestrator {
             let file = crate::workspace::shared::checked_path(&root, Path::new(path))?;
             let task_root = root.canonicalize()?;
             if !file.is_file()
-                || !(file == task_root.join("PLAN.md")
-                    || file.starts_with(task_root.join("artifacts"))
+                || !(file.starts_with(task_root.join("artifacts"))
                     || file.starts_with(task_root.join("records")))
             {
-                return Err(Error::Denied(
-                    "refs 必须引用任务计划、交付文件或任务记录".into(),
-                ));
+                return Err(Error::Denied("refs 必须引用交付文件或任务记录".into()));
             }
         }
         let kind = envelope.kind.as_deref().unwrap_or("");
@@ -347,6 +336,7 @@ impl Orchestrator {
                     params![task_seq, requester_seq, kind, args.to_string(), capability.map_or_else(||"{}".to_owned(),|c|c.result_schema.to_string()), deadline, now.to_rfc3339(),serde_json::to_string(&envelope)?],
                 )?;
                 let request = CapabilityRequestId::from_seq(tx.last_insert_rowid());
+                super::board::add_request_card(tx,task_seq,&request,&envelope)?;
                 event.data["request"] = json!(request);
                 Ok(request)
             },
@@ -439,6 +429,7 @@ impl Orchestrator {
                             id(task.id.as_str(), "t_")?
                         ],
                     )?;
+                    tx.execute("UPDATE board_cards SET issue=NULL,decision_session=NULL WHERE task_id=? AND current=1 AND assignment_id IS NULL",[id(task.id.as_str(),"t_")?])?;
                     Ok(())
                 },
             )?;
@@ -447,23 +438,24 @@ impl Orchestrator {
         self.task_info(&task.id)
     }
 
-    fn replay_choice(
+    pub(super) fn replay_choice(
         &self,
         team: &TeamConfig,
         request: &CapabilityRequestInfo,
-    ) -> Result<Option<(AssignParams, Value)>> {
+        candidates: &[MemberId],
+    ) -> Result<Option<(MemberId, Value)>> {
         let Some(capability) = team.capability(&request.capability) else {
             return Ok(None);
         };
         let requester = self.assignment_info(&request.requester)?.member.0;
         let conn = self.store.conn();
         let mut history = conn.prepare(
-            "SELECT c.args, sender.member, a.member, a.workdir, e.seq
+            "SELECT c.args, sender.member, a.member, e.seq
              FROM capability_status c
              JOIN assignments sender ON sender.id=c.requester_id
              JOIN assignments a ON a.id=c.assignment_id
              JOIN events e ON e.assignment_id=a.id AND e.kind='assignment_created'
-             WHERE c.task_id=? AND c.capability=? AND c.status='done' AND a.created_by IN ('me','superagent')
+             WHERE c.task_id IN (SELECT id FROM tasks WHERE team=(SELECT team FROM tasks WHERE id=?)) AND c.capability=? AND c.status='done' AND a.created_by IN ('me','superagent')
              ORDER BY e.seq DESC",
         )?;
         let mut choices = Vec::new();
@@ -475,14 +467,13 @@ impl Orchestrator {
                     decode::<Value>(row.get(0)?)?,
                     row.get::<_, String>(1)?,
                     row.get::<_, String>(2)?,
-                    row.get::<_, Option<String>>(3)?,
-                    row.get::<_, i64>(4)?,
+                    row.get::<_, i64>(3)?,
                 ))
             },
         )? {
-            let (args, sender, member, workdir, event) = row?;
+            let (args, sender, member, event) = row?;
             if sender == requester && args_match(fields, &args, &request.args) {
-                choices.push((member, workdir, json!({"event":event})));
+                choices.push((member, json!({"event":event})));
             }
         }
         let template: Option<String> = conn.query_row(
@@ -497,7 +488,7 @@ impl Orchestrator {
                     capability,
                     requester: sender,
                     args,
-                    workdir,
+                    ..
                 }) = step.request
                     && capability == request.capability
                     && sender == requester
@@ -505,36 +496,13 @@ impl Orchestrator {
                 {
                     choices.push((
                         step.member,
-                        workdir,
                         json!({"template":template.id,"version":template.version,"step":index}),
                     ));
                 }
             }
         }
-        let Some((member, workdir, source)) = unique_choice(choices) else {
-            return Ok(None);
-        };
-        Ok(Some((
-            AssignParams {
-                inputs: vec![],
-                after: vec![],
-                idempotency_key: None,
-                task: Some(request.task.clone()),
-                request: Some(request.id.clone()),
-                member: member.into(),
-                workdir,
-                brief: format!("执行能力请求 {}", request.id),
-                done_criteria: None,
-                result_format: None,
-                tools: None,
-                skills: None,
-                continue_of: None,
-                review_of: None,
-                max_turns: None,
-                max_minutes: None,
-            },
-            source,
-        )))
+        choices.retain(|(name, _)| candidates.iter().any(|m| m.as_str() == name));
+        Ok(unique_choice(choices).map(|(member, basis)| (member.into(), basis)))
     }
 
     pub(super) async fn reconcile_capabilities(&self, task: &TaskInfo) -> Result<()> {
@@ -558,6 +526,10 @@ impl Orchestrator {
         for (mut request, deadline, notified) in requests {
             let requester = self.assignment_info(&request.requester)?;
             let seq = id(request.id.as_str(), "c_")?;
+            if matches!(requester.state, AS::Queued | AS::Interrupted) {
+                // 中断后保留在途协助。即使请求方已下架，发布事务也只撤销未启动的协助。
+                continue;
+            }
             if !request.state.is_terminal() {
                 let abort = if requester.state.is_terminal() {
                     Some((State::Cancelled, "请求方分派已结束"))
@@ -575,64 +547,89 @@ impl Orchestrator {
             if !task.state.accepts_assignments() {
                 continue;
             }
+            if request.state != State::Pending && notified.is_some() {
+                self.close_capability_notice(&Caller::System, &request.id, "settled")?;
+            }
             if request.state == State::Pending {
-                if task.assignment_replay
-                    && let Ok(team) = config.team(&task.team)
-                    && let Some((assignment, basis)) = self.replay_choice(team, &request)?
-                {
-                    match self.queue_assignment(&Caller::System, assignment, Some(basis)) {
-                        Ok(_) => {
-                            self.close_capability_notice(&Caller::System, &request.id, "assigned")?;
-                            continue;
-                        }
-                        Err(
-                            Error::Denied(_)
-                            | Error::InvalidState(_)
-                            | Error::InvalidParams(_)
-                            | Error::NotFound(_)
-                            | Error::LimitExceeded(_),
-                        ) => {}
-                        Err(error) => return Err(error),
-                    }
+                // 所有信封均由任务板选人。这里仅维护手动驱动时的待办。
+                if task.driver == task::Driver::Me && notified.as_deref() != Some("me") {
+                    self.notify_request(task, &request)?;
+                } else if task.driver.auto_wake() && notified.as_deref() == Some("me") {
+                    self.close_capability_notice(&Caller::System, &request.id, "hand_over")?;
+                    self.store.conn().execute(
+                        "UPDATE capability_requests SET notified_driver=NULL WHERE id=?",
+                        [seq],
+                    )?;
                 }
-                self.notify_request(task, &request, notified.as_deref())
-                    .await?;
             } else if request.state.is_terminal() {
                 if let Some(session) = requester
                     .session
                     .as_ref()
                     .filter(|_| !requester.state.is_terminal())
                 {
-                    if requester.state == AS::Waiting
-                        && requester.wait_reason.as_deref() == Some(WAITING_FOR_CAPABILITY)
+                    // 轮次结束固定本组请求集合，提前结束的协助也在未投递集合中。
+                    if requester.state != AS::Waiting
+                        || requester.wait_reason.as_deref() != Some(WAITING_FOR_CAPABILITY)
+                        || self.router.turn_state(session) != TurnState::Idle
+                        || active >= config.team(&task.team)?.superagent.max_workers as usize
                     {
-                        if self.router.turn_state(session) != TurnState::Idle
-                            || active >= config.team(&task.team)?.superagent.max_workers as usize
-                        {
-                            continue;
-                        }
-                        self.change_assignment(&Caller::System, &requester, AE::Woken, None)?;
-                        active += 1;
+                        continue;
                     }
-                    let wake = wake::Wake::Notice {
-                        text: format!(
-                            "能力请求 {} 的结果：{}",
-                            request.id,
-                            serde_json::to_string(&request)?
-                        ),
-                    };
-                    {
+                    let owner = id(requester.id.as_str(), "a_")?;
+                    let group = {
                         let conn = self.store.conn();
-                        let tx = conn.unchecked_transaction()?;
-                        if tx.execute(
-                            "UPDATE capability_requests SET delivered=1 WHERE id=? AND delivered=0",
-                            [seq],
-                        )? == 1
-                        {
-                            Self::save_wake(&tx, session, &wake)?;
-                        }
-                        self.router.commit_deliveries(tx)?;
+                        conn.prepare("SELECT * FROM capability_status WHERE requester_id=? AND delivered=0 ORDER BY id")?
+                            .query_map([owner],read_request)?.collect::<rusqlite::Result<Vec<_>>>()?
+                    };
+                    let blocked:bool=self.store.conn().query_row("SELECT EXISTS(SELECT 1 FROM capability_status WHERE requester_id=? AND delivered=0 AND (status IN ('pending','assigned') OR (status<>'done' AND failure_reviewed=0 AND EXISTS(SELECT 1 FROM task_boards WHERE task_id=capability_status.task_id))))",[owner],|r|r.get(0))?;
+                    if group.is_empty()
+                        || blocked
+                        || !board::may_start(&self.store.conn(), task_seq, owner)?
+                    {
+                        continue;
                     }
+                    let mut text = group
+                        .iter()
+                        .map(|r| {
+                            Ok(format!(
+                                "能力请求 {} 的结果：{}",
+                                r.id,
+                                serde_json::to_string(r)?
+                            ))
+                        })
+                        .collect::<Result<Vec<_>>>()?
+                        .join("\n");
+                    if self.store.conn().query_row("SELECT EXISTS(SELECT 1 FROM events WHERE kind='assignment_state_changed' AND assignment_id=? AND json_extract(data,'$.recovered')=1)",[owner],|r|r.get::<_,bool>(0))? {
+                        text = format!("{}\n恢复任务 {}，原分工：{}，验收条件：{:?}\n{text}",self.task_overview(&task.id)?,requester.id,requester.brief,requester.done_criteria);
+                    }
+                    let event = self.event(
+                        &Caller::System,
+                        task,
+                        Some(requester.id.clone()),
+                        EK::AssignmentStateChanged,
+                        json!({"from":"waiting","state":"running",
+                        "requests":group.iter().map(|r|&r.id).collect::<Vec<_>>() }),
+                    );
+                    let result = self.mutate(event, |tx| {
+                        if !board::may_start(tx, task_seq, owner)? {
+                            return Err(Error::InvalidState("任务板已暂停".into()));
+                        }
+                        let count = tx.execute(
+                            "UPDATE capability_requests SET delivered=1 WHERE requester_id=? AND delivered=0", [owner])?;
+                        let resumed = tx.execute(
+                            "UPDATE assignments SET state='running',wait_reason=NULL WHERE id=? AND state='waiting' AND wait_reason=?",
+                            params![owner, WAITING_FOR_CAPABILITY])?;
+                        if count != group.len() || resumed != 1 {
+                            return Err(Error::InvalidState("汇总请求已变更".into()));
+                        }
+                        Self::save_wake(tx, session, &wake::Wake::Notice { text })
+                    });
+                    match result {
+                        Ok(()) => {}
+                        Err(Error::InvalidState(_)) => continue,
+                        Err(error) => return Err(error),
+                    }
+                    active += 1;
                     self.flush_wakes(session).await?;
                 } else {
                     self.store.conn().execute(
@@ -645,45 +642,20 @@ impl Orchestrator {
         Ok(())
     }
 
-    async fn notify_request(
-        &self,
-        task: &TaskInfo,
-        request: &CapabilityRequestInfo,
-        notified: Option<&str>,
-    ) -> Result<()> {
-        let driver = if task.driver.auto_wake() {
-            "superagent"
-        } else {
-            "me"
-        };
-        if notified == Some(driver) {
-            return Ok(());
-        }
+    fn notify_request(&self, task: &TaskInfo, request: &CapabilityRequestInfo) -> Result<()> {
         let title = format!(
             "委派请求 {} 等待分派：{}",
             request.id, request.envelope.summary
         );
-        if driver == "me" {
-            self.task_attention(task, CapabilityRequest, &title,
-                json!({"request":request.id,"assignment":request.requester,"capability":request.capability,"args":request.args,"envelope":request.envelope}), &[])?;
-        } else {
-            self.close_capability_notice(&Caller::System, &request.id, "hand_over")?;
-            self.wake_driver(
-                task,
-                wake::Wake::Notice {
-                    text: format!(
-                        "{title}。来源分派 {}，参数 {}。请用带 request_id 的 assign 指定执行成员。",
-                        request.requester,
-                        serde_json::to_string(&request.envelope)?
-                    ),
-                },
-            )
-            .await?;
-        }
-        self.store.conn().execute(
-            "UPDATE capability_requests SET notified_driver=? WHERE id=?",
-            params![driver, id(request.id.as_str(), "c_")?],
+        self.task_attention(task, CapabilityRequest, &title,
+            json!({"request":request.id,"assignment":request.requester,"capability":request.capability,"args":request.args,"envelope":request.envelope}), &[])?;
+        let changed = self.store.conn().execute(
+            "UPDATE capability_requests SET notified_driver='me' WHERE id=? AND state='pending'",
+            [id(request.id.as_str(), "c_")?],
         )?;
+        if changed == 0 {
+            self.close_capability_notice(&Caller::System, &request.id, "settled")?;
+        }
         Ok(())
     }
 

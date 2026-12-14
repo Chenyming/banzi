@@ -83,7 +83,7 @@ pub fn task_trace(_store: &Store, _task: &TaskId) -> Result<TaskTrace> {
 }
 
 /// 任务结束时生成 `records/transcript.md`;记忆管理员只读它(R-MEM-3)。
-/// 内容:任务说明、PLAN.md、每个分派的说明和 report、合并结果;不含原始工具输出。
+/// 内容:任务说明、每个分派的说明和 report、合并结果;不含原始工具输出。
 pub fn write_transcript(_store: &Store, _task: &TaskId, _path: &std::path::Path) -> Result<()> {
     use std::fmt::Write as _;
     let seq = crate::store::seq_of(_task.as_str())
@@ -95,13 +95,6 @@ pub fn write_transcript(_store: &Store, _task: &TaskId, _path: &std::path::Path)
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
     let mut text = format!("# {title}\n\n任务:{_task}\n\n{prompt}\n\n");
-    let task_dir = _path
-        .parent()
-        .and_then(|p| p.parent())
-        .ok_or_else(|| crate::Error::InvalidParams("transcript 路径无效".into()))?;
-    if let Ok(plan) = std::fs::read_to_string(task_dir.join("PLAN.md")) {
-        let _ = writeln!(text, "## 计划\n\n{plan}\n");
-    }
     let mut stmt=conn.prepare("SELECT id,member,state,params,report,merged_at FROM assignments WHERE task_id=? ORDER BY id")?;
     let rows = stmt.query_map([seq], |r| {
         Ok((

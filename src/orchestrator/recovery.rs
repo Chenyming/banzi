@@ -15,16 +15,35 @@ pub async fn recover_on_start(orch: &Orchestrator) -> Result<usize> {
         let tx = conn.unchecked_transaction()?;
         tx.execute("UPDATE session_prompts SET state='uncertain',reason='daemon 重启，投递结果待核查' WHERE state='in_flight'",[])?;
         tx.execute("UPDATE session_prompts SET state='fenced',reason='原会话已结束' WHERE state IN ('pending','queued')",[])?;
+        tx.execute("UPDATE task_boards SET merging=0 WHERE merging<>0", [])?;
         orch.router.commit_deliveries(tx)?;
     }
-    orch.reconcile_local_intents().await?;
-    orch.store.conn().execute("UPDATE curator_runs SET state='failed',error='daemon 重启中断整理' WHERE state IN ('starting','running')",[])?;
-    let mut interrupted = 0;
-    let mut automatic = Vec::new();
-    for task in orch.list_task_rows(None, false)? {
-        if task.state == TS::New {
-            continue;
+    // 兼容数据库升级前已结束任务遗留的业务待办。
+    {
+        let conn = orch.store.conn();
+        let tx = conn.unchecked_transaction()?;
+        let ended = tx.prepare("SELECT DISTINCT t.id FROM tasks t JOIN attention n ON n.task_id=t.id WHERE t.ended_at IS NOT NULL AND n.resolved_at IS NULL AND n.kind NOT IN ('memory_proposal','breaker_opened')")?
+            .query_map([], |row| row.get::<_,i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut pushes = Vec::new();
+        for seq in ended {
+            pushes.extend(Orchestrator::close_inactive_notices(
+                &tx,
+                &TaskId::from_seq(seq),
+            )?);
         }
+        orch.router.commit_with_pushes(tx, pushes)?;
+    }
+    for item in orch.router.attention.open_items()? {
+        if item.payload["processing"] == true {
+            orch.router
+                .attention
+                .reopen(&item.id, "处理因重启中断，请核对后继续", false)?;
+        }
+    }
+    orch.reconcile_local_intents().await?;
+    orch.interrupt_curations()?;
+    let mut interrupted = 0;
+    for task in orch.list_task_rows(None, false)? {
         let assignments = orch.task_assignments(&task.id)?;
         let unknown: Vec<String> = {
             let conn = orch.store.conn();
@@ -41,10 +60,10 @@ pub async fn recover_on_start(orch: &Orchestrator) -> Result<usize> {
                 }
             }
             let task_seq = id(task.id.as_str(), "t_")?;
-            tx.execute("UPDATE assignments SET state='interrupted',wait_reason='daemon 重启' WHERE state='queued' AND id IN (SELECT assignment_id FROM capability_requests WHERE task_id=?)", [task_seq])?;
-            tx.execute("UPDATE capability_requests SET state='interrupted',reason='daemon 重启',delivered=1 WHERE task_id=? AND state='pending'", [task_seq])?;
+            tx.execute("UPDATE capability_requests SET state='interrupted',reason='daemon 重启',delivered=1 WHERE task_id=? AND state='pending' AND NOT EXISTS(SELECT 1 FROM current_interruptions WHERE assignment_id=capability_requests.requester_id)", [task_seq])?;
             tx.execute("UPDATE tool_requests SET state='interrupted',ended_at=? WHERE task_id=? AND state IN ('queued','running')",params![chrono::Utc::now().to_rfc3339(),id(task.id.as_str(),"t_")?])?;
-            tx.execute("UPDATE tasks SET state='waiting_for_me',wait_reason='daemon 重启,等待恢复',updated_at=? WHERE id=?",params![chrono::Utc::now().to_rfc3339(),id(task.id.as_str(),"t_")?])?;
+            tx.execute("UPDATE tasks SET recovery_pending=1,state='waiting_for_me',wait_reason='daemon 重启,等待恢复',updated_at=? WHERE id=?",params![chrono::Utc::now().to_rfc3339(),id(task.id.as_str(),"t_")?])?;
+            tx.execute("UPDATE task_boards SET hold='interrupted',reason='等待确认中断执行',revision=revision+1 WHERE task_id=?1 AND hold IS NULL AND EXISTS(SELECT 1 FROM current_interruptions WHERE task_id=?1)",[task_seq])?;
             tx.execute("DELETE FROM leases WHERE assignment_id IN (SELECT id FROM assignments WHERE task_id=?)",[id(task.id.as_str(),"t_")?])?;Ok(())
         })?;
         for request in orch.capability_requests(&task.id)? {
@@ -52,13 +71,11 @@ pub async fn recover_on_start(orch: &Orchestrator) -> Result<usize> {
                 orch.close_capability_notice(&Caller::System, &request.id, "interrupted")?;
             }
         }
-        if !orch
-            .router
-            .attention
-            .open_items()?
-            .iter()
-            .any(|i| i.kind == AK::TaskWaiting && i.task.as_ref() == Some(&task.id))
-        {
+        if !orch.router.attention.open_items()?.iter().any(|i| {
+            i.kind == AK::TaskWaiting
+                && i.task.as_ref() == Some(&task.id)
+                && i.options.iter().any(|o| o.id == "recover")
+        }) {
             orch.task_attention(
                 &task,
                 AK::TaskWaiting,
@@ -66,14 +83,6 @@ pub async fn recover_on_start(orch: &Orchestrator) -> Result<usize> {
                 json!({"unknown_effects":unknown}),
                 &[("recover", "核对后恢复"), ("cancel", "取消")],
             )?;
-        }
-        let recent:i64=orch.store.conn().query_row("SELECT count(*) FROM events WHERE kind='daemon_recovered' AND task_id=? AND datetime(ts)>datetime('now','-10 minutes')",[id(task.id.as_str(),"t_")?],|r|r.get(0))?;
-        if orch.config.current().global.recovery.auto_resume
-            && recent < 2
-            && unknown.is_empty()
-            && matches!(task.state, TS::Running | TS::Planning)
-        {
-            automatic.push(task.id.clone());
         }
         interrupted += 1;
     }
@@ -89,15 +98,112 @@ pub async fn recover_on_start(orch: &Orchestrator) -> Result<usize> {
         orch.clear_pending(&session.id)?;
         orch.router.close_session(&session.id)?;
     }
-    for task in automatic {
-        if let Err(error) = orch.recover_task_flow(Caller::System, task).await {
-            tracing::error!(%error,"自动恢复未完成,等待人工处理");
-        }
-    }
     Ok(interrupted)
 }
 
 impl Orchestrator {
+    /// 运行中归档失败和启动恢复共用同一套核对。冲突保留意图，读取端据此隔离。
+    pub(super) async fn reconcile_review_intent(
+        &self,
+        intent: i64,
+        data: &serde_json::Value,
+    ) -> Result<()> {
+        let proposal = data["proposal"]
+            .as_str()
+            .ok_or_else(|| Error::InvalidState("审阅意图缺少提议".into()))?;
+        let accept = data["accept"]
+            .as_bool()
+            .ok_or_else(|| Error::InvalidState("审阅意图缺少决定".into()))?;
+        match self.memory.decision_receipt(proposal)? {
+            Some(receipt) if receipt.accept != accept => {
+                // 旧版本归档失败后仍可能生成丢弃凭据，草稿已删，只能从凭据定位文件。
+                if accept {
+                    let target = self.memory.review_target(&receipt.proposal)?;
+                    self.store.conn().execute(
+                        "UPDATE intents SET data=json_set(data,'$.target',?1) WHERE id=?2",
+                        params![target.to_string_lossy(), intent],
+                    )?;
+                    if self.memory.discard_verified(&receipt.proposal).await? {
+                        return self.intent_done(intent);
+                    }
+                }
+                return Err(Error::InvalidState(
+                    "审阅凭据与意图冲突，请核对正文和索引".into(),
+                ));
+            }
+            Some(_) => {}
+            None => {
+                let mut draft = self
+                    .memory
+                    .proposals(None)
+                    .await?
+                    .into_iter()
+                    .find(|p| p.id == proposal)
+                    .ok_or_else(|| Error::NotFound(format!("草稿 {proposal}")))?;
+                self.store.conn().execute(
+                    "UPDATE intents SET data=json_set(data,'$.target',?1) WHERE id=?2",
+                    params![self.memory.review_target(&draft)?.to_string_lossy(), intent],
+                )?;
+                let result = if accept {
+                    self.memory.reconcile_review(&draft).await
+                } else {
+                    Ok(false)
+                };
+                if !matches!(result, Ok(true)) {
+                    let conflict = result.is_err();
+                    let reason = match result {
+                        Err(error) => format!("审核中断，{error}"),
+                        _ => "归档未完成，请重新审核草稿".to_owned(),
+                    };
+                    self.memory.refresh_review_diff(&mut draft)?;
+                    let attention = &self.router.attention;
+                    if let Some(old) = attention
+                        .open_items()?
+                        .into_iter()
+                        .find(|i| i.kind == AK::MemoryProposal && i.payload["id"] == proposal)
+                    {
+                        attention.update_open(&old.id, |item| {
+                            let processing = item.payload["processing"] == true;
+                            item.payload = json!(&draft);
+                            if processing {
+                                item.payload["processing"] = json!(true);
+                            }
+                            item.payload["reason"] = json!(reason);
+                            Ok(())
+                        })?;
+                    } else {
+                        let mut payload = json!(&draft);
+                        payload["reason"] = json!(reason);
+                        self.add_attention(crate::router::attention::NewAttention {
+                            kind: AK::MemoryProposal,
+                            team: draft.team,
+                            task: draft.task,
+                            assignment: draft.assignment,
+                            session: None,
+                            title: "记忆草稿待重新审核".into(),
+                            payload,
+                            options: [("accept", "接受"), ("reject", "丢弃")]
+                                .into_iter()
+                                .map(|(id, label)| crate::router::attention::AttentionOption {
+                                    id: id.into(),
+                                    label: label.into(),
+                                    desc: None,
+                                })
+                                .collect(),
+                        })?;
+                    }
+                    if conflict {
+                        return Err(Error::InvalidState(
+                            "归档存在冲突，已隔离该条目，请核对正文、索引和暂存区后重新审核".into(),
+                        ));
+                    }
+                    return self.intent_done(intent);
+                }
+            }
+        }
+        self.finish_memory_decision(&Caller::System, proposal, accept, intent)
+    }
+
     /// 只补做可核对的本地副作用;不重跑检查命令,不重发未知 prompt。
     async fn reconcile_local_intents(&self) -> Result<()> {
         let intents = self
@@ -115,23 +221,7 @@ impl Orchestrator {
         for (intent, kind, data) in intents {
             let data: serde_json::Value = serde_json::from_str(&data)?;
             if kind == "memory_decide" {
-                let result = async {
-                    let proposal = data["proposal"]
-                        .as_str()
-                        .ok_or_else(|| Error::InvalidState("审阅意图缺少提议".into()))?;
-                    let accept = data["accept"]
-                        .as_bool()
-                        .ok_or_else(|| Error::InvalidState("审阅意图缺少决定".into()))?;
-                    match self.memory.decision(proposal)? {
-                        Some(done) if done != accept => {
-                            return Err(Error::InvalidState("审阅凭据与意图冲突".into()));
-                        }
-                        Some(_) => {}
-                        None => self.memory.decide(proposal, accept).await?,
-                    }
-                    self.finish_memory_decision(&Caller::System, proposal, accept, intent)
-                }
-                .await;
+                let result = self.reconcile_review_intent(intent, &data).await;
                 if let Err(error) = result {
                     tracing::warn!(intent,%error,"记忆审阅恢复未完成,保留意图");
                 }
@@ -145,16 +235,8 @@ impl Orchestrator {
                 match kind.as_str() {
                     "task_dir" => crate::workspace::shared::create_task_dir(&self.dirs.task(&task.team,&task.id))?,
                     "launch" => {}, // orphan 清理已先完成;恢复时显式创建新进程。
-                    "worktree_remove" if task.state.is_terminal() => {
-                        crate::workspace::cleanup::finish_task(&self.dirs.task(&task.team,&task.id)).await?;
-                    }
-                    "plan_write" => {
-                        let Some(content) = data["content"].as_str() else { return Ok(false); };
-                        let path = self.dirs.task(&task.team,&task.id);
-                        let saved = std::fs::read_to_string(path.join("records/PLAN.md.saved"))?;
-                        let actual = std::fs::read_to_string(path.join("PLAN.md"))?;
-                        if saved != content || actual != content { return Ok(false); }
-                    }
+                    // 旧版自动清理意图已废弃。即使已终态也不得自动移除工作树。
+                    "worktree_remove" => {}
                     "worktree_add" if data["setup_required"] == true => return Ok(false),
                     "worktree_add" => {
                         let (Some(path),Some(repo),Some(base)) = (data["path"].as_str(),data["repo"].as_str(),data["base"].as_str()) else { return Ok(false); };
@@ -172,7 +254,10 @@ impl Orchestrator {
                         let aid = AssignmentId::from(aid);
                         let assignment = self.assignment_info(&aid)?;
                         if assignment.task != task.id { return Err(Error::InvalidState("合并意图的分派归属不一致".into())); }
-                        if assignment.merged { return Ok(true); }
+                        let last:Option<String>=self.store.conn().query_row("SELECT max(source_commit) FROM branch_merges WHERE task_id=? AND branch=?",params![id(task.id.as_str(),"t_")?,assignment.branch],|r|r.get(0))?;
+                        if let Some(last)=last && (last==commit || git::run(repo,&["merge-base","--is-ancestor",commit,&last]).await?.success) {
+                            return Ok(true);
+                        }
                         let current = git::current_branch(repo).await?;
                         let clean = git::is_clean(repo).await?;
                         let included = git::run(repo, &["merge-base", "--is-ancestor", commit, "HEAD"]).await?.success;
@@ -180,8 +265,8 @@ impl Orchestrator {
                         let mut reconciled = data.clone();
                         reconciled["git_observation"] = json!({"current_branch":current,"clean":clean,"included":included,"check_unknown":!completed});
                         if completed {
-                            self.mutate(self.event(&Caller::System,&task,Some(aid.clone()),EK::MergeStepDone,json!({"recovered":true,"commit":commit,"check":null})), |tx| {
-                                tx.execute("UPDATE assignments SET merged_at=? WHERE id=?",params![chrono::Utc::now().to_rfc3339(),id(aid.as_str(),"a_")?])?;
+                            self.mutate(self.event(&Caller::System,&task,Some(aid.clone()),EK::MergeStepDone,json!({"recovered":true,"commit":commit,"source_commit":commit,"member":assignment.member,"check":null})), |tx| {
+                                super::merge_flow::mark_branch_merged(tx,&aid,commit)?;
                                 tx.execute("DELETE FROM intents WHERE id=?",[intent])?;
                                 Ok(())
                             })?;
@@ -190,33 +275,7 @@ impl Orchestrator {
                             return Ok(false);
                         }
                     }
-                    "auto_commit" if data.get("report").is_some() => {
-                        let aid = AssignmentId::from(data["assignment"].as_str().ok_or_else(||Error::InvalidState("提交意图缺少分派".into()))?);
-                        let a = self.assignment_info(&aid)?;
-                        if a.state.is_terminal() && a.state != AS::Interrupted { return Ok(true); }
-                        let report: ReportParams = serde_json::from_value(data["report"].clone())?;
-                        if let Some(generation) = data["generation"].as_i64() {
-                            let Some(session) = a.session.as_ref() else { return Ok(false); };
-                            if data["session"].as_str() != Some(session.as_str()) ||
-                                !self.router.is_current_generation(session, generation) || report.request_id != a.request {
-                                return Ok(false);
-                            }
-                        }
-                        if let Some(request) = &a.request
-                            && super::capabilities::request_on(&self.store.conn(), request)?.state != CapabilityRequestState::Assigned {
-                            return Ok(false);
-                        }
-                        let state: AS = serde_json::from_value(data["state"].clone())?;
-                        if !matches!(state,AS::Done|AS::Failed) { return Ok(false); }
-                        let cwd = self.assignment_cwd(&a)?;
-                        crate::workspace::worktree::auto_commit(&cwd,&report.summary).await?;
-                        let commit = crate::workspace::git::run_ok(&cwd,&["rev-parse","HEAD"]).await?.trim().to_owned();
-                        self.mutate(self.event(&Caller::System,&task,Some(aid.clone()),EK::AssignmentReported,json!({"report":report,"state":state,"commit":commit,"recovered":true,"generation":data["generation"]})), |tx| {
-                            tx.execute("UPDATE assignments SET report=?,state=?,commit_sha=?,ended_at=? WHERE id=?",params![serde_json::to_string(&report)?,name(&state)?,commit,chrono::Utc::now().to_rfc3339(),id(aid.as_str(),"a_")?])?;
-                            tx.execute("DELETE FROM intents WHERE id=?",[intent])?;
-                            Ok(())
-                        })?;
-                    }
+                    "auto_commit" if data.get("report").is_some() => return self.check_commit(&task,intent,&data,false).await,
                     _ => return Ok(false),
                 }
                 Ok::<bool,Error>(true)
@@ -230,12 +289,27 @@ impl Orchestrator {
         Ok(())
     }
 
-    pub(super) async fn recover_task_flow(&self, caller: Caller, task: TaskId) -> Result<TaskInfo> {
+    pub async fn recover_task_flow(
+        &self,
+        caller: Caller,
+        task: TaskId,
+        allow_fresh: bool,
+    ) -> Result<TaskInfo> {
         Self::require_me(&caller)?;
+        let scheduling = self.scheduling.lock().await;
         let launch = self.launching.lock().await;
         let task = self.task_info(&task)?;
-        if task.state != TS::WaitingForMe {
-            return Err(Error::InvalidState("任务不是等待恢复状态".into()));
+        let board = self.board_plan(&task.id)?;
+        let interrupted = board.hold.as_deref() == Some("interrupted");
+        if !task.recovery_available {
+            return Err(Error::InvalidState(
+                if task.state == TS::WaitingForMe {
+                    "请先处理待回答的问题或合并确认"
+                } else {
+                    "任务不是等待恢复状态"
+                }
+                .into(),
+            ));
         }
         let pending: Vec<_> = self
             .router
@@ -249,57 +323,110 @@ impl Orchestrator {
             })
             .collect();
         // 无法确认是否送达的 prompt 由使用者核对;保留意图作为审计证据,不据此自动补发。
-        let target = if task.driver.auto_wake() && task.plan_approval && !task.plan_approved {
-            if self
-                .router
-                .attention
-                .open_items()?
-                .iter()
-                .any(|i| i.task.as_ref() == Some(&task.id) && i.kind == AK::PlanApproval)
-            {
-                TS::AwaitingPlan
-            } else {
-                TS::Planning
+        let seq = id(task.id.as_str(), "t_")?;
+        let assignments = self.task_assignments(&task.id)?;
+        if let Some(reason) = self.task_limit_reason(&task, &assignments) {
+            return Err(Error::LimitExceeded(format!("{reason}，请调整限额后恢复")));
+        }
+        let interrupted_ids: Vec<_> = assignments
+            .iter()
+            .filter(|a| {
+                decision::recoverable(
+                    board
+                        .published
+                        .iter()
+                        .any(|c| c.assignment.as_ref() == Some(&a.id)),
+                    a.state,
+                )
+            })
+            .collect();
+        if !allow_fresh {
+            for a in &interrupted_ids {
+                if let Some(old) = &a.session
+                    && self
+                        .host
+                        .resume_candidate(&task.team, a.member.as_str(), Some(old), old)
+                        .await?
+                        .is_none()
+                {
+                    return Err(Error::FreshSessionRequired(format!(
+                        "{} 无法恢复原会话，请核对工作树后选择允许新会话或重排",
+                        a.member
+                    )));
+                }
             }
+        }
+        // 未启动的需求仍走通常的并发名额检查。
+        let target = if task.superagent_session.is_none() {
+            TS::New
         } else {
             TS::Running
         };
-        self.start_superagent(&task).await?;
-        let assignments = self.task_assignments(&task.id)?;
-        self.mutate(self.event(&caller,&task,None,EK::TaskStateChanged,json!({"state":target,"recovered":true})),|tx|{
-            if tx.execute("UPDATE tasks SET state=?,wait_reason=NULL,updated_at=? WHERE id=? AND state='waiting_for_me'",params![name(&target)?,chrono::Utc::now().to_rfc3339(),id(task.id.as_str(),"t_")?])?!=1{return Err(Error::InvalidState("任务已被另一请求恢复".into()));}
-            for a in &assignments {if a.state==AS::Interrupted {
-                tx.execute("UPDATE assignments SET state='queued',ended_at=NULL,started_at=NULL WHERE id=?",[id(a.id.as_str(),"a_")?])?;
+        if target == TS::Running {
+            self.start_lead(&task, allow_fresh).await?;
+        }
+        let target=self.mutate_event(self.event(&caller,&task,None,EK::TaskStateChanged,json!({"state":target,"recovered":true,"allow_fresh":allow_fresh})),|tx,event|{
+            let reason=db::pending_decision(tx,seq)?;
+            let target=if reason.is_some(){TS::WaitingForMe}else{target};
+            event.data["state"]=json!(target);
+            event.data["reason"]=json!(reason);
+            let revision:i64=tx.query_row("SELECT revision FROM task_boards WHERE task_id=?",[seq],|r|r.get(0))?;
+            if revision!=board.revision {return Err(Error::InvalidState("恢复期间任务板已更新".into()));}
+            if tx.execute("UPDATE tasks SET recovery_pending=0,state=?,wait_reason=?,updated_at=? WHERE id=? AND state=?",params![name(&target)?,reason,chrono::Utc::now().to_rfc3339(),seq,name(&task.state)?])?!=1{return Err(Error::InvalidState("任务状态已变化".into()));}
+            if interrupted {
+                tx.execute("UPDATE task_boards SET hold=manual_hold,reason=manual_reason,revision=revision+1 WHERE task_id=? AND hold='interrupted'",[seq])?;
+            }
+            for a in &interrupted_ids {
+                let changed=tx.execute("UPDATE assignments SET state='queued',ended_at=NULL,started_at=NULL,allow_fresh=?,wait_reason=NULL WHERE id=? AND state='interrupted' AND EXISTS(SELECT 1 FROM board_cards WHERE current=1 AND assignment_id=assignments.id)",params![allow_fresh,id(a.id.as_str(),"a_")?])?;
+                if changed!=1{return Err(Error::InvalidState("中断分派已经变化".into()));}
                 Store::append_event_on(tx,&self.event(&caller,&task,Some(a.id.clone()),EK::AssignmentStateChanged,json!({"state":"queued","recovered":true})))?;
-            }}Ok(())
+            }
+            Ok(target)
         })?;
-        self.resolve_notices(&caller, &pending, "recover")?;
-        if task.driver.auto_wake() {
-            self.prompt_superagent(&task.id).await?;
+
+        if target == TS::Running
+            && task.driver.auto_wake()
+            && self.board_plan(&task.id)?.hold.is_none()
+            && let Err(error) = self.prompt_superagent(&task.id).await
+        {
+            let current = self.task_info(&task.id)?;
+            if current.state == TS::Running {
+                self.change_task(
+                    &caller,
+                    &current,
+                    TE::Suspended,
+                    Some("恢复提示未完成，请核对投递记录"),
+                )?;
+            }
+            return Err(error);
         }
         drop(launch);
+        drop(scheduling);
         self.schedule().await?;
+        self.resolve_notices(&caller, &pending, "recover")?;
         self.task_info(&task.id)
     }
+    fn task_limit_reason(&self, task: &TaskInfo, assignments: &[AssignmentInfo]) -> Option<String> {
+        let counters = limits::TaskCounters {
+            assignments_total: assignments.len() as u32,
+            assignments_failed: assignments.iter().filter(|a| a.state == AS::Failed).count() as u32,
+            assignments_active: assignments
+                .iter()
+                .filter(|a| super::capabilities::uses_worker(a))
+                .count() as u32,
+            wakeups: task.wakeups,
+            cost_usd: task.cost_usd,
+        };
+        limits::task_exceeded(&self.config.current().global.limits, &counters)
+    }
+
     /// daemon 每秒调用:墙钟/费用/失败上限和空闲实例回收。等待输入也计入墙钟。
     pub async fn maintain(&self) -> Result<()> {
         let config = self.config.current();
         for task in self.list_task_rows(None, false)? {
-            self.check_plan_integrity(&task)?;
             let assignments = self.task_assignments(&task.id)?;
-            let counters = limits::TaskCounters {
-                assignments_total: assignments.len() as u32,
-                assignments_failed: assignments.iter().filter(|a| a.state == AS::Failed).count()
-                    as u32,
-                assignments_active: assignments
-                    .iter()
-                    .filter(|a| super::capabilities::uses_worker(a))
-                    .count() as u32,
-                wakeups: task.wakeups,
-                cost_usd: task.cost_usd,
-            };
             if task.state == TS::Running
-                && let Some(reason) = limits::task_exceeded(&config.global.limits, &counters)
+                && let Some(reason) = self.task_limit_reason(&task, &assignments)
             {
                 self.change_task(&Caller::System, &task, TE::Suspended, Some(&reason))?;
                 self.task_attention(
@@ -362,6 +489,7 @@ impl Orchestrator {
                 continue;
             }
             let active = match (&session.task, &session.assignment) {
+                (Some(_), None) if session.role == crate::host::SessionRole::Direct => true,
                 (Some(t), None) => !self.task_info(t)?.state.is_terminal(),
                 (_, Some(a)) => !self.assignment_info(a)?.state.is_terminal(),
                 _ => false,
@@ -381,7 +509,6 @@ impl Orchestrator {
         }
         self.schedule().await?;
         self.expire_curators().await?;
-        self.run_curators().await?;
         self.cleanup_storage().await
     }
 }
@@ -434,35 +561,6 @@ impl Orchestrator {
             }
         }
         *last = Some(std::time::Instant::now());
-        Ok(())
-    }
-
-    pub(super) fn check_plan_integrity(&self, task: &TaskInfo) -> Result<()> {
-        if task.state.is_terminal() || task.state == TS::New {
-            return Ok(());
-        }
-        let dir = self.dirs.task(&task.team, &task.id);
-        if crate::workspace::shared::check_plan(&dir)?
-            == crate::workspace::shared::PlanStatus::Tampered
-            && !self
-                .router
-                .attention
-                .open_items()?
-                .iter()
-                .any(|i| i.task.as_ref() == Some(&task.id) && i.kind == AK::PlanTampered)
-        {
-            self.mutate(
-                self.event(&Caller::System, task, None, EK::PlanFileTampered, json!({})),
-                |_| Ok(()),
-            )?;
-            self.task_attention(
-                task,
-                AK::PlanTampered,
-                "PLAN.md 在编排接口之外被修改",
-                json!({"path":dir.join("PLAN.md")}),
-                &[("keep", "保留改动"), ("restore", "恢复副本")],
-            )?;
-        }
         Ok(())
     }
 }

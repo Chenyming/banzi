@@ -32,10 +32,6 @@ impl Driver {
 pub enum TaskState {
     /// 新建。项目组并发任务数已满时停在这里排队(R-TASK-9),`wait_reason = "queued"`。
     New,
-    /// 规划中:superagent 会话就绪,还没提交计划。
-    Planning,
-    /// 待批准计划。
-    AwaitingPlan,
     /// 执行中。
     Running,
     /// 等待我:限额超出、ask_me、合并待确认、中断。原因记在 `wait_reason`。
@@ -53,7 +49,7 @@ impl TaskState {
         )
     }
 
-    /// 允许创建分派的状态。计划未批准时 `assign` 返回错误(R-TASK-2)。
+    /// 允许创建分派的状态。运行阶段接受分派。
     pub fn accepts_assignments(self) -> bool {
         matches!(self, TaskState::Running)
     }
@@ -66,12 +62,6 @@ pub enum TaskEvent {
     StartupFailed,
     /// 驱动方为我,且已拿到并发名额。
     StartedByMe,
-    /// 提交计划;任务开启了计划审批。
-    PlanSubmitted,
-    /// 任务未开启计划审批:superagent 就绪后直接进入执行。
-    PlanNotRequired,
-    PlanApproved,
-    PlanRejected,
     /// 需要我处理才能继续。
     Suspended,
     /// 我处理后继续。
@@ -90,13 +80,9 @@ pub fn transition(state: TaskState, event: TaskEvent) -> Result<TaskState> {
     use TaskState as S;
     let next = match (state, event) {
         (S::New, E::StartupFailed) => S::WaitingForMe,
-        (S::New, E::SuperagentReady) => S::Planning,
+        (S::New, E::SuperagentReady) => S::Running,
         (S::New, E::StartedByMe) => S::Running,
-        (S::Planning, E::PlanSubmitted) => S::AwaitingPlan,
-        (S::Planning, E::PlanNotRequired) => S::Running,
-        (S::AwaitingPlan, E::PlanApproved) => S::Running,
-        (S::AwaitingPlan, E::PlanRejected) => S::Planning,
-        (S::Running, E::Suspended) => S::WaitingForMe,
+        (S::Running | S::WaitingForMe, E::Suspended) => S::WaitingForMe,
         (S::WaitingForMe, E::Resumed) => S::Running,
         (S::Running, E::Finished) => S::Done,
         (S::Running, E::Failed) => S::Failed,
@@ -119,46 +105,26 @@ mod tests {
     #[test]
     fn superagent_driven_happy_path() {
         let mut state = S::New;
-        for event in [
-            E::SuperagentReady,
-            E::PlanSubmitted,
-            E::PlanApproved,
-            E::Finished,
-        ] {
+        for event in [E::SuperagentReady, E::Finished] {
             state = transition(state, event).unwrap();
         }
         assert_eq!(state, S::Done);
     }
 
     #[test]
-    fn me_driven_skips_planning() {
+    fn me_driven_starts_running() {
         assert_eq!(transition(S::New, E::StartedByMe).unwrap(), S::Running);
-    }
-
-    #[test]
-    fn rejected_plan_goes_back_to_planning() {
-        assert_eq!(
-            transition(S::AwaitingPlan, E::PlanRejected).unwrap(),
-            S::Planning
-        );
     }
 
     #[test]
     fn cannot_finish_while_waiting_or_after_end() {
         assert!(transition(S::WaitingForMe, E::Finished).is_err());
         assert!(transition(S::Done, E::Cancelled).is_err());
-        assert!(transition(S::AwaitingPlan, E::Finished).is_err());
     }
 
     #[test]
     fn cancel_from_any_non_terminal_state() {
-        for state in [
-            S::New,
-            S::Planning,
-            S::AwaitingPlan,
-            S::Running,
-            S::WaitingForMe,
-        ] {
+        for state in [S::New, S::Running, S::WaitingForMe] {
             assert_eq!(transition(state, E::Cancelled).unwrap(), S::Cancelled);
         }
     }
@@ -166,7 +132,6 @@ mod tests {
     #[test]
     fn assignments_only_while_running() {
         assert!(S::Running.accepts_assignments());
-        assert!(!S::AwaitingPlan.accepts_assignments());
         assert!(!S::WaitingForMe.accepts_assignments());
     }
 }

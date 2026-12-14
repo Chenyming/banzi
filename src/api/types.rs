@@ -136,10 +136,10 @@ pub struct MemberSummary {
     pub agent: String,
     /// 该定义用的引擎(配置里的引擎名)。
     pub engine: String,
-    pub mode: Option<crate::config::WriteMode>,
+    pub add_dirs: std::collections::BTreeMap<String, crate::config::Access>,
+    pub role: Option<crate::config::MemberRole>,
     pub tools: Vec<String>,
     pub capabilities: Vec<String>,
-    pub max_instances: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

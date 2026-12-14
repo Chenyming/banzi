@@ -30,6 +30,13 @@ const MIGRATIONS: &[&str] = &[
     include_str!("turn-source-v9.sql"),
     include_str!("session-overrides-v10.sql"),
     include_str!("deliveries-v11.sql"),
+    include_str!("member-sessions-v12.sql"),
+    include_str!("board-v13.sql"),
+    include_str!("task-scope-v14.sql"),
+    include_str!("memory-board-v15.sql"),
+    include_str!("orchestration-v16.sql"),
+    include_str!("recovery-v17.sql"),
+    include_str!("decisions-v18.sql"),
 ];
 
 #[derive(Clone)]
@@ -160,6 +167,113 @@ mod tests {
         let conn = store.conn();
         let rows:(i64,i64,i64)=conn.query_row("SELECT (SELECT count(*) FROM session_events),(SELECT count(*) FROM snapshot_entries),last_seq FROM sessions",[],|r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
         assert_eq!(rows, (0, 0, 5));
+    }
+
+    #[test]
+    fn v12_retires_plan_approvals_without_renumbering_assignments() {
+        let conn = Connection::open_in_memory().unwrap();
+        for sql in &MIGRATIONS[..11] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 11).unwrap();
+        conn.execute_batch(
+            "INSERT INTO tasks(id,team,title,prompt,driver,state,plan_approval,created_at,updated_at)
+             VALUES(1,'demo','legacy','goal','collab','awaiting_plan',1,'before','before');
+             INSERT INTO assignments(id,task_id,member,created_by,state,params,created_at)
+             VALUES(41,1,'dev','me','queued','{}','before');
+             INSERT INTO attention(kind,team,task_id,payload,options,created_at)
+             VALUES('plan_approval','demo',1,'{}','[]','before');",
+        ).unwrap();
+        let store = Store::init(conn).unwrap();
+        let conn = store.conn();
+        let state: String = conn
+            .query_row("SELECT state FROM tasks WHERE id=1", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(state, "running");
+        assert_eq!(
+            conn.query_row(
+                "SELECT count(*) FROM attention WHERE resolved_at IS NULL",
+                [],
+                |row| row.get::<_, i64>(0)
+            )
+            .unwrap(),
+            0
+        );
+        assert_eq!(
+            conn.query_row("SELECT id FROM assignments", [], |row| row.get::<_, i64>(0))
+                .unwrap(),
+            41
+        );
+        assert_eq!(
+            conn.query_row(
+                "SELECT member FROM members_with_unfinished_assignments WHERE team='demo'",
+                [],
+                |row| row.get::<_, String>(0)
+            )
+            .unwrap(),
+            "dev"
+        );
+    }
+
+    #[test]
+    fn v13_projects_historical_dependencies_and_unassigned_requests() {
+        let conn = Connection::open_in_memory().unwrap();
+        for sql in &MIGRATIONS[..12] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 12).unwrap();
+        conn.execute_batch(r#"INSERT INTO tasks(id,team,title,prompt,driver,state,created_at,updated_at)
+            VALUES(7,'demo','旧需求','目标','me','running','before','before');
+            INSERT INTO assignments(id,task_id,member,created_by,state,params,created_at) VALUES
+            (40,7,'build','me','done','{"brief":"构建"}','before'),
+            (42,7,'review','me','running','{"after":["a_40"],"inputs":[{"from_assignment":"a_40","artifact":"build.log"}]}','before');
+            INSERT INTO capability_requests(id,task_id,requester_id,capability,args,result_schema,created_at)
+            VALUES(3,7,42,'verify','{}','{}','before');"#).unwrap();
+        let store = Store::init(conn).unwrap();
+        let db = store.conn();
+        let draft: String = db
+            .query_row("SELECT draft FROM task_boards WHERE task_id=7", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        let cards: Vec<serde_json::Value> = serde_json::from_str(&draft).unwrap();
+        assert_eq!(cards.len(), 3);
+        assert_eq!(cards[1]["after"], serde_json::json!(["assignment-40"]));
+        assert_eq!(
+            cards[1]["inputs"],
+            serde_json::json!([{"card":"assignment-40","artifact":"build.log"}])
+        );
+        assert_eq!(cards[2]["request_id"], "c_3");
+        let bound: i64 = db
+            .query_row(
+                "SELECT assignment_id FROM board_cards WHERE card='assignment-42'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(bound, 42);
+    }
+
+    #[test]
+    fn v15_migrates_queued_memory_without_overwriting_business_cards() {
+        let conn = Connection::open_in_memory().unwrap();
+        for sql in &MIGRATIONS[..14] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 14).unwrap();
+        conn.execute_batch(
+            "INSERT INTO tasks(id,team,title,prompt,driver,state,created_at,updated_at)
+            VALUES(7,'demo','验收','目标','me','done','before','before');
+            INSERT INTO task_boards(task_id,revision) VALUES(7,3);
+            INSERT INTO board_cards(task_id,version,card,spec) VALUES(7,3,'memory-3-bot','{}');
+            INSERT INTO curator_runs(task_id,member) VALUES(7,'bot');",
+        )
+        .unwrap();
+        let store = Store::init(conn).unwrap();
+        let db = store.conn();
+        let n:i64=db.query_row("SELECT count(*) FROM board_cards WHERE task_id=7 AND ((card='memory-3-bot' AND version=3)
+            OR (card='memory-3-bot_' AND version=4 AND curation_state='queued'))",[],|r|r.get(0)).unwrap();
+        assert_eq!(n, 2);
     }
 
     #[test]

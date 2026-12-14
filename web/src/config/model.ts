@@ -97,19 +97,9 @@ export const POLICY_CATEGORIES = [
   'other',
 ]
 
-export const DEFAULT_POLICIES: Record<'worktree' | 'read' | 'direct', { allow: string[]; ask: string[] }> = {
-  worktree: {
-    allow: ['read', 'search', 'edit', 'registered_commands'],
-    ask: ['git push', 'network_write', 'delete_outside_workdir'],
-  },
-  read: {
-    allow: ['read', 'search'],
-    ask: [],
-  },
-  direct: {
-    allow: ['read', 'search', 'edit'],
-    ask: [],
-  },
+export const DEFAULT_WORKTREE_POLICY = {
+  allow: ['read', 'search', 'edit', 'registered_commands'],
+  ask: ['git push', 'network_write', 'delete_outside_workdir'],
 }
 
 export const DEFAULT_BREAKERS = {
@@ -118,7 +108,6 @@ export const DEFAULT_BREAKERS = {
 }
 
 export const DEFAULT_LIMITS = {
-  max_agents_total: 8,
   idle_timeout_minutes: 30,
   default_assignment_max_turns: 50,
   default_assignment_max_minutes: 120,

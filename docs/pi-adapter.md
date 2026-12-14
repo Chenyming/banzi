@@ -1,7 +1,7 @@
-# banzi Pi 适配器方案设计（TS 边车 / 外置适配器协议 v3）
+# banzi Pi 适配器方案设计（TS 边车 / 外置适配器协议 v4）
 
 > 内置入口为 `banzi pi`，引擎配置为 `adapter = "pi"`。
-> 实现基线：`@earendil-works/pi-coding-agent` `0.76.0`，外置适配器协议 v3。banzi 客户端协议为 v11。
+> 实现基线：`@earendil-works/pi-coding-agent` `0.76.0`，外置适配器协议 v4。banzi 客户端协议为 v14。
 > 上层文档：[方向讨论](design/banzi-01-方向讨论.md)、[需求设计](design/banzi-02-需求设计.md)（`R-ENG-6`、`R-ENG-8`、`R-ENG-9`、`R-ENG-10`、`R-ENG-11`、`R-ENG-14`、`R-SKILL-6`）、[方案设计与实现](design/banzi-03-方案设计与实现.md)、[会话事件模型](design/banzi-05-会话事件模型.md)、[适配器协议](adapter-protocol.md)、[开发交接文档](HANDOFF.md)。
 
 ---
@@ -26,11 +26,11 @@ banzi 的引擎接入与核心基础设施现状如下：
 |---|---|---|---|---|
 | Rust 内置适配器调 `pi --mode rpc` | Pi RPC 模式无原生审批协议，只能声明 `permission_requests = false` | 需额外部署/维护独立扩展文件并通过 RPC 转发 | 需改 `config`、`engine/mod.rs` 并维护 Rust 翻译层 | 权限缺失，无法纳入 banzi 统一授权与规则文件保护 |
 | Rust 内置适配器 + 自定义扩展桥 | 仍需在 TS 扩展与 Rust 进程间二次设计私有通道 | 同上，多一跳进程/协议 | 高 | 复杂且重复造轮子 |
-| **TS 薄边车（Pi SDK）通过 `banzi pi` 使用适配器协议 v3（本方案）** | **扩展 API `pi.on("tool_call")` 原生拦截，直接转发 `session/permission` 到 banzi 统一授权流** | **扩展 API `pi.registerTool` + `setActiveToolsByName`，原生 `InBand` 且支持 `live_tool_update`** | 复用现有适配器传输 | **薄封装，直接复用 Pi 官方 TypeScript SDK 类型与升级节奏，用 `banzi adapter-check` 直接验收** |
+| **TS 薄边车（Pi SDK）通过 `banzi pi` 使用适配器协议 v4（本方案）** | **扩展 API `pi.on("tool_call")` 原生拦截，直接转发 `session/permission` 到 banzi 统一授权流** | **扩展 API `pi.registerTool` + `setActiveToolsByName`，原生 `InBand` 且支持 `live_tool_update`** | 复用现有适配器传输 | **薄封装，直接复用 Pi 官方 TypeScript SDK 类型与升级节奏，用 `banzi adapter-check` 直接验收** |
 
 本方案的核心价值在于：
 
-1. daemon 启动自身的 `pi` 子命令，通过既有的适配器协议 v3 与每个实例通信。
+1. daemon 启动自身的 `pi` 子命令，通过既有的适配器协议 v4 与每个实例通信。
 2. **原生 `InBand` 工具与动态工具表热更新**：利用 Pi SDK 的内联扩展注册 banzi 工具，调用经 `session/tool_call` 直连，不需要 `banzi mcp` 转接进程和凭据，且 `session/set_tools` 可在不重启会话的情况下生效。
 3. **按模式和角色应用工具权限**：在 Pi 工具执行前挂一个很薄的 `tool_call` 拦截扩展，普通执行成员默认以 `full-access` 使用全部内置工具。需要授权时，将 Pi 内置工具归一为 banzi 的 `ToolAction`，经 `session/permission` 交由 `Orchestrator::authorize` 统一裁决（包括 `worktree`/`read`/`direct` 默认策略、成员覆盖规则、能力委派约束、`AGENTS.md`/`CLAUDE.md` 规则文件编辑拒绝、以及用户待处理项审批）。
 
@@ -55,7 +55,7 @@ flowchart LR
         tools["tools::ToolService<br/>编排 / report / 命令 / 记忆工具"]
         router["Router<br/>会话流 / 快照 / 待处理项"]
         host["Host<br/>实例托管 / home / env"]
-        ext["engine::external<br/>协议 v3 通用外置适配器"]
+        ext["engine::external<br/>协议 v4 通用外置适配器"]
     end
 
     subgraph sidecar["banzi pi (内置 Node.js 与 SDK，每实例一个进程)"]
@@ -68,7 +68,7 @@ flowchart LR
     end
 
     orch & tools & router <--> host <--> ext
-    ext <-- "stdin / stdout<br/>banzi 适配器协议 v3" --> rpc
+    ext <-- "stdin / stdout<br/>banzi 适配器协议 v4" --> rpc
     rpc <--> ctrl
     ctrl --> pisdk
     pisdk -- "AgentSessionEvent" --> trans --> rpc
@@ -86,8 +86,8 @@ sequenceDiagram
     participant S as banzi-pi 边车
     participant P as Pi AgentSession + Extension
 
-    B->>S: initialize (protocol_version=3)
-    S-->>B: protocol_version=3, agent.version, capabilities
+    B->>S: initialize (protocol_version=4)
+    S-->>B: protocol_version=4, agent.version, capabilities
     B->>S: session/start (cwd, system_prompt, deny_actions, tools, skill_dirs, home, resume...)
     S->>P: DefaultResourceLoader + SessionManager + createAgentSession + bindExtensions
     S-->>B: { session_id }
@@ -202,7 +202,7 @@ description = "基于 Pi 的 superagent"
 
 ---
 
-## 4. 协议 v3 传输与生命周期设计
+## 4. 协议 v4 传输与生命周期设计
 
 ### 4.1 stdout 纯净性与帧上限保护
 
@@ -233,7 +233,7 @@ banzi 的 `engine/external.rs` 对协议传输有两项硬约束（协议文档�
 ### 4.3 `initialize` 与 `shutdown`
 
 - **`initialize`**：
-  - 严格校验 `params.protocol_version === 3`；不匹配返回 `-32001` 并带 `data: { agent_protocol_version: 3 }`。
+  - 严格校验 `params.protocol_version === 4`；不匹配返回 `-32001` 并带 `data: { agent_protocol_version: 4 }`。
   - **不做昂贵初始化**：不读磁盘会话、不建 `AgentSession`、不请求网络，毫秒级返回版本和 `capabilities`（满足 banzi `teams check` 和 10s 握手超时）。
 - **`shutdown` / EOF / 信号**：
   - 收到 `shutdown`：若有进行中轮次则先 `session.abort()`，唤醒并拒绝所有未决出站等待，调用 `session.dispose()`，回 `{}`，flush stdout 后 `process.exit(0)`。
@@ -245,7 +245,7 @@ banzi 的 `engine/external.rs` 对协议传输有两项硬约束（协议文档�
 | `session/start` 字段 | Pi SDK 侧处理 |
 |---|---|
 | `cwd` | 传入 `createAgentSession({ cwd })`、`DefaultResourceLoader({ cwd })` 和 `SessionManager`。设置只从实例 `home` 读取，SDK 对模型和思考强度的修改保存在本会话内存及会话历史中，以免项目 `.pi/settings.json` 改写工具实际执行的命令 |
-| `add_dirs` | Pi 无原生 `--add-dir` 参数；将其整理为附加目录说明段（区分只读/可写路径）追加至 `appendSystemPrompt`（协议 v3 的 `session/permission` 不含 `add_dirs` 字段，权限判定仍由 banzi `policy.rs` 统一负责） |
+| `add_dirs` | Pi 无原生 `--add-dir` 参数；将其整理为附加目录说明段（区分只读/可写路径）追加至 `appendSystemPrompt`。Pi 在调用内置文件编辑工具前检查只读路径；引擎发来的权限请求继续由 banzi 处理。Shell 访问仍取决于宿主权限。 |
 | `system_prompt` | 通过 `DefaultResourceLoader({ appendSystemPrompt: [spec.system_prompt, ...addDirsNote] })` 追加，保留 Pi 内置工具使用规范 |
 | `allow_tools`、`deny_tools` | 与 `deny_actions` 合并计算初始激活内置工具集合（见 5.1 / 5.2） |
 | `deny_actions` | 确定性映射为需禁用的 Pi 内置工具：`edit` → `["edit", "write"]`、`execute` → `["bash"]`、`delegate` → 无内置子 agent 工具（空集）；作为会话级不可变硬上限强制剔除，**不允许被 `allow_tools`、`session/set_mode` 或 `session/set_tools` 复活** |
@@ -502,7 +502,7 @@ x86_64 Linux 发布文件已在 Alpine 3.25、Debian 12 和仅放入 `banzi` 的
 ### 阶段 P2：Pi SDK 集成与 Mock LLM 端到端测试
 
 1. 实现 `extension.ts` 与 `session.ts`，对接 `@earendil-works/pi-coding-agent` `0.76.x`。
-2. 在测试中通过 Pi `ModelRegistry.registerProvider` 注册一个确定性 Mock `streamSimple` 提供商，以子进程方式完整跑通协议 v3 全矩阵：
+2. 在测试中通过 Pi `ModelRegistry.registerProvider` 注册一个确定性 Mock `streamSimple` 提供商，以子进程方式完整跑通协议 v4 全矩阵：
    - `initialize` → `session/start` → 文本/思考流 → `usage_updated` → `end_turn`；
    - `edit`/`write`/`bash` 权限拦截：允许、修改 `updated_input` 后生效、拒绝产生 `status = "declined"` 且未落盘；
    - `InBand` banzi 工具调用：成功读回结果、`is_error = true` 作为工具错误交给模型；

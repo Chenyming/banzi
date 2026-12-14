@@ -523,7 +523,7 @@ async fn existing_metadata_updates_rules_and_keeps_business_history_separate() {
             .unwrap()
             .success
     );
-    let tree = dirs.team(&team).join("tasks/t_1/worktrees/dev-1");
+    let tree = dirs.team(&team).join("tasks/t_1/worktrees/dev");
     worktree::ensure_detached(&repo, &tree, "main", Some(first))
         .await
         .unwrap();
@@ -546,7 +546,7 @@ async fn existing_metadata_updates_rules_and_keeps_business_history_separate() {
         std::fs::read_to_string(tree.join("AGENTS.md")).unwrap(),
         "手动编辑"
     );
-    let other = dirs.team(&team).join("tasks/t_2/worktrees/dev-1");
+    let other = dirs.team(&team).join("tasks/t_2/worktrees/dev");
     worktree::ensure_detached(&repo, &other, "main", None)
         .await
         .unwrap();

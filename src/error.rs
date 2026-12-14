@@ -28,6 +28,8 @@ pub enum Error {
     /// 状态机不允许的操作,例如计划未批准时 assign(R-TASK-2)、有未终态分派时 finish(R-TASK-6)。
     #[error("当前状态不允许:{0}")]
     InvalidState(String),
+    #[error("{0}")]
+    FreshSessionRequired(String),
     /// 调用方无权做这件事,例如任务现在由我驱动时 superagent 调用编排工具(R-TASK-14)、成员调用编排工具(R-LIM-6)。
     #[error("不允许:{0}")]
     Denied(String),
@@ -62,7 +64,7 @@ impl Error {
             Error::VersionMismatch { .. } => -32001,
             Error::Unauthorized => -32002,
             Error::NotFound(_) => -32003,
-            Error::InvalidState(_) => -32004,
+            Error::InvalidState(_) | Error::FreshSessionRequired(_) => -32004,
             Error::Denied(_) => -32005,
             Error::LimitExceeded(_) => -32006,
             Error::BreakerOpen(_) => -32007,

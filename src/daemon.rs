@@ -25,7 +25,8 @@ pub fn build(dirs: Dirs, config: ConfigHandle, store: Store) -> Arc<Services> {
     let host = Arc::new(Host::new(dirs.clone(), config.clone()));
     host.set_store(store.clone());
     let router = Arc::new(Router::new(store.clone(), host.clone()));
-    let memory = Arc::new(Memory::configured(dirs.clone(), config.clone()));
+    let memory =
+        Arc::new(Memory::configured(dirs.clone(), config.clone()).with_task_records(store.clone()));
     let orchestrator = Arc::new(Orchestrator::new(
         dirs,
         config.clone(),
@@ -222,20 +223,20 @@ impl SessionSink for EventWiring {
                         tracing::error!(%session,%error,"处理会话事件失败");
                     }
                     if exited {
-                        if let Some(raw) = raw.take()
-                            && let Err(error) = raw.close().await
-                        {
-                            tracing::warn!(%session,%error,"原始日志归档失败");
-                            if !raw_disabled {
-                                orchestrator.notifier.send(
-                                    crate::notify::Notice::RecordingFailed {
-                                        session: session.clone(),
-                                        reason: error.to_string(),
-                                    },
-                                );
-                            }
-                        }
                         break;
+                    }
+                }
+                if let Some(raw) = raw.take()
+                    && let Err(error) = raw.close().await
+                {
+                    tracing::warn!(%session,%error,"原始日志归档失败");
+                    if !raw_disabled {
+                        orchestrator
+                            .notifier
+                            .send(crate::notify::Notice::RecordingFailed {
+                                session: session.clone(),
+                                reason: error.to_string(),
+                            });
                     }
                 }
                 queues

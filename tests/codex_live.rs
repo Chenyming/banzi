@@ -76,11 +76,29 @@ async fn codex_default_permissions_and_per_session_settings() {
     let dir = tempfile::tempdir().unwrap();
     let config = toml::from_str("adapter='codex-app-server'").unwrap();
     let adapter = engine::build_adapter(&config);
+    let cwd = dir.path().join("work");
+    let readonly = dir.path().join("reference");
+    let writable = dir.path().join("output");
+    for path in [&cwd, &readonly, &writable] {
+        std::fs::create_dir(path).unwrap();
+    }
     for (role, restrictions, sandbox, approval) in [
         ("developer", vec![], "dangerFullAccess", "never"),
+        ("external", vec![], "workspaceWrite", "untrusted"),
         (
             "reviewer",
             vec![engine::ActionKind::Edit],
+            "readOnly",
+            "untrusted",
+        ),
+        (
+            "superagent",
+            vec![
+                engine::ActionKind::Read,
+                engine::ActionKind::Edit,
+                engine::ActionKind::Execute,
+                engine::ActionKind::Delegate,
+            ],
             "readOnly",
             "untrusted",
         ),
@@ -98,7 +116,21 @@ async fn codex_default_permissions_and_per_session_settings() {
         let mut session = adapter
             .start(
                 SessionSpec {
-                    cwd: dir.path().into(),
+                    cwd: cwd.clone(),
+                    add_dirs: if role == "external" {
+                        vec![
+                            engine::AddDir {
+                                path: readonly.clone(),
+                                writable: false,
+                            },
+                            engine::AddDir {
+                                path: writable.clone(),
+                                writable: true,
+                            },
+                        ]
+                    } else {
+                        Vec::new()
+                    },
                     home,
                     deny_actions: restrictions,
                     ..Default::default()
@@ -128,7 +160,7 @@ async fn codex_default_permissions_and_per_session_settings() {
         assert_eq!(result["approvalPolicy"], approval);
         session.set_model("gpt-5.6-luna").await.unwrap();
         session.set_thinking("high").await.unwrap();
-        if role == "reviewer" {
+        if role != "developer" {
             assert!(session.set_mode("full-access").await.is_err());
         }
         session.shutdown().await.unwrap();

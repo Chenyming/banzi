@@ -185,15 +185,9 @@ impl Orchestrator {
         let member = team
             .member(a.member.as_str())
             .ok_or_else(|| Error::Config("成员已被删除".into()))?;
-        let p = self.assignment_params(assignment)?;
-        if a.mode == Some(crate::config::WriteMode::Read)
-            || p.review_of.as_ref().is_some_and(|v| !v.is_empty())
-            || !member.tools.iter().any(|n| n == tool)
-            || p.tools
-                .as_ref()
-                .is_some_and(|tools| !tools.iter().any(|n| n == tool))
+        if a.mode == Some(crate::config::WriteMode::Read) || !member.tools.iter().any(|n| n == tool)
         {
-            return Err(Error::Denied("命令工具不在分派范围内".into()));
+            return Err(Error::Denied("该成员未配置此命令工具".into()));
         }
         let tool_config = team
             .tool(tool)
@@ -213,14 +207,9 @@ impl Orchestrator {
             .ok_or_else(|| Error::Config("目录未登记此命令".into()))?;
         let line =
             command::render_command(registered, tool_config.args_template.as_deref(), values)?;
-        let index = self
-            .router
-            .get_session(session)?
-            .instance
-            .ok_or_else(|| Error::InvalidState("会话缺少实例号".into()))?;
         let instance = crate::ids::InstanceId {
             member: a.member.clone(),
-            index,
+            index: 1,
         };
         let env = crate::host::instance_env(
             &self.dirs,

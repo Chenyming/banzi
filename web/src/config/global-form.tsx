@@ -21,7 +21,7 @@ import {
   asStringArray,
   DEFAULT_BREAKERS,
   DEFAULT_LIMITS,
-  DEFAULT_POLICIES,
+  DEFAULT_WORKTREE_POLICY,
   hasOwnPath,
   isRecord,
   MODE_SUGGESTIONS,
@@ -320,7 +320,6 @@ export function GlobalForm({
   const limits = asRecord(data.limits)
   const policies = asRecord(data.policies)
   const breakers = asRecord(data.breakers)
-  const recovery = asRecord(data.recovery)
   const records = asRecord(data.records)
   const notify = asRecord(data.notify)
   const memory = asRecord(data.memory)
@@ -426,14 +425,7 @@ export function GlobalForm({
               placeholder="默认 90"
               onChange={(v, raw) => onChange(['records', 'raw_retention_days'], v, raw)}
             />
-            <ToggleField
-              label="启动恢复时自动续跑符合条件的任务 · auto_resume"
-              checked={typeof recovery.auto_resume === 'boolean' ? recovery.auto_resume : false}
-              explicit={Object.hasOwn(recovery, 'auto_resume')}
-              help="默认关闭，仅对无未知外部副作用的中断任务生效。"
-              onChange={(v) => onChange(['recovery', 'auto_resume'], v, tomlLiteral(v))}
-              onReset={() => onChange(['recovery', 'auto_resume'], undefined, null)}
-            />
+            <p>daemon 重启后所有未完成任务都等待用户确认。旧配置中的 auto_resume 已停用。</p>
           </div>
         </SectionCard>
       </div>
@@ -1031,19 +1023,14 @@ export function GlobalForm({
     }
   }
 
-  const updatePolicy = (
-    mode: 'worktree' | 'read' | 'direct',
-    field: 'allow' | 'ask',
-    next: string[],
-  ) => {
-    const existing = isRecord(policies[mode]) ? policies[mode] : undefined
-    const defaults = DEFAULT_POLICIES[mode]
-    if (!existing) {
-      const otherField = field === 'allow' ? 'ask' : 'allow'
-      const obj = { [field]: next, [otherField]: defaults[otherField] }
-      onChange(['policies', mode], obj, tomlLiteral(obj))
+  const customPolicy = isRecord(policies.worktree) ? policies.worktree : undefined
+  const worktreePolicy = customPolicy ?? DEFAULT_WORKTREE_POLICY
+  const updatePolicy = (field: 'allow' | 'ask', next: string[]) => {
+    if (customPolicy) {
+      onChange(['policies', 'worktree', field], next, tomlLiteral(next))
     } else {
-      onChange(['policies', mode, field], next, tomlLiteral(next))
+      const policy = { ...DEFAULT_WORKTREE_POLICY, [field]: next }
+      onChange(['policies', 'worktree'], policy, tomlLiteral(policy))
     }
   }
 
@@ -1054,13 +1041,6 @@ export function GlobalForm({
         subtitle="留空将沿用加载器默认值。单次分派只能设置更低的轮次或时间上限。"
       >
         <div className="form-grid">
-          <NumberField
-            label="实例总数上限 · max_agents_total"
-            value={typeof limits.max_agents_total === 'number' ? limits.max_agents_total : undefined}
-            min={1}
-            placeholder={`默认 ${DEFAULT_LIMITS.max_agents_total}`}
-            onChange={(v, raw) => onChange(['limits', 'max_agents_total'], v, raw)}
-          />
           <NumberField
             label="空闲回收超时（分钟）· idle_timeout_minutes"
             value={typeof limits.idle_timeout_minutes === 'number' ? limits.idle_timeout_minutes : undefined}
@@ -1184,53 +1164,33 @@ export function GlobalForm({
       </SectionCard>
 
       <SectionCard
-        title="默认授权策略 · [policies]"
-        subtitle="处理引擎提交的权限请求。显式自定义某个模式时会同时写入 allow 与 ask，未修改可点恢复默认。"
+        title="工作树授权策略 · [policies.worktree]"
+        subtitle="处理引擎提交的权限请求。"
+        actions={customPolicy && (
+          <Button
+            variant="ghost"
+            className="reset-inline"
+            onClick={() => onChange(['policies', 'worktree'], undefined, null)}
+          >
+            <RotateCcw size={13} /> 恢复默认
+          </Button>
+        )}
       >
-        <div className="stack">
-          {(['worktree', 'read', 'direct'] as const).map((mode) => {
-            const explicit = hasOwnPath(data, ['policies', mode])
-            const current = explicit ? asRecord(policies[mode]) : DEFAULT_POLICIES[mode]
-            const allow = asStringArray(current.allow)
-            const ask = asStringArray(current.ask)
-            return (
-              <div key={mode} className="sub-card stack">
-                <div className="row spread wrap">
-                  <div className="row">
-                    <h3 className="mono">[policies.{mode}]</h3>
-                    <span className={`badge ${explicit ? 'brand' : 'muted'}`}>
-                      {explicit ? '已自定义' : '默认值'}
-                    </span>
-                  </div>
-                  {explicit && (
-                    <Button
-                      variant="ghost"
-                      className="reset-inline"
-                      onClick={() => onChange(['policies', mode], undefined, null)}
-                    >
-                      <RotateCcw size={13} /> 恢复默认
-                    </Button>
-                  )}
-                </div>
-                <div className="form-grid">
-                  <StringListField
-                    label="自动放行类别 · allow"
-                    values={allow}
-                    suggestions={POLICY_CATEGORIES}
-                    keepEmpty
-                    onChange={(next) => updatePolicy(mode, 'allow', next)}
-                  />
-                  <StringListField
-                    label="需审批类别 · ask"
-                    values={ask}
-                    suggestions={POLICY_CATEGORIES}
-                    keepEmpty
-                    onChange={(next) => updatePolicy(mode, 'ask', next)}
-                  />
-                </div>
-              </div>
-            )
-          })}
+        <div className="form-grid">
+          <StringListField
+            label="自动放行类别 · allow"
+            values={asStringArray(worktreePolicy.allow)}
+            suggestions={POLICY_CATEGORIES}
+            keepEmpty
+            onChange={(next) => updatePolicy('allow', next)}
+          />
+          <StringListField
+            label="需审批类别 · ask"
+            values={asStringArray(worktreePolicy.ask)}
+            suggestions={POLICY_CATEGORIES}
+            keepEmpty
+            onChange={(next) => updatePolicy('ask', next)}
+          />
         </div>
       </SectionCard>
     </div>

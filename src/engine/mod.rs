@@ -130,6 +130,8 @@ pub struct McpServerSpec {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ActionKind {
+    /// 读取、搜索文件或检索网络资料。
+    Read,
     /// 新建、修改、删除文件。
     Edit,
     /// 执行命令。
@@ -303,7 +305,7 @@ pub trait EngineSession: Send {
     async fn set_model(&mut self, model: &str) -> Result<Settings>;
     async fn set_mode(&mut self, mode: &str) -> Result<Settings>;
     async fn set_thinking(&mut self, level: &str) -> Result<Settings>;
-    /// 更新 banzi 工具表(分派开始时工具被收窄、审查类分派多一个 `diff`)。
+    /// 更新 banzi 工具表(审查类分派多一个 `diff`)。
     /// 内带投递的适配器换掉自己手里的表并通知引擎重新列出;转接投递的工具表由 daemon
     /// 按会话现算,适配器只需通知引擎(做不到就什么都不做)。
     async fn set_tools(&mut self, tools: Vec<ToolSpec>) -> Result<()>;

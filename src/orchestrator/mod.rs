@@ -38,12 +38,16 @@
 
 mod assign_flow;
 pub mod assignment;
+mod board;
 pub mod breaker;
 mod capabilities;
 mod commands;
+mod commit;
 mod curation;
 mod db;
+mod decision;
 mod devices;
+mod dispatch_role;
 pub mod limits;
 mod merge_flow;
 pub mod ops;
@@ -54,6 +58,7 @@ mod sessions;
 pub mod task;
 mod task_flow;
 pub mod template;
+mod wait_graph;
 pub mod wake;
 mod wake_flow;
 mod worktree_setup;
@@ -131,12 +136,7 @@ impl Orchestrator {
                 config.global.description_of(m),
                 &team.rules_text,
             ),
-            None => prompts::superagent_task_system_prompt(
-                team,
-                "<任务 ID>",
-                "<任务目标>",
-                std::path::Path::new("<任务计划路径>"),
-            ),
+            None => prompts::superagent_task_system_prompt(team, "<任务 ID>", "<任务目标>"),
         };
         Ok(agent.system_prompt(&instructions).unwrap_or_default())
     }
@@ -268,7 +268,6 @@ impl Orchestrator {
     /// `driver`;都没有就是我)→ 写 `tasks` 行(New)和 `TaskCreated` →
     /// 记录各路径的基准分支 → 建任务目录(`workspace::shared::create_task_dir`)→
     /// 名额不足时停在 New。superagent 就绪后，手动任务进入 Running。
-    /// 自动任务进入 Planning，未开启计划审批时直接进入 Running。
     pub async fn create_task(
         &self,
         _caller: Caller,
@@ -283,16 +282,6 @@ impl Orchestrator {
         _include_ended: bool,
     ) -> Result<Vec<TaskInfo>> {
         self.list_task_rows(_team, _include_ended)
-    }
-
-    /// `tasks approve-plan` 快捷方式:找到该任务未处理的 `PlanApproval` 待处理项,
-    /// 等价于对它调 [`Self::answer_attention`]。
-    pub async fn approve_plan(
-        &self,
-        _caller: Caller,
-        _params: ApprovePlanParams,
-    ) -> Result<TaskInfo> {
-        self.approve_plan_flow(_caller, _params).await
     }
 
     /// 我随时可以取消(R-TASK-6):取消所有非终态分派和工具请求,结束 superagent 会话,清理。
@@ -350,7 +339,7 @@ impl Orchestrator {
 
     /// 重启后恢复被中断的任务(R-REC0-4)。
     pub async fn recover_task(&self, _caller: Caller, _task: TaskId) -> Result<TaskInfo> {
-        self.recover_task_flow(_caller, _task).await
+        self.recover_task_flow(_caller, _task, false).await
     }
 
     // =====================================================================
@@ -366,8 +355,8 @@ impl Orchestrator {
     /// (R-TASK-13,[`wake::Wake::MyAction`])。
     ///
     /// `assign`(R-TASK-2、3、5;R-LIM-1、2):
-    /// 1. 任务状态必须 `accepts_assignments`;成员在名单内;`tools` / `skills` 只能收窄;
-    ///    通用成员必须给 `workdir`;`max_turns` / `max_minutes` 不能超过全局默认值;
+    /// 1. 任务状态必须 `accepts_assignments`;成员在名单内;工具和技能由配置决定;
+    ///    工作树由系统分配;`max_turns` / `max_minutes` 不能超过全局默认值;
     /// 2. 检查任务的分派总数上限;`continue_of` 必须指向本任务同一成员的、可续接状态的分派;
     /// 3. 写 `assignments` 行(Queued)和 `AssignmentCreated`(data 里存 params 原文),立即返回;
     /// 4. 调度([`Self::schedule`]):有名额就启动,否则留在 Queued 并写明 `wait_reason`。
@@ -376,10 +365,10 @@ impl Orchestrator {
     }
 
     /// 调度排队中的分派和任务。在名额可能释放时调用:分派进入终态、实例退出、任务结束、
-    /// 熔断重置、配置热加载。名额:`max_agents_total`、任务的 `max_workers`、成员的
-    /// `max_instances`、项目组的 `max_concurrent_tasks`;直接写入模式还要拿租约(2b)。
+    /// 熔断重置、配置热加载。名额:任务的 `max_workers`、成员的
+    /// 单成员串行、项目组的 `max_concurrent_tasks`;共享已检出工作区的能力分派还要获取租约。
     ///
-    /// 启动一个分派(worktree 模式):写意图 → `workspace::worktree::ensure` →
+    /// 启动一个 worktree 分派:写意图 → `workspace::worktree::ensure` →
     /// `router.create_session` → `host.launch`(或续接时复用 / resume 原会话)→
     /// `router.prompt(首条 prompt)` → 迁移到 Running → 起墙钟定时器。
     pub async fn schedule(&self) -> Result<()> {
@@ -407,7 +396,10 @@ impl Orchestrator {
 
     /// 任务树。superagent 的 `status` 能看到我创建的分派(R-TASK-13)。
     pub async fn status(&self, _caller: Caller, _params: TaskRef) -> Result<TaskTree> {
-        self.task_tree(_caller, _params.task)
+        let mut tree = self.task_tree(_caller, _params.task)?;
+        self.refresh_merges(&tree.task, &mut tree.assignments)
+            .await?;
+        Ok(tree)
     }
 
     /// 分派最后一次 report 的结构化结果。superagent 不读成员全文(R-TASK-10)。
@@ -416,8 +408,11 @@ impl Orchestrator {
         _caller: Caller,
         _params: AssignmentRef,
     ) -> Result<AssignmentInfo> {
-        let a = self.assignment_info(&_params.assignment)?;
-        self.authorize_task_lookup(&_caller, &self.task_info(&a.task)?)?;
+        let mut a = self.assignment_info(&_params.assignment)?;
+        let task = self.task_info(&a.task)?;
+        self.authorize_task_lookup(&_caller, &task)?;
+        self.refresh_merges(&task, std::slice::from_mut(&mut a))
+            .await?;
         Ok(a)
     }
 
@@ -436,29 +431,15 @@ impl Orchestrator {
         self.assignment_diff(_caller, _params.assignment).await
     }
 
-    /// 写 `PLAN.md`(只有驱动方)。任务处于 Planning 且开启计划审批时,写入即提交计划:
-    /// → AwaitingPlan,新建 `PlanApproval` 待处理项,并在 superagent 会话流里发一条 `plan` 更新
-    /// 展示给客户端(R-TASK-2)。
-    pub async fn shared_write(&self, _caller: Caller, _params: SharedWriteParams) -> Result<()> {
-        self.write_plan_flow(_caller, _params).await
-    }
-
     /// 合并(R-WS-5)。调用方是我:直接执行([`Self::run_merge`])。调用方是 superagent:
     /// 这就是 `propose_merge`,新建 `MergeConfirm` 待处理项,任务 → WaitingForMe,立即返回;
     /// 我确认后执行,结果以唤醒消息告知 superagent。
-    /// 前提:列表中的分派都属于本任务、worktree 模式、已完成且已自动提交、尚未合并。
+    /// 前提:成员分支属于本任务、无活动执行且尚未合并。
     pub async fn merge(&self, _caller: Caller, _params: MergeParams) -> Result<()> {
         self.merge_flow(_caller, _params).await
     }
 
-    /// 逐个执行 `workspace::merge::merge_one`;每步前写意图、后写事件;第一个非成功结果处停下,
-    /// 任务 → WaitingForMe 并通知我,不回滚。全部成功后删 worktree。
-    #[allow(dead_code)]
-    async fn run_merge(&self, _task: &TaskId, _assignments: &[AssignmentId]) -> Result<()> {
-        self.merge_assignments(_task, _assignments).await
-    }
-
-    /// 结束任务(R-TASK-6):有未终态的分派时返回 `InvalidState`。结束后:清理 worktree 和草稿、
+    /// 结束任务(R-TASK-6):有未终态的分派时返回 `InvalidState`。结束后:保留工作树和草稿、
     /// 结束 superagent 会话、生成 transcript.md(2b)、触发记忆管理员(3)、调度排队的任务。
     pub async fn finish(&self, _caller: Caller, _params: FinishParams) -> Result<TaskInfo> {
         self.end_task_flow(
@@ -593,12 +574,9 @@ impl Orchestrator {
         self.session_question(_session, _request).await
     }
 
-    /// 待处理项的统一应答入口(R-API-5)。先 `router.attention.resolve`(先到者生效),
-    /// 再按类型执行效果:
+    /// 待处理项的统一应答入口(R-API-5)。外部操作先占用，成功后结清。
     /// Permission → 回 `responder`;Question → 回 `responder` 或唤醒 superagent;
-    /// PlanApproval → 任务迁移(批准 / 退回,退回意见作为系统消息发给 superagent);
     /// MergeConfirm → `run_merge`;TaskWaiting → Resumed / 取消 / recover;
-    /// PlanTampered → 保留或恢复副本;BreakerOpened → 重置;MemoryProposal → `memory.decide`;
     /// 其余 → 仅确认已读。全部写事件(N-SEC-3)。
     pub async fn answer_attention(
         &self,
@@ -620,6 +598,11 @@ impl Orchestrator {
     ) -> Result<()> {
         Self::require_me(&_caller)?;
         let info = self.router.get_session(&_session)?;
+        if self.session_was_closed(&_session)? {
+            return Err(crate::Error::InvalidState(
+                "该会话已关闭，请使用新会话".into(),
+            ));
+        }
         if info.role == crate::host::SessionRole::Direct
             && info.task.is_none()
             && !self.host.is_running(&_session)
@@ -712,7 +695,12 @@ impl Orchestrator {
     // =====================================================================
 
     pub async fn board(&self) -> Result<Board> {
-        self.board_view()
+        let mut board = self.board_view()?;
+        for tree in &mut board.running {
+            self.refresh_merges(&tree.task, &mut tree.assignments)
+                .await?;
+        }
+        Ok(board)
     }
 
     pub async fn breakers(&self) -> Result<Vec<breaker::BreakerInfo>> {

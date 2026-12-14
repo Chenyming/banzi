@@ -4,12 +4,11 @@
 //!
 //! | 层级 | 限制 | 超出时 |
 //! |---|---|---|
-//! | 全局 | `max_agents_total`(实例进程) | 排队 |
 //! | 项目组 | `max_concurrent_tasks` | 新任务排队 |
 //! | 任务 | `max_workers`(并发成员数) | 分派排队 |
 //! | 任务 | 分派总数、失败分派数、唤醒次数、费用上限 | 任务转“等待我” |
 //! | 分派 | 轮次上限、墙钟上限(全局默认,`assign` 可指定更小值) | 分派失败,通知驱动方 |
-//! | 成员 | `max_instances` | 排队 |
+//! | 成员 | 单成员串行 | 排队 |
 //! | 工具 | `max_calls_per_task`;可选 `timeout_minutes` | 返回错误或超时 |
 //! | 深度 | 成员不能再分派 | 工具不提供(`tools::catalog`) |
 
@@ -29,8 +28,6 @@ pub struct TaskCounters {
 /// 排队的原因;写进 `wait_reason`,在任务树里显示(R-LIM-1:排队状态可见)。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QueueReason {
-    /// 全局实例进程已满。
-    AgentsTotal,
     /// 任务内并发成员数已满。
     TaskWorkers,
     /// 该成员的实例都在忙。
@@ -44,7 +41,6 @@ pub enum QueueReason {
 impl QueueReason {
     pub fn describe(&self) -> String {
         match self {
-            QueueReason::AgentsTotal => "等待进程名额".into(),
             QueueReason::TaskWorkers => "等待任务内的并发名额".into(),
             QueueReason::MemberInstances => "等待该成员的空闲实例".into(),
             QueueReason::WriteLease { holder } => format!("等待写入权,正被任务「{holder}」占用"),

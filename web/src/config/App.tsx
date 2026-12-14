@@ -496,7 +496,7 @@ export default function ConfigApp() {
 
   const teamTabItems: { id: TeamTab; label: string; count?: number }[] = [
     { id: 'basic', label: '基本与带队人' },
-    { id: 'roots', label: '项目路径', count: Object.keys(asRecord(doc.data.roots)).length },
+    { id: 'roots', label: '外部目录', count: Object.keys(asRecord(doc.data.roots)).length },
     { id: 'members', label: '成员', count: Array.isArray(doc.data.members) ? doc.data.members.length : 0 },
     {
       id: 'tools',
@@ -721,6 +721,7 @@ export default function ConfigApp() {
                     data={doc.data}
                     global={globalSnapshot}
                     onChange={handleChange}
+                    onBatchChange={handleBatchChange}
                   />
                 )}
                 {kind === 'template' && (

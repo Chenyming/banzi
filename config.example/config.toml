@@ -38,7 +38,7 @@ args = ["-y", "@upstash/context7-mcp"]
 [agents.orchestrator]
 engine = "codex"
 model = "gpt-5.6-luna"
-description = "带头人:拆任务、选人、分派、汇总结果"
+description = "带头人：拆解需求、发布任务卡、查看执行结果"
 prompt_file = "prompts/superagent.md"
 skills = ["orchestration"]
 # 不用写 deny_tools:放在 superagent 位置上时,系统按位置禁改文件、禁执行命令
@@ -79,7 +79,6 @@ claude_home = "~/.claude"
 codex_home = "~/.codex"
 
 [limits]
-max_agents_total = 8             # 实例进程上限,按内存定
 idle_timeout_minutes = 30        # 空闲实例回收
 default_assignment_max_turns = 50
 default_assignment_max_minutes = 120
@@ -87,21 +86,16 @@ default_task_max_wakeups = 30
 default_task_max_assignments = 20
 default_task_max_failed = 5
 
-# 按写入模式的默认授权策略;成员的 auto_approve / auto_approve_commands 在此基础上覆盖
+# worktree 默认授权策略;成员的 auto_approve / auto_approve_commands 在此基础上覆盖
 [policies.worktree]
 allow = ["read", "search", "edit", "registered_commands"]
 ask = ["git push", "network_write", "delete_outside_workdir"]
-[policies.read]
-allow = ["read", "search"]
-[policies.direct]
-allow = ["read", "search", "edit"]
 
 [breakers]
 member_crash = { count = 3, window_minutes = 10 }
 tool_failures = { count = 3, window_minutes = 30 }
 
-[recovery]
-auto_resume = false
+# daemon 重启后未完成任务统一等待用户确认。
 
 [records]
 raw_retention_days = 90

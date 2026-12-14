@@ -220,3 +220,33 @@
     height: 28px;
   }
 }
+
+.member-dirs {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 8px 12px 12px;
+}
+.member-dirs legend {
+  padding-inline: 4px;
+}
+.member-dir-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+}
+.member-dir-row label {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.member-dir-row label span {
+  display: grid;
+  overflow-wrap: anywhere;
+}
+.member-dir-row select {
+  min-width: 5.5rem;
+}

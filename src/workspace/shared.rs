@@ -3,7 +3,7 @@
 use crate::error::Result;
 use std::path::Path;
 
-/// 创建任务目录骨架:`worktrees/`、`scratch/`、`records/{sessions,tools}/`、空的 `PLAN.md`。
+/// 创建任务目录骨架:`worktrees/`、`scratch/`、`records/{sessions,tools}/`。
 pub fn create_task_dir(task_dir: &Path) -> Result<()> {
     for sub in [
         "artifacts",
@@ -14,49 +14,9 @@ pub fn create_task_dir(task_dir: &Path) -> Result<()> {
     ] {
         std::fs::create_dir_all(task_dir.join(sub))?;
     }
-    let plan = task_dir.join("PLAN.md");
-    if !plan.exists() {
-        std::fs::write(plan, "")?;
-    }
     Ok(())
 }
 
-/// `shared_write` / `tasks plan-write`:只有驱动方能写 `PLAN.md`。
-/// 写文件的同时保存副本(建议 `records/PLAN.md.saved`)和哈希,供 [`check_plan`] 比对。
-pub fn write_plan(_task_dir: &Path, _content: &str) -> Result<()> {
-    std::fs::create_dir_all(_task_dir.join("records"))?;
-    std::fs::write(_task_dir.join("records/PLAN.md.saved"), _content)?;
-    std::fs::write(_task_dir.join("PLAN.md"), _content)?;
-    Ok(())
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub enum PlanStatus {
-    Intact,
-    /// 被驱动方以外的途径改动;调用方提醒我和 superagent(待处理项 `PlanTampered`),可用副本恢复。
-    Tampered,
-}
-
-/// 每次唤醒前检查哈希。
-pub fn check_plan(_task_dir: &Path) -> Result<PlanStatus> {
-    let plan = match std::fs::read(_task_dir.join("PLAN.md")) {
-        Ok(v) => v,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(PlanStatus::Tampered),
-        Err(e) => return Err(e.into()),
-    };
-    let saved = match std::fs::read(_task_dir.join("records/PLAN.md.saved")) {
-        Ok(saved) => saved,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-        Err(error) => return Err(error.into()),
-    };
-    Ok(if plan == saved {
-        PlanStatus::Intact
-    } else {
-        PlanStatus::Tampered
-    })
-}
-
-/// 输入和上报均使用交付目录内的相对路径。
 pub fn relative_path(path: &Path) -> Result<()> {
     if path.as_os_str().is_empty()
         || path
@@ -86,11 +46,13 @@ pub fn checked_path(root: &Path, path: &Path) -> Result<std::path::PathBuf> {
 
 pub fn artifact_dir(
     task: &Path,
-    assignment: &crate::ids::AssignmentId,
+    assignment: Option<&crate::ids::AssignmentId>,
 ) -> Result<std::path::PathBuf> {
-    crate::ids::parse_seq(assignment.as_str(), "a_")?;
+    if let Some(a) = assignment {
+        crate::ids::parse_seq(a.as_str(), "a_")?;
+    }
     let mut root = task.canonicalize()?;
-    for part in ["artifacts", assignment.as_str()] {
+    for part in std::iter::once("artifacts").chain(assignment.map(|a| a.as_str())) {
         root.push(part);
         match std::fs::create_dir(&root) {
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
@@ -108,7 +70,7 @@ pub fn artifact_dir(
 
 pub fn validate_artifact(
     task: &Path,
-    assignment: &crate::ids::AssignmentId,
+    assignment: Option<&crate::ids::AssignmentId>,
     path: &Path,
 ) -> Result<std::path::PathBuf> {
     let root = artifact_dir(task, assignment)?;
@@ -138,11 +100,10 @@ mod tests {
     #[test]
     fn validates_nested_deliveries_and_rejects_escaping_links() {
         let dir = tempfile::tempdir().unwrap();
-        let assignment = crate::ids::AssignmentId::from_seq(1);
-        let root = artifact_dir(dir.path(), &assignment).unwrap();
+        let root = artifact_dir(dir.path(), None).unwrap();
         std::fs::create_dir(root.join("reports")).unwrap();
         std::fs::write(root.join("reports/result"), "ok").unwrap();
-        let check = |path: &str| validate_artifact(dir.path(), &assignment, Path::new(path));
+        let check = |path: &str| validate_artifact(dir.path(), None, Path::new(path));
         assert!(check("reports").is_ok());
         assert!(check("../reports").is_err());
         assert!(check("missing").is_err());

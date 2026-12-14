@@ -201,7 +201,7 @@ pub struct McpServerConfig {
 /// agent 定义(`[agents.<名>]`):一个可以独立描述、到处复用的 agent ——
 /// 用哪个引擎(经适配器封装)、什么模型、什么 system prompt、带哪些技能。
 ///
-/// 它不含任何项目相关的东西(工作目录、写入模式、命令工具),那些在项目组的成员条目里。
+/// 它不含任何项目相关的东西(外部目录权限、命令工具),那些在项目组的成员条目里。
 /// 同一个定义可以被多个项目组、同一项目组的多个成员引用,也可以放在 superagent 的位置上:
 /// **superagent 和成员用的是同一种定义**,差别由位置决定(系统按位置发编排工具、禁写),
 /// 不由定义里的任何字段决定。
@@ -309,8 +309,6 @@ fn default_codex_home() -> String {
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct LimitsConfig {
-    /// 实例进程上限,按内存定。
-    pub max_agents_total: u32,
     pub idle_timeout_minutes: u32,
     pub default_assignment_max_turns: u32,
     pub default_assignment_max_minutes: u32,
@@ -324,7 +322,6 @@ pub struct LimitsConfig {
 impl Default for LimitsConfig {
     fn default() -> Self {
         Self {
-            max_agents_total: 8,
             idle_timeout_minutes: 30,
             default_assignment_max_turns: 50,
             default_assignment_max_minutes: 120,
@@ -336,7 +333,7 @@ impl Default for LimitsConfig {
     }
 }
 
-/// 按写入模式的默认授权策略(方案 4.7;R-AUTH-2)。类别名的含义见 `orchestrator::policy`。
+/// 会话工作区的默认授权策略(方案 4.7;R-AUTH-2)。类别名的含义见 `orchestrator::policy`。
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct PoliciesConfig {
@@ -407,6 +404,7 @@ impl Default for BreakersConfig {
 #[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RecoveryConfig {
+    /// 旧配置仍可读取，启动时一律等待用户确认。
     #[serde(default)]
     pub auto_resume: bool,
 }

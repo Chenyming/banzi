@@ -124,6 +124,7 @@ export function MemoryInbox({ team, ready }: { team: string; ready: boolean }) {
   const [drafts, setDrafts] = useState<Draft[]>()
   const [item, setItem] = useState<Draft>()
   const [layer, setLayer] = useState('team')
+  const [path, setPath] = useState('')
   const [body, setBody] = useState('')
   const [tags, setTags] = useState('')
   const [message, setMessage] = useState('')
@@ -137,14 +138,14 @@ export function MemoryInbox({ team, ready }: { team: string; ready: boolean }) {
     setBusy(true)
     try {
       const draft = await rpc<{ proposal: Draft; content: string; tags: string[] }>('memory/inbox_read', { proposal: id })
-      setItem(draft.proposal); setLayer(draft.proposal.layer); setBody(draft.content); setTags(draft.tags.join('，')); setMessage('')
+      setItem(draft.proposal); setPath(draft.proposal.path); setLayer(draft.proposal.layer); setBody(draft.content); setTags(draft.tags.join('，')); setMessage('')
     } catch (error) { setMessage(explain(error)) } finally { setBusy(false) }
   }
   async function decide(accept: boolean) {
     if (!item) return
     setBusy(true)
     try {
-      if (accept) await rpc('memory/inbox_archive', { proposal: item.id, content: body, layer, tags: [...new Set(tags.split(/[,，]/).map(t => t.trim()).filter(Boolean))] })
+      if (accept) await rpc('memory/inbox_archive', { proposal: item.id, content: body, layer, path: path.trim(), tags: [...new Set(tags.split(/[,，]/).map(t => t.trim()).filter(Boolean))] })
       else await rpc('memory/inbox_discard', { proposal: item.id })
       setItem(undefined); setMessage(accept ? '草稿已归档' : '草稿已丢弃'); await load()
     } catch (error) { setMessage(explain(error)) } finally { setBusy(false) }
@@ -156,7 +157,8 @@ export function MemoryInbox({ team, ready }: { team: string; ready: boolean }) {
     {item && <><label className="stack">记忆正文<textarea rows={8} value={body} onChange={e => setBody(e.target.value)} /></label>
       <label className="stack">标签（逗号分隔）<input value={tags} onChange={e => setTags(e.target.value)} /></label>
       <label>归档位置 <select value={layer} disabled={busy || item.path !== item.id + '.md'} onChange={e => setLayer(e.target.value)}>
-        <option value="team">项目组记忆</option><option value="global">全局记忆</option></select></label><code>{item.path}</code>
+        <option value="team">项目组记忆</option><option value="global">全局记忆</option></select></label>
+      <label className="stack">归档路径<input value={path} disabled={busy || item.path !== item.id + '.md'} placeholder="auth/login.md" onChange={e => setPath(e.target.value)} /></label>
       <div className="row"><Button disabled={!ready || busy || !body.trim()} onClick={() => decide(true)}>审核并归档</Button>
         <Button disabled={!ready || busy} onClick={() => decide(false)}>丢弃草稿</Button></div></>}
     {message && <p role="status">{message}</p>}

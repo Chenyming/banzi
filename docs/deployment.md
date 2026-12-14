@@ -29,7 +29,7 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.banzi.plist
 
 `banzi restart --drain` 停止接收新轮次,等待活动会话空闲,关闭引擎并落盘事件/原始日志,最后 checkpoint SQLite WAL。权限请求仍能回答;再次发送终止信号可结束等待。默认恢复不会重发未知是否送达的 prompt,也不重跑外部命令。任务进入待处理项,我核对后 `banzi recover <任务>`。
 
-配置了 auto_resume 时,只有没有未知意图、原处于运行/规划、近期没有重复中断的任务可以自动恢复。未批准的计划不会因恢复而越过审批。
+daemon 重启后所有未结束任务等待用户确认，包括排队中的新任务。旧配置 `auto_resume` 不会启动任务。用 `banzi recover <任务>` 恢复当前方案。
 
 ## CI
 

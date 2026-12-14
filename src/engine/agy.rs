@@ -61,6 +61,11 @@ pub(super) fn build_settings(spec: &SessionSpec, mcp_names: &[String]) -> Result
     // 按位置禁用的动作映射到 agy 权限规则(Deny > Ask > Allow)。
     for action in &spec.deny_actions {
         match action {
+            ActionKind::Read => {
+                deny.insert("read_file(*)".into());
+                deny.insert("read_url(*)".into());
+                deny.insert("execute_url(*)".into());
+            }
             ActionKind::Edit => {
                 deny.insert("write_file(*)".into());
             }
@@ -92,6 +97,16 @@ pub(super) fn build_settings(spec: &SessionSpec, mcp_names: &[String]) -> Result
                     "agy 暂不支持在 deny_tools 中禁用 {other};请使用 deny_actions 或 options.permissions.deny"
                 )));
             }
+        }
+    }
+
+    for dir in &spec.add_dirs {
+        let path = dir.path.display();
+        if dir.writable {
+            allow.insert(format!("write_file({path})"));
+        } else {
+            allow.insert(format!("read_file({path})"));
+            deny.insert(format!("write_file({path})"));
         }
     }
 
@@ -161,6 +176,7 @@ pub(super) fn build_args(
     }
     let full = matches!(spec.permission_mode.as_deref(), None | Some("full-access"));
     if full
+        && spec.add_dirs.iter().all(|dir| dir.writable)
         && spec.deny_actions.is_empty()
         && spec.deny_tools.is_empty()
         && !spec.options.contains_key("permissions")
@@ -584,7 +600,7 @@ mod tests {
     #[test]
     fn build_settings_applies_deny_actions_and_mcp_allow() {
         let mut spec = SessionSpec {
-            deny_actions: vec![ActionKind::Edit, ActionKind::Execute],
+            deny_actions: vec![ActionKind::Read, ActionKind::Edit, ActionKind::Execute],
             ..Default::default()
         };
         spec.options.insert("modelProvider".into(), json!("gemini"));
@@ -596,6 +612,9 @@ mod tests {
         let deny = settings["permissions"]["deny"].as_array().unwrap();
         assert!(deny.contains(&json!("write_file(*)")));
         assert!(deny.contains(&json!("command(*)")));
+        assert!(deny.contains(&json!("read_file(*)")));
+        assert!(deny.contains(&json!("read_url(*)")));
+        assert!(deny.contains(&json!("execute_url(*)")));
     }
 
     #[test]
@@ -614,6 +633,9 @@ mod tests {
             path: PathBuf::from("/extra"),
             writable: false,
         });
+        let rules = build_settings(&spec, &[]).unwrap();
+        assert_eq!(rules["permissions"]["allow"], json!(["read_file(/extra)"]));
+        assert_eq!(rules["permissions"]["deny"], json!(["write_file(/extra)"]));
         let args = build_args(
             &spec,
             Path::new("/home/settings.json"),

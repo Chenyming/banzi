@@ -16,7 +16,7 @@ export function Pulse({ tree, open }: { tree: TaskTree; open: (session: string) 
     ...(task.superagent_session && !task.ended_at ? [{ id: 'superagent', session: task.superagent_session,
       name: 'SA', activity: task.driver === 'me' ? 'superagent · 仅响应我的对话' : 'superagent · 自动编排', state: 'online' }] : []),
     ...assignments.filter(item => !item.ended_at || !assignments.some(next => next.id !== item.id && next.session && next.session === item.session && next.created_at >= item.created_at))
-      .map(item => ({ id: item.id, session: item.session, name: item.instance ?? item.member,
+      .map(item => ({ id: item.id, session: item.session, name: item.member,
         activity: item.wait_reason ?? item.activity ?? item.brief,
         state: tree.attention.some(att => att.kind === 'permission' && att.assignment === item.id) ? 'permission' : item.state })),
   ]
@@ -60,7 +60,7 @@ export function BoardPage({ actions, teamPage, taskPage, create, nav }: {
   return <>
     <header className="page-header">
       <div className="row wrap min-zero">{nav}<h1>总览</h1>
-        {board && <div className="row wrap"><span className="badge brand mono"><Activity size={14} /> Slots {board.agents_running}/{board.agents_max}</span>
+        {board && <div className="row wrap"><span className="badge brand mono"><Activity size={14} /> 运行实例 {board.agents_running}</span>
           <span className="badge muted mono">排队 {queued.length}</span></div>}
       </div>
       <div className="row wrap"><ReloadConfig /><Button variant="primary" onClick={create} disabled={!ready || !teams.some(team => team.ok)}>＋ 新建任务</Button></div>
@@ -221,9 +221,8 @@ export function TeamPage({ team, nav, back, actions, taskPage, create, files }: 
               {team.superagent && <div className="config-entry"><span className="row"><Radio size={15} /><strong>superagent</strong></span><code>{team.superagent}</code></div>}
               {team.members.map(member => <div key={member.id} className="config-entry"><strong>{member.id}</strong>
                 {member.description && <span>{member.description}</span>}
-                <div className="row wrap"><code>{member.agent}</code><span className="badge muted">{member.mode ?? '按路径配置'}</span>
-                  <small className="muted">并发上限 {member.max_instances}</small></div>
-                {!!member.capabilities.length && <small className="muted">能力 {member.capabilities.join('、')}</small>}
+                <div className="row wrap"><code>{member.agent}</code><span className="badge muted">{member.role === 'memory_curator' ? '记忆管理员' : '独立 Git 工作树'}</span>
+                {!!member.capabilities.length && <small className="muted">能力 {member.capabilities.join('、')}</small>}</div>
               </div>)}
             </div>
           </div>

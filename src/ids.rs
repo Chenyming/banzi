@@ -112,19 +112,22 @@ impl MemberId {
     }
 }
 
-/// 成员实例:成员的一个并发槽位,对应一个 agent 进程和一份构建缓存。
-/// 显示为 `<成员>-<序号>`(如 `server-dev-1`),目录名、分支名、日志名都用这个形式。
+/// Host 内部进程标识。普通成员固定使用一个槽位，superagent 按任务区分槽位。
 #[derive(
     Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
 )]
 pub struct InstanceId {
     pub member: MemberId,
-    /// 从 1 开始,不超过成员的 `max_instances`。
+    /// 普通成员固定为 1，superagent 从 1 开始分配。
     pub index: u32,
 }
 
 impl fmt::Display for InstanceId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}-{}", self.member, self.index)
+        if self.member == MemberId::superagent() {
+            write!(f, "{}-{}", self.member, self.index)
+        } else {
+            self.member.fmt(f)
+        }
     }
 }

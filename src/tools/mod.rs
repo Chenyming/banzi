@@ -25,7 +25,7 @@
 //! - 内带:调用方身份由通道确定(事件来自哪个会话的适配器),没有凭据,没有额外进程。
 //! - 转接:系统为会话签发一个凭据,写进该会话的 MCP 配置。凭据对 agent 进程可见,
 //!   这不是防护边界,只用于区分会话(方案 4.2)。转接程序只转发帧,不解析。
-//! - 工具表按会话现算([`ToolService::tools`]):角色、成员配置、当前分派收窄后的列表。
+//! - 工具表按会话现算([`ToolService::tools`]):角色、成员配置和审查关系。
 //!   host 在启动会话和分派开始时来取([`host::ToolProvider`])。
 
 pub mod catalog;
@@ -214,7 +214,7 @@ impl ToolService {
     }
 
     /// 该会话可见的工具(`catalog::tools_for`):需要会话的角色、成员配置、
-    /// 当前分派收窄后的工具列表、是否审查类分派。
+    /// 是否审查类分派。
     pub fn tools(&self, _session: &SessionId) -> Result<Vec<ToolSpec>> {
         let info = self.router.get_session(_session)?;
         if info.role == crate::host::SessionRole::Direct {
@@ -222,7 +222,7 @@ impl ToolService {
         }
         let config = self.config.current();
         let team = config.team(&info.team)?;
-        let narrowed = info
+        let params = info
             .assignment
             .as_ref()
             .map(|id| {
@@ -236,16 +236,16 @@ impl ToolService {
                     .map_err(Error::from)
             })
             .transpose()?;
-        Ok(catalog::tools_for(
+        let tools = catalog::tools_for(
             info.role,
             team,
             team.member(info.member.as_str()),
-            narrowed.as_ref().and_then(|p| p.tools.as_deref()),
-            narrowed
+            params
                 .as_ref()
                 .is_some_and(|p| p.review_of.as_ref().is_some_and(|v| !v.is_empty())),
-            narrowed.as_ref().is_some_and(|p| p.request.is_some()),
-        ))
+            params.as_ref().is_some_and(|p| p.request.is_some()),
+        );
+        Ok(tools)
     }
 
     /// 工具名 → 编排操作。返回值序列化后作为工具结果的文本。两条投递路径都到这里。
@@ -272,6 +272,24 @@ impl ToolService {
                         .await?,
                 ),
                 c::MEMORY_READ => {
+                    if !arguments["items"].is_null() {
+                        if ["block", "path", "layer"]
+                            .iter()
+                            .any(|key| !arguments[*key].is_null())
+                        {
+                            return Err(Error::InvalidParams(
+                                "items 与单条参数不能同时使用".into(),
+                            ));
+                        }
+                        let items: Vec<crate::memory::ReadItem> =
+                            parse(arguments["items"].clone())?;
+                        return json_of(
+                            self.orchestrator
+                                .memory
+                                .read_many(&info.team, &items)
+                                .await?,
+                        );
+                    }
                     let path = arguments["path"]
                         .as_str()
                         .ok_or_else(|| Error::InvalidParams("缺少 path".into()))?;
@@ -292,6 +310,12 @@ impl ToolService {
                         .await?,
                 ),
             };
+        }
+        if name == c::DISPATCH_CHOICE {
+            return json_of(
+                self.orchestrator
+                    .dispatch_choice(session, parse(arguments)?)?,
+            );
         }
         let caller = self.caller(session)?;
         let orch = &self.orchestrator;
@@ -314,23 +338,23 @@ impl ToolService {
         let caller = caller.clone();
         match name {
             // ---- superagent ----
-            c::ASSIGN => json_of(orch.assign(caller, parse(arguments)?).await?),
+            c::VALIDATE_BOARD => json_of(orch.validate_board(caller, parse(arguments)?)?),
+            c::EDIT_BOARD => json_of(orch.edit_board(caller, parse(arguments)?).await?),
             c::STATUS => json_of(orch.status(caller, parse(arguments)?).await?),
             c::GET_RESULT => json_of(orch.lookup_result(caller, parse(arguments)?).await?),
-            c::READ_TRANSCRIPT => json_of(orch.read_transcript(caller, parse(arguments)?).await?),
             c::SEND_MESSAGE => json_of(orch.send_message(caller, parse(arguments)?).await?),
             c::ASK_ME => json_of(orch.ask_me(caller, parse(arguments)?).await?),
             c::CANCEL_TOOL => json_of(orch.cancel_request(caller, parse(arguments)?).await?),
             c::CANCEL => json_of(orch.cancel_assignment(caller, parse(arguments)?).await?),
             c::REQUEST_ACCESS => json_of(orch.request_access(caller, parse(arguments)?).await?),
             c::DIFF => json_of(orch.diff(caller, parse(arguments)?).await?),
-            c::SHARED_WRITE => json_of(orch.shared_write(caller, parse(arguments)?).await?),
             c::PROPOSE_MERGE => json_of(orch.merge(caller, parse(arguments)?).await?),
             c::FINISH_TASK => json_of(orch.finish(caller, parse(arguments)?).await?),
             c::FAIL_TASK => json_of(orch.fail(caller, parse(arguments)?).await?),
             c::GET_TEAM => orch.get_team(caller).await,
             c::LIST_MEMBERS => Ok(orch.get_team(caller).await?["members"].clone()),
             // ---- 成员 ----
+            c::PROPOSE_CARD => json_of(orch.propose_card(caller, parse(arguments)?)?),
             c::REPORT => json_of(orch.report(caller, parse(arguments)?).await?),
             c::TEAM_INFO => json_of(orch.team_info(caller).await?),
             // ---- 其余:成员的命令工具(名字来自项目组配置)----

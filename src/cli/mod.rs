@@ -79,7 +79,11 @@ pub enum Command {
         no_open: bool,
     },
     /// 恢复一个被中断的任务。
-    Recover { task: String },
+    Recover {
+        task: String,
+        #[arg(long)]
+        allow_fresh: bool,
+    },
     /// 总览:运行中的任务、排队、待处理项。
     Status {
         #[arg(long)]
@@ -140,14 +144,34 @@ pub enum TeamsCommand {
     List,
 }
 
-fn parse_artifact_input(
-    input: &str,
-) -> serde_json::Result<crate::orchestrator::ops::ArtifactInput> {
+fn parse_artifact_input(input: &str) -> serde_json::Result<crate::orchestrator::ops::CardInput> {
     serde_json::from_str(input)
 }
 
 #[derive(Subcommand, Debug)]
 pub enum TasksCommand {
+    /// 保存草稿、发布任务板或设置暂停点。cards 为包含完整卡片数组的 JSON 文件。
+    Board {
+        #[arg(long)]
+        preview: Option<String>,
+        task: String,
+        revision: i64,
+        #[arg(value_parser=["save","publish","publish_only","pause"])]
+        action: String,
+        #[arg(long)]
+        cards: Option<std::path::PathBuf>,
+        #[arg(long)]
+        reason: Option<String>,
+        #[arg(long, value_delimiter = ',')]
+        redo: Vec<String>,
+    },
+    /// 只读检查已保存草稿，预览发布影响。
+    ValidateBoard {
+        task: String,
+        revision: i64,
+        #[arg(long, value_delimiter = ',')]
+        redo: Vec<String>,
+    },
     // ---- 任务管理 ----
     /// 发起任务。
     Create {
@@ -161,9 +185,6 @@ pub enum TasksCommand {
         /// 模板参数,可重复:--arg 版本=v0.2
         #[arg(long = "arg", value_parser = parse_key_value)]
         args: Vec<(String, String)>,
-        /// 关闭计划审批。
-        #[arg(long)]
-        no_plan_approval: bool,
         /// 任务说明;用模板时可省略。
         prompt: Option<String>,
     },
@@ -189,13 +210,6 @@ pub enum TasksCommand {
     Archive { task: String },
     /// 导出任务的记录。
     Export { task: String },
-    /// 批准(或退回)计划。
-    ApprovePlan {
-        task: String,
-        /// 退回,并附意见。
-        #[arg(long)]
-        reject: Option<String>,
-    },
     /// 我来驱动:superagent 暂停编排。
     TakeOver { task: String },
     /// 让 superagent 接入:它之前没参与这个任务就启动它,参与过就把这段时间的摘要发给它。
@@ -230,22 +244,21 @@ pub enum TasksCommand {
         done: Option<String>,
         #[arg(long)]
         result_format: Option<String>,
-        #[arg(long)]
-        workdir: Option<String>,
         /// 要承接的能力请求。
         #[arg(long)]
         request_id: Option<String>,
+        /// 前置任务卡标识，可重复。
         #[arg(long)]
         after: Vec<String>,
-        /// JSON 对象，包含 from_assignment 和 artifact，可重复指定。
+        /// JSON 对象，包含 card 和 artifact，可重复指定。
         #[arg(long="input",value_parser=parse_artifact_input)]
-        inputs: Vec<crate::orchestrator::ops::ArtifactInput>,
+        inputs: Vec<crate::orchestrator::ops::CardInput>,
         #[arg(long)]
         idempotency_key: Option<String>,
-        /// 续接上一次分派。
+        /// 续接的任务卡标识。
         #[arg(long)]
         continue_of: Option<String>,
-        /// 审查哪些分派,可重复。
+        /// 审查的任务卡标识，可重复。
         #[arg(long = "review")]
         review_of: Vec<String>,
         #[arg(long)]
@@ -285,14 +298,11 @@ pub enum TasksCommand {
     },
     /// 分派的代码改动。
     Diff { assignment: String },
-    /// 写任务的 PLAN.md(内容来自文件,`-` 表示标准输入)。
-    PlanWrite { task: String, file: PathBuf },
-    /// 按给定顺序合并(直接执行)。
-    Merge {
-        task: String,
-        #[arg(required = true)]
-        assignments: Vec<String>,
-    },
+    /// 手动移除终态任务的干净工作树。
+    /// 永久删除干净工作树及其中的 Git 忽略文件（包括本地配置和缓存），保留分支、历史与任务产物。
+    CleanupWorktrees { task: String },
+    /// 合并任务的成员分支。可通过成员名指定顺序。
+    Merge { task: String, members: Vec<String> },
     /// 结束任务(完成)。
     Finish {
         task: String,
@@ -325,6 +335,10 @@ pub enum AttentionCommand {
 
 #[derive(Subcommand, Debug)]
 pub enum SessionsCommand {
+    /// 关闭成员会话，保留只读历史。
+    Close { session: String },
+    /// 在原工作区启动空上下文的会话。
+    Reopen { session: String },
     /// 设置会话后续轮次使用的模型。
     SetModel { session: String, model: String },
     /// 设置会话后续轮次使用的思考强度。
@@ -513,7 +527,10 @@ fn request_for(command: Command) -> Result<(&'static str, Value)> {
             (m::DAEMON_RESTART, to_value(&DaemonRestartParams { drain })?)
         }
         Command::Reload => (m::DAEMON_RELOAD, json!({})),
-        Command::Recover { task } => (m::TASKS_RECOVER, json!({ "task": task })),
+        Command::Recover { task, allow_fresh } => (
+            m::TASKS_RECOVER,
+            json!({ "task": task,"allow_fresh":allow_fresh }),
+        ),
         Command::Status { .. } => (m::BOARD_GET, json!({})),
         Command::Devices(command) => match command {
             DevicesCommand::Add { name, url } => {
@@ -542,6 +559,12 @@ fn request_for(command: Command) -> Result<(&'static str, Value)> {
             ),
         },
         Command::Sessions(command) => match command {
+            SessionsCommand::Close { session } => {
+                (m::SESSIONS_CLOSE, json!({ "session": session }))
+            }
+            SessionsCommand::Reopen { session } => {
+                (m::SESSIONS_REOPEN, json!({ "session": session }))
+            }
             SessionsCommand::List {
                 team,
                 task,
@@ -599,7 +622,6 @@ fn tasks_request(command: TasksCommand) -> Result<(&'static str, Value)> {
             driver,
             template,
             args,
-            no_plan_approval,
             prompt,
         } => {
             let driver = driver.as_deref().map(parse_driver).transpose()?;
@@ -611,7 +633,6 @@ fn tasks_request(command: TasksCommand) -> Result<(&'static str, Value)> {
                     driver,
                     template,
                     args: args.into_iter().collect(),
-                    plan_approval: no_plan_approval.then_some(false),
                     title: None,
                 })?,
             )
@@ -629,18 +650,37 @@ fn tasks_request(command: TasksCommand) -> Result<(&'static str, Value)> {
                 all,
             })?,
         ),
+        TasksCommand::ValidateBoard {
+            task,
+            revision,
+            redo,
+        } => (
+            m::TASKS_VALIDATE_BOARD,
+            json!({"task":task,"revision":revision,"redo":redo}),
+        ),
+        TasksCommand::Board {
+            preview,
+            task,
+            revision,
+            action,
+            cards,
+            reason,
+            redo,
+        } => {
+            let cards = cards
+                .map(std::fs::read)
+                .transpose()?
+                .map(|bytes| serde_json::from_slice::<Value>(&bytes))
+                .transpose()?;
+            (
+                m::TASKS_EDIT_BOARD,
+                json!({ "task":task,"revision":revision,"action":action,"preview":preview,"cards":cards,"reason":reason,"redo":redo }),
+            )
+        }
         TasksCommand::Trace { task } => (m::TASKS_TRACE, task_ref(task)),
         TasksCommand::Cancel { task } => (m::TASKS_CANCEL, task_ref(task)),
         TasksCommand::Archive { task } => (m::TASKS_ARCHIVE, task_ref(task)),
         TasksCommand::Export { task } => (m::TASKS_EXPORT, task_ref(task)),
-        TasksCommand::ApprovePlan { task, reject } => (
-            m::TASKS_APPROVE_PLAN,
-            to_value(&ApprovePlanParams {
-                task: task.as_str().into(),
-                approve: reject.is_none(),
-                comment: reject,
-            })?,
-        ),
         TasksCommand::TakeOver { task } => (m::TASKS_TAKE_OVER, task_ref(task)),
         TasksCommand::HandOver { task, driver } => (
             m::TASKS_HAND_OVER,
@@ -669,7 +709,6 @@ fn tasks_request(command: TasksCommand) -> Result<(&'static str, Value)> {
             brief,
             done,
             result_format,
-            workdir,
             request_id,
             after,
             inputs,
@@ -680,24 +719,20 @@ fn tasks_request(command: TasksCommand) -> Result<(&'static str, Value)> {
             max_minutes,
         } => (
             m::TASKS_ASSIGN,
-            to_value(&AssignParams {
-                request: request_id.map(Into::into),
-                after: after.into_iter().map(Into::into).collect(),
-                inputs,
-                idempotency_key,
-                task: Some(task.as_str().into()),
-                member: member.as_str().into(),
+            to_value(&DirectCard {
+                task: task.into(),
+                member: member.into(),
                 brief,
                 done_criteria: done,
                 result_format,
-                workdir,
-                tools: None,
-                skills: None,
-                continue_of: continue_of.map(Into::into),
-                review_of: (!review_of.is_empty())
-                    .then(|| review_of.into_iter().map(Into::into).collect()),
                 max_turns,
                 max_minutes,
+                request_id: request_id.map(Into::into),
+                after,
+                inputs,
+                idempotency_key,
+                continue_of,
+                review_of,
             })?,
         ),
         TasksCommand::ReviewDelivery {
@@ -749,25 +784,17 @@ fn tasks_request(command: TasksCommand) -> Result<(&'static str, Value)> {
             })?,
         ),
         TasksCommand::Diff { assignment } => (m::TASKS_DIFF, assignment_ref(assignment)),
-        TasksCommand::PlanWrite { task, file } => {
-            let content = if file.as_os_str() == "-" {
-                std::io::read_to_string(std::io::stdin())?
-            } else {
-                std::fs::read_to_string(&file)?
-            };
-            (
-                m::TASKS_SHARED_WRITE,
-                to_value(&SharedWriteParams {
-                    task: Some(task.as_str().into()),
-                    content,
-                })?,
-            )
+        TasksCommand::CleanupWorktrees { task } => {
+            eprintln!(
+                "清理将永久删除干净工作树及 Git 忽略文件，包括本地配置和缓存。未提交改动、未跟踪且未忽略的文件所在工作树会跳过。保留分支、任务产物和历史记录。"
+            );
+            (m::TASKS_CLEANUP_WORKTREES, task_ref(task))
         }
-        TasksCommand::Merge { task, assignments } => (
+        TasksCommand::Merge { task, members } => (
             m::TASKS_MERGE,
             to_value(&MergeParams {
                 task: Some(task.as_str().into()),
-                assignments: assignments.into_iter().map(Into::into).collect(),
+                members: members.into_iter().map(Into::into).collect(),
             })?,
         ),
         TasksCommand::Finish { task, summary } => (

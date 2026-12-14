@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum AssignmentState {
-    /// 排队:等空闲实例、全局进程名额、任务内并发名额,或成员熔断中。原因记在 `wait_reason`。
+    /// 排队:等空闲实例、任务内并发名额,或成员熔断中。原因记在 `wait_reason`。
     Queued,
     Running,
     /// 等待工具结果(调用命令工具后结束了本轮)或等待写入权(直接写入的租约)。
@@ -40,9 +40,9 @@ impl AssignmentState {
         )
     }
 
-    /// 可以被 `continue_of` 指向的状态(方案 4.4:已完成或失败)。
+    /// 可以被 `continue_of` 指向的状态(已完成、失败或取消)。
     pub fn can_be_continued(self) -> bool {
-        matches!(self, AssignmentState::Done | AssignmentState::Failed)
+        matches!(self, Self::Done | Self::Failed | Self::Cancelled)
     }
 }
 
@@ -133,6 +133,22 @@ mod tests {
         }
         assert_eq!(state, S::Done);
         assert!(state.can_be_continued());
+    }
+
+    #[test]
+    fn continuation_sources() {
+        for state in [S::Done, S::Failed, S::Cancelled] {
+            assert!(state.can_be_continued());
+        }
+        for state in [
+            S::Running,
+            S::Waiting,
+            S::Queued,
+            S::Blocked,
+            S::Interrupted,
+        ] {
+            assert!(!state.can_be_continued());
+        }
     }
 
     #[test]

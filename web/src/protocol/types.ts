@@ -16,10 +16,10 @@ export interface Member {
   description: string
   agent: string
   engine: string
-  mode: string | null
+  add_dirs: Record<string, 'read' | 'write'>
+  role: 'memory_curator' | null
   tools: string[]
   capabilities: string[]
-  max_instances: number
 }
 
 export interface Team {
@@ -42,12 +42,12 @@ export interface Task {
   driver: Driver
   state: string
   wait_reason: string | null
-  plan_approval: boolean
-  plan_approved: boolean
+  recovery_pending?: boolean
+  recovery_available?: boolean
   assignment_replay: boolean
   superagent_session: string | null
+  legacy_artifacts?: boolean
   task_dir: string
-  plan_path: string
   cost_usd: number
   created_at: string
   updated_at: string
@@ -78,7 +78,7 @@ export interface Assignment {
   inputs: {from_assignment:string; artifact:string}[]
   id: string
   member: string
-  instance: string | null
+  cwd: string | null
   session: string | null
   request: string | null
   state: string
@@ -123,7 +123,7 @@ export interface Attention {
   payload: Record<string, unknown>
   options: AttentionOption[]
   created_at: string
-  resolution?: { by: string; at: string; answer: Answer }
+  resolution?: { by: string; at: string; answer: Answer; reason?: 'resolved' | 'task_ended' | 'superseded' | 'session_ended' }
 }
 
 export interface Delivery {
@@ -138,10 +138,35 @@ export interface Delivery {
   retry_allowed: boolean
 }
 
+export interface BoardCard {
+  result_format?: string | null
+  review_of?: string[]
+  continue_of?: string | null
+  max_turns?: number | null
+  max_minutes?: number | null
+  key: string
+  brief: string
+  done_criteria: string
+  after: string[]
+  inputs: {card: string; artifact: string}[]
+  member?: string | null
+  request_id?: string | null
+}
+
 export interface TaskTree {
+  board: {
+    revision: number
+    draft: BoardCard[]
+    published: {card: BoardCard; version: number; curation_state?: string | null; curation_session?: string | null; assignment?: string; issue?: string; basis?: string}[]
+    history: {card: BoardCard; version: number; curation_state?: string | null; curation_session?: string | null; assignment?: string}[]
+    hold?: string
+    reason?: string
+    drain: string[]
+  }
   deliveries: Delivery[]
   task: Task
   assignments: Assignment[]
+  sessions: Session[]
   capability_requests: CapabilityRequest[]
   attention: Attention[]
   cursor: number
@@ -149,7 +174,6 @@ export interface TaskTree {
 
 export interface Board {
   agents_running: number
-  agents_max: number
   running: TaskTree[]
   queued: Task[]
   recent: Task[]
@@ -166,7 +190,9 @@ export interface Session {
   member: string
   task: string | null
   assignment: string | null
-  role: 'direct' | 'superagent' | 'member'
+  role: 'direct' | 'superagent' | 'dispatcher' | 'member'
+  status: 'active' | 'closed'
+  reopen_blocked: boolean
   driver: Driver | null
   taken_over: boolean
   title: string
@@ -212,7 +238,7 @@ export type EventData =
   | { type: 'usage_updated'; turn?: Usage; total?: Usage }
   | { type: 'plan_updated'; entries: { id: string; title: string; status: string }[] }
   | { type: 'attention_ref'; attention_id: string; kind: string; summary: string; status: string; resolution?: { by: string; at: string; choice: string } }
-  | { type: 'assignment_brief'; assignment_id: string; brief: string; criteria?: string; result_format?: string; workdir: string; plan_path: string; continue_of?: string }
+  | { type: 'assignment_brief'; assignment_id: string; brief: string; criteria?: string; result_format?: string; workdir: string; continue_of?: string }
   | ({ type: 'member_report'; assignment_id: string } & Report)
   | { type: 'delegate_envelope_updated'; request_id: string; kind?: string; from_member:string; from_assignment:string; refs:string[]; artifacts:string[]; status: string; executor_member?: string; executor_assignment?: string; summary?: string; log_path?: string }
   | ({ type: 'delivery_state_changed' } & Delivery)

@@ -23,9 +23,10 @@ pub fn member_system_prompt(
     format!(
         "你是项目组「{team}」的成员 {id}。职责:{description}\n\
          - 完成分派后必须调用 banzi 的 report_task 工具上报(done / failed / blocked);不上报不算完成。\n\
-         - 你不能联系其他成员;需要协作时通过 request_delegate 向任务板提交协助请求。\n\
+         - 你不能联系其他成员;需要协作时通过 request_delegate 向任务板提交协助请求；独立后续工作用 propose_card 加入草稿。\n\
          - 跑检查和测试请用 banzi 提供的命令工具,结果会以系统消息送回。\n\
          - 原生读取命令请一次只执行一项(例如 cat、sed -n 或 rg --files),避免 shell 组合、重定向或猜测路径的回退命令;复杂命令会要求我审批。读取任务共享文件时使用分派给出的完整路径。\n\
+         - AGENTS.md 和 CLAUDE.md 由用户维护，不保存记忆，不要主动创建、追加或修改。可复用的经验用 memory_propose 提交草稿。\n\
          - 上下文被压缩后,用 team_info 重新读取任务信息。\n\n\
          # 项目组规则\n{rules}",
         team = team.name,
@@ -48,39 +49,32 @@ pub fn superagent_system_prompt(team: &TeamConfig, rules: &str) -> String {
         .iter()
         .map(|m| {
             format!(
-                "- {}: 默认工作目录 {:?};可选目录 {:?};职责 {}",
+                "- {}: 外部目录 {:?}。职责 {}",
                 m.id,
-                m.workdir,
-                m.workdirs,
+                m.external_access(team),
                 m.description.as_deref().unwrap_or("见 get_team")
             )
         })
         .collect::<Vec<_>>()
         .join("\n");
     format!(
-        "你在 superagent 位置上,只能通过 banzi 工具编排,不能直接编辑或执行命令。worktree 成员的工作树由系统分配，分派时省略 workdir。先用 get_team 确认成员及目录;任务目录用于 PLAN 和共享记录,不是成员源码工作目录,不要猜文件绝对路径。分派 brief 必须说明完整目标和完成标准。分派成功后可结束当前轮次等待系统结果唤醒,无需轮询。\n# 登记目录\n{roots}\n# 成员\n{members}\n# 项目组「{}」规则\n{rules}\n{extra}",
+        "你在 superagent 位置上,依据用户输入、委派信封和成员回报拆解需求。用 status 读取 board，使用 edit_board 保存完整草稿并按 revision 发布。每张卡写清目标、完成条件、依赖和输入，成员由派发角色决定。审查用 review_of 引用目标卡片标识，续接用 continue_of 指向原卡片。不要指定技能、工具和目录。把源码调查和执行交给成员。普通成员的工作树由系统分配。先用 get_team 确认成员及其外部目录;任务目录用于交付物和共享记录,不是成员源码工作目录,不要猜文件绝对路径。分派 brief 必须说明完整目标和完成标准。分派成功后可结束当前轮次等待系统结果唤醒,无需轮询。\n# 登记目录\n{roots}\n# 成员\n{members}\n# 项目组「{}」规则\n{rules}\n{extra}",
         team.name
     )
 }
 
-pub fn superagent_task_system_prompt(
-    team: &TeamConfig,
-    task: &str,
-    goal: &str,
-    plan: &std::path::Path,
-) -> String {
+pub fn superagent_task_system_prompt(team: &TeamConfig, task: &str, goal: &str) -> String {
     format!(
-        "{}\n当前任务 {task} 的目标：{goal}\n任务计划路径：{}",
-        superagent_system_prompt(team, &team.rules_text),
-        plan.display()
+        "{}\n当前任务 {task} 的目标：{goal}",
+        superagent_system_prompt(team, &team.rules_text)
     )
 }
 
 /// 首条 prompt 的输入。
 pub struct FirstPrompt<'a> {
+    pub overview: &'a str,
     pub task_id: &'a str,
     pub task_dir: &'a str,
-    pub plan_path: &'a str,
     pub params: &'a AssignParams,
     pub skills: &'a [LoadedSkill],
     /// `memory.injection()` 的结果;阶段 3 之前为空。
@@ -89,19 +83,17 @@ pub struct FirstPrompt<'a> {
     pub previous_result: Option<&'a str>,
 }
 
-/// 成员分派的首条 prompt:分派说明、完成标准、结果格式、任务目录和 PLAN.md 路径、
+/// 成员分派的首条 prompt:分派说明、完成标准、结果格式、任务目录、
 /// 预加载技能、挑选的记忆。
 pub fn assignment_first_prompt(input: &FirstPrompt<'_>) -> String {
     let params = input.params;
     let mut text = format!(
-        "# 分派\n{brief}\n\n任务 {task};任务目录 {dir};\n",
+        "# 任务全览（仅供理解背景，只执行下方分派）\n{}\n\n# 分派\n{brief}\n\n任务 {task};任务目录 {dir};\n",
+        input.overview,
         brief = params.brief,
         task = input.task_id,
         dir = input.task_dir,
     );
-    if std::fs::read_to_string(input.plan_path).is_ok_and(|s| !s.trim().is_empty()) {
-        text.push_str(&format!("任务计划路径：{}\n", input.plan_path));
-    }
     if let Some(done) = &params.done_criteria {
         text.push_str(&format!("\n# 完成标准\n{done}\n"));
     }

@@ -72,7 +72,9 @@ pub struct PolicyContext<'a> {
     pub member: Option<&'a MemberConfig>,
     /// 会话的工作目录(worktree 或源码路径)。
     pub workdir: &'a Path,
-    /// 工作目录所属的登记路径(取它的 `commands`)。
+    /// 允许写入的附加目录。
+    pub writable_dirs: &'a [std::path::PathBuf],
+    /// 登记的工作区命令。
     pub commands: Option<&'a std::collections::BTreeMap<String, String>>,
 }
 
@@ -104,10 +106,14 @@ pub fn classify(action: &ToolAction, _context: &PolicyContext<'_>) -> Category {
             if paths.is_empty() {
                 return Category::Other;
             }
-            if paths
-                .iter()
-                .all(|p| path_inside(std::path::Path::new(p), _context.workdir))
-            {
+            if paths.iter().all(|p| {
+                let path = _context.workdir.join(p);
+                path_inside(&path, _context.workdir)
+                    || _context
+                        .writable_dirs
+                        .iter()
+                        .any(|dir| path_inside(&path, dir))
+            }) {
                 Category::Edit
             } else {
                 Category::OutsideWorkdir
@@ -174,15 +180,25 @@ fn path_inside(path: &Path, workdir: &Path) -> bool {
     {
         return false;
     }
-    let path = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        workdir.join(path)
-    };
     let root = workdir
         .canonicalize()
         .unwrap_or_else(|_| workdir.to_path_buf());
-    let mut ancestor = path.as_path();
+    path.starts_with(workdir) && resolved_under(path, &root)
+}
+
+/// 检查原始路径和实际目标，覆盖指向只读目录的符号链接与不存在的文件。
+pub fn edits_directory(action: &ToolAction, workdir: &Path, root: &Path) -> bool {
+    let ToolAction::Edit { paths } = action else {
+        return false;
+    };
+    paths.iter().any(|p| {
+        let path = workdir.join(p);
+        path.starts_with(root) || resolved_under(&path, root)
+    })
+}
+
+fn resolved_under(path: &Path, root: &Path) -> bool {
+    let mut ancestor = path;
     while !ancestor.exists() {
         let Some(parent) = ancestor.parent() else {
             return false;
@@ -192,7 +208,7 @@ fn path_inside(path: &Path, workdir: &Path) -> bool {
     let Ok(resolved) = ancestor.canonicalize() else {
         return false;
     };
-    resolved.starts_with(root) && path.starts_with(workdir)
+    resolved.starts_with(root)
 }
 fn safe_command_prefix(command: &str, prefix: &str) -> bool {
     if command == prefix {
@@ -374,6 +390,7 @@ mod tests {
             policy: &policies.worktree,
             member: None,
             workdir: Path::new("/w"),
+            writable_dirs: &[],
             commands: None,
         };
         assert_eq!(decide(&Category::Edit, None, &context), Decision::Allow);
@@ -408,6 +425,7 @@ mod tests {
             policy: &policies.read,
             member: None,
             workdir: Path::new("/w"),
+            writable_dirs: &[],
             commands: None,
         };
         let read = ToolAction::Read {

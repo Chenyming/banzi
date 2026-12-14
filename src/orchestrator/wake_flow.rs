@@ -31,6 +31,51 @@ impl Orchestrator {
         Ok(())
     }
 
+    /// 将重启期间已回答的提问原子转入新会话的投递账本。历史卡片没有投递目标。
+    pub(super) async fn deliver_deferred_answers(&self, task: &TaskInfo) -> Result<()> {
+        let seq = id(task.id.as_str(), "t_")?;
+        let sessions = {
+            let conn = self.store.conn();
+            let tx = conn.unchecked_transaction()?;
+            let answers=tx.prepare("SELECT n.id,n.title,n.answer,CASE WHEN n.assignment_id IS NULL THEN ?2 ELSE a.session_id END
+                FROM attention n JOIN tasks t ON t.id=n.task_id JOIN task_boards b ON b.task_id=t.id
+                LEFT JOIN board_cards c ON c.assignment_id=n.assignment_id AND c.current=1
+                LEFT JOIN assignments a ON a.id=c.assignment_id AND a.state='running'
+                WHERE n.task_id=?1 AND n.deferred=1 AND t.state='running' AND t.recovery_pending=0 AND b.hold IS NULL
+                AND (n.assignment_id IS NOT NULL OR t.driver<>'me') ORDER BY n.id")?
+                .query_map(params![seq,task.superagent_session.as_ref().map(|s|id(s.as_str(),"s_")).transpose()?],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,Option<i64>>(3)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let mut sessions = Vec::new();
+            for (notice, question, answer, session) in answers {
+                let Some(session) = session.map(SessionId::from_seq) else {
+                    continue;
+                };
+                if !self.host.is_running(&session) {
+                    continue;
+                }
+                let answer: Answer = serde_json::from_str(&answer)?;
+                Self::save_wake(
+                    &tx,
+                    &session,
+                    &wake::Wake::Answer {
+                        question,
+                        answer: answer.text.or(answer.option).unwrap_or_default(),
+                    },
+                )?;
+                tx.execute("UPDATE attention SET deferred=0 WHERE id=?", [notice])?;
+                sessions.push(session);
+            }
+            if !sessions.is_empty() {
+                self.router.commit_deliveries(tx)?;
+            }
+            sessions
+        };
+        for session in sessions {
+            self.flush_wakes(&session).await?;
+        }
+        Ok(())
+    }
+
     pub(super) fn enqueue_wake(&self, session: &SessionId, wake: &wake::Wake) -> Result<()> {
         let conn = self.store.conn();
         let tx = conn.unchecked_transaction()?;
@@ -55,7 +100,11 @@ impl Orchestrator {
         if task.state.is_terminal() {
             return Ok(());
         }
+        if task.recovery_pending {
+            return Ok(());
+        }
         if task.driver.auto_wake()
+            && self.board_plan(&task.id)?.hold.is_none()
             && let Some(session) = &task.superagent_session
             && self.host.is_running(session)
         {
@@ -111,7 +160,22 @@ impl Orchestrator {
         let info = self.router.get_session(session)?;
         if let Some(task_id) = &info.task {
             let task = self.task_info(task_id)?;
-            self.check_plan_integrity(&task)?;
+            let allowed = match info.assignment.as_ref() {
+                Some(a) => board::may_start(
+                    &self.store.conn(),
+                    id(task.id.as_str(), "t_")?,
+                    id(a.as_str(), "a_")?,
+                )?,
+                None => {
+                    info.role == SessionRole::Superagent
+                        && task.superagent_session.as_ref() == Some(session)
+                        && task.state == TS::Running
+                        && self.board_plan(&task.id)?.hold.is_none()
+                }
+            };
+            if !allowed {
+                return Ok(());
+            }
             if task.state.is_terminal()
                 || info.role == SessionRole::Superagent && !task.driver.auto_wake()
             {
@@ -262,8 +326,14 @@ impl Orchestrator {
                 .await?;
             }
         } else if info.role == SessionRole::Superagent
-            && !task.state.is_terminal()
-            && task.state == TS::Running
+            && task.superagent_session.as_ref() == Some(session)
+            && !task.recovery_pending
+            && (task.state == TS::Running
+                || task.state == TS::WaitingForMe
+                    && matches!(
+                        task.wait_reason.as_deref(),
+                        Some("等待回答" | "等待合并确认")
+                    ))
         {
             self.member_failed(&task, "superagent", "superagent 意外退出", false)?;
             self.change_task(

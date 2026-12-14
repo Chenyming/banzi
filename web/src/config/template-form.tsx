@@ -43,7 +43,6 @@ export function TemplateForm({
   const capabilityIds = Array.isArray(team.capabilities)
     ? team.capabilities.map((c) => (isRecord(c) && typeof c.id === 'string' ? c.id : '')).filter(Boolean)
     : []
-  const rootNames = Object.keys(asRecord(team.roots))
   const steps = Array.isArray(data.reference_flow) ? data.reference_flow : []
 
   function setField(key: string, value: unknown, remove = false) {
@@ -280,19 +279,6 @@ export function TemplateForm({
                               }
                             />
                           )}
-                          <SelectField
-                            label="执行工作目录 · workdir"
-                            value={typeof request.workdir === 'string' ? request.workdir : undefined}
-                            unsetLabel="未指定"
-                            options={rootNames.map((r) => ({ value: r, label: r }))}
-                            onChange={(v) =>
-                              onChange(
-                                [...stepPrefix, 'request', 'workdir'],
-                                v,
-                                v === undefined ? null : tomlLiteral(v),
-                              )
-                            }
-                          />
                         </div>
                         <TextareaField
                           label="请求参数（JSON 字符串）· args"

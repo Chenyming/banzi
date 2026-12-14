@@ -40,7 +40,7 @@ banzi 通过引擎适配器接入 agent。适配器有两种写法:
 - **输入限制:** banzi 接收的单行最多 16MiB UTF-8 字节,不含 LF(CRLF 的 CR 计入)。即使没有换行也立即检测上限;超限或非法 UTF-8 结束适配器进程组,等待中的请求失败,不把后续片段当新帧。ACP/MCP 转接也采用同一上限。
 - **帧:** stdin 和 stdout 上一行一个 JSON 对象(UTF-8,对象内不含换行),格式是 JSON-RPC 2.0。stdout 只能出现协议帧;日志写 stderr,banzi 把它收进该实例的进程日志。
 - **双向:** 两边都会发请求,也都会收请求。请求可以并发,应答按 `id` 对应,不保证顺序。agent 程序在一轮进行中必须仍能收 `session/cancel`。
-- **进程环境**由 banzi 在启动时设好,不在协议里重复:工作目录是会话的 cwd;环境变量有 `BANZI_TEAM`、`BANZI_MEMBER`、`BANZI_INSTANCE`、`BANZI_PORT_BASE` 和成员配置的缓存变量。
+- **进程环境**由 banzi 在启动时设好,不在协议里重复:工作目录是会话的 cwd;环境变量有 `BANZI_TEAM`、`BANZI_MEMBER`、`BANZI_PORT_BASE` 和成员配置的缓存变量（单成员单实例，已移除 `BANZI_INSTANCE`）。
 - **字段命名:** 协议与事件载荷统一采用 snake_case,与 banzi 协议及[会话事件模型](design/banzi-05-会话事件模型.md)一致。
 - **记录:** banzi 把两个方向的每一行原样写进该会话的原始消息记录(R-REC-2),agent 程序不需要为此做任何事。
 - **banzi 一侧的等待时间:** `initialize` 10 秒;`session/start` 120 秒;取消、换模型等控制请求 30 秒;`shutdown` 之后 5 秒。`session/prompt` 没有时限(一轮多长由 banzi 的轮次和墙钟上限管)。超时的请求按失败处理,不会结束进程。
@@ -109,10 +109,10 @@ sequenceDiagram
 
 ```json
 → {"id":1,"method":"initialize","params":{
-     "protocol_version":3,
+     "protocol_version":4,
      "host":{"name":"banzi","version":"0.1.0"}}}
 ← {"id":1,"result":{
-     "protocol_version":3,
+     "protocol_version":4,
      "agent":{"name":"myagent","version":"0.3.0"},
      "capabilities":{
        "permission_requests":true,"questions":false,
@@ -168,7 +168,7 @@ agent 程序不支持 banzi 给的版本时,返回错误 `-32001`,`data` 里带�
 | `add_dirs` | 工作目录之外允许访问的目录;`writable` 为假表示只读 |
 | `system_prompt` | 追加的系统提示词:角色说明、项目组规则。可能为 null |
 | `allow_tools`、`deny_tools` | agent 自带工具的白名单和黑名单,名字是 agent 自己的工具名,原样来自 agent 定义 |
-| `deny_actions` | 按位置禁用的动作:`edit`(改文件)、`execute`(执行命令)、`delegate`(起子 agent)。放在 superagent 位置上的会话三项都禁,只能通过 banzi 的编排工具做事;成员和直接对话是空数组。agent 程序把对应的自带工具关掉。这是系统按位置加的限制,不来自 agent 定义 |
+| `deny_actions` | 按会话位置禁用的动作。`read` 禁用文件读取、搜索和网络检索工具，`edit` 禁用文件修改，`execute` 禁用命令执行，`delegate` 禁用原生子 agent。superagent 禁用以上四种动作，适配器按收到的列表关闭对应的原生工具。 |
 | `permission_mode` | agent 自己的权限模式名,原样来自 agent 定义。可能为 null |
 | `model` | 可能为 null,表示用 agent 的默认值 |
 | `thinking` | 思考深度(推理强度)。取值由 agent 自己定义,原样来自 agent 定义;可能为 null |
@@ -303,7 +303,7 @@ daemon 根据应答发布一次 `settings_changed`，并在同一事务中保存
 
 ### 5.9 banzi 工具:`tools`、`session/tool_call`、`session/set_tools`
 
-banzi 给 agent 提供工具:superagent 的编排工具(`assign`、`status`、`propose_merge`……),成员的 `report`、`team_info` 和命令工具。工具表在 `session/start` 的 `tools` 里:
+banzi 按角色提供工具。superagent 使用 `edit_board`、`status`、`propose_merge` 等编排工具，派发角色使用 `dispatch_choice`，执行成员使用 `report_task`、`team_info` 和配置授权的命令工具。`session/start` 的 `tools` 数组包含工具定义，例如下方的上报工具。
 
 ```json
 {"name":"report_task",
@@ -324,7 +324,7 @@ agent 程序把它们登记给模型(怎么命名、怎么呈现由 agent 决定
 - banzi 的工具都是立即返回的。耗时的操作(分派、命令工具)先返回一个编号,结果稍后以 `source = "system"` 的 prompt 送达。
 - 调 banzi 工具不需要再发 `session/permission`。
 
-工具表会变(分派收窄了工具、审查类分派多一个 `diff`)。有 `live_tool_update` 能力时 banzi 发:
+工具表会变(审查类分派多一个 `diff`)。有 `live_tool_update` 能力时 banzi 发:
 
 ```json
 → {"id":8,"method":"session/set_tools","params":{"tools":[ … ]}}
@@ -382,8 +382,9 @@ JSON-RPC 错误对象:`{"code":…,"message":"…","data":…}`。`message` 会�
 
 ## 8. 版本与兼容
 
-- `protocol_version` 是一个整数,现在是 `3`。只在不兼容的变化时增加。
+- `protocol_version` 是一个整数,现在是 `4`。只在不兼容的变化时增加。
 - 从 v2 升至 v3 时，原本在设置应答后发送校正通知的适配器须将校正值移入该请求的应答（第 5.8 节），并与 daemon 一起升级。
+- v4 新增 `deny_actions` 的 `read` 枚举项。适配器升级后须按该项关闭原生读取、搜索和网络检索工具。
 - 兼容的扩展:新增可选字段、新增由能力开关控制的方法。双方都要**忽略不认识的字段**。
 - 每个对象都可以带 `_meta` 字段放自定义数据,对方原样忽略。
 
@@ -392,9 +393,9 @@ JSON-RPC 错误对象:`{"code":…,"message":"…","data":…}`。`message` 会�
 一个成员会话的一轮:收到分派,跑一条命令(问了权限),上报结果。`→` 是 banzi 发出,`←` 是 agent 程序发出。
 
 ```text
-→ {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":3,"host":{"name":"banzi","version":"0.1.0"}}}
-← {"jsonrpc":"2.0","id":1,"result":{"protocol_version":3,"agent":{"name":"myagent","version":"0.3.0"},"capabilities":{"permission_requests":true,"questions":false,"cancel":true,"set_model":true,"set_mode":false,"set_thinking":true,"resume":true,"fork":false,"external_mcp":false,"banzi_tools":"in_band","live_tool_update":true,"reports_cost":true}}}
-→ {"jsonrpc":"2.0","id":2,"method":"session/start","params":{"cwd":"/w/server-dev-1","add_dirs":[],"system_prompt":"……","allow_tools":[],"deny_tools":[],"deny_actions":[],"permission_mode":null,"model":null,"thinking":"high","options":{},"max_turns":50,"home":"/h/server-dev","mcp_servers":{},"skill_dirs":[],"tools":[{"name":"report_task","description":"……","input_schema":{"type":"object"}}],"resume":null}}
+→ {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":4,"host":{"name":"banzi","version":"0.1.0"}}}
+← {"jsonrpc":"2.0","id":1,"result":{"protocol_version":4,"agent":{"name":"myagent","version":"0.3.0"},"capabilities":{"permission_requests":true,"questions":false,"cancel":true,"set_model":true,"set_mode":false,"set_thinking":true,"resume":true,"fork":false,"external_mcp":false,"banzi_tools":"in_band","live_tool_update":true,"reports_cost":true}}}
+→ {"jsonrpc":"2.0","id":2,"method":"session/start","params":{"cwd":"/w/server-dev","add_dirs":[],"system_prompt":"……","allow_tools":[],"deny_tools":[],"deny_actions":[],"permission_mode":null,"model":null,"thinking":"high","options":{},"max_turns":50,"home":"/h/server-dev","mcp_servers":{},"skill_dirs":[],"tools":[{"name":"report_task","description":"……","input_schema":{"type":"object"}}],"resume":null}}
 ← {"jsonrpc":"2.0","id":2,"result":{"session_id":"7f3c"}}
 → {"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"source":"superagent","content":[{"type":"text","text":"给 config 加热加载……"}]}}
 ← {"jsonrpc":"2.0","method":"session/update","params":{"event":{"type":"assistant_delta","text":"先跑一遍现有测试。"}}}
@@ -436,7 +437,7 @@ JSON-RPC 错误对象:`{"code":…,"message":"…","data":…}`。`message` 会�
 | 参考程序 `banzi fake-agent` | 已实现 | `src/cli/fake_agent.rs` |
 | 集成测试(握手、普通一轮、权限请求、工具调用、提问、配置、取消、一轮失败、崩溃、续接、原始记录) | 12 个,通过 | `tests/external_adapter.rs` |
 | 一致性检查 `banzi adapter-check -- <命令>` | 已实现 | 握手/启动/文本/关闭;提供触发提示词后验证权限允许与拒绝、工具结果读回、提问回填、取消。未提供场景或未声明能力标 skipped,触发失败标 failed |
-| 内置 `banzi pi` SDK 边车 | 使用协议 v3，按标准输入输出运行 | [Pi 适配器](pi-adapter.md) |
+| 内置 `banzi pi` SDK 边车 | 使用协议 v4，按标准输入输出运行 | [Pi 适配器](pi-adapter.md) |
 | 自研 agent 与其他边车 | 待接入 | 各自实现本协议 |
 
 `banzi fake-agent` 不调用模型,按 prompt 开头的指令做事(`/permission <命令>`、`/tool <工具名> <JSON>`、`/question <问题>`、`/config`、`/tools`、`/slow`、`/fail <原因>`、`/crash`,其余原样回声)。写 agent 程序时可以对照它看协议的另一半;也可以把它配置成一个引擎:
@@ -452,7 +453,7 @@ args = ["fake-agent"]
 
 ```sh
 printf '%s\n' \
-  '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":3,"host":{"name":"sh","version":"0"}}}' \
+  '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":4,"host":{"name":"sh","version":"0"}}}' \
   '{"jsonrpc":"2.0","id":2,"method":"session/start","params":{"tools":[]}}' \
   '{"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"source":"me","content":[{"type":"text","text":"你好"}]}}' \
   | banzi fake-agent

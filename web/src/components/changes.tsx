@@ -121,7 +121,7 @@ export function Changes({ tree, initialAssignment }: { tree: TaskTree; initialAs
     return () => control.abort()
   }, [selectedId, ready, version, selectedState, selectedMerged])
 
-  const mergeable = (item: Assignment) => item.state === 'done' && !!item.branch && item.mode === 'worktree' && !item.merged && !item.request && tree.task.state === 'running'
+  const mergeable = (item: Assignment) => !tree.assignments.some(a => a.member === item.member && ['queued','running','waiting','blocked'].includes(a.state)) && !!item.branch && item.mode === 'worktree' && !item.merged && ['running','done','failed','cancelled'].includes(tree.task.state)
   const ordered = order.filter(id => eligible.some(item => item.id === id && mergeable(item)))
   const activeBranch = (id: string) => eligible.find(item => item.id === id)
   const toggle = (id: string) => setOrder(previous => previous.includes(id) ? previous.filter(item => item !== id) : [...previous, id])
@@ -136,7 +136,7 @@ export function Changes({ tree, initialAssignment }: { tree: TaskTree; initialAs
     setBusy(true)
     setMergeError(undefined)
     try {
-      await rpc('tasks/merge', { task: tree.task.id, assignments: ordered })
+      await rpc('tasks/merge', { task: tree.task.id, members: ordered.map(id => activeBranch(id)?.member) })
       const updated = await rpc<TaskTree>('tasks/get', { task: tree.task.id })
       const unfinished = ordered.filter(id => !updated.assignments.some(item => item.id === id && item.merged))
       setOrder(unfinished)
@@ -158,7 +158,8 @@ export function Changes({ tree, initialAssignment }: { tree: TaskTree; initialAs
   }
 
   const recipient = selected?.session ? selected : undefined
-  const continues = !!recipient && ['done', 'failed'].includes(recipient.state) && !recipient.merged
+  const source = recipient && tree.board.published.find(c => c.assignment === recipient.id)?.card.key
+  const continues = !!source && !tree.board.hold && recipient?.mode === 'worktree' && ['done', 'failed', 'cancelled'].includes(recipient.state)
   const canComment = recipient && (continues || !terminalAssignment(recipient.state)) && tree.task.state === 'running'
 
   async function sendComment(path: string, line: DiffLine, text: string) {
@@ -166,8 +167,7 @@ export function Changes({ tree, initialAssignment }: { tree: TaskTree; initialAs
     const content = `${path}:${line.after ?? line.before}${line.kind === 'remove' ? '（旧版本）' : ''}\n\n${text}`
     if (continues) {
       await rpc('tasks/assign', {
-        task: tree.task.id, member: recipient.member, continue_of: recipient.id,
-        workdir: recipient.workdir ?? undefined, brief: content,
+        task: tree.task.id, member: recipient.member, continue_of: source, brief: content,
       })
       reloadResource(`task:${tree.task.id}`)
     } else await rpc('tasks/send_message', { assignment: recipient.id, content })
@@ -184,7 +184,7 @@ export function Changes({ tree, initialAssignment }: { tree: TaskTree; initialAs
           return <div className="branch-entry" key={item.id}>
             {mergeable(item) && <input type="checkbox" aria-label={`选择合并 ${item.branch}`} checked={ordered.includes(item.id)} onChange={() => toggle(item.id)} />}
             <button type="button" aria-current={item.id === selected?.id} onClick={() => setCurrent(item.id)}>
-              <span className="row"><GitBranch size={16} /><strong>{item.instance ?? item.member}</strong></span>
+              <span className="row"><GitBranch size={16} /><strong>{item.member}</strong></span>
               <code>{item.branch ?? item.id}</code>
               {item.merged ? <span className="badge success">✓ 已合并</span> : <Status state={item.state} />}
               {stats && <small className="muted mono">{stats.length} 文件 · +{stats.reduce((n, f) => n + f.added, 0)} −{stats.reduce((n, f) => n + f.removed, 0)}</small>}

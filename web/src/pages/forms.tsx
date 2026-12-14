@@ -49,7 +49,6 @@ export function CreateTask({ teams, preferred, close, complete }: {
   const [goal, setGoal] = useState('')
   const [driver, setDriver] = useState<Driver | 'template'>('me')
   const [template, setTemplate] = useState('')
-  const [plan, setPlan] = useState(true)
   const [args, setArgs] = useState('')
   const team = enabled.find(team => team.name === name)
   return <FormDialog title="新建任务" label="创建任务" close={close} complete={complete} disabled={!team || (!template && !goal.trim())}
@@ -60,7 +59,7 @@ export function CreateTask({ teams, preferred, close, complete }: {
       }
       return rpc<Task>('tasks/create', {
         team: name, title: title.trim() || undefined, prompt: goal.trim() || undefined,
-        driver: driver === 'template' ? undefined : driver, plan_approval: plan, template: template || undefined, args: parsed,
+        driver: driver === 'template' ? undefined : driver, template: template || undefined, args: parsed,
       })
     }}>
     <div className="fields-two">
@@ -79,26 +78,22 @@ export function CreateTask({ teams, preferred, close, complete }: {
       <label><input type="radio" name="driver" checked={driver === 'collab'} onChange={() => setDriver('collab')} /><Waypoints size={16} /><span>Auto (collab)<small>superagent 自动接力，我可随时介入</small></span></label>
       {template && <label><input type="radio" name="driver" checked={driver === 'template'} onChange={() => setDriver('template')} /><span>按模板配置</span></label>}
     </fieldset>
-    <label className="check-line"><input type="checkbox" checked={plan} onChange={e => setPlan(e.target.checked)} /> 自动编排时，先审批计划再分派</label>
   </FormDialog>
 }
 
 export function CreateSession({ teams, close, complete }: { teams: Team[]; close: () => void; complete: (session: Session) => void }) {
-  const options = teams.filter(team => team.ok && team.members.length)
+  const options = teams.filter(team => team.ok && team.members.some(item => !item.role))
   const [name, setTeam] = useState(options[0]?.name ?? '')
   const team = options.find(item => item.name === name)
   const [member, setMember] = useState('')
-  const [root, setRoot] = useState('')
   const [title, setTitle] = useState('')
-  const id = member || team?.members[0]?.id || ''
+  const members = (team?.members ?? []).filter(item => !item.role)
+  const id = member || members[0]?.id || ''
   return <FormDialog title="新建直接对话" label="创建对话" close={close} complete={complete} disabled={!name || !id}
-    submit={() => rpc<Session>('sessions/create', { team: name, member: id, title: title.trim() || undefined, workdir: root || undefined })}>
+    submit={() => rpc<Session>('sessions/create', { team: name, member: id, title: title.trim() || undefined })}>
     <div className="field"><span>Team</span><Picker label="选择 Team" value={name} options={options.map(item => ({ value: item.name, label: item.name }))}
-      change={value => { setTeam(value); setMember(''); setRoot('') }} /></div>
-    <div className="field"><span>成员</span><Picker label="选择成员" value={id} options={(team?.members ?? []).map(item => ({ value: item.id, label: item.id }))} change={value => {setMember(value); setRoot('')}} /></div>
-    {team?.members.find(item => item.id === id)?.mode !== 'worktree' && <div className="field"><span>工作路径</span><Picker label="选择工作路径" value={root || '__default__'}
-      options={[{ value: '__default__', label: '使用配置的默认路径' }, ...(team?.roots ?? []).map(item => ({ value: item.name, label: item.name }))]}
-      change={value => setRoot(value === '__default__' ? '' : value)} /></div>}
+      change={value => { setTeam(value); setMember('') }} /></div>
+    <div className="field"><span>成员</span><Picker label="选择成员" value={id} options={members.map(item => ({ value: item.id, label: item.id }))} change={setMember} /></div>
     <label>标题<input placeholder="可选" value={title} onChange={e => setTitle(e.target.value)} /></label>
   </FormDialog>
 }
@@ -106,14 +101,20 @@ export function CreateSession({ teams, close, complete }: { teams: Team[]; close
 export function AssignDialog({ tree, team, request, continuation, close }: {
   tree: TaskTree; team?: Team; request?: CapabilityRequest; continuation?: string; close: () => void
 }) {
-  const members = (team?.members ?? []).filter(item => !request?.capability || item.capabilities.includes(request.capability))
-  const previous = tree.assignments.filter(item => item.session && ['done', 'failed'].includes(item.state) && !item.merged)
+  const members = (team?.members ?? []).filter(item => !item.role && (!request?.capability || item.capabilities.includes(request.capability)))
+  const bindings = new Map(tree.board.published.map(c => [c.assignment, c.card.key]))
+  const published = tree.assignments.filter(item => bindings.has(item.id))
+  const card = (id: string) => {
+    const key = bindings.get(id)
+    if (!key) throw new Error("任务板已更新，请重新选择卡片")
+    return key
+  }
+  const previous = published.filter(item => item.mode === 'worktree' && ['done', 'failed', 'cancelled'].includes(item.state) )
   const target = previous.find(item => item.id === continuation)
   const [member, setMember] = useState(target?.member ?? members.find(item => item.id === request?.envelope.target_hint)?.id ?? members[0]?.id ?? '')
   const [brief, setBrief] = useState(request?.envelope.brief ?? '')
   const [criteria, setCriteria] = useState(request?.envelope.done_criteria ?? '')
-  const [root, setRoot] = useState('')
-  const [continueOf, setContinue] = useState(continuation ?? '')
+  const [continueOf, setContinue] = useState(target?.id ?? '')
   const [review, setReview] = useState<string[]>([])
   const [after,setAfter]=useState<string[]>([])
   const [inputs,setInputs]=useState<{from_assignment:string;artifact:string}[]>([])
@@ -121,30 +122,28 @@ export function AssignDialog({ tree, team, request, continuation, close }: {
   return <FormDialog title={request ? `分派委派请求 · ${request.envelope.summary}` : '分派成员'} close={close} label="确认分派"
     disabled={!member || !brief.trim() || (!!request && request.state !== 'pending')}
     submit={() => rpc('tasks/assign', { task: tree.task.id, member, brief: brief.trim(), done_criteria: criteria.trim() || undefined,
-      workdir: continueOf ? previous.find(item => item.id === continueOf)?.workdir ?? undefined : root || undefined, continue_of: continueOf || undefined, review_of: review.length ? review : undefined, request_id: request?.id, after,inputs,idempotency_key:key })}
+      continue_of: continueOf ? card(continueOf) : undefined, review_of: review.map(card), request_id: request?.id,
+      after: after.map(card), inputs: inputs.map(i => ({ card: card(i.from_assignment), artifact: i.artifact })), idempotency_key:key })}
     complete={() => { reloadResource(`task:${tree.task.id}`); toast.success('分派已提交') }}>
     {request && <div className="notice warning"><span>请求 {request.id} · 来自 {request.requester}</span><pre className="payload">{display(request.args)}</pre></div>}
     <div className="field"><span>成员</span><Picker label="选择成员" value={member} options={members.map(item => ({ value: item.id, label: item.id }))}
-      change={value => { setMember(value); setContinue(''); setRoot('') }} /></div>
+      change={value => { setMember(value); setContinue('') }} /></div>
     <label>任务说明<textarea value={brief} onChange={e => setBrief(e.target.value)} rows={4} required /></label>
     <label>完成标准<input value={criteria} placeholder="可选" onChange={e => setCriteria(e.target.value)} /></label>
-    {team?.members.find(item => item.id === member)?.mode !== 'worktree' && <div className="field"><span>工作路径</span><Picker label="选择工作路径" value={root || '__default__'}
-      options={[{ value: '__default__', label: '使用配置的默认路径' }, ...(team?.roots ?? []).map(item => ({ value: item.name, label: item.name }))]}
-      change={value => setRoot(value === '__default__' ? '' : value)} /></div>}
     <details className="detail"><summary>续接或审查已有分派</summary>
       <div className="stack">
         <div className="field"><span>续接分派</span><Picker label="续接分派" value={continueOf || '__none__'}
-          options={[{ value: '__none__', label: '新分派' }, ...previous.filter(item => item.member === member).map(item => ({ value: item.id, label: `${item.id} · ${item.instance ?? item.member}` }))]}
+          options={[{ value: '__none__', label: '新分派' }, ...previous.filter(item => item.member === member).map(item => ({ value: item.id, label: `${item.id} · ${item.member}` }))]}
           change={value => setContinue(value === '__none__' ? '' : value)} /></div>
-        {tree.assignments.map(item=><div key={item.id}>
+        {published.map(item=><div key={item.id}>
           <label className="check-line"><input type="checkbox" checked={after.includes(item.id)} onChange={e=>setAfter(e.target.checked ? [...after,item.id] : after.filter(id=>id!==item.id))}/>等待 {item.id} · {item.member}</label>
           {item.report?.artifacts?.map(artifact=><label className="check-line" key={artifact}><input type="checkbox"
             checked={inputs.some(input=>input.from_assignment===item.id && input.artifact===artifact)}
             onChange={e=>setInputs(e.target.checked ? [...inputs,{from_assignment:item.id,artifact}] : inputs.filter(input=>input.from_assignment!==item.id || input.artifact!==artifact))}/>引用 {artifact}</label>)}
         </div>)}
-        {tree.assignments.filter(item => item.branch).map(item => <label key={item.id} className="check-line">
+        {published.filter(item => item.branch).map(item => <label key={item.id} className="check-line">
           <input type="checkbox" checked={review.includes(item.id)} onChange={() => setReview(previous => previous.includes(item.id) ? previous.filter(id => id !== item.id) : [...previous, item.id])} />
-          审查 {item.instance ?? item.member} · {item.id}
+          审查 {item.member} · {item.id}
         </label>)}
       </div>
     </details>

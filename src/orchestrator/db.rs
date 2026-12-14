@@ -65,6 +65,16 @@ pub(super) fn actor(caller: &Caller) -> Actor {
         Caller::System => Actor::System,
     }
 }
+pub(super) fn pending_decision(conn: &Connection, seq: i64) -> Result<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT reason FROM pending_task_decisions WHERE task_id=? ORDER BY id LIMIT 1",
+            [seq],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
 pub(super) fn task_on(
     conn: &Connection,
     dirs: &crate::paths::Dirs,
@@ -73,21 +83,26 @@ pub(super) fn task_on(
     let seq = id(task.as_str(), "t_")?;
     conn.query_row(
         "SELECT t.*, (SELECT s.id FROM sessions s WHERE s.task_id=t.id AND s.role='superagent'
-         ORDER BY s.id DESC LIMIT 1) AS lead FROM tasks t WHERE t.id=?",
+         ORDER BY s.id DESC LIMIT 1) AS lead,
+         t.ended_at IS NULL AND (t.recovery_pending=1 OR
+             (t.state='waiting_for_me' AND COALESCE(t.wait_reason,'') NOT IN ('等待回答','等待合并确认'))
+             OR EXISTS(SELECT 1 FROM current_interruptions i WHERE i.task_id=t.id)
+             OR EXISTS(SELECT 1 FROM task_boards b WHERE b.task_id=t.id AND b.hold='interrupted')
+         ) AS recovery_available FROM tasks t WHERE t.id=?",
         [seq],
         |row| {
             let team = row.get::<_, String>("team")?.into();
             Ok(TaskInfo {
+                recovery_pending: row.get("recovery_pending")?,
+                recovery_available: row.get("recovery_available")?,
+                legacy_artifacts: row.get("legacy_artifacts")?,
                 task_dir: dirs.task(&team, task).to_string_lossy().into_owned(),
-                plan_path: dirs.task_plan(&team, task).to_string_lossy().into_owned(),
                 id: task.clone(),
                 team,
                 title: row.get("title")?,
                 driver: decode_name(row.get("driver")?)?,
                 state: decode_name(row.get("state")?)?,
                 wait_reason: row.get("wait_reason")?,
-                plan_approval: row.get("plan_approval")?,
-                plan_approved: row.get("plan_approved")?,
                 assignment_replay: row.get("assignment_replay")?,
                 superagent_session: row.get::<_, Option<i64>>("lead")?.map(SessionId::from_seq),
                 cost_usd: row.get("cost_usd")?,
@@ -107,10 +122,10 @@ pub(super) fn assignment_on(
     assignment: &AssignmentId,
 ) -> Result<AssignmentInfo> {
     let seq = id(assignment.as_str(), "a_")?;
-    let mut info=conn.query_row("SELECT a.*, s.activity, c.id AS capability_request, c.replay_basis FROM assignments a LEFT JOIN sessions s ON a.session_id=s.id LEFT JOIN capability_requests c ON c.assignment_id=a.id WHERE a.id=?",[seq],|r| {
+    let mut info=conn.query_row("SELECT a.*, s.activity, s.cwd, c.id AS capability_request, COALESCE(c.replay_basis,(SELECT json_extract(e.data,'$.replay_basis') FROM events e WHERE e.assignment_id=a.id AND e.kind='assignment_created' LIMIT 1)) AS replay_basis FROM assignments a LEFT JOIN sessions s ON a.session_id=s.id LEFT JOIN capability_requests c ON c.assignment_id=a.id WHERE a.id=?",[seq],|r| {
         let p:AssignParams=decode(r.get("params")?)?;
         let member:String=r.get("member")?;
-        Ok(AssignmentInfo {inputs:p.inputs,after:p.after,id:assignment.clone(),task:TaskId::from_seq(r.get("task_id")?),member:member.clone().into(),instance:r.get::<_,Option<u32>>("instance")?.map(|i|format!("{member}-{i}")),session:r.get::<_,Option<i64>>("session_id")?.map(SessionId::from_seq),continue_of:r.get::<_,Option<i64>>("continue_of")?.map(AssignmentId::from_seq),created_by:r.get("created_by")?,created_at:r.get("created_at")?,request:p.request,replay_basis:r.get::<_,Option<String>>("replay_basis")?.map(decode).transpose()?,done_criteria:p.done_criteria,state:decode_name(r.get("state")?)?,wait_reason:r.get("wait_reason")?,brief:p.brief,workdir:r.get("workdir")?,mode:r.get::<_,Option<String>>("mode")?.map(decode_name).transpose()?,branch:r.get("branch")?,turns:r.get("turns")?,report:r.get::<_,Option<String>>("report")?.map(decode).transpose()?,merged:r.get::<_,Option<String>>("merged_at")?.is_some(),activity:r.get("activity")?,started_at:r.get("started_at")?,ended_at:r.get("ended_at")?,tool_requests:vec![]})
+        Ok(AssignmentInfo {inputs:p.inputs,after:p.after,id:assignment.clone(),task:TaskId::from_seq(r.get("task_id")?),member:member.into(),cwd:r.get("cwd")?,session:r.get::<_,Option<i64>>("session_id")?.map(SessionId::from_seq),continue_of:r.get::<_,Option<i64>>("continue_of")?.map(AssignmentId::from_seq),created_by:r.get("created_by")?,created_at:r.get("created_at")?,request:p.request,replay_basis:r.get::<_,Option<String>>("replay_basis")?.map(decode).transpose()?,done_criteria:p.done_criteria,state:decode_name(r.get("state")?)?,wait_reason:r.get("wait_reason")?,brief:p.brief,workdir:r.get("workdir")?,mode:r.get::<_,Option<String>>("mode")?.map(decode_name).transpose()?,branch:r.get("branch")?,turns:r.get("turns")?,report:r.get::<_,Option<String>>("report")?.map(decode).transpose()?,merged:r.get::<_,Option<String>>("merged_at")?.is_some(),activity:r.get("activity")?,started_at:r.get("started_at")?,ended_at:r.get("ended_at")?,tool_requests:vec![]})
     }).optional()?.ok_or_else(||Error::NotFound(format!("分派 {assignment}")))?;
     info.tool_requests = conn
         .prepare("SELECT * FROM tool_requests WHERE assignment_id=? ORDER BY id")?
@@ -201,6 +216,13 @@ impl Orchestrator {
                 if lookup {
                     return Ok(());
                 }
+                if conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM task_boards WHERE task_id=? AND hold IS NOT NULL)",
+                    [id(task.id.as_str(), "t_")?],
+                    |r| r.get::<_, bool>(0),
+                )? {
+                    return Err(Error::Denied("任务板已暂停，等待用户介入".into()));
+                }
                 let can_orchestrate: bool = conn.query_row(
                     "SELECT EXISTS(
                          SELECT 1 FROM sessions s JOIN tasks t ON t.id=s.task_id
@@ -270,12 +292,78 @@ impl Orchestrator {
                 tx.execute("UPDATE session_prompts SET state='fenced',reason='分派已结束' WHERE assignment_id=?1 AND state IN ('pending','queued')
                     AND EXISTS (SELECT 1 FROM assignments WHERE id=?1 AND state IN ('done','failed','cancelled','interrupted'))",[id(a.as_str(),"a_")?])?;
             }
+            if matches!(
+                event.kind,
+                EventKind::AssignmentStateChanged
+                    | EventKind::AssignmentReported
+                    | EventKind::CapabilityStateChanged
+            ) && let Some(task) = &event.task
+                && let Some(state) = event.data["state"].as_str()
+                && matches!(state, "failed" | "cancelled" | "interrupted" | "timed_out")
+            {
+                let request = event.data["request"]
+                    .as_str()
+                    .map(|r| id(r, "c_"))
+                    .transpose()?;
+                let assignment = event
+                    .assignment
+                    .as_ref()
+                    .map(|a| id(a.as_str(), "a_"))
+                    .transpose()?;
+                let active:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM capability_requests c JOIN assignments a ON a.id=c.requester_id
+                    WHERE (c.id=? OR (c.assignment_id=? AND c.state='assigned')) AND c.delivered=0 AND (a.state IN ('running','waiting','blocked') OR
+                    (a.state IN ('interrupted','queued') AND EXISTS(SELECT 1 FROM board_cards WHERE current=1 AND assignment_id=a.id))))",
+                    params![request,assignment],|r|r.get(0))?;
+                if board::needs_intervention(state, active) {
+                    let a = event.data["request"]
+                        .as_str()
+                        .or_else(|| event.assignment.as_ref().map(|v| v.as_str()))
+                        .unwrap_or("未知");
+                    let reason = format!(
+                        "执行 {a}（{state}），等待用户介入：{}",
+                        event.data["report"]["summary"]
+                            .as_str()
+                            .or_else(|| event.data["reason"].as_str())
+                            .unwrap_or("执行未完成")
+                    );
+                    let seq = id(task.as_str(), "t_")?;
+                    let desired = if state == "interrupted" {
+                        "interrupted"
+                    } else {
+                        "failed"
+                    };
+                    let hold:String=tx.query_row("UPDATE task_boards SET revision=revision+1,
+                       hold=CASE WHEN hold='failed' THEN hold ELSE ? END,reason=CASE WHEN hold='failed' AND ?='interrupted' THEN reason ELSE ? END WHERE task_id=? RETURNING hold",
+                       params![desired,desired,reason,seq],|r|r.get(0))?;
+                    let mut board_event = event.clone();
+                    board_event.kind = EventKind::BoardChanged;
+                    board_event.data = json!({"hold":hold,"reason":reason});
+                    Store::append_event_on(&tx, &board_event)?;
+                }
+            }
+            let assignment_ended = event.kind == EventKind::AssignmentStateChanged
+                && (matches!(event.data["state"].as_str(), Some("cancelled" | "failed"))
+                    || event.data["from"] == "blocked" && event.data["state"] == "running");
+            let closed = if (assignment_ended
+                || matches!(
+                    event.kind,
+                    EventKind::BoardChanged
+                        | EventKind::TaskStateChanged
+                        | EventKind::DaemonRecovered
+                ))
+                && let Some(task) = &event.task
+            {
+                Self::close_inactive_notices(&tx, task)?
+            } else {
+                Vec::new()
+            };
             let seq = Store::append_event_on(&tx, &event)?;
             let cards = super::capabilities::session_cards(&tx, &event)?;
             let mut pushes: Vec<_> = cards
                 .into_iter()
                 .map(|card| crate::router::Push::SessionEvent(std::sync::Arc::new(card)))
                 .collect();
+            pushes.extend(closed);
             if let Some(task) = event.task {
                 pushes.push(crate::router::Push::TaskUpdated { task, seq });
             }
@@ -284,6 +372,77 @@ impl Orchestrator {
             value
         };
         Ok(value)
+    }
+    /// 终态和重排必须与待办失效同事务。保留记忆审核和项目组熔断。
+    pub(super) fn close_inactive_notices(
+        tx: &Connection,
+        task: &TaskId,
+    ) -> Result<Vec<crate::router::Push>> {
+        use crate::router::{
+            Push,
+            attention::{Attention, CloseReason},
+        };
+        let seq = id(task.as_str(), "t_")?;
+        let ended = tx.query_row(
+            "SELECT ended_at IS NOT NULL FROM tasks WHERE id=?",
+            [seq],
+            |r| r.get::<_, bool>(0),
+        )?;
+        let ids=tx.prepare("SELECT n.id FROM attention n WHERE n.task_id=?1 AND n.resolved_at IS NULL
+            AND n.kind NOT IN ('memory_proposal','breaker_opened') AND (
+                ?2 OR (n.assignment_id IS NOT NULL AND json_extract(n.payload,'$.outcome') IS NULL AND NOT EXISTS(SELECT 1 FROM board_cards c WHERE c.current=1 AND c.assignment_id=n.assignment_id))
+                OR (n.kind IN ('question','permission') AND EXISTS(
+                    SELECT 1 FROM assignments a WHERE a.id=n.assignment_id AND
+                    (a.state IN ('done','failed','cancelled') OR
+                     (n.kind='question' AND n.session_id IS NULL AND a.state='running'))))
+                OR (n.kind='merge_confirm' AND EXISTS(SELECT 1 FROM json_each(COALESCE(json_extract(n.payload,'$.current_assignments'),json_extract(n.payload,'$.assignments'))) a WHERE NOT EXISTS(
+                    SELECT 1 FROM board_cards c WHERE c.current=1 AND 'a_'||c.assignment_id=a.value)))
+                OR (n.kind='capability_request' AND EXISTS(SELECT 1 FROM capability_requests r WHERE 'c_'||r.id=json_extract(n.payload,'$.request') AND r.state='cancelled'))
+                OR (json_extract(n.payload,'$.commit_intent') IS NOT NULL AND NOT EXISTS(SELECT 1 FROM current_interruptions i WHERE i.assignment_id=n.assignment_id))
+            )")?.query_map(params![seq,ended],|r|r.get::<_,i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut pushes = Vec::new();
+        for n in ids {
+            let mut item = Attention::read(tx, &AttentionId::from_seq(n))?;
+            let (reason, text) = if ended {
+                (CloseReason::TaskEnded, "任务已结束")
+            } else {
+                (CloseReason::Superseded, "原操作已失效")
+            };
+            if let Some(card) = Attention::close_on(
+                tx,
+                &mut item,
+                "system",
+                Answer {
+                    option: None,
+                    text: Some(text.into()),
+                    updated_input: None,
+                },
+                reason,
+            )? {
+                pushes.push(Push::SessionEvent(Arc::new(card)));
+            }
+            let mut event = BusinessEvent::new(EventKind::AttentionResolved, Actor::System);
+            event.task = item.task.clone();
+            event.team = item.team.clone();
+            event.assignment = item.assignment.clone();
+            event.data = json!({"item":item});
+            Store::append_event_on(tx, &event)?;
+            pushes.push(Push::AttentionResolved(Arc::new(item)));
+        }
+        tx.execute("DELETE FROM intents WHERE kind='auto_commit' AND json_extract(data,'$.task')=? AND
+            (? OR NOT EXISTS(SELECT 1 FROM board_cards c JOIN assignments a ON a.id=c.assignment_id
+                WHERE c.current=1 AND 'a_'||c.assignment_id=json_extract(intents.data,'$.assignment') AND a.state IN ('running','interrupted','waiting','blocked')))",params![task.as_str(),ended])?;
+        if !ended && !pushes.is_empty() {
+            let next = pending_decision(tx, seq)?;
+            if tx.execute("UPDATE tasks SET state=CASE WHEN ?1 IS NULL THEN 'running' ELSE 'waiting_for_me' END,wait_reason=?1
+                WHERE id=?2 AND state='waiting_for_me' AND recovery_pending=0 AND wait_reason IN ('等待合并确认','等待回答') AND wait_reason IS NOT ?1",params![next,seq])?!=0 {
+                let mut event=BusinessEvent::new(EventKind::TaskStateChanged,Actor::System);
+                event.task=Some(task.clone());
+                event.data=json!({"state":if next.is_none(){"running"}else{"waiting_for_me"},"reason":next});
+                Store::append_event_on(tx,&event)?;
+            }
+        }
+        Ok(pushes)
     }
     pub(super) fn change_task(
         &self,
@@ -309,6 +468,7 @@ impl Orchestrator {
         let state = assignment::transition(assignment.state, change)?;
         let task = self.task_info(&assignment.task)?;
         self.mutate(self.event(caller,&task,Some(assignment.id.clone()),EventKind::AssignmentStateChanged,json!({"from":assignment.state,"state":state,"reason":reason})),|tx|{
+            if change==assignment::AssignmentEvent::Started && !board::may_start(tx,id(task.id.as_str(),"t_")?,id(assignment.id.as_str(),"a_")?)?{return Err(Error::InvalidState("任务板已暂停".into()));}
             let changed=tx.execute("UPDATE assignments SET state=?,wait_reason=?,ended_at=CASE WHEN ? THEN ? ELSE ended_at END WHERE id=? AND state=?",params![name(&state)?,reason,state.is_terminal(),chrono::Utc::now().to_rfc3339(),id(assignment.id.as_str(),"a_")?,name(&assignment.state)?])?;
             if changed!=1{return Err(Error::InvalidState("分派状态已变化,请重新读取".into()));} Ok(())
         })?;

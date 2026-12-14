@@ -58,8 +58,7 @@ max_access = "read"
 [[members]]
 id = "reviewer"
 agent = "worker"
-workdir = "source"
-mode = "read"
+add_dirs = { source = "read" }
 ```
 
 执行 `banzi config check` 应显示项目组 `demo` 有 1 个成员。执行 `banzi serve` 后，在另一终端运行 `banzi teams list`，或打开 `http://127.0.0.1:8765/`，用下面的命令为浏览器生成设备链接。
@@ -136,7 +135,7 @@ Linux 和 macOS 使用相同的默认目录。全局选项可放在子命令前�
 | Pi（`pi`） | `auth_home` 指定凭据与模型配置的来源，默认取 `PI_CODING_AGENT_DIR` 或 `~/.pi/agent`。`auto_compaction = true`、`auto_retry = false`、`no_context_files = false` 分别为自动压缩、模型请求自动重试、跳过上下文文件的默认开关。`builtin_tools` 默认为 `["read","bash","edit","write","grep","find","ls"]`，可取其子集。Pi 会拒绝未知选项和外部 MCP 服务。 [Pi 边车安装与配置](pi-adapter.md) |
 | 其他外置适配器 | 整个 `options` 表作为 `session/start.options` 交给对应程序，允许的键由该程序定义。 [外置适配器协议](adapter-protocol.md) |
 
-例如，在最小示例的全局文件末尾追加以下两个表，再将项目成员的 `agent` 改为 `"developer"`，即可选用已安装、已登录的 Codex。普通执行成员使用全权限，任务目录约定通过提示词传达，外部路径按宿主进程权限访问。superagent、只读成员、记忆管理员和只读的直接对话仍执行各自的工具限制。显式配置的原生工具限制仍生效。
+例如，在最小示例的全局文件末尾追加以下两个表，再将项目成员的 `agent` 改为 `"developer"`，即可选用已安装、已登录的 Codex。普通成员在独立 worktree 中使用引擎；附加目录和显式配置的原生工具规则会进一步约束访问。
 
 ```toml
 [engines.codex]
@@ -195,9 +194,10 @@ banzi sessions set-thinking s_1 high
 
 ### 限额、授权、熔断和恢复
 
+v17 移除了全局进程上限。升级前请从旧配置的 `[limits]` 中删除 `max_agents_total`，配置解析会拒绝未知字段。通过项目组并发任务数和任务内 `max_workers` 控制负载。
+
 | `[limits]` 字段 | 默认值 | 控制范围 |
 | --- | --- | --- |
-| `max_agents_total` | `8` | daemon 的实例进程总上限。名额用完后排队。 |
 | `idle_timeout_minutes` | `30` | 回收符合条件的空闲实例前等待的分钟数。 |
 | `default_assignment_max_turns` | `50` | 单次分派的轮次上限。 |
 | `default_assignment_max_minutes` | `120` | 单次分派的实际经过时间上限，单位为分钟。单次分派可指定更小的轮次或时间上限。 |
@@ -206,21 +206,19 @@ banzi sessions set-thinking s_1 high
 | `default_task_max_failed` | `5` | 每任务的失败分派数上限。达到后等待用户处理。 |
 | `default_task_max_cost_usd` | 省略，不设上限 | 累计费用上限，单位美元，例如 `5.0`。只能依据引擎实际报告的费用计数。 |
 
-`[policies.<模式>]` 处理引擎上报的权限请求。每个模式有两个字符串数组，`allow` 自动放行指定类别，`ask` 写明希望用户处理的类别。未获放行的请求交给用户。成员还能用 `auto_approve`、`auto_approve_commands` 追加放行。`ask` 不会覆盖已有放行规则。agy headless 没有权限请求通道，应使用其引擎设置约束工具。
+`[policies.worktree]` 处理引擎上报的权限请求。它有两个字符串数组，`allow` 自动放行指定类别，`ask` 写明希望用户处理的类别。未获放行的请求交给用户。成员还能用 `auto_approve`、`auto_approve_commands` 追加放行。`ask` 不会覆盖已有放行规则。agy headless 没有权限请求通道，应使用其引擎设置约束工具。
 
-| 省略整个模式表时 | 默认 `allow` | 默认 `ask` |
+| 省略表时 | 默认 `allow` | 默认 `ask` |
 | --- | --- | --- |
-| `[policies.read]` | `["read", "search"]` | `[]` |
 | `[policies.worktree]` | `["read", "search", "edit", "registered_commands"]` | `["git push", "network_write", "delete_outside_workdir"]` |
-| `[policies.direct]` | `["read", "search", "edit"]` | `[]` |
 
-这些策略处理引擎实际提交的权限请求。普通执行成员的全权限模式直接执行原生工具。显式写出某个模式表时，表中省略的数组取 `[]`。要保留原有放行项，应把它们一并列出。例如只给 worktree 增加一种自动放行类别时，写出完整的 `allow`。类别包括读取 `read`、搜索 `search`、工作目录内编辑 `edit`、登记命令 `registered_commands`、推送 `git push`、网络写操作 `network_write`、越界文件操作 `delete_outside_workdir` 和其他操作 `other`。类别 `banzi` 由编排工具自身校验，策略层始终放行。
+这些策略处理引擎实际提交的权限请求。普通执行成员的全权限模式直接执行原生工具。显式写出 `[policies.worktree]` 时，表中省略的数组取 `[]`。要保留原有放行项，应把它们一并列出。例如只给 worktree 增加一种自动放行类别时，写出完整的 `allow`。类别包括读取 `read`、搜索 `search`、工作目录内编辑 `edit`、登记命令 `registered_commands`、推送 `git push`、网络写操作 `network_write`、越界文件操作 `delete_outside_workdir` 和其他操作 `other`。类别 `banzi` 由编排工具自身校验，策略层始终放行。
 
 | 表与字段 | 默认值 | 用法与示例 |
 | --- | --- | --- |
 | `[breakers].member_crash` | `{ count = 3, window_minutes = 10 }` | 同一成员在时间窗内崩溃达到阈值后暂停启动。启动失败会立即触发。自定义时须同时填次数 `count` 和分钟数 `window_minutes`。 |
 | `[breakers].tool_failures` | `{ count = 3, window_minutes = 30 }` | 同一项目组的同名命令工具在时间窗内失败达到阈值后暂停调用。两个子字段均必填。可用 `banzi breakers list` 查看，例 `banzi breakers reset tool:demo/list_files`。 |
-| `[recovery].auto_resume` | `false` | 设为 `true` 时，启动恢复仅自动处理符合条件的中断任务，例如原为运行或计划状态、没有待核对的外部效果。手动恢复用 `banzi recover <任务ID>`。 |
+| `[recovery].auto_resume` | 已停用 | 旧配置可读取。启动后统一等用户执行 `banzi recover <任务ID>`，确认允许新会话时增加 `--allow-fresh`。 |
 | `[records].raw_retention_days` | `90` | 已压缩的原始协议记录（`*.ndjson.zst`）保留天数，例如 `30`。清理时按文件修改时间计算。 |
 | `[notify].ntfy_url` | 省略，关闭推送 | ntfy 主题 URL，例如 `"https://ntfy.example.org/banzi"`。用于发送审批、熔断等通知。 |
 
@@ -248,17 +246,19 @@ inject = "search_only"
 
 ### 项目组、记忆、技能和带队人
 
+升级到客户端协议 v14 时，请从项目组配置及模板删去 `[superagent].plan_approval` 和 `[[members]]` 中的 `max_instances`。如有脚本读取 `BANZI_INSTANCE`，改为读取 `BANZI_MEMBER`。数据库迁移保留旧任务文件与分派 ID。
+
 | 字段 | 默认值 | 用法与示例 |
 | --- | --- | --- |
 | 顶层 `name` | 必填 | 项目组唯一标识，例如 `"demo"`。使用字母、数字、短横线或下划线，CLI 的 `--team` 使用这个标识。 |
 | 顶层 `aliases` | `[]` | 供客户端展示的别名，例如 `["示例项目", "演示"]`。 |
 | 顶层 `rules_file` | 省略 | 项目组通用规则的 UTF-8 文件，例如 `"rules/demo.md"`。相对全局配置目录解析。规则进入角色提示词，并用于新建的 worktree。已有通用规则应完整保留，可以按需追加说明。 |
-| `[memory].blocks` | `["team:<当前项目组名>", "global"]` | 按列出的顺序挂载。`["team:demo", "global", "release"]` 会把前例的资料块一起挂载。显式数组替换默认清单，`[]` 表示不挂载。名称不可重复，自定义块须先在全局登记。 |
-| `[workspace].cache_disk_limit_gb` | 省略，不设上限 | 项目组的实例缓存容量，例如 `20`，每单位为 1024³ 字节。清理时从最久未修改的非占用实例缓存开始回收。 |
-| `[superagent].agent` | 继承全局默认 | 指定本项目的带队人，如 `"lead"`。必须引用已登记的 agent 定义。 |
-| `[superagent].plan_approval` | `true` | 新任务默认需要用户批准计划。单次创建可传 `--no-plan-approval`。 |
+| `dispatcher_agent` | 沿用项目组 superagent 的 agent 定义 | 可在项目组配置页选择全局 agent 定义。派发角色用独立会话从合法成员中选人，并记录理由。 |
+| `[memory].blocks` | `["team:<当前项目组名>", "tasks:<当前项目组名>", "global"]` | 按列出的顺序挂载。`["team:demo", "tasks:demo", "global", "release"]` 会把前例的资料块一起挂载。显式数组替换默认清单，`[]` 表示不挂载。名称不可重复，自定义块须先在全局登记。 |
+| `[workspace].cache_disk_limit_gb` | 省略，不设上限 | 项目组的成员构建缓存总容量，例如 `20`，每单位为 1024³ 字节。清理时从最久未修改的空闲成员缓存开始回收。 |
+| `[superagent].agent` | 继承全局默认 | 指定本项目的轻量调度者，如 `"lead"`（仅根据用户输入与任务板信封拆解分派，不做任务调研，不写 `PLAN.md`）。必须引用已登记的 agent 定义。 |
 | `[superagent].max_concurrent_tasks` | `3` | 项目组同时取得运行名额的任务数，其余新任务排队。 |
-| `[superagent].max_workers` | `4` | 每个任务并发执行的成员分派数，还受成员和全局实例上限约束。 |
+| `[superagent].max_workers` | `4` | 每个任务并发执行的成员数（单成员单实例，同一成员不可同时启动多次）。 |
 | `[superagent].extra_rules` | 省略 | 追加到带队人提示词的文本，例如 `"合并前汇总验证结果"`。这里直接写正文。 |
 | `[superagent].skills` | `[]` | 追加到带队人自身 agent 技能清单的名称，如 `["release-check"]`。 |
 | `[superagent].preload` | `[]` | 要把正文预加载到上下文的技能名。必须已列入该 agent 或该位置的 `skills`，并已完成技能同步。 |
@@ -269,17 +269,14 @@ inject = "search_only"
 
 业务分支检出至 `teams/<项目组>/repo/`。任务固定该分支的创建时提交。`repo.setup_hook` 在新建任务工作树时执行一次，`repo.commands` 登记工作树命令，每次合并后执行其中的 `check`。独立对话使用自己的 detached worktree。停止会话后保留该工作树和其中的提交、未提交文件。若工作树丢失，可以恢复原目录后继续原会话，或新建会话从当前业务分支开始。
 
-资料分支检出至同级的 `meta/`。优先读取 `rules.md`，缺少时读取配置的 `rules_file`。清空规则后执行 `banzi reload`，会移除工作树中仍与生成时一致的规则副本，保留手改和 Git 已跟踪的文件。项目记忆位于 `memory/`。项目技能位于 `skills/`，同步时按名称优先使用项目副本，缺少时查 skit。
+资料分支检出至同级的 `meta/`。优先读取 `rules.md`，缺少时读取配置的 `rules_file`。清空规则后执行 `banzi reload`，会移除工作树中仍与生成时一致的规则副本，保留手改和 Git 已跟踪的文件。项目长期记忆位于 `memory/`。`tasks:<本组>` 是 SQLite 生成的只读任务记录，已有显式挂载列表需手动加入。`_pinned.md` 由用户维护。派发历史独立于记忆配置。见[记忆系统设计](memory-system.md)。项目技能位于 `skills/`，同步时按名称优先使用项目副本，缺少时查 skit。
 
-### 外部路径 `[roots.<目录名>]`
+### 外部目录 `[roots.<目录名>]`
 
 | 字段 | 默认值 | 用法与示例 |
 | --- | --- | --- |
-| `path` | 必填 | 宿主机已有目录，使用绝对路径或 `~/`，如 `"~/src/my-app"`。项目组配置目录不能位于可写 root 内。 |
-| `max_access` | 必填 | `"read"` 表示将该目录选作工作目录时只允许 `read` 模式，其他成员也可通过 `read` 引用它。`"write"` 允许只读或经授权的直接写模式。 |
-| `direct_write` | `"off"` | `"off"` 关闭直接写。`"exclusive"` 允许 `direct` 成员取得该目录的独占写入租约。 |
-| `require_clean` | `false` | 在 Git 源码目录上设为 `true` 时，发放直接写租约前检查 `git status --porcelain`，目录有未提交改动则等待。非 Git 目录保留默认值。 |
-| `commands` | `{}` | 将命令键映射到 shell 命令，例如 `{ test = "cargo test", check = "cargo check" }`。工具按成员实际工作目录查键。 |
+| `path` | 必填 | 宿主机已有目录，使用绝对路径或 `~/`，如 `"~/src/my-app"`。配置目录、记忆目录应放在成员可写范围之外。 |
+| `max_access` | 必填 | `"read"` 只允许授予只读访问，`"write"` 允许授予只读或读写。登记目录后还需在成员名下授权。 |
 
 ### 成员 `[[members]]`
 
@@ -288,21 +285,23 @@ inject = "search_only"
 | `id` | 必填 | 项目组内唯一成员 ID，例如 `"reviewer"`。命名规则同项目组，保留名为 `superagent`。 |
 | `agent` | 必填 | 引用全局定义，例如 `"worker"`。同一定义可供多个成员使用。 |
 | `description` | 继承 agent 定义 | 覆盖本岗位职责，例如 `"检查发布清单"`。 |
-| `workdir` | `read` / `direct` 成员二选一 | 固定工作目录的 **root 名**，例如 `"source"`。 |
-| `workdirs` | `[]` | 候选 root 名列表，例如 `["server", "app"]`。与 `workdir` 互斥。使用候选列表时每次分派传 `--workdir <目录名>`。 |
-| `mode` | 普通成员必填 | `"read"` 直接读取源码目录，禁止配置命令工具。`"worktree"` 在独立的 Git 工作树中开发，系统分配成员实例的私有目录，省略 `workdir` 和 `workdirs`。`"direct"` 在登记目录原地写入，要求 `max_access = "write"` 和 `direct_write = "exclusive"`。 |
-| `read` | `[]` | 追加的只读 root 名，例如 `["spec"]`，作为附加目录传给适配器。 |
-| `tools` | `[]` | 本成员可用的项目命令工具名，例如 `["list_files"]`。每个候选 root 都要登记工具引用的命令。单次分派还可缩小工具范围。 |
+| `add_dirs` | `{}` | 外部目录名到权限的映射，例如 `{ spec = "read", notes = "write" }`。只附加选中的目录。权限受该目录的 `max_access` 限制。 |
+| `tools` | `[]` | 本成员可用的项目命令工具名，例如 `["list_files"]`。命令键统一在 `repo.commands` 登记。卡片和分派不能覆盖该列表。 |
 | `capabilities` | `[]` | 本成员能**承接**的能力 ID，如 `["inspect"]`。能**发起**请求的成员在能力的 `requesters` 中指定。 |
 | `skills` | `[]` | 项目专属技能，追加到 agent 的显式技能清单。执行 `banzi skills sync demo reviewer` 同步该成员。 |
 | `preload` | `[]` | 从 agent 和成员已选择、已同步的技能中挑选要预读正文的项，如 `["code-review"]`。 |
-| `max_instances` | `1` | 该成员可同时占用的实例数，最小为 `1`。多个实例各有运行 home 和缓存。例如设 `2` 可让两次独立分派并发。 |
-| `cache_env` | `{}` | 给实例配置环境变量，值中的 `{cache}` 替换为该实例缓存目录。例如 `{ CARGO_TARGET_DIR = "{cache}/target" }`。 |
-| `role` | 省略，普通成员 | 可选 `"memory_curator"`，供 `banzi memory extract <任务ID>` 从已结束任务提炼待审核的记忆。记忆管理员省略 `workdir`、`workdirs`、`mode`、`tools`。 |
+| `cache_env` | `{}` | 给该成员配置环境变量，值中的 `{cache}` 替换为该成员缓存目录（`cache/<成员>/`）。例如 `{ CARGO_TARGET_DIR = "{cache}/target" }`。（单成员单实例，已移除 `max_instances`） |
+| `role` | 省略，普通成员 | 可选 `"memory_curator"`，供 `banzi memory extract <任务ID>` 从已结束任务提炼待审核的记忆。由用户在原任务板发布，专用成员仅可检索、读取和提议。省略 `add_dirs` 和 `tools`。 |
 | `auto_approve` | `[]` | 在模式策略之外自动放行的类别名，例如 `["registered_commands"]`。可选类别见“限额、授权、熔断和恢复”。 |
 | `auto_approve_commands` | `[]` | 在模式策略之外放行的命令前缀，如 `["cargo check"]`。按整条命令或带参数边界的前缀匹配，追加的复杂 shell 表达式不能靠普通前缀放行。 |
 
-程序向成员实例注入 `BANZI_TEAM`（项目组名）、`BANZI_MEMBER`（成员 ID）、`BANZI_INSTANCE`（如 `reviewer-1`）、`BANZI_PORT_BASE`（该实例 100 个端口的起点，从 20000 起按槽位分配）。例如在构建脚本中用 `"$BANZI_INSTANCE"` 区分日志。
+普通成员的工作目录由 banzi 分配。任务分派使用任务 worktree，直接对话使用单独的 detached worktree。在 `banzi config` 的项目组「成员」页，已登记的外部目录全部列出。勾选后默认只读，右侧下拉框可调整权限。取消勾选会从该成员的 `add_dirs` 中移除该目录。读写授权只影响外部目录，其中的改动由宿主目录持有，不进入任务 worktree 的自动提交。
+
+`add_dirs` 会传给引擎。Codex 为包含只读目录的会话使用工作区沙箱，agy 为文件工具配置目录规则，Pi 在内置编辑工具中检查附加目录权限。任意 Shell、外部 MCP 和第三方适配器的文件访问还取决于各自的沙箱与宿主账户权限。
+
+升级已有配置时，旧 `read` 和 `workdir` / `workdirs` 的引用会转换为附加目录。旧 `mode = "direct"` 且启用独占写入的目录保留读写授权，其余按只读处理。成员页首次调整目录授权时写入 `add_dirs` 并移除该成员的旧字段。旧命令键在含义唯一时补入 `repo.commands`，有冲突时在 `repo.commands` 显式登记。已有外部目录会话可查看历史，继续执行请从 worktree 发起新会话。
+
+程序采用**单成员单实例**模型（按需拉起，同一成员不可同时启动多次，移除 `BANZI_INSTANCE` 与 `<成员>-1` 编号命名），向成员进程注入 `BANZI_TEAM`（项目组名）、`BANZI_MEMBER`（成员 ID）与 `BANZI_PORT_BASE`（该成员 100 个端口的起点，从 20000 起按成员分配）。例如在构建脚本中用 `"$BANZI_MEMBER"` 区分日志。
 
 ### 命令工具 `[[tools]]` 和能力请求 `[[capabilities]]`
 
@@ -310,9 +309,9 @@ inject = "search_only"
 
 | `[[tools]]` 字段 | 默认值 | 用法与示例 |
 | --- | --- | --- |
-| `name` | 必填 | 工具唯一名称，如 `"list_files"`。避开系统工具名（如 `report`、`assign`）及能力生成的工具名。 |
+| `name` | 必填 | 工具唯一名称，如 `"list_files"`。所有内置编排工具名（如 `report_task`、`request_delegate`、`team_info`、`memory_*`、`assign` 等）均为保留字，配置校验禁止自定义命令工具重名覆盖。 |
 | `description` | 必填 | 给调用方的用途说明，如 `"列出给定路径下受 Git 跟踪的文件"`。 |
-| `command` | 必填 | 受管仓库 `repo.commands` 或外部目录 `roots.<目录名>.commands` 中的键，例如 `"list"`。 |
+| `command` | 必填 | 受管仓库 `repo.commands` 中的键，例如 `"list"`。 |
 | `input_schema` | `{ type = "object", properties = {} }` | 用 TOML 表表达 JSON Schema，顶层须为 `object`。`required` 指定必填参数，`additionalProperties = false` 拒绝多余参数。 |
 | `args_template` | 省略 | 在命令末尾追加参数。例如 `"-- {path}"`。占位符须单独成词并在 `properties` 声明。值逐个做 shell 转义，支持字符串、数字、布尔值。缺失或为 null 的项会跳过。 |
 | `tail_lines` | `200` | 返回给调用方的输出尾部行数。完整输出写入任务日志。 |
@@ -323,7 +322,7 @@ inject = "search_only"
 | --- | --- | --- |
 | `id` | 必填 | 唯一 ID，限英文字母、数字、短横线、下划线，保留 `access`。例如 `"inspect"` 会生成工具 `request_inspect`。 |
 | `description` | 必填 | 给请求方的用途说明，宜写清需要提供什么以及能收到什么。 |
-| `requesters` | 必填 | 允许发起请求的成员 ID 数组，如 `["reviewer"]`。只读请求方额外禁用原生命令执行。 |
+| `requesters` | 必填 | 允许发起请求的成员 ID 数组，如 `["reviewer"]`。 |
 | `input_schema` | 必填 | 对请求参数的 JSON Schema，顶层必须为 `object`。 |
 | `result_schema` | 必填 | 对执行成员上报的 `result` 的 JSON Schema。例如要求返回 `files` 字符串数组。 |
 | `history_match_fields` | 省略，比对完整参数 | 开启历史代分派时，可只比较指定的输入属性，例如 `["path"]`。属性必须在 `input_schema.properties` 声明。`[]` 会跳过参数字段比较，仍须匹配能力、请求方并得出唯一选择。 |
@@ -332,19 +331,12 @@ inject = "search_only"
 
 **给示例项目增加文件检查能力**
 
-保留最小项目组的 `reviewer`，将下段追加到 `teams/demo.toml`。把 `~/src/my-app` 换成已有提交的 Git 仓库。这样 `reviewer` 能请求检查，`inspector` 能接单，并通过 `list_files` 在独立 worktree 内执行 `git ls-files -- <path>`。
+保留最小项目组的 `reviewer`，在 `teams/demo.toml` 顶部添加 `repo.commands.list = "git ls-files"`，再追加下段。这样 `reviewer` 能请求检查，`inspector` 能接单，并通过 `list_files` 在独立 worktree 内执行 `git ls-files -- <path>`。
 
 ```toml
-[roots.code]
-path = "~/src/my-app"
-max_access = "write"
-commands = { list = "git ls-files" }
-
 [[members]]
 id = "inspector"
 agent = "worker"
-workdir = "code"
-mode = "worktree"
 tools = ["list_files"]
 capabilities = ["inspect"]
 
@@ -386,7 +378,6 @@ timeout_minutes = 10
 | `request` | 省略 | 若步骤对应一次明确的能力分派，可记录下列字段供历史代分派匹配。 |
 | `request.capability`、`request.requester` | 写 `request` 时均必填 | 能力 ID 和发起请求的成员 ID。步骤的 `member` 是承接方。 |
 | `request.args` | 写 `request` 时必填 | 内容为 JSON 对象的 **TOML 字符串**，例如 `'{"path":"{path}"}'`。字符串值支持任务模板参数替换。 |
-| `request.workdir` | 省略 | 执行成员使用的 root 名。使用候选工作目录的成员应记录具体选择。 |
 
 **独立文件 `~/.config/banzi/teams/demo.templates.d/inspect-path.toml`**。先创建父目录。此例使用上面的 `reviewer`、`inspector` 和 `inspect` 能力。
 
@@ -405,7 +396,7 @@ brief = "确定要检查的范围，提交 inspect 请求"
 member = "inspector"
 brief = "执行文件检查，回报清单"
 after = [0]
-request = { capability = "inspect", requester = "reviewer", args = '{"path":"{path}"}', workdir = "code" }
+request = { capability = "inspect", requester = "reviewer", args = '{"path":"{path}"}' }
 ```
 
 重载后用模板创建任务。可重复传 `--arg`。也可以用 `banzi tasks save-template <任务ID> --id <模板名>` 将已有任务的分派记录保存为独立模板。

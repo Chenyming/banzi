@@ -22,26 +22,35 @@ import {
   POLICY_CATEGORIES,
   tomlLiteral,
 } from './model'
-import type { ChangeFn } from './model'
+import type { BatchChangeFn, ChangeFn } from './model'
 import { TemplateForm } from './template-form'
 
 export type TeamTab = 'basic' | 'roots' | 'members' | 'tools' | 'templates'
 
 const ACCESS_OPTIONS = [
-  { value: 'write', label: 'write · 可授权直接写入' },
+  { value: 'write', label: 'write · 可授权读写' },
   { value: 'read', label: 'read · 仅允许只读访问' },
 ]
 
-const DIRECT_WRITE_OPTIONS = [
-  { value: 'off', label: 'off · 关闭直接写' },
-  { value: 'exclusive', label: 'exclusive · 允许独占租约直接写' },
-]
+type DirAccess = 'read' | 'write'
+const legacyDirectoryFields = ['mode', 'workdir', 'workdirs', 'read']
 
-const WRITE_MODE_OPTIONS = [
-  { value: 'worktree', label: 'worktree · 独立 Git 工作树' },
-  { value: 'read', label: 'read · 只读源码目录' },
-  { value: 'direct', label: 'direct · 独占租约直接写入' },
-]
+function memberDirectories(member: Record<string, unknown>, roots: Record<string, unknown>) {
+  const access: Record<string, DirAccess> = Object.create(null)
+  if (isRecord(member.add_dirs)) {
+    for (const [name, value] of Object.entries(member.add_dirs)) {
+      if (value === 'read' || value === 'write') access[name] = value
+    }
+    return access
+  }
+  for (const name of asStringArray(member.read)) access[name] = 'read'
+  for (const name of [asString(member.workdir), ...asStringArray(member.workdirs)].filter(Boolean)) {
+    const root = asRecord(roots[name])
+    access[name] = member.mode === 'direct' && root.max_access === 'write'
+      && root.direct_write === 'exclusive' ? 'write' : 'read'
+  }
+  return access
+}
 
 const MEMBER_ROLE_OPTIONS = [{ value: 'memory_curator', label: 'memory_curator · 记忆管理员' }]
 
@@ -50,11 +59,13 @@ export function TeamForm({
   data,
   global,
   onChange,
+  onBatchChange,
 }: {
   tab: TeamTab
   data: Record<string, unknown>
   global: Record<string, unknown>
   onChange: ChangeFn
+  onBatchChange: BatchChangeFn
 }) {
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({})
 
@@ -81,11 +92,7 @@ export function TeamForm({
   const capabilityIds = capabilities
     .map((c) => (isRecord(c) && typeof c.id === 'string' ? c.id : ''))
     .filter(Boolean)
-  const commandKeys = [
-    ...new Set(
-      [repo, ...Object.values(roots)].flatMap((r) => Object.keys(asRecord(asRecord(r).commands))),
-    ),
-  ]
+  const commandKeys = Object.keys(asRecord(repo.commands))
 
   const toggleCollapse = (key: string) =>
     setCollapsed((prev) => ({ ...prev, [key]: !prev[key] }))
@@ -93,7 +100,7 @@ export function TeamForm({
   if (tab === 'basic') {
     const customMemoryBlocks = hasOwnPath(data, ['memory', 'blocks'])
     const memoryBlockSuggestions = [
-      ...(teamName ? [`team:${teamName}`] : []),
+      ...(teamName ? [`team:${teamName}`, `tasks:${teamName}`] : []),
       'global',
       ...globalMemoryBlocks,
     ]
@@ -148,7 +155,7 @@ export function TeamForm({
               <div className="row">
                 <h3>挂载记忆块 · [memory].blocks</h3>
                 <span className={`badge ${customMemoryBlocks ? 'brand' : 'muted'}`}>
-                  {customMemoryBlocks ? '已自定义' : '默认（项目 + global）'}
+                  {customMemoryBlocks ? '已自定义' : '默认（项目 + 任务记录 + global）'}
                 </span>
               </div>
               {customMemoryBlocks && (
@@ -166,7 +173,7 @@ export function TeamForm({
               values={
                 customMemoryBlocks
                   ? asStringArray(memory.blocks)
-                  : [...(teamName ? [`team:${teamName}`] : []), 'global']
+                  : [...(teamName ? [`team:${teamName}`, `tasks:${teamName}`] : []), 'global']
               }
               suggestions={memoryBlockSuggestions}
               keepEmpty
@@ -190,6 +197,13 @@ export function TeamForm({
                 onChange(['superagent', 'agent'], v, v === undefined ? null : tomlLiteral(v))
               }
             />
+            <SelectField
+              label="派发角色 · dispatcher_agent"
+              value={typeof data.dispatcher_agent === 'string' ? data.dispatcher_agent : undefined}
+              unsetLabel="沿用带队人的 Agent 定义"
+              options={globalAgents.map(n => ({ value: n, label: n }))}
+              onChange={v => onChange(['dispatcher_agent'], v, v === undefined ? null : tomlLiteral(v))}
+            />
             <NumberField
               label="并发任务上限 · max_concurrent_tasks"
               value={
@@ -209,13 +223,6 @@ export function TeamForm({
               onChange={(v, raw) => onChange(['superagent', 'max_workers'], v, raw)}
             />
           </div>
-          <ToggleField
-            label="新任务默认先审批计划再动工 · plan_approval"
-            checked={typeof superagent.plan_approval === 'boolean' ? superagent.plan_approval : true}
-            explicit={Object.hasOwn(superagent, 'plan_approval')}
-            onChange={(v) => onChange(['superagent', 'plan_approval'], v, tomlLiteral(v))}
-            onReset={() => onChange(['superagent', 'plan_approval'], undefined, null)}
-          />
           <TextareaField
             label="追加规则文本 · extra_rules"
             value={typeof superagent.extra_rules === 'string' ? superagent.extra_rules : undefined}
@@ -275,7 +282,7 @@ export function TeamForm({
         </SectionCard>
         <SectionCard
           title="外部目录 · [roots.<目录名>]"
-          subtitle="登记源码仓库或资料目录，成员与命令工具通过目录名引用。"
+          subtitle="登记可附加给成员的目录，并设定每个目录的最高访问权限。"
           badge={<span className="badge muted mono">{rootNames.length} 个路径</span>}
         >
           <AddNamedBar
@@ -291,11 +298,6 @@ export function TeamForm({
           {!rootNames.length && <Blank>暂未登记任何项目路径。</Blank>}
           {rootNames.map((name) => {
             const root = asRecord(roots[name])
-            const cmdsObj = asRecord(root.commands)
-            const commands: Record<string, string> = {}
-            for (const [k, v] of Object.entries(cmdsObj)) {
-              if (typeof v === 'string') commands[k] = v
-            }
             const key = `root:${name}`
             const isCollapsed = !!collapsed[key]
             return (
@@ -348,37 +350,6 @@ export function TeamForm({
                         }
                       />
                     </div>
-                    <div className="form-grid-3">
-                      <SelectField
-                        label="直接写入策略 · direct_write"
-                        value={typeof root.direct_write === 'string' ? root.direct_write : undefined}
-                        unsetLabel="默认（off）"
-                        options={DIRECT_WRITE_OPTIONS}
-                        onChange={(v) =>
-                          onChange(
-                            ['roots', name, 'direct_write'],
-                            v,
-                            v === undefined ? null : tomlLiteral(v),
-                          )
-                        }
-                      />
-                      <ToggleField
-                        label="直接写前要求工作区干净 · require_clean"
-                        checked={typeof root.require_clean === 'boolean' ? root.require_clean : false}
-                        explicit={Object.hasOwn(root, 'require_clean')}
-                        onChange={(v) => onChange(['roots', name, 'require_clean'], v, tomlLiteral(v))}
-                        onReset={() => onChange(['roots', name, 'require_clean'], undefined, null)}
-                      />
-                    </div>
-                    <KeyValueField
-                      label="登记命令 · commands"
-                      entries={commands}
-                      keyPlaceholder="命令键（如 check、test）"
-                      valuePlaceholder="Shell 命令（如 cargo test）"
-                      help="直接写入成员在此外部目录执行登记的命令。"
-                      onSet={(k, v) => onChange(['roots', name, 'commands', k], v, tomlLiteral(v))}
-                      onRemove={(k) => onChange(['roots', name, 'commands', k], undefined, null)}
-                    />
                   </div>
                 )}
               </div>
@@ -394,7 +365,7 @@ export function TeamForm({
       <div className="stack">
         <SectionCard
           title="项目组成员 · [[members]]"
-          subtitle="将全局 Agent 定义绑定到本项目的目录、写入模式、命令工具与并发上限。"
+          subtitle="普通成员在独立 Git worktree 中工作。在这里配置可访问的外部目录和命令工具。"
           badge={<span className="badge muted mono">{members.length} 名成员</span>}
           actions={
             <Button
@@ -403,7 +374,6 @@ export function TeamForm({
                 const init: Record<string, unknown> = {
                   id: '',
                   agent: globalAgents[0] ?? '',
-                  mode: 'worktree',
                 }
                 onChange(['members', members.length], init, tomlLiteral(init))
                 setCollapsed((prev) => ({ ...prev, [`member:${members.length}`]: false }))
@@ -419,6 +389,18 @@ export function TeamForm({
             const id = asString(member.id)
             const role = typeof member.role === 'string' ? member.role : undefined
             const isCurator = role === 'memory_curator'
+            const addDirs = memberDirectories(member, roots)
+            function changeDirectory(name: string, access: DirAccess | undefined) {
+              const next = { ...addDirs }
+              if (access) next[name] = access
+              else delete next[name]
+              onBatchChange([
+                { path: ['members', idx, 'add_dirs'], value: next, literal: tomlLiteral(next) },
+                ...legacyDirectoryFields.filter(key => Object.hasOwn(member, key)).map(key => ({
+                  path: ['members', idx, key], value: undefined, literal: null,
+                })),
+              ])
+            }
             const cacheEnvObj = asRecord(member.cache_env)
             const cacheEnv: Record<string, string> = {}
             for (const [k, v] of Object.entries(cacheEnvObj)) {
@@ -448,12 +430,6 @@ export function TeamForm({
                       <span className="badge brand mono">{member.agent}</span>
                     )}
                     {role && <span className="badge warning mono">{role}</span>}
-                    {typeof member.mode === 'string' && member.mode && (
-                      <span className="badge muted mono">{member.mode}</span>
-                    )}
-                    {typeof member.workdir === 'string' && member.workdir && (
-                      <code className="muted small">{member.workdir}</code>
-                    )}
                   </button>
                   <IconButton
                     label={`删除成员 ${id || idx + 1}`}
@@ -523,74 +499,44 @@ export function TeamForm({
                     />
                     {!isCurator && (
                       <>
-                        <div className="form-grid-3">
-                          <SelectField
-                            label="写入模式 · mode"
-                            value={typeof member.mode === 'string' ? member.mode : undefined}
-                            unsetLabel="未设置"
-                            options={WRITE_MODE_OPTIONS}
-                            onChange={(v) => {
-                              if (v === 'worktree') {
-                                if (member.workdir !== undefined) onChange(['members', idx, 'workdir'], undefined, null)
-                                if (member.workdirs !== undefined) onChange(['members', idx, 'workdirs'], undefined, null)
-                              }
-                              onChange(['members', idx, 'mode'], v, v === undefined ? null : tomlLiteral(v))
-                            }}
-                          />
-                          {member.mode !== 'worktree' && <SelectField
-                            label="固定工作目录 · workdir"
-                            value={typeof member.workdir === 'string' ? member.workdir : undefined}
-                            unsetLabel="未设置（使用 workdirs 或不绑定）"
-                            options={rootNames.map((n) => ({ value: n, label: n }))}
-                            onChange={(v) =>
-                              onChange(
-                                ['members', idx, 'workdir'],
-                                v,
-                                v === undefined ? null : tomlLiteral(v),
-                              )
-                            }
-                          />}
-                          <NumberField
-                            label="并发实例上限 · max_instances"
-                            value={typeof member.max_instances === 'number' ? member.max_instances : undefined}
-                            min={1}
-                            placeholder="默认 1"
-                            onChange={(v, raw) => onChange(['members', idx, 'max_instances'], v, raw)}
-                          />
-                        </div>
-                        <div className="form-grid">
-                          {member.mode !== 'worktree' && <StringListField
-                            label="候选工作目录 · workdirs"
-                            values={asStringArray(member.workdirs)}
-                            suggestions={rootNames}
-                            help="通用成员可填多个候选 root（与 workdir 互斥），分派时指定。"
-                            onChange={(next, remove) =>
-                              onChange(
-                                ['members', idx, 'workdirs'],
-                                remove ? undefined : next,
-                                remove ? null : tomlLiteral(next),
-                              )
-                            }
-                          />}
-                          <StringListField
-                            label="追加只读路径 · read"
-                            values={asStringArray(member.read)}
-                            suggestions={rootNames}
-                            onChange={(next, remove) =>
-                              onChange(
-                                ['members', idx, 'read'],
-                                remove ? undefined : next,
-                                remove ? null : tomlLiteral(next),
-                              )
-                            }
-                          />
-                        </div>
+                        <fieldset className="member-dirs">
+                          <legend>外部目录 · add_dirs</legend>
+                          {rootNames.length === 0 && <p className="muted small">请先在「外部目录」登记路径。</p>}
+                          {rootNames.map(name => {
+                            const root = asRecord(roots[name])
+                            const access = addDirs[name]
+                            return (
+                              <div className="member-dir-row" key={name}>
+                                <label>
+                                  <input
+                                    type="checkbox"
+                                    checked={access !== undefined}
+                                    onChange={event => changeDirectory(name, event.target.checked ? 'read' : undefined)}
+                                  />
+                                  <span>
+                                    <strong>{name}</strong>
+                                    {typeof root.path === 'string' && <code className="muted small">{root.path}</code>}
+                                  </span>
+                                </label>
+                                <select
+                                  aria-label={`${name} 权限`}
+                                  disabled={access === undefined}
+                                  value={access ?? 'read'}
+                                  onChange={event => changeDirectory(name, event.target.value === 'write' ? 'write' : 'read')}
+                                >
+                                  <option value="read">只读</option>
+                                  <option value="write" disabled={root.max_access !== 'write'}>读写</option>
+                                </select>
+                              </div>
+                            )
+                          })}
+                        </fieldset>
                         <div className="form-grid">
                           <StringListField
                             label="可用命令工具 · tools"
                             values={asStringArray(member.tools)}
                             suggestions={toolNames}
-                            help="read 模式成员不可配置命令工具。"
+                            help="命令在当前成员的 worktree 中运行。"
                             onChange={(next, remove) =>
                               onChange(
                                 ['members', idx, 'tools'],

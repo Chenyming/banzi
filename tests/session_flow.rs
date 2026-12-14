@@ -959,14 +959,20 @@ async fn daemon_drain_rejects_new_rounds_accepts_answer_and_flushes_before_exit(
             .arg("--data-dir")
             .arg(&dirs.data)
             .arg("serve")
-            .stderr(std::process::Stdio::null())
+            .stderr(std::process::Stdio::inherit())
             .kill_on_drop(true)
             .spawn()
             .unwrap()
     };
     let mut child = spawn();
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while !socket.exists() {
+    let mut c = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                panic!("daemon 未完成监听就退出：{status}");
+            }
+            if let Ok(client) = Client::connect(&socket, "drain-test", None).await {
+                break client;
+            }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -981,7 +987,6 @@ async fn daemon_drain_rejects_new_rounds_accepts_answer_and_flushes_before_exit(
             .unwrap()
             .success()
     );
-    let mut c = Client::connect(&socket, "drain-test", None).await.unwrap();
     let session = call(
         &mut c,
         m::SESSIONS_CREATE,
@@ -1115,13 +1120,14 @@ async fn launch_requires_a_registered_session_before_contacting_the_engine() {
 }
 
 #[tokio::test]
-async fn standalone_worktree_sessions_keep_separate_working_directories_on_resume() {
+async fn standalone_worktree_session_keeps_its_working_directory_on_resume() {
     let mut h = harness(json!([{"steps":[{"type":"message","text":"已继续"}]}])).await;
     let orch = &h.services.orchestrator;
     std::fs::write(
         orch.dirs.teams_config_dir().join("demo.toml"),
-        "name='demo'\nrepo.url='./fixture'\n[[members]]\nid='dev'\nagent='dev'\nmode='worktree'\nmax_instances=2\n",
-    ).unwrap();
+        "name='demo'\nrepo.url='./fixture'\n[[members]]\nid='dev'\nagent='dev'\nmode='worktree'\n",
+    )
+    .unwrap();
     assert!(orch.reload_config().unwrap().broken_teams.is_empty());
     let team = "demo".into();
     let repo = orch.dirs.team_repo(&team);
@@ -1146,24 +1152,25 @@ async fn standalone_worktree_sessions_keep_separate_working_directories_on_resum
             .count(),
         0
     );
-    let mut sessions = Vec::new();
-    for _ in 0..2 {
-        let session = call(
-            &mut h.client,
-            m::SESSIONS_CREATE,
-            json!({"team":"demo","member":"dev"}),
-        )
-        .await;
-        let cwd = std::path::PathBuf::from(session["cwd"].as_str().unwrap());
-        assert_eq!(
-            banzi::workspace::git::current_branch(&cwd).await.unwrap(),
-            "HEAD"
-        );
-        sessions.push((session["id"].as_str().unwrap().to_owned(), cwd));
-    }
-    let (id, cwd) = &sessions[0];
+    let session = call(
+        &mut h.client,
+        m::SESSIONS_CREATE,
+        json!({"team":"demo","member":"dev"}),
+    )
+    .await;
+    let cwd = &std::path::PathBuf::from(session["cwd"].as_str().unwrap());
+    let id = &session["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        banzi::workspace::git::current_branch(cwd).await.unwrap(),
+        "HEAD"
+    );
+    assert!(
+        h.client
+            .call::<_, Value>(m::SESSIONS_CREATE, &json!({"team":"demo","member":"dev"}))
+            .await
+            .is_err()
+    );
     std::fs::write(cwd.join("private.txt"), "第一份工作区").unwrap();
-    assert!(!sessions[1].1.join("private.txt").exists());
     let head = |path| banzi::workspace::git::run_ok(path, &["rev-parse", "HEAD"]);
     banzi::workspace::git::run_ok(
         cwd,

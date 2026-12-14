@@ -26,6 +26,8 @@ pub struct TeamConfig {
     /// superagent 位置:每个项目组有且只有一个(R-TEAM-9)。
     #[serde(default)]
     pub superagent: TeamSuperagentConfig,
+    /// 派发位置使用的 agent 定义，缺省沿用 superagent 的定义。
+    pub dispatcher_agent: Option<String>,
     /// 成员:每个条目引用一个 agent 定义,加上只属于本项目的绑定。
     #[serde(default)]
     pub members: Vec<MemberConfig>,
@@ -65,6 +67,30 @@ fn default_meta_branch() -> String {
 pub const MANAGED_REPO: &str = "@repo";
 
 impl TeamConfig {
+    pub(crate) fn import_legacy_commands(&mut self) -> Vec<String> {
+        let mut errors = Vec::new();
+        for tool in &self.tools {
+            if self.repo.commands.contains_key(&tool.command) {
+                continue;
+            }
+            let commands: std::collections::BTreeSet<_> = self
+                .roots
+                .values()
+                .filter_map(|root| root.commands.get(&tool.command))
+                .collect();
+            if commands.len() > 1 {
+                errors.push(format!(
+                    "旧工具 {} 的同名命令定义不一致，请在 repo.commands 中指定",
+                    tool.name
+                ));
+            } else if let Some(command) = commands.first() {
+                self.repo
+                    .commands
+                    .insert(tool.command.clone(), (*command).clone());
+            }
+        }
+        errors
+    }
     pub fn commands_for(&self, workdir: &str) -> Option<&BTreeMap<String, String>> {
         if workdir == MANAGED_REPO {
             Some(&self.repo.commands)
@@ -112,13 +138,17 @@ pub enum DirectWrite {
 pub struct RootConfig {
     pub path: String,
     pub max_access: Access,
-    #[serde(default)]
+    /// 旧配置的读写权限迁移。
+    #[serde(default, skip_serializing)]
+    #[schemars(skip)]
     pub direct_write: DirectWrite,
-    /// 工作区有未提交改动时不发放直接写入权(方案 5.4)。
-    #[serde(default)]
-    pub require_clean: bool,
-    /// 外部目录的登记命令，由直接写入成员的命令工具引用。
-    #[serde(default)]
+    /// 仅为读取旧配置保留。
+    #[serde(default, skip_serializing, rename = "require_clean")]
+    #[schemars(skip)]
+    _require_clean: bool,
+    /// 旧工作区使用的命令，同时用来补齐 repo.commands。
+    #[serde(default, skip_serializing)]
+    #[schemars(skip)]
     pub commands: BTreeMap<String, String>,
 }
 
@@ -134,8 +164,6 @@ pub struct TeamSuperagentConfig {
     /// 放在 superagent 位置上的 agent 定义;不写用全局 `[superagent] agent`(R-TEAM-6)。
     /// 两处都没有时这个项目组的配置无效。
     pub agent: Option<String>,
-    /// 计划审批,任务级开关的默认值(R-TASK-2)。
-    pub plan_approval: bool,
     pub max_concurrent_tasks: u32,
     /// 任务内并发成员数。
     pub max_workers: u32,
@@ -150,7 +178,6 @@ impl Default for TeamSuperagentConfig {
     fn default() -> Self {
         Self {
             agent: None,
-            plan_approval: true,
             max_concurrent_tasks: 3,
             max_workers: 4,
             extra_rules: None,
@@ -160,7 +187,7 @@ impl Default for TeamSuperagentConfig {
     }
 }
 
-/// 写入模式(方向第 2 节“路径与写入”)。
+/// 历史分派的工作区类型；新分派固定为 Worktree。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum WriteMode {
@@ -180,7 +207,7 @@ pub enum MemberRole {
 }
 
 /// 成员(`[[members]]`):名单中的一个岗位(R-TEAM-3)= 一个 agent 定义 + 只属于本项目的绑定
-/// (工作目录、写入模式、命令工具、并发上限、放行规则)。同一个 agent 定义可以被多个成员引用。
+/// (外部目录权限、命令工具、放行规则)。同一个 agent 定义可以被多个成员引用。
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MemberConfig {
@@ -189,15 +216,20 @@ pub struct MemberConfig {
     pub agent: String,
     /// 职责说明,superagent 靠它选人。不写用 agent 定义的;两处至少写一处。
     pub description: Option<String>,
-    /// 固定的工作目录(路径名)。与 `workdirs` 二选一;记忆管理员两者都没有。
-    pub workdir: Option<String>,
-    /// 通用成员:分派时由驱动方从中指定一个。
-    #[serde(default)]
-    pub workdirs: Vec<String>,
-    pub mode: Option<WriteMode>,
-    /// 额外的只读路径。
-    #[serde(default)]
-    pub read: Vec<String>,
+    /// 外部目录名与此成员的权限；缺省时读取旧配置中的路径授权。
+    pub add_dirs: Option<BTreeMap<String, Access>>,
+    #[serde(default, skip_serializing)]
+    #[schemars(skip)]
+    mode: Option<WriteMode>,
+    #[serde(default, skip_serializing)]
+    #[schemars(skip)]
+    workdir: Option<String>,
+    #[serde(default, skip_serializing)]
+    #[schemars(skip)]
+    workdirs: Vec<String>,
+    #[serde(default, skip_serializing)]
+    #[schemars(skip)]
+    read: Vec<String>,
     /// 可用的命令工具名。
     #[serde(default)]
     pub tools: Vec<String>,
@@ -208,8 +240,6 @@ pub struct MemberConfig {
     pub skills: Vec<String>,
     #[serde(default)]
     pub preload: Vec<String>,
-    #[serde(default = "one")]
-    pub max_instances: u32,
     /// 进程级环境变量;`{cache}` 替换为该实例的缓存目录(方案第 2 节)。
     #[serde(default)]
     pub cache_env: BTreeMap<String, String>,
@@ -223,17 +253,31 @@ pub struct MemberConfig {
 }
 
 impl MemberConfig {
-    /// 这个成员可以用的工作目录(路径名)。
-    pub fn candidate_workdirs(&self) -> impl Iterator<Item = &str> {
-        self.workdir
+    pub fn external_access(&self, team: &TeamConfig) -> BTreeMap<String, Access> {
+        if let Some(access) = &self.add_dirs {
+            return access.clone();
+        }
+        let mut access = self
+            .read
             .iter()
-            .chain(self.workdirs.iter())
-            .map(String::as_str)
+            .map(|name| (name.clone(), Access::Read))
+            .collect::<BTreeMap<_, _>>();
+        for name in self.workdir.iter().chain(&self.workdirs) {
+            let writable = self.mode == Some(WriteMode::Direct)
+                && team.roots.get(name).is_some_and(|root| {
+                    root.max_access == Access::Write && root.direct_write == DirectWrite::Exclusive
+                });
+            access.insert(
+                name.clone(),
+                if writable {
+                    Access::Write
+                } else {
+                    Access::Read
+                },
+            );
+        }
+        access
     }
-}
-
-fn one() -> u32 {
-    1
 }
 
 /// 命令工具:登记过的命令由系统在调用方自己的工作目录里执行,不经过模型(方案 4.3)。
@@ -242,7 +286,7 @@ fn one() -> u32 {
 pub struct CommandToolConfig {
     pub name: String,
     pub description: String,
-    /// 引用 `roots.<调用方的 workdir>.commands` 中的键。
+    /// 引用受管仓库 `repo.commands` 中的键。
     pub command: String,
     /// JSON Schema;作为 MCP 工具的 inputSchema,并用于校验参数(R-TOOL-1)。
     #[serde(default = "empty_object_schema")]
@@ -326,5 +370,7 @@ pub struct FlowRequest {
     pub requester: String,
     /// JSON 对象，支持任务模板参数替换。
     pub args: String,
-    pub workdir: Option<String>,
+    #[serde(rename = "workdir", skip_serializing)]
+    #[schemars(skip)]
+    _legacy_workdir: Option<String>,
 }

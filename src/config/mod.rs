@@ -165,7 +165,8 @@ impl Config {
                                 .push(format!("模板目录 {}: {error}", template_dir.display()));
                         }
 
-                        let mut errors = validate_team(&global, &team, check_fs);
+                        let mut errors = team.import_legacy_commands();
+                        errors.extend(validate_team(&global, &team, check_fs));
                         if check_fs {
                             let config_path = dirs.config.canonicalize()?;
                             for (name, root) in &team.roots {
@@ -320,6 +321,12 @@ impl GlobalConfig {
         team: &'a TeamConfig,
         member: &str,
     ) -> Result<(&'a str, &'a AgentConfig)> {
+        if member == "dispatcher" {
+            if let Some(name) = &team.dispatcher_agent {
+                return self.agent(name).map(|agent| (name.as_str(), agent));
+            }
+            return self.superagent_agent(team);
+        }
         if member == crate::ids::MemberId::SUPERAGENT {
             return self.superagent_agent(team);
         }
@@ -457,7 +464,6 @@ mod tests {
     #[test]
     fn example_config_parses_and_validates() {
         let config = Config::load(&example_dirs(), false).unwrap();
-        assert_eq!(config.global.limits.max_agents_total, 8);
         let team = config.team(&TeamId::from("zed")).unwrap();
         assert_eq!(team.members.len(), 8);
         assert_eq!(team.member("server-build").unwrap().capabilities, ["build"]);
@@ -465,7 +471,5 @@ mod tests {
             team.capability("checkout").unwrap().requesters,
             ["server-dev"]
         );
-        assert_eq!(team.member("server-dev").unwrap().max_instances, 2);
-        assert!(team.superagent.plan_approval);
     }
 }

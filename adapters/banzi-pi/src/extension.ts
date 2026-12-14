@@ -1,3 +1,5 @@
+import { realpathSync } from 'node:fs'
+import { dirname, isAbsolute, relative, resolve, sep } from 'node:path'
 import type { AgentSession, ExtensionAPI, ExtensionFactory, ToolCallEvent, ToolDefinition } from '@earendil-works/pi-coding-agent'
 import type { TSchema } from 'typebox'
 import { activeBuiltins, actionFor, titleFor } from './normalize.js'
@@ -7,6 +9,21 @@ import { codes, isRecord, RpcError } from './types.js'
 import type { Mode, StartSpec, ToolSpec } from './types.js'
 
 export interface ToolTurn extends TurnEvents { controller: AbortController }
+
+function insideReadonly(path: string, root: string): boolean {
+  function inside(candidate: string) {
+    const part = relative(root, candidate)
+    return part === '' || (!isAbsolute(part) && part !== '..' && !part.startsWith(`..${sep}`))
+  }
+  if (inside(path)) return true
+  for (let candidate = path; ; candidate = dirname(candidate)) {
+    try {
+      return inside(realpathSync(candidate))
+    } catch {
+      if (dirname(candidate) === candidate) return false
+    }
+  }
+}
 
 export class ToolBridge {
   private api?: ExtensionAPI
@@ -76,6 +93,13 @@ export class ToolBridge {
     }
   }
 
+  private editsReadonlyDirectory(action: ReturnType<typeof actionFor>) {
+    return action.kind === 'edit' && action.paths.some(path =>
+      this.spec.add_dirs.some(dir => !dir.writable
+        && insideReadonly(resolve(this.spec.cwd, path), dir.path)),
+    )
+  }
+
   private async beforeTool(event: ToolCallEvent) {
     const { toolName: name, toolCallId: id, input } = event
     const turn = this.getTurn()
@@ -86,6 +110,7 @@ export class ToolBridge {
     if (!this.builtins.has(name)) return { block: true, reason: '当前会话不允许此工具' }
     const action = actionFor(name, input, this.spec.cwd)
     if (action.kind === 'other') return { block: true, reason: '无法识别内置工具的动作或输入' }
+    if (this.editsReadonlyDirectory(action)) return { block: true, reason: '附加目录为只读' }
     const unrestricted = this.currentMode === 'full-access' && !this.spec.deny_actions.includes('edit')
     const readAllowed = this.currentMode !== 'strict' && (action.kind === 'read' || action.kind === 'search')
     if (unrestricted || !this.permissions || readAllowed) return
@@ -103,6 +128,9 @@ export class ToolBridge {
       if (decision.updated_input != null) {
         if (!isRecord(decision.updated_input) || actionFor(name, decision.updated_input, this.spec.cwd).kind !== action.kind) {
           return { block: true, reason: '审批返回了无效的工具输入' }
+        }
+        if (this.editsReadonlyDirectory(actionFor(name, decision.updated_input, this.spec.cwd))) {
+          return { block: true, reason: '附加目录为只读' }
         }
         for (const key of Object.keys(input)) Reflect.deleteProperty(input, key)
         for (const [key, value] of Object.entries(decision.updated_input)) {

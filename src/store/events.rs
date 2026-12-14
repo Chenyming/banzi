@@ -32,6 +32,7 @@ event_kinds! {
     TaskTakenOver => "task_taken_over",
     TaskHandedOver => "task_handed_over",
     // 分派
+    BoardChanged => "board_changed",
     AssignmentCreated => "assignment_created",
     AssignmentStateChanged => "assignment_state_changed",
     ReportRejected => "report_rejected",
@@ -43,6 +44,7 @@ event_kinds! {
     MergeProposed => "merge_proposed",
     MergeStarted => "merge_started",
     MergeStepDone => "merge_step_done",
+    WorktreesCleaned => "worktrees_cleaned",
     MergeStopped => "merge_stopped",
     // 命令工具
     ToolRequested => "tool_requested",
@@ -64,6 +66,7 @@ event_kinds! {
     LimitExceeded => "limit_exceeded",
     // 会话与控制权
     SessionCreated => "session_created",
+    SessionClosed => "session_closed",
     SessionTakenOver => "session_taken_over",
     SessionHandedBack => "session_handed_back",
     // 实例、租约、熔断、配置、恢复

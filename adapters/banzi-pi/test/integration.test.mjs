@@ -66,7 +66,7 @@ function peer(t, { permissions = true, handle } = {}) {
   }
   return {
     call, requests, notices, reply, closed, eof: () => child.stdin.end(), stderr: () => stderr,
-    init: () => call('initialize', { protocol_version: 3 }),
+    init: () => call('initialize', { protocol_version: 4 }),
     start: spec => call('session/start', spec),
     prompt: (value, attachments = []) => call('session/prompt', { source: 'me', content: [{ type: 'text', text: value }, ...attachments] }),
   }
@@ -137,11 +137,22 @@ test('真实 SDK 的协议校验、模型设置、用量、技能和图片', opt
 
 test('授权、批准改参、工作区写入、补丁与工具表热更新', options, async t => {
   const { spec, cwd } = await fixture(t)
+  const readonly = join(cwd, 'reference')
+  const writable = join(cwd, 'output')
+  await mkdir(readonly)
+  await mkdir(writable)
   let verdict = { decision: 'allow' }
   let toolResult = { text: '42', is_error: false }
   const client = peer(t, { handle: (frame, reply) => reply(frame, frame.method === 'session/permission' ? verdict : toolResult) })
   await client.init()
-  await client.start({ ...spec, tools: [tool('probe')] })
+  await client.start({
+    ...spec, tools: [tool('probe')],
+    add_dirs: [{ path: readonly, writable: false }, { path: writable, writable: true }],
+  })
+  await client.prompt(invocation('write', { path: join(readonly, 'denied.txt'), content: '禁止写入' }))
+  await assert.rejects(readFile(join(readonly, 'denied.txt')), { code: 'ENOENT' })
+  await client.prompt(invocation('write', { path: join(writable, 'allowed.txt'), content: '允许写入' }))
+  assert.equal(await readFile(join(writable, 'allowed.txt'), 'utf8'), '允许写入')
   await writeFile(join(cwd, 'original.txt'), 'before\n')
   await client.prompt(invocation('write', { path: 'full.txt', content: 'full-access' }))
   assert.equal(await readFile(join(cwd, 'full.txt'), 'utf8'), 'full-access')

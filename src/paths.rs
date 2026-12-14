@@ -13,15 +13,16 @@
 //! ├─ state.sqlite
 //! ├─ memory/                             全局记忆(Git 仓库)
 //! ├─ sessions/<会话>/                    不属于任何任务的会话记录
-//! ├─ logs/banzi.log、logs/agents/<成员>-<实例>.log
+//! ├─ logs/banzi.log
 //! └─ teams/<项目组>/
 //!    ├─ memory/                          项目组记忆(Git 仓库)
 //!    ├─ homes/<成员>/                    成员运行目录(CLAUDE_CONFIG_DIR / CODEX_HOME)
-//!    ├─ cache/<成员>-<实例>/             构建缓存,跨任务复用
+//!    ├─ logs/agents/<成员>.log           成员进程日志
+//!    ├─ cache/<成员>/             构建缓存,跨任务复用
 //!    └─ tasks/<任务>/
-//!       ├─ PLAN.md、<成员>.<名称>.*      任务共享文件
-//!       ├─ worktrees/<成员>-<实例>/
-//!       ├─ scratch/<成员>-<实例>/
+//!       ├─ artifacts/            任务交付物
+//!       ├─ worktrees/<成员>/
+//!       ├─ scratch/<成员>/
 //!       └─ records/{sessions/<会话>.ndjson[.zst], tools/<请求>.log, transcript.md, manifest.json}
 //! ```
 
@@ -88,8 +89,8 @@ impl Dirs {
     pub fn daemon_log(&self) -> PathBuf {
         self.data.join("logs/banzi.log")
     }
-    pub fn agent_log(&self, instance: &InstanceId) -> PathBuf {
-        self.data.join(format!("logs/agents/{instance}.log"))
+    pub fn agent_log(&self, team: &TeamId, instance: &InstanceId) -> PathBuf {
+        self.team(team).join(format!("logs/agents/{instance}.log"))
     }
 
     // ---- 数据目录:项目组 ----
@@ -121,9 +122,6 @@ impl Dirs {
     pub fn task(&self, team: &TeamId, task: &TaskId) -> PathBuf {
         self.team(team).join("tasks").join(task.as_str())
     }
-    pub fn task_plan(&self, team: &TeamId, task: &TaskId) -> PathBuf {
-        self.task(team, task).join("PLAN.md")
-    }
     pub fn worktree(&self, team: &TeamId, task: &TaskId, instance: &InstanceId) -> PathBuf {
         self.task(team, task)
             .join("worktrees")
@@ -150,7 +148,7 @@ impl Dirs {
     }
 }
 
-/// 任务分支名(R-WS-2):`banzi/<项目组>/<任务>/<成员>-<实例>`。
+/// 任务分支名(R-WS-2):`banzi/<项目组>/<任务>/<成员>`。
 pub fn branch_name(team: &TeamId, task: &TaskId, instance: &InstanceId) -> String {
     format!("banzi/{team}/{task}/{instance}")
 }
@@ -188,11 +186,11 @@ mod tests {
         };
         assert_eq!(
             dirs.worktree(&team, &task, &instance),
-            PathBuf::from("/d/teams/zed/tasks/t_3/worktrees/server-dev-1")
+            PathBuf::from("/d/teams/zed/tasks/t_3/worktrees/server-dev")
         );
         assert_eq!(
             branch_name(&team, &task, &instance),
-            "banzi/zed/t_3/server-dev-1"
+            "banzi/zed/t_3/server-dev"
         );
     }
 }

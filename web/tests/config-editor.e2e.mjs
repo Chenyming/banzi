@@ -120,9 +120,59 @@ try {
   const aliasInput = page.getByLabel('展示别名 · aliases', { exact: true })
   await aliasInput.fill('alpha')
   await aliasInput.press('Enter')
-  await page.getByRole('tab', { name: /项目路径/ }).click()
+  await page.getByRole('tab', { name: /外部目录/ }).click()
   await page.getByLabel('仓库地址', { exact: true }).fill(repo)
   await save()
+
+  // 成员页列出全部登记目录，旧引用转换后可保存各目录权限。
+  const teamFile = join(config, 'teams/first.toml')
+  const first = await readFile(teamFile, 'utf8')
+  await mkdir(join(folder, "notes"))
+  await mkdir(join(folder, "spec"))
+  await writeFile(teamFile, first + `
+[roots.spec]
+path = ${JSON.stringify(join(folder, "spec"))}
+max_access = "read"
+
+[roots.notes]
+path = ${JSON.stringify(join(folder, "notes"))}
+max_access = "write"
+
+[[members]]
+id = "reviewer"
+agent = "worker"
+description = "审查"
+mode = "read"
+workdir = "spec"
+`)
+  await page.getByRole('button', { name: '从磁盘重读' }).click()
+  await page.getByRole('tab', { name: /^成员/ }).click()
+  const spec = page.getByRole('checkbox', { name: /^spec/ })
+  const notes = page.getByRole('checkbox', { name: /^notes/ })
+  const specAccess = page.getByRole('combobox', { name: 'spec 权限' })
+  const notesAccess = page.getByRole('combobox', { name: 'notes 权限' })
+  await spec.waitFor()
+  assert.equal(await spec.isChecked(), true)
+  assert.equal(await specAccess.inputValue(), 'read')
+  assert.equal(await specAccess.locator('option[value=write]').isDisabled(), true)
+  assert.equal(await notes.isChecked(), false)
+  assert.equal(await notesAccess.isDisabled(), true)
+  const checkboxBox = await notes.boundingBox()
+  const permissionsBox = await notesAccess.boundingBox()
+  assert.ok(checkboxBox && permissionsBox && permissionsBox.x > checkboxBox.x + checkboxBox.width)
+  assert.equal(await page.getByText('写入模式', { exact: false }).count(), 0)
+  await notes.check()
+  assert.equal(await notesAccess.inputValue(), 'read')
+  await notesAccess.selectOption('write')
+  await spec.uncheck()
+  await save()
+  const updated = await readFile(teamFile, 'utf8')
+  assert.match(updated, /\[members\.add_dirs\]\n"?notes"? = "write"/)
+  assert.doesNotMatch(updated, /^(mode|workdir) =/m)
+  await page.getByRole('button', { name: '从磁盘重读' }).click()
+  await notes.waitFor()
+  assert.equal(await notesAccess.inputValue(), 'write')
+  assert.equal(await spec.isChecked(), false)
 
   // 3. 新建独立任务模板 deploy，在表单中设置 driver 与 prompt
   await newDoc('任务模板', 'deploy')
@@ -139,8 +189,9 @@ try {
   const copied = await readFile(join(config, 'teams/second.toml'), 'utf8')
   assert.match(copied, /检查发布结果/)
   assert.match(copied, /alpha/)
+  const check = await (await api('check')).json()
+  assert.equal(check.ok, true, JSON.stringify(check))
   const report = JSON.parse(execFileSync(binary, [...flags, '--json', 'config', 'check']))
-  assert.equal(report.ok, true)
   assert.equal(report.teams.length, 2)
   assert.equal(report.teams.find((t) => t.name === 'second').templates, 1)
 
@@ -149,7 +200,7 @@ try {
     original = await readFile(file, 'utf8')
   await page.locator('nav button', { hasText: 'config.toml' }).click()
   await page.getByRole('tab', { name: '限额与策略' }).click()
-  await page.getByLabel('实例总数上限 · max_agents_total', { exact: true }).fill('12')
+  await page.getByLabel('空闲回收超时（分钟）· idle_timeout_minutes', { exact: true }).fill('12')
   await writeFile(file, '# 外部修改\n' + original)
   await page.getByRole('button', { name: '保存文件', exact: true }).click()
   await page.getByRole('alert').filter({ hasText: '已被修改' }).waitFor()

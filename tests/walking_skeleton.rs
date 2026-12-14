@@ -267,14 +267,9 @@ async fn task_paths_and_worktree_file_access() {
         .unwrap();
     assert_eq!(tree["assignments"], json!([]));
     assert_eq!(tree["task"]["task_dir"], json!(dir));
-    assert_eq!(task["plan_path"], json!(dir.join("PLAN.md")));
-    let plan = h
-        .rpc(methods::FILES_READ, json!({"path":task["plan_path"]}))
-        .await
-        .unwrap();
-    assert_eq!(plan["content"], "");
+    assert!(!dir.join("PLAN.md").exists());
 
-    let worktree = dir.join("worktrees/dev-1");
+    let worktree = dir.join("worktrees/dev");
     std::fs::create_dir(&worktree).unwrap();
     std::fs::write(worktree.join("a"), "班子").unwrap();
     let outside = h.dir.path().join("outside");
@@ -391,8 +386,8 @@ async fn paginated_harness() -> Harness {
         .execute_batch(
             "
         WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<105)
-        INSERT INTO tasks(team,title,prompt,driver,state,plan_approval,created_at,updated_at)
-        SELECT 'demo','x','x','me','new',0,'now','now' FROM ids;
+        INSERT INTO tasks(team,title,prompt,driver,state,created_at,updated_at)
+        SELECT 'demo','x','x','me','new','now','now' FROM ids;
         INSERT INTO sessions(team,member,role,task_id,engine,cwd,created_at,updated_at)
         SELECT team,'dev','member',1,'fake','.','now','now' FROM tasks;
         UPDATE tasks SET state='done', ended_at='now' WHERE id=104;

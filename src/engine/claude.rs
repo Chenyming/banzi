@@ -163,6 +163,7 @@ pub(super) fn build_args(spec: &SessionSpec) -> Vec<String> {
 /// 动作 → Claude Code 的工具名(`SessionSpec::deny_actions` 用)。实测时核对工具名单是否完整。
 fn tools_for_action(action: ActionKind) -> &'static [&'static str] {
     match action {
+        ActionKind::Read => &["Read", "Grep", "Glob", "WebFetch", "WebSearch"],
         ActionKind::Edit => &["Edit", "Write", "NotebookEdit"],
         ActionKind::Execute => &["Bash"],
         ActionKind::Delegate => &["Task"],

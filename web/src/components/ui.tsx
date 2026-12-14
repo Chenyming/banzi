@@ -55,10 +55,10 @@ export function Modal({ title, description, close, children, sheet = false }: {
 }
 
 const statuses: Record<string, [string, string, string]> = {
-  running: ['●', '运行中', 'brand'], planning: ['●', '规划中', 'brand'],
+  running: ['●', '运行中', 'brand'], closed: ['○', '已关闭', 'muted'],
   waiting: ['◐', '等待中', 'muted'], waiting_for_input: ['⚠', '等待应答', 'warning'],
   blocked: ['?', '受阻', 'warning'], waiting_for_me: ['⏸', '等待处理', 'warning'],
-  awaiting_plan: ['⏸', '待批计划', 'warning'], awaiting_dispatch: ['◐', '待分派', 'warning'],
+  awaiting_dispatch: ['◐', '待分派', 'warning'],
   new: ['○', '新建', 'muted'], queued: ['○', '排队中', 'muted'], pending: ['○', '待处理', 'warning'],
   idle: ['◐', '待命', 'muted'], accepted: ['◐', '已受理', 'muted'], assigned: ['●', '已分派', 'brand'],
   dispatched: ['●', '已分派', 'brand'], in_progress: ['●', '进行中', 'brand'], progress: ['●', '进展', 'brand'],

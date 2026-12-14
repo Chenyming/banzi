@@ -1,6 +1,6 @@
 //! 待处理项登记表(R-API-5;方案 11.2“待处理项”)。App 中显示为“需要我处理”。
 //!
-//! 权限请求、提问、计划审批、合并确认、追加目录、记忆提议、PLAN.md 被改动,统一为一种对象;
+//! 权限请求、提问、合并确认、追加目录和记忆提议，统一为一种对象。
 //! 一个应答入口;任一端应答后对其他端推送 `attention/resolved`(先到者生效,R-AUTH-8)。
 //!
 //! 分工:这里只做**登记、先到者生效、广播**。应答之后的效果由 `orchestrator::Orchestrator::
@@ -24,7 +24,7 @@ pub enum AttentionKind {
     Permission,
     /// 提问:superagent 的 `ask_me`;或驱动方为我时成员的提问 / `report blocked`。
     Question,
-    /// superagent 提交的计划(R-TASK-2)。选项:批准 / 退回(可附意见)。
+    /// 历史会话中的计划审批记录。
     PlanApproval,
     /// `propose_merge`(R-WS-5)。载荷:分派列表(即合并顺序)、各自的 diff 摘要。
     MergeConfirm,
@@ -32,7 +32,7 @@ pub enum AttentionKind {
     AccessRequest,
     /// 记忆提议(阶段 3)。
     MemoryProposal,
-    /// `PLAN.md` 被驱动方以外的途径改动(R-WS-6)。选项:保留 / 恢复副本。
+    /// 历史会话中的计划改动记录。
     PlanTampered,
     /// 任务转“等待我”:限额超出、合并停下、重启后中断等(方案 4.4)。选项按原因不同:
     /// 继续 / 提高限额后继续 / 恢复(recover)/ 取消任务。
@@ -70,10 +70,22 @@ pub struct AttentionItem {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Resolution {
+    #[serde(default)]
+    pub reason: CloseReason,
     /// 设备名;或 `superagent`(它先回答了成员的问题)、`system`(来源会话结束,自动失效)。
     pub by: String,
     pub at: String,
     pub answer: Answer,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CloseReason {
+    #[default]
+    Resolved,
+    TaskEnded,
+    Superseded,
+    SessionEnded,
 }
 
 /// `attention/answer` 的应答内容。
@@ -161,7 +173,101 @@ pub struct Attention {
     pushes: broadcast::Sender<Push>,
 }
 
+/// 处理期间原待办保持可见。请求被取消时也要释放占用。
+pub(crate) struct Processing<'a> {
+    owner: &'a Attention,
+    id: AttentionId,
+    active: bool,
+}
+impl Drop for Processing<'_> {
+    fn drop(&mut self) {
+        if self.active {
+            let _ = self
+                .owner
+                .reopen(&self.id, "处理被中断，请核对后重试", false);
+        }
+    }
+}
+impl Processing<'_> {
+    pub fn complete(&mut self) {
+        self.active = false;
+    }
+    pub fn failed(&mut self, reason: &str, fresh: bool) -> Result<()> {
+        self.owner.reopen(&self.id, reason, fresh)?;
+        self.active = false;
+        Ok(())
+    }
+}
+
 impl Attention {
+    // 保持待办 ID，按原通知流广播更新，多个客户端共享占用状态。
+    pub(crate) fn update_open(
+        &self,
+        id: &AttentionId,
+        change: impl FnOnce(&mut AttentionItem) -> Result<()>,
+    ) -> Result<()> {
+        let item = {
+            let conn = self.store.conn();
+            let tx = conn.unchecked_transaction()?;
+            let mut item = Self::read(&tx, id)?;
+            if item.resolution.is_some() {
+                return Err(Error::InvalidState("待办已处理".into()));
+            }
+            change(&mut item)?;
+            tx.execute(
+                "UPDATE attention SET payload=?,options=? WHERE id=?",
+                params![
+                    item.payload.to_string(),
+                    serde_json::to_string(&item.options)?,
+                    seq_of(id.as_str())
+                ],
+            )?;
+            tx.execute(
+                "INSERT INTO attention_events(kind,item) VALUES('attention/added',?)",
+                [serde_json::to_string(&item)?],
+            )?;
+            tx.commit()?;
+            item
+        };
+        let _ = self.pushes.send(Push::AttentionAdded(Arc::new(item)));
+        Ok(())
+    }
+    pub(crate) fn begin(&self, id: &AttentionId, answer: &Answer) -> Result<Processing<'_>> {
+        self.update_open(id, |item| {
+            if item.payload["processing"] == true {
+                return Err(Error::InvalidState("待办处理中".into()));
+            }
+            if !item
+                .options
+                .iter()
+                .any(|o| Some(o.id.as_str()) == answer.option.as_deref())
+            {
+                return Err(Error::InvalidParams("无效的待处理项选项".into()));
+            }
+            item.payload["processing"] = true.into();
+            Ok(())
+        })?;
+        Ok(Processing {
+            owner: self,
+            id: id.clone(),
+            active: true,
+        })
+    }
+    pub(crate) fn reopen(&self, id: &AttentionId, reason: &str, fresh: bool) -> Result<()> {
+        self.update_open(id, |item| {
+            item.payload["processing"] = false.into();
+            item.payload["last_error"] = reason.into();
+            if fresh && !item.options.iter().any(|o| o.id == "recover_fresh") {
+                item.options.push(AttentionOption {
+                    id: "recover_fresh".into(),
+                    label: "新建会话继续".into(),
+                    desc: Some("保留工作树和执行记录，原会话无法恢复时新建会话".into()),
+                });
+            }
+            Ok(())
+        })
+    }
+
     pub(super) fn new(store: Store, pushes: broadcast::Sender<Push>) -> Self {
         Self { store, pushes }
     }
@@ -208,12 +314,15 @@ impl Attention {
             .send(Push::AttentionAdded(Arc::new(item.clone())));
         Ok(item)
     }
-    fn read(conn: &rusqlite::Connection, id: &AttentionId) -> Result<AttentionItem> {
-        let value=conn.query_row("SELECT kind,team,task_id,assignment_id,session_id,payload,options,created_at,title,resolved_at,resolved_by,answer FROM attention WHERE id=?1",[seq_of(id.as_str())],|r|{
-            Ok((r.get::<_,String>(0)?,r.get::<_,Option<String>>(1)?,r.get::<_,Option<i64>>(2)?,r.get::<_,Option<i64>>(3)?,r.get::<_,Option<i64>>(4)?,r.get::<_,String>(5)?,r.get::<_,String>(6)?,r.get::<_,String>(7)?,r.get::<_,String>(8)?,r.get::<_,Option<String>>(9)?,r.get::<_,Option<String>>(10)?,r.get::<_,Option<String>>(11)?))
+    pub(crate) fn read(conn: &rusqlite::Connection, id: &AttentionId) -> Result<AttentionItem> {
+        let value=conn.query_row("SELECT kind,team,task_id,assignment_id,session_id,payload,options,created_at,title,resolved_at,resolved_by,answer,close_reason FROM attention WHERE id=?1",[seq_of(id.as_str())],|r|{
+            Ok((r.get::<_,String>(0)?,r.get::<_,Option<String>>(1)?,r.get::<_,Option<i64>>(2)?,r.get::<_,Option<i64>>(3)?,r.get::<_,Option<i64>>(4)?,r.get::<_,String>(5)?,r.get::<_,String>(6)?,r.get::<_,String>(7)?,r.get::<_,String>(8)?,r.get::<_,Option<String>>(9)?,r.get::<_,Option<String>>(10)?,r.get::<_,Option<String>>(11)?,r.get::<_,Option<String>>(12)?))
         }).optional()?.ok_or_else(||Error::NotFound(format!("待处理项 {id}")))?;
         let resolution = if let Some(at) = value.9 {
             Some(Resolution {
+                reason: serde_json::from_value(
+                    value.12.unwrap_or_else(|| "resolved".into()).into(),
+                )?,
                 at,
                 by: value.10.unwrap_or_default(),
                 answer: serde_json::from_str(value.11.as_deref().unwrap_or("{}"))?,
@@ -279,19 +388,18 @@ impl Attention {
                     return Err(Error::InvalidParams("请选择选项或填写问题答案".into()));
                 }
             }
-            let at = chrono::Utc::now().to_rfc3339();
-            tx.execute("UPDATE attention SET resolved_at=?1,resolved_by=?2,answer=?3 WHERE id=?4 AND resolved_at IS NULL",params![at,by,serde_json::to_string(&answer)?,seq_of(id.as_str())])?;
-            item.resolution = Some(Resolution {
-                by: by.into(),
-                at,
+            let card = Self::close_on(
+                &tx,
+                &mut item,
+                by,
                 answer,
-            });
-            hook(&tx, &item)?;
-            tx.execute(
-                "INSERT INTO attention_events(kind,item) VALUES(?,?)",
-                params!["attention/resolved", serde_json::to_string(&item)?],
+                if expire {
+                    CloseReason::SessionEnded
+                } else {
+                    CloseReason::Resolved
+                },
             )?;
-            let card = item.append_card(&tx)?;
+            hook(&tx, &item)?;
             tx.commit()?;
             if let Some(card) = card {
                 let _ = self.pushes.send(Push::SessionEvent(Arc::new(card)));
@@ -303,6 +411,33 @@ impl Attention {
             .send(Push::AttentionResolved(Arc::new(item.clone())));
         Ok(item)
     }
+    pub(crate) fn close_on(
+        tx: &rusqlite::Connection,
+        item: &mut AttentionItem,
+        by: &str,
+        answer: Answer,
+        reason: CloseReason,
+    ) -> Result<Option<crate::event::SessionEvent>> {
+        if let Some(payload) = item.payload.as_object_mut() {
+            payload.remove("processing");
+            payload.remove("last_error");
+        }
+        let at = chrono::Utc::now().to_rfc3339();
+        tx.execute("UPDATE attention SET resolved_at=?1,resolved_by=?2,answer=?3,payload=?5,close_reason=?6 WHERE id=?4 AND resolved_at IS NULL",params![at,by,serde_json::to_string(&answer)?,seq_of(item.id.as_str()),item.payload.to_string(),serde_json::to_value(reason)?.as_str()])?;
+        item.resolution = Some(Resolution {
+            reason,
+            by: by.into(),
+            at,
+            answer,
+        });
+
+        tx.execute(
+            "INSERT INTO attention_events(kind,item) VALUES(?,?)",
+            params!["attention/resolved", serde_json::to_string(&item)?],
+        )?;
+        let card = item.append_card(tx)?;
+        Ok(card)
+    }
     pub fn cursor(&self) -> Result<u64> {
         Ok(self.store.conn().query_row(
             "SELECT coalesce(max(seq),0) FROM attention_events",
@@ -313,7 +448,7 @@ impl Attention {
     pub fn events_after(&self, cursor: u64) -> Result<Vec<(u64, String, serde_json::Value)>> {
         let conn = self.store.conn();
         let rows = conn
-            .prepare("SELECT seq,kind,item FROM attention_events WHERE seq>? ORDER BY seq")?
+            .prepare("SELECT seq,kind,item FROM attention_events WHERE seq>? AND json_extract(item,'$.kind') NOT IN ('plan_approval','plan_tampered') ORDER BY seq")?
             .query_map([cursor as i64], |r| {
                 Ok((
                     r.get::<_, i64>(0)? as u64,

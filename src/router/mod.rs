@@ -42,7 +42,8 @@ pub struct SessionInfo {
     pub id: SessionId,
     pub team: TeamId,
     pub member: MemberId,
-    pub instance: Option<u32>,
+    pub status: SessionStatus,
+    pub reopen_blocked: bool,
     pub task: Option<TaskId>,
     /// 当前(或最近一次)服务的分派。
     pub assignment: Option<AssignmentId>,
@@ -63,6 +64,13 @@ pub struct SessionInfo {
     pub turn: TurnState,
     /// 最新 seq,即 `session:<id>` 资源的当前游标。
     pub last_seq: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionStatus {
+    Active,
+    Closed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -156,7 +164,7 @@ impl Router {
     pub fn push(&self, push: Push) {
         let _ = self.pushes.send(push);
     }
-    fn operation(&self, id: &SessionId) -> Arc<tokio::sync::Mutex<()>> {
+    pub(crate) fn operation(&self, id: &SessionId) -> Arc<tokio::sync::Mutex<()>> {
         self.operations
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -217,10 +225,10 @@ impl Router {
             .transpose()?;
         let conn = self.store.conn();
         let mut stmt = conn.prepare(
-            "SELECT s.id,s.team,s.member,s.instance,s.task_id,s.role,s.taken_over,s.title,
+            "SELECT s.id,s.team,s.member,CASE WHEN s.role='direct' AND s.task_id IS NULL THEN s.user_closed ELSE s.closed_at IS NOT NULL END,s.task_id,s.role,s.taken_over,s.title,
                     s.created_at,s.updated_at,s.activity,s.turn,s.last_seq,t.driver,
                     (SELECT id FROM assignments WHERE session_id=s.id ORDER BY id DESC LIMIT 1),
-                    s.cwd,s.settings
+                    s.cwd,s.settings,EXISTS(SELECT 1 FROM members_with_unfinished_assignments b WHERE b.team=s.team AND b.member=s.member)
              FROM sessions s LEFT JOIN tasks t ON t.id=s.task_id
              WHERE (?1 IS NULL OR s.team=?1) AND (?2 IS NULL OR s.task_id=?2)
                AND s.id BETWEEN ?3 AND ?4 ORDER BY s.id DESC LIMIT ?5",
@@ -240,7 +248,12 @@ impl Router {
                 id,
                 team: TeamId::from(row.get::<_, String>(1)?),
                 member: MemberId::from(row.get::<_, String>(2)?),
-                instance: row.get(3)?,
+                status: if row.get::<_, bool>(3)? {
+                    SessionStatus::Closed
+                } else {
+                    SessionStatus::Active
+                },
+                reopen_blocked: row.get(17)?,
                 task: row.get::<_, Option<i64>>(4)?.map(TaskId::from_seq),
                 role: serde_json::from_value(serde_json::Value::String(row.get(5)?))?,
                 taken_over: row.get(6)?,
@@ -278,7 +291,9 @@ impl Router {
         Ok(sessions)
     }
     pub fn rename_session(&self, id: &SessionId, title: &str) -> Result<SessionInfo> {
-        self.get_session(id)?;
+        if self.get_session(id)?.status == SessionStatus::Closed {
+            return Err(Error::InvalidState("该会话已关闭".into()));
+        }
         self.store.conn().execute(
             "UPDATE sessions SET title=?1,updated_at=?2 WHERE id=?3",
             params![title, chrono::Utc::now().to_rfc3339(), seq_of(id.as_str())],
@@ -400,7 +415,9 @@ impl Router {
     pub async fn prompt(&self, session: &SessionId, prompt: Prompt) -> Result<()> {
         let op = self.operation(session);
         let _guard = op.lock().await;
-        self.get_session(session)?;
+        if self.get_session(session)?.status == SessionStatus::Closed {
+            return Err(Error::InvalidState("该会话已关闭".into()));
+        }
         if !self.host.is_running(session) {
             return Err(Error::NotFound(format!("会话 {session} 的实例未运行")));
         }
@@ -443,7 +460,7 @@ impl Router {
             }
             let next: Option<(i64, String,i64)> = tx
                 .query_row(
-                    "SELECT id,coalesce(batch_prompt,prompt),generation FROM session_prompts WHERE session_id=?1 AND state='queued' AND generation=(SELECT generation FROM sessions WHERE id=?1) ORDER BY id LIMIT 1",
+                    "SELECT id,coalesce(batch_prompt,prompt),generation FROM session_prompts WHERE session_id=?1 AND state='queued' AND generation=(SELECT generation FROM sessions WHERE id=?1) AND (json_extract(coalesce(batch_prompt,prompt),'$.source')<>'system' OR NOT EXISTS(SELECT 1 FROM board_held_sessions WHERE id=?1) OR EXISTS(SELECT 1 FROM board_cards WHERE curation_session=?1 AND current=1 AND curation_state='running')) ORDER BY id LIMIT 1",
                     [seq_of(session.as_str())],
                     |r| Ok((r.get(0)?, r.get(1)?,r.get(2)?)),
                 )
@@ -701,7 +718,7 @@ impl Router {
         }
         let conn = self.store.conn();
         let tx = conn.unchecked_transaction()?;
-        tx.execute("UPDATE sessions SET closed_at=?1,mcp_token_hash=NULL,turn='idle',turn_source=NULL,merge_boundary=1,activity=NULL WHERE id=?2",params![chrono::Utc::now().to_rfc3339(),seq_of(session.as_str())])?;
+        tx.execute("UPDATE sessions SET closed_at=coalesce(closed_at,?1),mcp_token_hash=NULL,turn='idle',turn_source=NULL,merge_boundary=1,activity=NULL WHERE id=?2",params![chrono::Utc::now().to_rfc3339(),seq_of(session.as_str())])?;
         tx.execute(
             "UPDATE session_prompts SET state='fenced',reason='会话取消或关闭' WHERE session_id=?1 AND state IN ('pending','queued')",
             [seq_of(session.as_str())],
@@ -713,8 +730,55 @@ impl Router {
         self.push(Push::SessionsChanged(Arc::new(info)));
         Ok(())
     }
+    pub(crate) fn seal_session(
+        &self,
+        session: &SessionId,
+        validate: impl FnOnce(&rusqlite::Connection) -> Result<()>,
+    ) -> Result<()> {
+        let id = crate::ids::parse_seq(session.as_str(), SessionId::PREFIX)?;
+        let conn = self.store.conn();
+        let tx = conn.unchecked_transaction()?;
+        validate(&tx)?;
+        let active = tx.query_row(
+            "SELECT turn<>'idle' FROM sessions WHERE id=?",
+            [id],
+            |row| row.get::<_, bool>(0),
+        )?;
+        let mut pushes = Vec::new();
+        if active {
+            let event = Self::append_event(
+                &tx,
+                session,
+                Source::System,
+                None,
+                EventPayload::TurnCompleted {
+                    reason: CompletionReason::Interrupted,
+                    error: None,
+                },
+            )?;
+            pushes.push(Push::SessionEvent(Arc::new(event)));
+        }
+        tx.execute(
+            "UPDATE sessions SET user_closed=1, closed_at=coalesce(closed_at,?2), updated_at=?2,
+             generation=generation+CASE WHEN user_closed=0 THEN 1 ELSE 0 END, mcp_token_hash=NULL,
+             turn='idle',turn_id=NULL,turn_source=NULL,merge_boundary=1,activity=NULL WHERE id=?1",
+            params![id, chrono::Utc::now().to_rfc3339()],
+        )?;
+        tx.execute(
+            "UPDATE session_prompts SET state='fenced',reason='用户关闭了会话'
+             WHERE session_id=? AND state IN ('pending','queued','in_flight')",
+            [id],
+        )?;
+        self.commit_with_pushes(tx, pushes)?;
+        drop(conn);
+        self.push(Push::SessionsChanged(Arc::new(self.get_session(session)?)));
+        Ok(())
+    }
+
     pub fn set_taken_over(&self, session: &SessionId, taken_over: bool) -> Result<SessionInfo> {
-        self.get_session(session)?;
+        if self.get_session(session)?.status == SessionStatus::Closed {
+            return Err(Error::InvalidState("该会话已关闭".into()));
+        }
         self.store.conn().execute(
             "UPDATE sessions SET taken_over=?1 WHERE id=?2",
             params![taken_over, seq_of(session.as_str())],

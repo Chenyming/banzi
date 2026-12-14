@@ -85,7 +85,7 @@
 |---|---|---|---|
 | `attention_ref` | daemon | `attention_id`: string、`kind`: AttentionKind、`summary`: string、`status`: `pending` \| `resolved`、`resolution?`: `{ "by": string, "at": string, "choice": string }` | 在会话流中定位待处理项及其处理结果；详细载荷由 `attention/list` 提供 |
 
-- `AttentionKind`：`permission` \| `question` \| `plan_approval` \| `merge_proposal` \| `capability_dispatch` \| `access_request` \| `memory_proposal` \| `plan_modified`。
+- `AttentionKind`：`permission` \| `question` \| `merge_proposal` \| `capability_dispatch` \| `access_request` \| `memory_proposal`（已移除 `plan_approval` 与 `plan_modified`）。
 
 ### 3.5 banzi 编排原生事件
 
@@ -93,7 +93,7 @@
 
 | `type` | 产生方 | 字段 | 说明 |
 |---|---|---|---|
-| `assignment_brief` | daemon | `assignment_id`: string、`brief`: string、`criteria?`: string、`result_format?`: string、`workdir`: string、`plan_path`: string、`continue_of?`: string | 成员会话开头注入的分派说明卡片 |
+| `assignment_brief` | daemon | `assignment_id`: string、`brief`: string、`criteria?`: string、`result_format?`: string、`workdir`: string、`continue_of?`: string | 成员会话开头注入的分派说明卡片（已移除 `plan_path`） |
 | `member_report` | daemon | `assignment_id`: string、`request_id?`: string、`generation`: uint64、`status`: `progress` \| `blocked` \| `done` \| `failed`、`summary`: string、`result?`: any、`artifacts?`: string[] | 成员调用统一 `report_task` 工具并通过强校验（`request_id` 归属、`generation` 围栏与共享区 `artifacts` 路径）后生成的结构化结果卡片 |
 | `delegate_envelope_updated` | daemon | `request_id`: string、`from_member`: string、`from_assignment`: string、`kind?`: string、`summary`: string、`status`: `open` \| `awaiting_dispatch` \| `dispatched` \| `completed` \| `failed` \| `timeout` \| `cancelled` \| `interrupted`、`executor_member?`: string、`executor_assignment?`: string、`refs?`: string[]、`artifacts?`: string[]、`log_path?`: string | 成员调用统一 `request_delegate` 生成任务板信封及其编排、执行、回传的状态推进卡片 |
 | `delivery_state_changed` | daemon | `delivery_id`: string、`session_id`: string、`assignment_id?`: string、`generation`: uint64、`turn_id?`: string、`state`: `pending` \| `queued` \| `in_flight` \| `acknowledged` \| `uncertain` \| `fenced`、`reason?`: string | 与账本同事务提交。进入 `in_flight` 起必须携带目标 `turn_id`；人工核查结论写入 `reason`。客户端按投递 ID 展示当前状态 |
