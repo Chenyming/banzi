@@ -34,6 +34,7 @@ fn main() {
         "package.json",
         "package-lock.json",
         "package-runtime.py",
+        "bundle-runtime.mjs",
         "licenses",
     ] {
         println!("cargo:rerun-if-changed=adapters/banzi-pi/{input}");

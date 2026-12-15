@@ -85,6 +85,22 @@ impl Orchestrator {
                 .ok_or_else(|| Error::InvalidState("缺少目录".into()))?,
         )?;
         let cwd = self.assignment_cwd(&a)?;
+        if cwd.is_dir() {
+            let tree = worktree::capture_tree(&cwd, &self.index_scratch(), "HEAD", &[]).await?;
+            return crate::workspace::git::run_ok(
+                &cwd,
+                &[
+                    "diff",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--binary",
+                    &base,
+                    &tree,
+                    "--",
+                ],
+            )
+            .await;
+        }
         worktree::diff(&worktree::Worktree {
             repo: self.dirs.team_repo(&task.team),
             path: cwd,

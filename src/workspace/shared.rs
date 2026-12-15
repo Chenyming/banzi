@@ -44,36 +44,23 @@ pub fn checked_path(root: &Path, path: &Path) -> Result<std::path::PathBuf> {
     Ok(resolved)
 }
 
-pub fn artifact_dir(
-    task: &Path,
-    assignment: Option<&crate::ids::AssignmentId>,
-) -> Result<std::path::PathBuf> {
-    if let Some(a) = assignment {
-        crate::ids::parse_seq(a.as_str(), "a_")?;
+pub fn artifact_dir(task: &Path) -> Result<std::path::PathBuf> {
+    let root = task.canonicalize()?.join("artifacts");
+    match std::fs::create_dir(&root) {
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
+        result => result?,
     }
-    let mut root = task.canonicalize()?;
-    for part in std::iter::once("artifacts").chain(assignment.map(|a| a.as_str())) {
-        root.push(part);
-        match std::fs::create_dir(&root) {
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
-            result => result?,
-        }
-        if !std::fs::symlink_metadata(&root)?.is_dir() {
-            return Err(crate::Error::Denied(format!(
-                "交付目录必须为真实目录：{}",
-                root.display()
-            )));
-        }
+    if !std::fs::symlink_metadata(&root)?.is_dir() {
+        return Err(crate::Error::Denied(format!(
+            "交付目录必须为真实目录：{}",
+            root.display()
+        )));
     }
     Ok(root)
 }
 
-pub fn validate_artifact(
-    task: &Path,
-    assignment: Option<&crate::ids::AssignmentId>,
-    path: &Path,
-) -> Result<std::path::PathBuf> {
-    let root = artifact_dir(task, assignment)?;
+pub fn validate_artifact(task: &Path, path: &Path) -> Result<std::path::PathBuf> {
+    let root = artifact_dir(task)?;
     let resolved = checked_path(&root, path)?;
     let mut pending = vec![resolved.clone()];
     let mut visited = std::collections::HashSet::new();
@@ -100,10 +87,10 @@ mod tests {
     #[test]
     fn validates_nested_deliveries_and_rejects_escaping_links() {
         let dir = tempfile::tempdir().unwrap();
-        let root = artifact_dir(dir.path(), None).unwrap();
+        let root = artifact_dir(dir.path()).unwrap();
         std::fs::create_dir(root.join("reports")).unwrap();
         std::fs::write(root.join("reports/result"), "ok").unwrap();
-        let check = |path: &str| validate_artifact(dir.path(), None, Path::new(path));
+        let check = |path: &str| validate_artifact(dir.path(), Path::new(path));
         assert!(check("reports").is_ok());
         assert!(check("../reports").is_err());
         assert!(check("missing").is_err());

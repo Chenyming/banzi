@@ -18,6 +18,7 @@
 
 pub mod attention;
 pub mod delivery;
+mod diagnostics;
 pub mod snapshot;
 
 use crate::error::{Error, Result};
@@ -44,6 +45,7 @@ pub struct SessionInfo {
     pub member: MemberId,
     pub status: SessionStatus,
     pub reopen_blocked: bool,
+    pub mode_reason: Option<String>,
     pub task: Option<TaskId>,
     /// 当前(或最近一次)服务的分派。
     pub assignment: Option<AssignmentId>,
@@ -136,6 +138,7 @@ pub struct Router {
     operations: Mutex<HashMap<SessionId, Arc<tokio::sync::Mutex<()>>>>,
     pub(crate) delivery_recorder: std::sync::OnceLock<delivery::RecordDelivery>,
     stopping: std::sync::atomic::AtomicBool,
+    diagnostics: diagnostics::Turns,
 }
 
 impl Router {
@@ -148,6 +151,7 @@ impl Router {
             pushes,
             operations: Mutex::new(HashMap::new()),
             delivery_recorder: Default::default(),
+            diagnostics: Default::default(),
             stopping: std::sync::atomic::AtomicBool::new(false),
         }
     }
@@ -162,6 +166,11 @@ impl Router {
         self.pushes.subscribe()
     }
     pub fn push(&self, push: Push) {
+        if let Push::SessionEvent(event) = &push
+            && tracing::enabled!(tracing::Level::INFO)
+        {
+            self.diagnostics.observe(event);
+        }
         let _ = self.pushes.send(push);
     }
     pub(crate) fn operation(&self, id: &SessionId) -> Arc<tokio::sync::Mutex<()>> {
@@ -184,7 +193,11 @@ impl Router {
     /// 实例启动后再广播，确保客户端读到实际启动的设置和能力。
     pub async fn launch(&self, request: crate::host::LaunchRequest) -> Result<()> {
         let id = request.session.clone();
-        self.host.launch(request).await?;
+        let started = std::time::Instant::now();
+        tracing::info!(event="engine.launch",session_id=%id,team=%request.team,member=%request.instance.member,task_id=request.task.as_ref().map(TaskId::as_str));
+        let result = self.host.launch(request).await;
+        tracing::info!(event="engine.launch_result",session_id=%id,ok=result.is_ok(),error_code=result.as_ref().err().map(Error::code),elapsed_ms=started.elapsed().as_millis() as u64);
+        result?;
         self.push(Push::SessionsChanged(Arc::new(self.get_session(&id)?)));
         Ok(())
     }
@@ -228,7 +241,8 @@ impl Router {
             "SELECT s.id,s.team,s.member,CASE WHEN s.role='direct' AND s.task_id IS NULL THEN s.user_closed ELSE s.closed_at IS NOT NULL END,s.task_id,s.role,s.taken_over,s.title,
                     s.created_at,s.updated_at,s.activity,s.turn,s.last_seq,t.driver,
                     (SELECT id FROM assignments WHERE session_id=s.id ORDER BY id DESC LIMIT 1),
-                    s.cwd,s.settings,EXISTS(SELECT 1 FROM members_with_unfinished_assignments b WHERE b.team=s.team AND b.member=s.member)
+                    s.cwd,s.settings,(s.turn<>'idle' OR EXISTS(SELECT 1 FROM busy_member_sessions b WHERE b.team=s.team AND b.member=s.member)
+                        OR COALESCE((SELECT session_policy='new' FROM task_boards WHERE task_id=s.task_id),0)),s.mode_reason
              FROM sessions s LEFT JOIN tasks t ON t.id=s.task_id
              WHERE (?1 IS NULL OR s.team=?1) AND (?2 IS NULL OR s.task_id=?2)
                AND s.id BETWEEN ?3 AND ?4 ORDER BY s.id DESC LIMIT ?5",
@@ -254,6 +268,7 @@ impl Router {
                     SessionStatus::Active
                 },
                 reopen_blocked: row.get(17)?,
+                mode_reason: row.get(18)?,
                 task: row.get::<_, Option<i64>>(4)?.map(TaskId::from_seq),
                 role: serde_json::from_value(serde_json::Value::String(row.get(5)?))?,
                 taken_over: row.get(6)?,
@@ -413,6 +428,7 @@ impl Router {
     }
     /// 手动任务的 superagent 会丢弃系统提示并返回成功，避免接管与自动入队之间的竞态。
     pub async fn prompt(&self, session: &SessionId, prompt: Prompt) -> Result<()> {
+        tracing::info!(event="prompt.received",session_id=%session,source=?prompt.source);
         let op = self.operation(session);
         let _guard = op.lock().await;
         if self.get_session(session)?.status == SessionStatus::Closed {
@@ -447,7 +463,7 @@ impl Router {
         if self.is_stopping() {
             return Ok(());
         }
-        let (prompt, generation) = {
+        let (prompt, generation, id) = {
             let conn = self.store.conn();
             let tx = conn.unchecked_transaction()?;
             let state: String = tx.query_row(
@@ -515,9 +531,12 @@ impl Router {
                     Push::SessionEvent(Arc::new(start)),
                 ],
             )?;
-            (prompt, generation)
+            (prompt, generation, id)
         };
-        if let Err(error) = self.host.prompt_at(session, generation, prompt).await {
+        let started = std::time::Instant::now();
+        let result = self.host.prompt_at(session, generation, prompt).await;
+        tracing::info!(event="prompt.submitted", session_id=%session, generation, turn_id=%format_args!("t_{id}"),delivery_id=%format_args!("dl_{id}"),ok=result.is_ok(),elapsed_ms=started.elapsed().as_millis() as u64);
+        if let Err(error) = result {
             if self.is_current_generation(session, generation) {
                 self.finish_turn(session, None, StopReason::Error, Some(error.to_string()))?;
             }
@@ -541,11 +560,20 @@ impl Router {
             return Err(Error::InvalidParams("会话设置不能为空".into()));
         }
         let confirmed = self.host.set_config(session, &changes).await?;
+        let actual_mode = if changes.mode.is_some() {
+            self.host.effective_mode(session).await?
+        } else {
+            None
+        };
         let set_model = changes.model.is_some();
         let set_thinking = changes.thinking.is_some();
         let effective = Settings {
             model: confirmed.model.or(changes.model),
-            mode: confirmed.mode.or(changes.mode),
+            mode: actual_mode
+                .as_ref()
+                .map(|(name, _)| name.clone())
+                .or(confirmed.mode)
+                .or(changes.mode),
             thinking: confirmed.thinking.or(changes.thinking),
         };
         let event = {
@@ -574,6 +602,12 @@ impl Router {
                 "UPDATE sessions SET setting_overrides=json_patch(setting_overrides,?) WHERE id=?",
                 params![serde_json::to_string(&overrides)?, id],
             )?;
+            if let Some((_, reason)) = &actual_mode {
+                tx.execute(
+                    "UPDATE sessions SET mode_reason=? WHERE id=?",
+                    params![reason, id],
+                )?;
+            }
             let event = Self::append_event(
                 &tx,
                 session,
@@ -585,6 +619,9 @@ impl Router {
             event
         };
         self.push(Push::SessionEvent(Arc::new(event)));
+        if actual_mode.is_some() {
+            self.push(Push::SessionsChanged(Arc::new(self.get_session(session)?)));
+        }
         Ok(())
     }
     pub async fn cancel(&self, session: &SessionId) -> Result<()> {

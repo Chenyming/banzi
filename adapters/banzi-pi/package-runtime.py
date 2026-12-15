@@ -41,6 +41,22 @@ SEARCH_TOOLS = {
     ),
 }
 
+# 这些锁定的 SDK 从编译好的 JavaScript 加载。对应目录中的 TypeScript 供开发使用。
+TYPESCRIPT_SOURCE_DIRS = {
+    "@anthropic-ai/sdk": {"src"},
+    "@earendil-works/pi-coding-agent": {"examples"},
+    "@mistralai/mistralai": {"examples", "packages", "src", "tests"},
+    "openai": {"src"},
+    "zod": {"src"},
+}
+BUILD_ARTIFACTS = (
+    ".d.ts", ".d.cts", ".d.mts", ".js.map", ".mjs.map", ".cjs.map",
+    ".ts.map", ".cts.map", ".mts.map",
+)
+# 当前 Pi 锁文件只经类型工具链引用这些包。仍保留各包的许可及其他非代码资料。
+TYPE_SUPPORT_PACKAGES = {"@babel/runtime", "json-schema-to-ts", "ts-algebra"}
+JAVASCRIPT = {".js", ".mjs", ".cjs"}
+
 
 def sha256(path):
     digest = hashlib.sha256()
@@ -92,15 +108,56 @@ def runtime_files(archive, source, files):
     raise ValueError(f"运行包缺少 {missing}")
 
 
-def add_tree(archive, path, prefix):
+def export_uses_dist_es(target, conditions):
+    if isinstance(target, str):
+        return target.startswith("./dist-es/")
+    if isinstance(target, list):
+        return any(export_uses_dist_es(entry, conditions) for entry in target)
+    if isinstance(target, dict):
+        for condition, entry in target.items():
+            if condition in conditions:
+                return export_uses_dist_es(entry, conditions)
+    return False
+
+
+def uses_aws_dist_es(package_json):
+    exports = package_json.get("exports", {})
+    if not isinstance(exports, dict) or not all(key.startswith(".") for key in exports):
+        exports = {".": exports}
+    return any(
+        export_uses_dist_es(target, {"node", "node-addons", "module-sync", "default", mode})
+        for target in exports.values() for mode in ("import", "require")
+    )
+
+
+def add_tree(archive, path, prefix, *, npm_package=None, bundled=False):
+    source_dirs = TYPESCRIPT_SOURCE_DIRS.get(npm_package, ())
+    omit_js = bundled or npm_package in TYPE_SUPPORT_PACKAGES
+    omit_dist_es = False
+    if npm_package and npm_package.startswith(("@aws-sdk/", "@smithy/")):
+        metadata = json.loads((path / "package.json").read_text())
+        omit_dist_es = (
+            metadata.get("main") == "./dist-cjs/index.js"
+            and not metadata.get("imports") and not metadata.get("bin")
+            and not uses_aws_dist_es(metadata)
+        )
     for root, dirs, files in os.walk(path):
         # 嵌套依赖也由 lockfile 逐个选择，避免混入构建机的原生可选模块。
         dirs[:] = sorted(d for d in dirs if d != "node_modules")
         for filename in sorted(files):
             src = Path(root) / filename
+            relative = src.relative_to(path)
+            if npm_package is not None and (
+                filename.endswith(BUILD_ARTIFACTS)
+                or (src.suffix in JAVASCRIPT and (
+                    omit_js or (omit_dist_es and relative.parts[0] == "dist-es")
+                ))
+                or (relative.parts[0] in source_dirs and src.suffix in {".ts", ".tsx", ".mts", ".cts"})
+            ):
+                continue
             with src.open("rb") as stream:
                 stat = os.fstat(stream.fileno())
-                add_file(archive, str(prefix / src.relative_to(path)), stat.st_size, stream,
+                add_file(archive, str(prefix / relative), stat.st_size, stream,
                          executable=bool(stat.st_mode & 0o111))
 
 
@@ -124,6 +181,10 @@ def package(target, out):
     with tempfile.TemporaryDirectory(dir=CACHE.parent) as build:
         dist = Path(build) / "dist"
         subprocess.run(["npm", "run", "build", "--", "--outDir", str(dist)], cwd=HERE, check=True)
+        bundled = Path(build) / "bundled"
+        bundled_packages = set(json.loads(subprocess.check_output(
+            ["node", "bundle-runtime.mjs", str(HERE), str(bundled)], cwd=HERE,
+        )))
         archive_path = out / "pi.tar.gz"
         with archive_path.open("wb") as raw, \
                 gzip.GzipFile(filename="", fileobj=raw, mode="wb", mtime=0, compresslevel=3) as gz, \
@@ -153,7 +214,10 @@ def package(target, out):
                 path = HERE / name
                 if not (path / "package.json").is_file():
                     raise ValueError(f"缺少 {name}，请运行 npm --prefix adapters/banzi-pi ci")
-                add_tree(archive, path, Path(name))
+                add_tree(archive, path, Path(name), npm_package=name.rsplit("node_modules/", 1)[-1],
+                         bundled=name in bundled_packages)
+                if name in bundled_packages:
+                    add_tree(archive, bundled / name, Path(name))
     (out / "pi.sha256").write_text(sha256(archive_path))
 
 

@@ -47,13 +47,13 @@ mod curation;
 mod db;
 mod decision;
 mod devices;
-mod dispatch_role;
 pub mod limits;
 mod merge_flow;
 pub mod ops;
 pub mod policy;
 pub mod prompts;
 pub mod recovery;
+mod schedule_log;
 mod sessions;
 pub mod task;
 mod task_flow;
@@ -115,8 +115,7 @@ pub struct Orchestrator {
     runtime: Mutex<Runtime>,
     pub(crate) self_ref: std::sync::OnceLock<std::sync::Weak<Self>>,
     flushing_wakes: tokio::sync::Mutex<()>,
-    submitting_assignment: std::sync::Mutex<()>,
-    scheduling: tokio::sync::Mutex<()>,
+    scheduling: tokio::sync::Mutex<schedule_log::ScheduleLog>,
     launching: tokio::sync::Mutex<()>,
     merging: tokio::sync::Mutex<()>,
     memory_decisions: tokio::sync::Mutex<()>,
@@ -130,6 +129,9 @@ impl Orchestrator {
         let team = config.team(team)?;
         let (_, agent) = config.global.agent_for(team, member.as_str())?;
         let instructions = match team.member(member.as_str()) {
+            Some(m) if m.role == Some(crate::config::MemberRole::MemoryCurator) => {
+                return Ok(prompts::MEMORY_CURATOR_PROMPT.into());
+            }
             Some(m) => prompts::member_system_prompt(
                 team,
                 m,
@@ -216,6 +218,12 @@ impl Orchestrator {
         let outcome = self
             .config
             .publish(crate::workspace::managed::load(&self.dirs));
+        tracing::info!(
+            event = "config.reload",
+            generation = outcome.generation,
+            ok = outcome.ok,
+            broken_teams = outcome.broken_teams.len()
+        );
         if outcome.ok {
             self.notifier.reload(&self.config.current().global.notify);
         }
@@ -249,8 +257,7 @@ impl Orchestrator {
             runtime: Mutex::new(Runtime::default()),
             self_ref: std::sync::OnceLock::new(),
             flushing_wakes: Default::default(),
-            submitting_assignment: std::sync::Mutex::new(()),
-            scheduling: tokio::sync::Mutex::new(()),
+            scheduling: Default::default(),
             reloading: std::sync::Mutex::new(()),
             launching: tokio::sync::Mutex::new(()),
             merging: tokio::sync::Mutex::new(()),
@@ -382,6 +389,7 @@ impl Orchestrator {
         _caller: Caller,
         _params: SendMessageParams,
     ) -> Result<String> {
+        Self::require_me(&_caller)?;
         self.send_message_flow(_caller, _params).await
     }
 
@@ -390,6 +398,7 @@ impl Orchestrator {
         _caller: Caller,
         _params: AssignmentRef,
     ) -> Result<AssignmentInfo> {
+        Self::require_me(&_caller)?;
         self.cancel_assignment_flow(_caller, _params.assignment)
             .await
     }
@@ -431,17 +440,17 @@ impl Orchestrator {
         self.assignment_diff(_caller, _params.assignment).await
     }
 
-    /// 合并(R-WS-5)。调用方是我:直接执行([`Self::run_merge`])。调用方是 superagent:
-    /// 这就是 `propose_merge`,新建 `MergeConfirm` 待处理项,任务 → WaitingForMe,立即返回;
-    /// 我确认后执行,结果以唤醒消息告知 superagent。
+    /// 用户手动触发合并(R-WS-5)。
     /// 前提:成员分支属于本任务、无活动执行且尚未合并。
     pub async fn merge(&self, _caller: Caller, _params: MergeParams) -> Result<()> {
+        Self::require_me(&_caller)?;
         self.merge_flow(_caller, _params).await
     }
 
     /// 结束任务(R-TASK-6):有未终态的分派时返回 `InvalidState`。结束后:保留工作树和草稿、
     /// 结束 superagent 会话、生成 transcript.md(2b)、触发记忆管理员(3)、调度排队的任务。
     pub async fn finish(&self, _caller: Caller, _params: FinishParams) -> Result<TaskInfo> {
+        Self::require_me(&_caller)?;
         self.end_task_flow(
             _caller,
             _params
@@ -454,6 +463,7 @@ impl Orchestrator {
     }
 
     pub async fn fail(&self, _caller: Caller, _params: FailParams) -> Result<TaskInfo> {
+        Self::require_me(&_caller)?;
         self.end_task_flow(
             _caller,
             _params
@@ -641,7 +651,17 @@ impl Orchestrator {
             .await?;
             return Ok(());
         }
-        if text_only && let Some(assignment) = info.assignment {
+        if let Some(task) = &info.task
+            && self.task_info(task)?.state.is_terminal()
+        {
+            return Err(crate::Error::InvalidState(
+                "任务已结束，会话仅供回看".into(),
+            ));
+        }
+        if text_only
+            && let Some(assignment) = info.assignment
+            && !self.assignment_info(&assignment)?.state.is_terminal()
+        {
             return self
                 .send_message(
                     _caller,

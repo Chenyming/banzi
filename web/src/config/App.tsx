@@ -1,4 +1,6 @@
 import {
+  AlertTriangle,
+  CheckCircle2,
   FileCode,
   FileText,
   FolderKanban,
@@ -9,6 +11,7 @@ import {
   Save,
   ShieldCheck,
   SlidersHorizontal,
+  X,
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
@@ -21,6 +24,7 @@ import {
   applyDraftBatch,
   applyDraftEdit,
   asRecord,
+  copiedMemoryChanges,
   FILE_TYPE_NAMES,
   fileLabel,
   fileStem,
@@ -128,6 +132,8 @@ export default function ConfigApp() {
   const { theme, setTheme, resolved } = useTheme()
   const [showNav, setShowNav] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [pending, setPending] = useState(false)
+  const [readVersion, setReadVersion] = useState(0)
   const [catalog, setCatalog] = useState<Catalog>({ version: '', directory: '', files: ['config.toml'], team_files: {} })
   const [globalSnapshot, setGlobalSnapshot] = useState<Record<string, unknown>>({})
   const [parentTeamSnapshot, setParentTeamSnapshot] = useState<Record<string, unknown>>({})
@@ -207,13 +213,23 @@ export default function ConfigApp() {
   const [newError, setNewError] = useState<string>()
 
   const formRef = useRef<HTMLDivElement>(null)
+  const bodyRef = useRef<HTMLDivElement>(null)
   const openNavRef = useRef<HTMLButtonElement>(null)
 
   const teams = useMemo(() => Object.keys(catalog.team_files), [catalog.team_files])
   const kind = typeOfFile(doc.file)
 
+  useEffect(() => {
+    bodyRef.current?.scrollTo(0, 0)
+  }, [doc.file, doc.raw, globalTab, teamTab])
+
+  useEffect(() => {
+    if (error || (checkResult && !checkResult.ok)) bodyRef.current?.scrollTo(0, 0)
+  }, [error, checkResult])
+
   const run = useCallback(async (fn: () => Promise<void>, inDialog = false) => {
     setBusy(true)
+    if (!inDialog) setError(undefined)
     try {
       await fn()
     } catch (err) {
@@ -235,6 +251,7 @@ export default function ConfigApp() {
 
   const installDoc = useCallback(
     (file: string, previous: string | null, res: DocResponse, dirty: boolean) => {
+      setReadVersion(version => version + 1)
       setDoc({
         file,
         previous,
@@ -277,9 +294,19 @@ export default function ConfigApp() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  // “添加”输入框与无效的数字、JSON 暂时只存在于控件中，不能当成已经保存。
+  function pendingField() {
+    return formRef.current?.querySelector<HTMLInputElement | HTMLTextAreaElement>(
+      '[data-pending], [aria-invalid="true"]',
+    )
+  }
+  useEffect(() => {
+    setPending(!!pendingField())
+  }, [doc, globalTab, teamTab])
+
   useEffect(() => {
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
-      if (doc.dirty) {
+      if (doc.dirty || pendingField()) {
         e.preventDefault()
         e.returnValue = ''
       }
@@ -290,6 +317,10 @@ export default function ConfigApp() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault()
+        if (!newOpen && !showNav && !e.repeat) document.getElementById('save-file')?.click()
+      }
       if (e.key === 'Escape' && !newOpen && showNav) {
         setShowNav(false)
         requestAnimationFrame(() => openNavRef.current?.focus())
@@ -300,19 +331,29 @@ export default function ConfigApp() {
   }, [newOpen, showNav])
 
   function canLeave(): boolean {
-    return !doc.dirty || window.confirm('放弃当前文件未保存的修改？')
+    return (!doc.dirty && !pendingField()) || window.confirm('放弃当前文件未保存的修改？')
   }
 
   function formInputsValid(): boolean {
     const bad = formRef.current?.querySelector<HTMLInputElement | HTMLTextAreaElement>(':invalid')
     if (bad) {
+      bad.closest('details')?.setAttribute('open', '')
       bad.reportValidity()
+      return false
+    }
+    const unfinished = pendingField()
+    if (unfinished) {
+      unfinished.closest('details')?.setAttribute('open', '')
+      unfinished.focus()
+      toast.warning('还有未添加的内容，请先点击添加或清空输入框。')
       return false
     }
     return true
   }
 
   const handleChange = useCallback((path: PathPart[], value: unknown, rawLiteral: string | null) => {
+    setCheckResult(null)
+    setError(undefined)
     setDoc((current) => {
       const { data, changes } = applyDraftEdit(current.data, current.changes, {
         path,
@@ -324,6 +365,8 @@ export default function ConfigApp() {
   }, [])
 
   const handleBatchChange = useCallback((edits: DraftEdit[]) => {
+    setCheckResult(null)
+    setError(undefined)
     setDoc((current) => {
       const { data, changes } = applyDraftBatch(current.data, current.changes, edits)
       return { ...current, data, changes, dirty: true }
@@ -358,6 +401,12 @@ export default function ConfigApp() {
 
   function handleSave() {
     if (!doc.raw && !formInputsValid()) return
+    if (!doc.raw && (kind === 'team' || kind === 'blueprint') && !String(asRecord(doc.data.repo).url ?? '').trim()) {
+      setTeamTab('roots')
+      setError('请先填写受管仓库地址。')
+      requestAnimationFrame(() => formRef.current?.querySelector<HTMLInputElement>('input')?.focus())
+      return
+    }
     void run(async () => {
       const res = await api<DocResponse>('save', {
         file: doc.file,
@@ -377,7 +426,8 @@ export default function ConfigApp() {
       })
       setError(undefined)
       setCheckResult(res.check ?? null)
-      toast.success(`已保存 ${doc.file}`)
+      if (res.check && !res.check.ok) toast.warning('文件已写入，磁盘配置仍有错误')
+      else toast.success(`已保存 ${doc.file}`)
       await loadIndex()
     })
   }
@@ -396,6 +446,7 @@ export default function ConfigApp() {
       setError(undefined)
       const res = await api<CheckResult>('check')
       setCheckResult(res)
+      bodyRef.current?.scrollTo(0, 0)
     })
   }
 
@@ -448,6 +499,7 @@ export default function ConfigApp() {
           const srcDoc = await api<DocResponse>('read', { file: source })
           if (!srcDoc.exists || srcDoc.error) throw new Error(srcDoc.error ?? '来源文件已被移除')
           base = srcDoc.text
+          changes.push(...copiedMemoryChanges(asRecord(srcDoc.data), name))
           if (typeOfFile(source) === 'team' && srcDoc.data && typeof srcDoc.data.name === 'string') {
             const prefix = `teams/${srcDoc.data.name}.templates.d/`
             let i = Array.isArray(srcDoc.data.templates) ? srcDoc.data.templates.length : 0
@@ -495,8 +547,8 @@ export default function ConfigApp() {
   ]
 
   const teamTabItems: { id: TeamTab; label: string; count?: number }[] = [
-    { id: 'basic', label: '基本与带队人' },
-    { id: 'roots', label: '外部目录', count: Object.keys(asRecord(doc.data.roots)).length },
+    { id: 'basic', label: '基本与角色' },
+    { id: 'roots', label: '仓库与外部目录', count: Object.keys(asRecord(doc.data.roots)).length },
     { id: 'members', label: '成员', count: Array.isArray(doc.data.members) ? doc.data.members.length : 0 },
     {
       id: 'tools',
@@ -512,8 +564,8 @@ export default function ConfigApp() {
     },
   ]
 
-  const statusText = doc.dirty ? '有未保存修改' : doc.previous === null ? '新文件' : '已保存'
-  const statusTone = doc.dirty ? 'warning' : doc.previous === null ? 'brand' : 'success'
+  const statusText = pending ? '输入未完成' : doc.dirty ? '有未保存修改' : doc.previous === null ? '新文件' : '已保存'
+  const statusTone = pending || doc.dirty ? 'warning' : doc.previous === null ? 'brand' : 'success'
   const pageTitle = kind === 'global' ? '全局配置' : `${FILE_TYPE_NAMES[kind]} · ${fileStem(doc.file)}`
 
   return (
@@ -554,6 +606,7 @@ export default function ConfigApp() {
                   >
                     <FileIcon kind={groupKind} />
                     <span className="file-label">{fileLabel(file)}</span>
+                    {file === doc.file && (doc.dirty || pending) && <span className="right dirty-dot" aria-label="未保存" />}
                   </button>
                 ))}
               </div>
@@ -597,7 +650,7 @@ export default function ConfigApp() {
           </Button>
         </div>
 
-        <header className="page-header">
+        <header className="page-header config-header">
           <div className="stack config-page-heading">
             <div className="row wrap">
               <h1 id="title">{pageTitle}</h1>
@@ -610,15 +663,19 @@ export default function ConfigApp() {
             </code>
           </div>
           <div className="row wrap">
-            <Button variant="outline" onClick={handleReread} disabled={busy}>
-              <RefreshCw size={15} /> 从磁盘重读
+            <Button variant="outline" aria-label="从磁盘重读" title="从磁盘重读" onClick={handleReread} disabled={busy}>
+              <RefreshCw size={15} /> <span>从磁盘重读</span>
             </Button>
             <Button
+              id="save-file"
               variant="primary"
+              aria-label="保存文件"
+              aria-keyshortcuts="Control+S Meta+S"
+              title="保存文件（⌘S / Ctrl+S）"
               onClick={handleSave}
-              disabled={busy || (!doc.dirty && doc.previous !== null)}
+              disabled={busy || (!doc.dirty && !pending && doc.previous !== null)}
             >
-              <Save size={15} /> 保存文件
+              <Save size={15} /> <span>保存文件</span>
             </Button>
           </div>
         </header>
@@ -631,6 +688,7 @@ export default function ConfigApp() {
                   key={item.id}
                   type="button"
                   role="tab"
+                  disabled={busy}
                   aria-selected={globalTab === item.id}
                   data-state={globalTab === item.id ? 'active' : 'inactive'}
                   onClick={() => {
@@ -650,6 +708,7 @@ export default function ConfigApp() {
                   key={item.id}
                   type="button"
                   role="tab"
+                  disabled={busy}
                   aria-selected={teamTab === item.id}
                   data-state={teamTab === item.id ? 'active' : 'inactive'}
                   onClick={() => {
@@ -677,7 +736,7 @@ export default function ConfigApp() {
           </div>
         </div>
 
-        <div className="page-body stack">
+        <div className="page-body stack" ref={bodyRef}>
           <div className="stack config-body">
             <Problem message={error} />
             {checkResult && (
@@ -686,9 +745,17 @@ export default function ConfigApp() {
                 className={`notice validation-banner ${checkResult.ok ? '' : 'failed'}`}
                 aria-live="polite"
               >
-                {checkResult.ok
-                  ? '磁盘配置检查通过。'
-                  : `磁盘配置需要修正\n${checkResult.errors.join('\n')}`}
+                {checkResult.ok ? <CheckCircle2 size={17} /> : <AlertTriangle size={17} />}
+                <div className="min-zero">
+                  <strong>{checkResult.ok ? '磁盘配置检查通过' : `磁盘配置有 ${checkResult.errors.length} 项问题`}</strong>
+                  {(doc.dirty || pending) && <p>本次检查不包含未保存的草稿。</p>}
+                  {checkResult.errors.map((message, i) => <p key={i}>{message}</p>)}
+                  {checkResult.ok && !doc.dirty && !pending && kind !== 'blueprint' &&
+                    <p>运行中的服务需在 Web 点击「重载配置」或执行 <code>banzi reload</code>。修改监听地址或套接字后请重启服务。</p>}
+                  {checkResult.ok && !doc.dirty && !pending && kind === 'blueprint' &&
+                    <p>项目组模板仅用于新建项目组，不会改变正在运行的项目组。</p>}
+                </div>
+                <IconButton label="关闭检查结果" onClick={() => setCheckResult(null)}><X size={15} /></IconButton>
               </section>
             )}
             {doc.raw ? (
@@ -696,15 +763,35 @@ export default function ConfigApp() {
                 id="raw"
                 className="mono raw-editor"
                 aria-label="TOML 源码"
+                readOnly={busy}
                 spellCheck={false}
                 value={doc.text}
                 onChange={(e) => {
+                  setCheckResult(null)
                   const nextText = e.target.value
                   setDoc((cur) => ({ ...cur, text: nextText, dirty: true }))
                 }}
               />
             ) : (
-              <div id="fields" ref={formRef}>
+              <div id="fields" ref={formRef} key={readVersion} inert={busy}
+                onInput={() => { setCheckResult(null); queueMicrotask(() => setPending(!!pendingField())) }}
+                onClickCapture={event => {
+                  if ((event.target as Element).closest('.config-item-summary[aria-expanded=true]') && pendingField() && !formInputsValid()) {
+                    event.stopPropagation()
+                  }
+                }}>
+                {kind === 'global' && globalTab === 'basic' && (!Object.keys(asRecord(doc.data.engines)).length || !Object.keys(asRecord(doc.data.agents)).length) && (
+                  <div className="card setup-guide row wrap">
+                    <div className="min-zero">
+                      <strong>配置第一个项目组</strong>
+                      <p className="muted small">先登记引擎，再定义 Agent。保存全局配置后，从左侧「新建」创建项目组。</p>
+                    </div>
+                    <div className="row wrap">
+                      <Button onClick={() => formInputsValid() && setGlobalTab('engines')}>登记引擎</Button>
+                      <Button onClick={() => formInputsValid() && setGlobalTab('agents')}>定义 Agent</Button>
+                    </div>
+                  </div>
+                )}
                 {kind === 'global' && (
                   <GlobalForm
                     tab={globalTab}
@@ -718,6 +805,7 @@ export default function ConfigApp() {
                 {(kind === 'team' || kind === 'blueprint') && (
                   <TeamForm
                     tab={teamTab}
+                    navigate={(tab) => { if (formInputsValid()) setTeamTab(tab) }}
                     data={doc.data}
                     global={globalSnapshot}
                     onChange={handleChange}
@@ -792,6 +880,7 @@ export default function ConfigApp() {
                   options={copySources}
                   change={setNewSource}
                 />
+                {newSource !== '__blank__' && <small className="field-help">将复制仓库地址、目录授权和模板。项目记忆与任务记录会指向新组，请核对路径后保存。</small>}
               </div>
             )}
 

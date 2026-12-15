@@ -47,26 +47,17 @@ fn schema_without_task<T: JsonSchema>() -> Value {
     schema
 }
 
-// superagent 的工具名。工具里叫 `finish_task` / `fail_task` / `propose_merge` / `cancel`,
-// 对应协议的 `tasks/finish` / `tasks/fail` / `tasks/merge` / `tasks/cancel_assignment`。
+// superagent 可查看看板、分派执行成员和请求用户协助。
 pub const GET_TEAM: &str = "get_team";
 pub const LIST_MEMBERS: &str = "list_members";
-pub const VALIDATE_BOARD: &str = "validate_board";
-pub const EDIT_BOARD: &str = "edit_board";
-pub const DISPATCH_CHOICE: &str = "dispatch_choice";
-pub const PROPOSE_CARD: &str = "propose_card";
+pub const ASSIGN_CARD: &str = "assign_card";
 pub const STATUS: &str = "status";
 pub const GET_RESULT: &str = "get_result";
-pub const SEND_MESSAGE: &str = "send_message";
 pub const ASK_ME: &str = "ask_me";
-pub const CANCEL_TOOL: &str = "cancel_tool";
-pub const CANCEL: &str = "cancel";
 pub const REQUEST_ACCESS: &str = "request_access";
 pub const DIFF: &str = "diff";
-pub const PROPOSE_MERGE: &str = "propose_merge";
-pub const FINISH_TASK: &str = "finish_task";
-pub const FAIL_TASK: &str = "fail_task";
 // 成员的工具名。
+pub const SOURCE_SNAPSHOT: &str = "create_source_snapshot";
 pub const REPORT: &str = "report_task";
 pub const REQUEST_DELEGATE: &str = "request_delegate";
 pub const TEAM_INFO: &str = "team_info";
@@ -77,46 +68,27 @@ pub const MEMORY_PROPOSE: &str = "memory_propose";
 
 pub fn superagent_tools() -> Vec<ToolSpec> {
     let mut tools = vec![
+        tool::<DispatchCardParams>(
+            ASSIGN_CARD,
+            "选择一个成员立即派发一张卡。填写待分派的 request_id 可沿用来源方说明；直接分派时填写 brief。执行成员忙时排队。",
+        ),
         no_args(GET_TEAM, "本项目组的路径、规则和任务目录。"),
         no_args(
             LIST_MEMBERS,
-            "成员名单:职责、外部目录权限、可用的命令工具、显式技能清单、当前是否空闲。用于核对任务所需能力。",
-        ),
-        tool::<ValidateBoard>(
-            VALIDATE_BOARD,
-            "只读检查已保存草稿，查看错误、警告和重排影响。",
-        ),
-        tool::<EditBoard>(
-            EDIT_BOARD,
-            "整批保存任务卡及依赖，随后按返回的 revision 发布。用 status 读取任务板。",
+            "成员名单:职责、外部目录权限、可用的命令工具、显式技能清单、可承接的能力。用于核对任务所需能力。",
         ),
         no_args(
             STATUS,
             "本任务所有分派和工具请求的当前状态,包括我直接创建的分派。",
         ),
         tool::<ResultRef>(GET_RESULT, "某个分派上报的结构化结果。"),
-        tool::<SendMessageParams>(SEND_MESSAGE, "给进行中的分派补充说明,或回答成员的问题。"),
         tool::<AskMeParams>(
             ASK_ME,
             "把你判断不了的问题交给我。立即返回,我的回答会以系统消息送达。",
         ),
-        tool::<AssignmentRef>(CANCEL, "取消一个分派。"),
-        tool::<ToolRequestRef>(
-            CANCEL_TOOL,
-            "按请求 ID 取消排队或运行中的命令,保留同实例其他请求。",
-        ),
         tool::<RequestAccessParams>(
             REQUEST_ACCESS,
             "成员需要访问未登记的路径时提出申请。路径只能由我改配置登记,这个工具只是把申请转给我。",
-        ),
-        tool::<MergeParams>(
-            PROPOSE_MERGE,
-            "提出把任务成员分支合并回基准分支，members 列表顺序就是合并顺序。需要我确认后才执行。",
-        ),
-        tool::<FinishParams>(FINISH_TASK, "任务完成,给出总结。还有未结束的分派时会失败。"),
-        tool::<FailParams>(
-            FAIL_TASK,
-            "任务无法完成,说明原因。还有未结束的分派时会失败。",
         ),
     ];
     tools.extend(
@@ -128,13 +100,12 @@ pub fn superagent_tools() -> Vec<ToolSpec> {
 }
 
 /// 成员的工具:上报、项目组信息、它自己的命令工具、审查类分派的 diff。
-pub fn member_tools(
-    team: &TeamConfig,
-    member: &MemberConfig,
-    is_review: bool,
-    executing_request: bool,
-) -> Vec<ToolSpec> {
+pub fn member_tools(team: &TeamConfig, member: &MemberConfig) -> Vec<ToolSpec> {
     let mut tools = vec![
+        tool::<WorktreeSelection>(
+            SOURCE_SNAPSHOT,
+            "为当前分派的成员工作树创建不可变源码快照，填写当前 assignment 和可选的文件 paths。用于和验证成员交接。",
+        ),
         tool::<ReportParams>(
             REPORT,
             "上报进展或结果。这是唯一的上报途径:完成后必须用 status=done 上报,否则分派不算完成。\
@@ -142,7 +113,7 @@ pub fn member_tools(
         ),
         no_args(
             TEAM_INFO,
-            "项目组规则、任务 ID、任务目录、本次分派的说明和完成标准。上下文被压缩后用它重新读取。",
+            "项目组规则、当前 assignment、任务目录、执行说明、完成标准、可请求能力及委派交接信息 handoff（含上报用的 request_id）。上下文被压缩后用它重新读取。",
         ),
     ];
     for name in &member.tools {
@@ -158,13 +129,7 @@ pub fn member_tools(
             });
         }
     }
-    if !executing_request {
-        tools.push(tool::<CardProposal>(
-            PROPOSE_CARD,
-            "将独立后续工作加入任务草稿。原分派继续执行，提议由编排方处理。",
-        ));
-    }
-    if !executing_request {
+    {
         let kinds = team
             .capabilities
             .iter()
@@ -174,14 +139,15 @@ pub fn member_tools(
         tools.push(tool::<DelegateParams>(
             REQUEST_DELEGATE,
             &format!(
-                "向任务板申请协助。能力请求可用条目：{}。成功后返回 request_id。",
+                "向任务看板投递后续工作。结果会回到当前会话。可省略 kind 申请一般协助，或用 source_snapshot 交接源码。配置的能力：{}。",
                 kinds.join("；")
             ),
         ));
     }
-    if is_review {
-        tools.push(tool::<AssignmentRef>(DIFF, "被审查分派的代码改动。"));
-    }
+    tools.push(tool::<AssignmentRef>(
+        DIFF,
+        "读取本次分派 review_of 明确引用的代码改动。",
+    ));
     tools.extend(memory_tools());
     tools
 }
@@ -190,18 +156,10 @@ pub fn tools_for(
     role: SessionRole,
     team: &TeamConfig,
     member: Option<&MemberConfig>,
-    is_review: bool,
-    executing_request: bool,
 ) -> Vec<ToolSpec> {
     match (role, member) {
-        (SessionRole::Dispatcher, _) => vec![tool::<DispatchChoice>(
-            DISPATCH_CHOICE,
-            "每张卡各调用一次。填写 card 标识，从该卡候选中选择 member 并说明 reason。需要澄清时省略 member。",
-        )],
         (SessionRole::Superagent, _) => superagent_tools(),
-        (SessionRole::Member, Some(member)) => {
-            member_tools(team, member, is_review, executing_request)
-        }
+        (SessionRole::Member, Some(member)) => member_tools(team, member),
         (SessionRole::Direct, _) => memory_tools(),
         // 没有岗位配置时不暴露工具。
         _ => Vec::new(),
@@ -216,10 +174,14 @@ mod tests {
     fn task_is_not_exposed_to_the_model() {
         let board = superagent_tools()
             .into_iter()
-            .find(|tool| tool.name == EDIT_BOARD)
+            .find(|tool| tool.name == ASSIGN_CARD)
             .unwrap();
         let properties = board.input_schema["properties"].as_object().unwrap();
-        assert!(properties.contains_key("action") && properties.contains_key("revision"));
+        assert!(
+            !properties.contains_key("action")
+                && properties.contains_key("member")
+                && properties.contains_key("request_id")
+        );
         assert!(!properties.contains_key("task"));
     }
 
@@ -246,30 +208,31 @@ mod tests {
         )
         .unwrap();
         let member = team.member("dev").unwrap();
-        let names: Vec<String> = tools_for(SessionRole::Member, &team, Some(member), false, false)
+        let names: Vec<String> = tools_for(SessionRole::Member, &team, Some(member))
             .into_iter()
             .map(|tool| tool.name)
             .collect();
         assert_eq!(
             names,
             [
+                "create_source_snapshot",
                 "report_task",
                 "team_info",
                 "check",
                 "test",
-                "propose_card",
                 "request_delegate",
+                "diff",
                 "memory_search",
                 "memory_read",
                 "memory_propose"
             ]
         );
         for forbidden in [
-            EDIT_BOARD,
+            ASSIGN_CARD,
             "assign",
-            SEND_MESSAGE,
-            PROPOSE_MERGE,
-            FINISH_TASK,
+            "send_message",
+            "propose_merge",
+            "finish_task",
         ] {
             assert!(!names.iter().any(|name| name == forbidden));
         }

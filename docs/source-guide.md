@@ -1,6 +1,6 @@
 # banzi 源码说明
 
-本文对应客户端协议 v21 的源码，按仓库目录逐项说明文件职责。表中的短文件名相对于最近一级目录标题。测试录制按场景合并列出。运行数据目录见 [工作区布局](workspace-layout.md)，实现与验收进度见 [开发交接](HANDOFF.md)。
+本文对应客户端协议 v25 的源码，按仓库目录逐项说明文件职责。表中的短文件名相对于最近一级目录标题。测试录制按场景合并列出。运行数据目录见 [工作区布局](workspace-layout.md)，实现与验收进度见 [开发交接](HANDOFF.md)。
 
 ## 仓库入口
 
@@ -29,8 +29,8 @@
 | 启动服务 | `main.rs` → `cli/mod.rs` → `daemon.rs`。daemon 装配配置、数据库、引擎、Host、Router 和 Orchestrator，再启动 `gateway/` 的监听。 |
 | 发送消息并收到流式回复 | Web 的 `protocol/connection.ts` 或 CLI 的 `api/client.rs` → `gateway/` → `api/dispatch.rs` → `Orchestrator::user_prompt` → `Router::prompt` → `Host::prompt` → 适配器。引擎事件经 Host 和 `daemon::EventWiring` 回到 Router 编序、持久化和推送。 |
 | 处理权限请求或提问 | 适配器将请求转成 `EngineEvent` → `orchestrator/sessions.rs` 和 `orchestrator/policy.rs` → 需要人工处理时由 `router/attention.rs` 登记。应答回到编排层，再经适配器写回引擎。 |
-| 分派成员和接收结果 | `api/dispatch.rs` 或 `tools/mod.rs` → `orchestrator/assign_flow.rs`。分派调度准备工作目录并启动会话，成员通过 `report_task` 上报。能力请求、依赖结果和交付物由 `orchestrator/capabilities.rs` 关联，`wake_flow.rs` 负责驱动方唤醒与投递核查，`router/delivery.rs` 维护投递账本。 |
-| 读差异并合并成员分支 | `orchestrator/decision/` 判断恢复、依赖、发布、重排、合并与结束条件，`orchestrator/merge_flow.rs` 检查分派、控制权和确认条件 → `workspace/worktree.rs` 读取差异 → `workspace/merge.rs` 按顺序合并并执行登记的检查命令。 |
+| 分派和回送 | `api/dispatch.rs` 或 `tools/mod.rs` → `orchestrator/assign_flow.rs` 登记卡片并排队。成员投递委派后，`capabilities.rs` 跟踪执行并向来源会话回送结果 |
+| 读差异并合并成员分支 | `orchestrator/decision/` 判断恢复、合并与结束条件，`orchestrator/merge_flow.rs` 检查分支和工作区 |
 | 离线编辑配置 | `banzi config` → `src/cli/config_editor/` 启动本机 HTTP 服务 → `web/src/config/` 编辑并提交 TOML 改动。运行中的服务通过 `daemon/reload` 重新读取磁盘配置。 |
 
 依赖顺序以 [`src/lib.rs`](../src/lib.rs) 为准，由 [`script/check-layers.py`](../script/check-layers.py) 检查。任务、分派、授权等业务决定及业务事件集中在 `orchestrator/`。Router 管理会话流和待处理项，Host 托管实例，Engine 把引擎协议转换为统一接口。CLI、API 和工具层调用同一组编排操作。
@@ -83,7 +83,8 @@
 | `session-overrides-v10.sql` | 保存用户为单个会话设置的覆盖值。 |
 | `deliveries-v11.sql` | 增加会话代次、投递状态、历史、核查与重发关联，保存委派信封和幂等键，扩展卡片快照索引。 |
 | `orchestration-v16.sql` | 保存显式恢复许可、任务合并状态和中断时的会话暂停规则。 |
-| `decisions-v18.sql` | 独立保留人工暂停，记录待办关闭原因和成员分支最近通过检查的源提交，汇总待回答或确认的请求。 |
+| `board-review-v19.sql` | 任务级会话策略、执行会话占用、工作树快照和验证记录。下列迁移按历史版本说明建表用途，现行派发逻辑见 `orchestrator/` |
+| `decisions-v18.sql` | 独立保存人工暂停，记录待办关闭原因和成员分支最近通过检查的源提交，汇总待回答或确认的请求。 |
 | `recovery-v17.sql` | 独立保存重启待确认标记和暂缓投递的回答，按当前发布卡片确定中断执行。 |
 | `memory-board-v15.sql` | 将整理队列迁入任务板，保存整理状态和会话。 |
 | `task-scope-v14.sql` | 记录用户发布、产物目录布局，扩展收尾依赖与派发事件索引。 |
@@ -140,7 +141,7 @@
 | `mod.rs` | 声明工作区操作模块，说明文件系统与 Git 操作的职责边界。 |
 | `managed.rs` | 准备和核验项目组业务仓库 `repo/` 与资料分支工作树 `meta/`，刷新生成的项目规则。 |
 | `git.rs` | 封装对命令行 Git 的调用和错误转换。 |
-| `worktree.rs` | 创建分支或 detached 工作树、验证恢复目录、自动提交、读取差异、删除和校正工作树登记。 |
+| `worktree.rs` | 创建分支或 detached 工作树、验证恢复目录、操作源码快照与手动提交、读取差异和清理工作树 |
 | `direct.rs` | 给原地写入的 Git 目录建立检查点，使用独立索引，并清理过期检查点引用。 |
 | `shared.rs` | 初始化任务目录，校验任务共享的 `artifacts/` 及交付物相对路径。旧任务保留分派子目录。 |
 | `command.rs` | 执行登记的命令，准备参数和工作目录，收集有限输出，并提供命令进程回收。 |
@@ -173,13 +174,13 @@
 | `task.rs` | 定义任务状态、驱动方和合法状态转换。 |
 | `task_flow.rs` | 创建和结束任务，管理与 superagent 的对话、驱动方切换、总览、技能同步和记忆审阅等流程。 |
 | `assignment.rs` | 定义分派和工具请求的状态与终态规则，以及分派状态转换。 |
-| `board.rs` | 管理任务板草稿、版本、整批发布、硬依赖校验、暂停点和重做。 |
-| `dispatch_role.rs` | 筛选候选成员，应用指定与历史规则，按批次启动独立派发会话，逐卡校验其选择。 |
-| `wait_graph.rs` | 根据协助等待、前置执行、成员实例、租约和进程名额检查资源闭环。 |
-| `assign_flow.rs` | 创建、排队、启动、取消和续接分派，准备工作目录和写入租约，处理成员上报与自动提交。 |
-| `capabilities.rs` | 校验项目组能力请求和委派，按配置处理历史代分派，关联结构化结果和依赖，核验构建检出及交付内容。 |
+| `board.rs` | 读取任务看板，登记卡片，校验结果格式、修订号、排队编辑与启动条件 |
+| `schedule_log.rs` | 记录调度等待原因及其解除 |
+| `wait_graph.rs` | 按在途协助、成员占用和检出目录租约检查循环等待 |
+| `assign_flow.rs` | 校验并派发卡片、排队和启动成员，准备执行目录，处理上报和快照核验 |
+| `capabilities.rs` | 登记成员委派，校验能力与交接引用，处理待办、超时及逐卡回送 |
 | `commands.rs` | 受理和串行调度命令工具，管理单请求取消、进程回收、结果唤醒和命令失败统计。 |
-| `commit.rs` | 记录上报意图，提交成员改动，重启只读核对，处理人工确认。 |
+| `commit.rs` | 创建源码快照，预览改动，验证版本并执行用户确认的提交 |
 | `merge_flow.rs` | 校验分派执行结果、读取差异、处理合并确认并调用工作区合并，记录各步结果。 |
 | `worktree_setup.rs` | 启动和追踪新工作树的初始化命令，管理占用名额、完成状态和取消。 |
 | `sessions.rs` | 创建和恢复直接会话，处理成员会话的关闭和重开、会话级控制权、权限请求及提问。 |
@@ -189,7 +190,7 @@
 | `wake_flow.rs` | 记录和调度驱动方唤醒，结算轮次限额，处理不确定投递的人工核查及显式重发。 |
 | `limits.rs` | 计算任务和分派的并发、轮次、时间及费用限额，给出等待原因。 |
 | `breaker.rs` | 判断故障窗口是否达到熔断阈值，读取或记录成员熔断状态。 |
-| `template.rs` | 渲染任务模板参数，从任务历史生成模板并保存可供历史代分派使用的快照。 |
+| `template.rs` | 渲染模板参数，从分派记录生成分工示例 |
 | `recovery.rs` | 启动时核对中断状态和未完成意图，处理显式任务恢复、周期维护和记录清理。 |
 | `curation.rs` | 用户手动发布专用整理卡，按段收集材料，维护整理状态、会话和超时清理。 |
 | `devices.rs` | 校验外部连接地址，注册设备并返回设备令牌及包含该令牌的连接链接。 |
@@ -264,7 +265,8 @@
 | --- | --- |
 | `login.tsx` | 输入设备连接链接，展示连接结果并进入工作台。 |
 | `board.tsx` | 显示总览、项目组、任务入口和工作区文件页面。 |
-| `task-plan.tsx` | 在需求详情中编辑、发布或暂停任务板，查看当前与历史版本并选择重做卡片。 |
+| `task-kanban.tsx` | 按请求 ID 合并卡片与执行信息，展示看板和详情，编辑排队卡 |
+| `workspace.tsx` | 工作台文件与会话分区、成员聚焦、侧栏和全屏操作 |
 | `task.tsx` | 显示任务详情、执行树、时间线和任务级操作，组织会话、差异与文件视图。 |
 | `forms.tsx` | 提供创建任务、建立直接会话和分派成员的表单。 |
 
@@ -312,7 +314,7 @@
 | `controls.tsx` | 提供表单分区、数值、文本、布尔、枚举、列表、键值和 JSON 编辑控件。 |
 | `global-form.tsx` | 编辑全局设置、引擎、agent、模型和运行策略。 |
 | `team-form.tsx` | 编辑项目组仓库、目录、成员、工具、能力和模板等配置。 |
-| `template-form.tsx` | 编辑任务模板的参数、驱动方、提示和参考流程。 |
+| `template-form.tsx` | 编辑任务模板的目标、驱动方、成员范围和分工示例 |
 | `config.css` | 配置编辑器的主题、导航、表单与响应式布局样式。 |
 
 ### `web/public/` 静态资源
@@ -380,7 +382,9 @@
 | --- | --- |
 | `walking_skeleton.rs` | 从 daemon 装配到本机 socket 的基础集成测试，覆盖握手、方法分发、列表分页、文件访问和订阅回放。 |
 | `session_flow.rs` | 验证会话排队、权限和提问、设置、设备鉴权、ACP 断线恢复、工作树续接和 drain。 |
-| `task_flow/recheck.rs` | 覆盖编排与记忆复核 R9 至 R16 的异常和并发路径。 |
+| `task_flow/kanban.rs` | 验证委派回送、多成员接力、排队编辑和未提交配方的快照交接 |
+| `task_flow/board_review.rs` | 验证看板、会话策略、手动提交与快照校验 |
+| `task_flow/recheck.rs` | 验证恢复和记忆的异常及并发路径 |
 | `task_flow.rs` | 验证任务和分派、会话重开、检查点、合并、限额、命令、委派、交付物、投递、重启恢复及专项真实引擎流程。 |
 | `storage_features.rs` | 验证记忆审阅与归档、导出内容扫描、原始日志刷新压缩和半行修复。 |
 | `config_safety.rs` | 验证离线配置检查、路径边界、显式重载、资料分支、规则和记忆挂载。 |
@@ -470,7 +474,8 @@
 | [`gui-spec.md`](gui-spec.md) | GUI 的使用场景、信息架构、交互和视觉规范。 |
 | [`workspace-layout.md`](workspace-layout.md) | 运行时目录结构、挂载权限和生命周期。 |
 | [`workspace-write-allowlist.md`](workspace-write-allowlist.md) | 分派目录写入白名单的备选方案与启用前验收。 |
-| [`agent-data-exchange.md`](agent-data-exchange.md) | 分派产物、按引用交付和上下游依赖方案。 |
+| [`agent-data-exchange.md`](agent-data-exchange.md) | 运行时委派、源码快照、交付物引用和报告回送 |
+| [任务看板](design/banzi-06-任务看板.md) | 逐卡派发、排队与回送的完整示例 |
 | [`memory-system.md`](memory-system.md) | 记忆仓库、记忆块、检索和审阅流程。 |
 | [`skills-integration.md`](skills-integration.md) | 技能来源、选择、同步和引擎原生加载。 |
 | [`prompt-constraints.md`](prompt-constraints.md) | system prompt、平台约束与项目规则的注入设计。 |

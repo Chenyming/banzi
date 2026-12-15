@@ -297,6 +297,10 @@ pub trait EngineAdapter: Send + Sync {
 pub trait EngineSession: Send {
     /// 进程号,用于重启后清理残留。
     fn pid(&self) -> Option<u32>;
+    /// 引擎实际启用的权限模式及收紧原因。
+    fn effective_mode(&self) -> Option<(String, Option<String>)> {
+        None
+    }
     /// 开始一轮。调用方(router)保证上一轮已经结束。
     async fn prompt(&mut self, prompt: Prompt) -> Result<()>;
     /// 取消当前这一轮;之后仍会收到 `TurnEnded { stop_reason: Cancelled }`。

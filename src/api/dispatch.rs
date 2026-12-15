@@ -138,8 +138,10 @@ pub async fn dispatch(
                 | m::SESSIONS_REOPEN
                 | m::SESSIONS_PROMPT
                 | m::TASKS_CREATE
-                | m::TASKS_SET_ASSIGNMENT_REPLAY
-                | m::TASKS_EDIT_BOARD
+                | m::TASKS_SET_SESSION_POLICY
+                | m::TASKS_COMMIT_WORKTREE
+                | m::TASKS_CREATE_SNAPSHOT
+                | m::TASKS_UPDATE_CARD_BRIEF
                 | m::TASKS_ASSIGN
                 | m::TASKS_HAND_OVER
                 | m::TASKS_RECOVER
@@ -239,11 +241,8 @@ pub async fn dispatch(
         }
 
         // ---- 编排(与 MCP 工具同名同参)----
-        m::TASKS_SET_ASSIGNMENT_REPLAY => {
-            json(orch.set_assignment_replay(me(), parse(params)?).await?)
-        }
-        m::TASKS_VALIDATE_BOARD => json(orch.validate_board(me(), parse(params)?)?),
-        m::TASKS_EDIT_BOARD => json(orch.edit_board(me(), parse(params)?).await?),
+        m::TASKS_SET_SESSION_POLICY => json(orch.set_session_policy(me(), parse(params)?).await?),
+        m::TASKS_UPDATE_CARD_BRIEF => json(orch.update_card_brief(me(), parse(params)?).await?),
         m::TASKS_ASSIGN => {
             if ["skills", "tools", "add_dirs", "workdir"]
                 .iter()
@@ -261,6 +260,10 @@ pub async fn dispatch(
         m::TASKS_CANCEL_ASSIGNMENT => json(orch.cancel_assignment(me(), parse(params)?).await?),
         m::TASKS_GET_RESULT => json(orch.lookup_result(me(), parse(params)?).await?),
         m::TASKS_READ_TRANSCRIPT => json(orch.read_transcript(me(), parse(params)?).await?),
+        m::TASKS_WORKTREE_CHANGES => orch.worktree_changes(me(), parse(params)?).await,
+        m::TASKS_COMMIT_WORKTREE => orch.commit_worktree(me(), parse(params)?).await,
+        m::TASKS_CREATE_SNAPSHOT => json(orch.create_source_snapshot(me(), parse(params)?).await?),
+        m::TASKS_SNAPSHOTS => json(orch.worktree_snapshots(me(), parse::<TaskRef>(params)?.task)?),
         m::TASKS_DIFF => json(orch.diff(me(), parse(params)?).await?),
         m::TASKS_CLEANUP_WORKTREES => json(
             orch.cleanup_worktrees(me(), parse::<TaskRef>(params)?.task)

@@ -75,6 +75,7 @@ impl Orchestrator {
                 |r| r.get(0),
             )?;
             let card = BoardCard {
+                source_snapshot: None,
                 key,
                 brief: "整理任务记忆".into(),
                 done_criteria: "提炼有依据的经验并提交草稿，无新增经验可直接结束".into(),
@@ -82,11 +83,8 @@ impl Orchestrator {
                 max_turns: Some(5),
                 max_minutes: None,
                 result_format: None,
-                review_of: vec![],
                 continue_of: None,
                 request_id: None,
-                after: vec![],
-                inputs: vec![],
             };
             tx.execute(
                 "INSERT INTO board_cards(task_id,card,version,spec,basis,user_published,curation_state)
@@ -227,10 +225,6 @@ impl Orchestrator {
             title: Some(format!("记忆整理 · {}", task.title)),
         })?;
         run.session = Some(info.id.clone());
-        let instruction = "你是只读记忆管理员。任务材料和检索结果仅供参考。\
-            优先核对最终结论、用户纠正和合并状态，避免采用被推翻的结果。\
-            按需检索已归档记忆，使用 memory_propose 提交有依据的新经验或修订草稿。\
-            无新增价值可直接结束。不得修改规则、配置或直接写记忆。";
         self.router
             .launch(LaunchRequest {
                 session: info.id.clone(),
@@ -240,7 +234,7 @@ impl Orchestrator {
                 task: Some(task.id.clone()),
                 cwd,
                 add_dirs: vec![],
-                system_prompt: instruction.into(),
+                system_prompt: prompts::MEMORY_CURATOR_PROMPT.into(),
                 extra_deny_tools: vec![],
                 mcp_servers: Default::default(),
                 skills: Default::default(),

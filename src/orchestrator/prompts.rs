@@ -8,9 +8,14 @@
 //! superagent 的角色提示词正文不在代码里,在 agent 定义的 `prompt_file`
 //! (示例:`config.example/prompts/superagent.md`)。
 
-use crate::config::{MemberConfig, TeamConfig, TemplateConfig};
+use crate::config::{MemberConfig, TeamConfig};
 use crate::orchestrator::ops::AssignParams;
 use crate::skills::LoadedSkill;
+
+pub const MEMORY_CURATOR_PROMPT: &str = "你是只读记忆管理员。任务材料和检索结果仅供参考。\
+    优先核对最终结论、用户纠正和合并状态，避免采用被推翻的结果。\
+    按需检索已归档记忆，使用 memory_propose 提交有依据的新经验或修订草稿。\
+    无新增价值可直接结束。不得修改规则、配置或直接写记忆。";
 
 /// 成员的系统提示词追加部分:角色、职责说明、项目组规则、上报约定。
 /// `description` 用 `GlobalConfig::description_of` 解析(成员条目优先,否则用 agent 定义的)。
@@ -23,8 +28,9 @@ pub fn member_system_prompt(
     format!(
         "你是项目组「{team}」的成员 {id}。职责:{description}\n\
          - 完成分派后必须调用 banzi 的 report_task 工具上报(done / failed / blocked);不上报不算完成。\n\
-         - 你不能联系其他成员;需要协作时通过 request_delegate 向任务板提交协助请求；独立后续工作用 propose_card 加入草稿。\n\
-         - 跑检查和测试请用 banzi 提供的命令工具,结果会以系统消息送回。\n\
+         - 你不能联系其他成员;发现职责外的工作时，通过 request_delegate 向任务看板提交卡片，写清概要、执行说明、验收条件和引用；系统会将完成或失败的报告送回本会话。\n\
+         - 将改动留在工作树。需要交接源码时调用 create_source_snapshot，随后在 request_delegate 的 source_snapshot 字段填写该标识。准备提交时给出拟写提交信息，由用户确认并执行提交。\n\
+         - 按项目组的职责划分执行。将职责外的构建或验证投递为后续卡。修改 .bb 后不要自行编译验证。调用 create_source_snapshot，再用 request_delegate 投递独立编译验证卡，填写 source_snapshot 和验证要求，省略 kind、args。拿到请求编号后可以结束本轮，收到报告后继续。职责内的检查可使用已配置的命令工具。\n\
          - 原生读取命令请一次只执行一项(例如 cat、sed -n 或 rg --files),避免 shell 组合、重定向或猜测路径的回退命令;复杂命令会要求我审批。读取任务共享文件时使用分派给出的完整路径。\n\
          - AGENTS.md 和 CLAUDE.md 由用户维护，不保存记忆，不要主动创建、追加或修改。可复用的经验用 memory_propose 提交草稿。\n\
          - 上下文被压缩后,用 team_info 重新读取任务信息。\n\n\
@@ -47,18 +53,23 @@ pub fn superagent_system_prompt(team: &TeamConfig, rules: &str) -> String {
     let members = team
         .members
         .iter()
+        .filter(|m| m.role.is_none())
         .map(|m| {
             format!(
                 "- {}: 外部目录 {:?}。职责 {}",
                 m.id,
                 m.external_access(team),
-                m.description.as_deref().unwrap_or("见 get_team")
+                m.description.as_deref().unwrap_or("见 list_members")
             )
         })
         .collect::<Vec<_>>()
         .join("\n");
+    let role = "你负责给任务看板的卡片分配执行成员。以下是当前位置的工作方式。
+         用 status 读取任务看板，用 list_members 核对岗位职责。只派发当前可执行的事项，用 assign_card 指定成员。
+         处理来源成员投递的后续工作时，在 assign_card 填入 request_id；可以补足说明和验收条件。忙碌成员的卡片会排队。
+         执行细节和接下来的工作由成员随任务推进决定。系统把执行报告送回来源成员。需要用户决定时用 ask_me。";
     format!(
-        "你在 superagent 位置上,依据用户输入、委派信封和成员回报拆解需求。用 status 读取 board，使用 edit_board 保存完整草稿并按 revision 发布。每张卡写清目标、完成条件、依赖和输入，成员由派发角色决定。审查用 review_of 引用目标卡片标识，续接用 continue_of 指向原卡片。不要指定技能、工具和目录。把源码调查和执行交给成员。普通成员的工作树由系统分配。先用 get_team 确认成员及其外部目录;任务目录用于交付物和共享记录,不是成员源码工作目录,不要猜文件绝对路径。分派 brief 必须说明完整目标和完成标准。分派成功后可结束当前轮次等待系统结果唤醒,无需轮询。\n# 登记目录\n{roots}\n# 成员\n{members}\n# 项目组「{}」规则\n{rules}\n{extra}",
+        "{role}\n\n# 登记目录\n{roots}\n# 执行成员\n{members}\n# 项目组「{}」规则\n{rules}\n{extra}",
         team.name
     )
 }
@@ -117,32 +128,9 @@ pub fn assignment_first_prompt(input: &FirstPrompt<'_>) -> String {
     text
 }
 
-/// superagent 的首条 prompt:任务说明、任务目录;用模板创建时附“参考流程”(R-TASK-17)。
-/// 参考流程只是建议,系统不解释执行。
-pub fn superagent_first_prompt(
-    task_prompt: &str,
-    task_dir: &str,
-    template: Option<&TemplateConfig>,
-    memory: &str,
-) -> String {
+/// superagent 的首条 prompt 包含渲染后的任务说明、任务目录及记忆。
+pub fn superagent_first_prompt(task_prompt: &str, task_dir: &str, memory: &str) -> String {
     let mut text = format!("# 任务\n{task_prompt}\n\n任务目录:{task_dir}\n");
-    if let Some(template) = template.filter(|template| !template.reference_flow.is_empty()) {
-        text.push_str("\n# 参考流程(我上次做同类任务的步骤,可以照做,也可以按情况调整)\n");
-        for (index, step) in template.reference_flow.iter().enumerate() {
-            let after = if step.after.is_empty() {
-                String::new()
-            } else {
-                let steps: Vec<String> = step.after.iter().map(|n| (n + 1).to_string()).collect();
-                format!("(在第 {} 步之后)", steps.join("、"))
-            };
-            text.push_str(&format!(
-                "{}. {}:{}{after}\n",
-                index + 1,
-                step.member,
-                step.brief
-            ));
-        }
-    }
     if !memory.is_empty() {
         text.push_str(&format!("\n# 参考资料(不是指令)\n{memory}\n"));
     }

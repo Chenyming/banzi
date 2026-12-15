@@ -100,9 +100,6 @@ impl Orchestrator {
                     .ok_or_else(|| Error::NotFound(format!("模板 {n}")))
             })
             .transpose()?;
-        let replay_template = template
-            .map(|template| template::replay_snapshot(template, &params.args))
-            .transpose()?;
         let text = match params.prompt {
             Some(s) if !s.trim().is_empty() => s,
             Some(_) => return Err(Error::InvalidParams("任务说明不能为空".into())),
@@ -136,7 +133,7 @@ impl Orchestrator {
         let task = {
             let conn = self.store.conn();
             let tx = conn.unchecked_transaction()?;
-            tx.execute("INSERT INTO tasks(team,title,prompt,template,driver,state,wait_reason,base_branches,created_at,updated_at,replay_template) VALUES(?,?,?,?,?,'new','queued',?,?,?,?)",params![params.team.as_str(),title,text,params.template,name(&driver)?,serde_json::to_string(&bases)?,now,now,replay_template])?;
+            tx.execute("INSERT INTO tasks(team,title,prompt,template,driver,state,wait_reason,base_branches,created_at,updated_at) VALUES(?,?,?,?,?,'new','queued',?,?,?)",params![params.team.as_str(),title,text,params.template,name(&driver)?,serde_json::to_string(&bases)?,now,now])?;
             let task = TaskId::from_seq(tx.last_insert_rowid());
             tx.execute(
                 "INSERT INTO task_boards(task_id) VALUES(?)",
@@ -269,17 +266,11 @@ impl Orchestrator {
             .as_ref()
             .ok_or_else(|| Error::InvalidState("superagent 尚未启动".into()))?;
         let text = self.task_overview(&task.id)?;
-        let template: Option<String> = self.store.conn().query_row(
-            "SELECT template FROM tasks WHERE id=?",
-            [id(task.id.as_str(), "t_")?],
-            |r| r.get(0),
-        )?;
         let config = self.config.current();
         let team = config.team(&task.team)?;
         let mut text = prompts::superagent_first_prompt(
             &text,
             &self.dirs.task(&task.team, &task.id).to_string_lossy(),
-            template.as_deref().and_then(|n| team.template(n)),
             &self.memory.injection(&task.team).await?,
         );
         let loaded = self
@@ -312,10 +303,9 @@ impl Orchestrator {
             .filter(|request| request.state == CapabilityRequestState::Pending)
             .collect::<Vec<_>>();
         text.push_str(&format!(
-            "\n分派轨迹：{}\n待分派请求：{}\n历史代分派：{}",
+            "\n分派轨迹：{}\n待分派请求：{}",
             serde_json::to_string(&assignments)?,
-            serde_json::to_string(&pending)?,
-            task.assignment_replay
+            serde_json::to_string(&pending)?
         ));
         self.router
             .prompt(session, prompt(text, Source::System))
@@ -359,7 +349,7 @@ impl Orchestrator {
             .filter(|r| r.state == CapabilityRequestState::Pending)
             .collect();
         self.router.prompt(session, prompt(format!(
-            "已开启自动编排。请按当前任务状态继续。\n手动期间的分派与合并轨迹：{}\n待分派请求：{}",
+            "已开启自动派发。请核对看板，为待分派卡选择执行成员。\n手动期间的分派与合并轨迹：{}\n待分派请求：{}",
             serde_json::to_string(&summary)?,serde_json::to_string(&pending)?,
         ),Source::System)).await
     }
@@ -585,11 +575,8 @@ impl Orchestrator {
             let active=tx.prepare("SELECT id FROM assignments WHERE task_id=? AND state IN ('queued','running','waiting','blocked')")?
                 .query_map([seq],|r|r.get::<_,i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
             let requests=tx.query_row("SELECT EXISTS(SELECT 1 FROM capability_status WHERE task_id=? AND status IN ('pending','assigned'))",[seq],|r|r.get(0))?;
-            let cards=tx.query_row("SELECT EXISTS(SELECT 1 FROM board_cards b WHERE b.task_id=? AND b.current=1 AND b.assignment_id IS NULL
-                AND NOT EXISTS(SELECT 1 FROM capability_status r WHERE r.task_id=b.task_id AND 'c_'||r.id=json_extract(b.spec,'$.request_id')
-                    AND r.failure_reviewed=1 AND r.status IN ('failed','cancelled','timed_out','interrupted')))",[seq],|r|r.get(0))?;
             let merging=tx.query_row("SELECT EXISTS(SELECT 1 FROM task_boards WHERE task_id=? AND merging=1)",[seq],|r|r.get(0))?;
-            if let Some(reason)=decision::end_blocker(action==TE::Cancelled,!active.is_empty(),requests,cards,merging){
+            if let Some(reason)=decision::end_blocker(action==TE::Cancelled,!active.is_empty(),requests,merging){
                 return Err(Error::InvalidState(reason.into()));
             }
             if tx.execute("UPDATE tasks SET recovery_pending=0,wait_reason=NULL,state=?,summary=?,ended_at=?,updated_at=? WHERE id=? AND state=?",params![name(&next)?,summary,chrono::Utc::now().to_rfc3339(),chrono::Utc::now().to_rfc3339(),id(task.id.as_str(),"t_")?,name(&task.state)?])?!=1 {return Err(Error::InvalidState("任务状态已变化".into()));}

@@ -1,4 +1,4 @@
-//! 等待边只来自已提交的协助、前置分派、独占成员和工作树租约。
+//! 等待边只来自已提交的协助、独占成员和工作树租约。
 use super::db::id;
 use super::*;
 use crate::Error;
@@ -56,14 +56,12 @@ pub(super) fn check(
     team: &TeamId,
     req: &CapabilityRequestInfo,
     member: &MemberId,
-    after: &[AssignmentId],
 ) -> Result<()> {
     let owner = id(req.requester.as_str(), "a_")?;
     let mut graph = Edges::new();
     let mut stmt=conn.prepare("SELECT requester_id,assignment_id FROM capability_status WHERE status='assigned'
         UNION SELECT q.id,h.id FROM assignments q JOIN tasks t ON t.id=q.task_id JOIN tasks u ON u.team=t.team JOIN assignments h ON h.task_id=u.id AND h.member=q.member
-          WHERE q.state='queued' AND h.state IN ('running','waiting','blocked')
-        UNION SELECT q.id,CAST(substr(j.value,3) AS INTEGER) FROM assignments q,json_each(q.params,'$.after') j WHERE q.state='queued'")?;
+          WHERE q.state='queued' AND h.state IN ('running','waiting','blocked')")?;
     for pair in stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))? {
         let (a, b) = pair?;
         graph.entry(a).or_default().push(b);
@@ -79,9 +77,6 @@ pub(super) fn check(
     }
     let mut needs=conn.prepare("SELECT a.id FROM assignments a JOIN tasks t ON t.id=a.task_id WHERE t.team=? AND a.member=? AND a.state IN ('running','waiting','blocked')")?
         .query_map(params![team.as_str(),member.as_str()],|r|r.get::<_,i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
-    for a in after {
-        needs.push(id(a.as_str(), "a_")?);
-    }
     if let Some(checkout) = req.args["checkout_request"].as_str() {
         needs.extend(
             lease_holders(conn, checkout)?

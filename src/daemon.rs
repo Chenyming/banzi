@@ -3,6 +3,8 @@
 //! 这里是唯一知道“所有模块怎么连起来”的地方:按分层从下往上构造,再把引擎事件的去向接好。
 //! 模块之间不互相构造,只通过这里注入的句柄调用。
 
+mod log;
+
 use crate::api::dispatch::Services;
 use crate::config::watch::ConfigHandle;
 use crate::error::Result;
@@ -131,6 +133,9 @@ impl SessionSink for EventWiring {
                 let mut raw_disabled = false;
                 while let Some((event, turn)) = receiver.recv().await {
                     let exited = matches!(event, EngineEvent::Exited { .. });
+                    if let EngineEvent::Exited { code } = &event {
+                        tracing::info!(event="engine.exited",session_id=%session,generation,exit_code=*code);
+                    }
                     if !router.is_current_generation(&session, generation) {
                         if let EngineEvent::ToolCall(request) = event {
                             let caller = last_caller
@@ -275,20 +280,57 @@ pub async fn serve(dirs: Dirs) -> Result<()> {
             "同一数据目录已有 daemon 运行".into(),
         ));
     }
+    // 只有取得单实例锁的进程能轮转日志。退出时先排空日志，再释放锁。
+    let _log = log::init(&dirs.daemon_log());
+    let started = std::time::Instant::now();
+    tracing::info!(
+        event = "daemon.start",
+        pid = std::process::id(),
+        version = env!("CARGO_PKG_VERSION"),
+        protocol = crate::api::PROTOCOL_VERSION
+    );
+    let result = serve_locked(dirs, &mut lock).await;
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+    match &result {
+        Ok(()) => tracing::info!(event = "daemon.stop", elapsed_ms),
+        Err(error) => tracing::error!(
+            event = "daemon.failed",
+            elapsed_ms,
+            error_code = error.code()
+        ),
+    }
+    result
+}
+
+async fn serve_locked(dirs: Dirs, lock: &mut std::fs::File) -> Result<()> {
+    tracing::info!(event = "daemon.startup", stage = "config");
     let loaded = crate::workspace::managed::load(&dirs)?;
+    tracing::info!(event = "daemon.startup", stage = "storage");
     let config = ConfigHandle::fixed(dirs.clone(), loaded);
     let store = Store::open(&dirs.sqlite())?;
     let services = build(dirs, config.clone(), store);
 
-    for (engine, health) in services.host.self_check().await {
+    // 安装和自检仍在监听前完成。提前接收退出信号，让取消自检时能一并结束子进程。
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut terminate = signal(SignalKind::terminate())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    tracing::info!(event = "daemon.startup", stage = "self_check");
+    let checks = tokio::select! {
+        _ = terminate.recv() => return Ok(()),
+        _ = interrupt.recv() => return Ok(()),
+        checks = services.host.self_check() => checks,
+    };
+    for (engine, health) in checks {
         if !health.ok {
             tracing::warn!(%engine, problems = ?health.problems, "引擎自检未通过(该引擎标红,不影响其他引擎)");
         }
     }
 
     // 恢复步骤在开始接受连接之前完成(方案第 9 节)。
+    tracing::info!(event = "daemon.startup", stage = "recovery");
     services.host.cleanup_orphans().await?;
     let interrupted = recovery::recover_on_start(&services.orchestrator).await?;
+    tracing::info!(event = "daemon.recovery", recovered = interrupted);
     if interrupted > 0 {
         services
             .orchestrator
@@ -301,7 +343,7 @@ pub async fn serve(dirs: Dirs) -> Result<()> {
     let global = config.current().global.clone();
     let socket = std::path::absolute(expand_tilde(&global.gateway.socket))?;
     lock.set_len(0)?;
-    std::io::Write::write_all(&mut lock, socket.as_os_str().as_encoded_bytes())?;
+    std::io::Write::write_all(lock, socket.as_os_str().as_encoded_bytes())?;
     let mut socket_task = tokio::spawn({
         let services = services.clone();
         let socket = socket.clone();
@@ -323,12 +365,11 @@ pub async fn serve(dirs: Dirs) -> Result<()> {
             }
         }
     });
-    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let result = tokio::select! {
         result=&mut socket_task=>result.map_err(|e|crate::Error::Other(e.into())).and_then(|r|r),
         result=&mut websocket_task=>result.map_err(|e|crate::Error::Other(e.into())).and_then(|r|r),
         _=services.shutdown.notified()=>Ok(()),
-        _=tokio::signal::ctrl_c()=>Ok(()),
+        _=interrupt.recv()=>Ok(()),
         _=terminate.recv()=>Ok(()),
     };
     services.router.begin_shutdown();
@@ -342,7 +383,7 @@ pub async fn serve(dirs: Dirs) -> Result<()> {
             {
                 break;
             }
-            tokio::select! { _=tokio::time::sleep(std::time::Duration::from_millis(100))=>{}, _=tokio::signal::ctrl_c()=>break, _=terminate.recv()=>break }
+            tokio::select! { _=tokio::time::sleep(std::time::Duration::from_millis(100))=>{}, _=interrupt.recv()=>break, _=terminate.recv()=>break }
         }
     }
     socket_task.abort();

@@ -1,9 +1,10 @@
 # banzi（班子）
 
-banzi 是自托管的智能体管理系统。服务端、CLI、Web 界面和 Pi 运行环境打包在同一个 `banzi` 可执行文件中。你可以通过浏览器、CLI 或 ACP 编辑器创建任务、分派成员、审阅结果。
+banzi 是自托管的智能体管理系统。服务端、CLI、Web 界面和 Pi 运行环境打包在同一个 `banzi` 可执行文件中。你可以通过浏览器或 CLI 创建任务、分派成员和审阅结果，也可以从 ACP 编辑器与成员对话。
 
 - **编译安装**　[arm64 macOS](#arm64-macos) · [x86_64 Linux 静态版](#x86_64-linux-静态版)
 - **运行**　[写配置](#写配置) → [启动和验证](#启动和验证)
+- **任务协作**　[任务看板与分派规则](docs/design/banzi-06-任务看板.md) · [从修改 .bb 到收到编译报告](docs/agent-data-exchange.md)
 - **配置参考**　[全部 TOML 字段、可选值和配置示例](docs/configuration.md)
 - **使用**　[打开 Web 界面](#打开-web-界面) · [参数与环境变量](#命令行参数和环境变量)
 - **开发**　[源码目录和文件说明](docs/source-guide.md)
@@ -229,19 +230,21 @@ banzi devices add web --url ws://127.0.0.1:8765/ws
 | --- | --- |
 | `banzi status --watch` | 持续查看运行中的任务和待处理项 |
 | `banzi tasks create --team demo --driver collab "任务说明"` | 选择驱动方，可用 `me`、`collab`、`superagent` |
-| `banzi tasks board t_1 0 save --cards cards.json`、`banzi tasks board t_1 1 publish` | 保存完整草稿并发布。版本号取自任务状态。卡片格式、暂停与重做见[任务编排设计](docs/design/banzi-06-任务编排.md)。 |
+| `banzi tasks assign t_1 developer --brief "修改配方并交接源码"` | 派发单张任务卡。成员可按进展投递协助，见[任务看板设计](docs/design/banzi-06-任务看板.md) |
 | `banzi tasks hand-over t_1 --driver collab`、`banzi tasks take-over t_1` | 将任务交给 superagent 或收回驱动权 |
 | `banzi attention list`、`banzi attention answer <ID> --option <选项>` | 查看和应答审批或提问，自由文本用 `--text` |
 | `banzi sessions log <会话 ID>`、`banzi tasks trace t_1` | 查看会话记录或任务时间线 |
 | `banzi skills sync <项目组> [成员]` | 同步指定空闲成员的技能，省略成员时处理全组 |
 | `banzi memory extract <任务 ID>`、`banzi memory list` | 从已结束的任务提炼草稿，查看待审条目 |
 | `banzi acp --team demo` | 将本机 daemon 作为 stdio agent 接入 ACP 编辑器 |
-| `banzi recover <任务 ID>` | 核对工作区后恢复当前发布的中断执行。确认可新建会话时加 `--allow-fresh` |
-| `banzi tasks validate-board <任务> <版本>` | 预检已保存草稿并查看重排影响 |
+| `banzi recover <任务 ID>` | 核对工作区后恢复中断的分派。确认可新建会话时加 `--allow-fresh` |
+| `banzi tasks status t_1` | 查看每张卡的概要、来源、执行方和状态。使用 `--json` 获取完整说明与请求信封 |
 | `banzi tasks merge <任务> [成员…]` | 顺序合并成员分支，包括失败时留下的提交 |
 | `banzi tasks cleanup-worktrees <任务>` | 终态后手动清理干净工作树，目录内 Git 忽略文件也会永久删除 |
 
-能力请求可用 `banzi tasks assign <任务> <执行成员> --request <请求 ID> --brief "说明"` 分派，`tasks result <请求 ID>` 可查看交付结果。`tasks assignment-replay <任务> on|off` 切换历史代分派，`tasks save-template <任务> --id <模板>` 将任务保存为模板。[任务、能力请求与模板](docs/api/README.md)
+例如 developer 修改 .bb 后投递编译验证请求 `c_1`，可用 `banzi tasks assign t_1 builder --request-id c_1 --brief "验证交接的源码快照并交付日志"` 派发。执行方忙时卡片排队，结果由系统逐卡送回 developer 的会话。用 `banzi tasks result c_1` 查看报告。示例中的成员名须换成项目组里的实际成员。
+
+`banzi tasks save-template <任务> --id <模板>` 将任务保存为模板。详见[配置手册](docs/configuration.md#任务模板)和[协议](docs/api/README.md#运行时委派)。
 
 ## 开发与文档
 
@@ -253,6 +256,6 @@ cargo clippy --locked --all-targets -- -D warnings
 python3 script/check-layers.py
 ```
 
-远程客户端使用 banzi 协议 v21。外置适配器可用 `banzi adapter-check -- <程序> [参数…]` 自检。[客户端协议](docs/api/README.md) · [适配器协议](docs/adapter-protocol.md) · [交接与验证记录](docs/HANDOFF.md) · [设计文档](docs/design/banzi-03-方案设计与实现.md)
+远程客户端使用 banzi 协议 v25。外置适配器可用 `banzi adapter-check -- <程序> [参数…]` 自检。[客户端协议](docs/api/README.md) · [适配器协议](docs/adapter-protocol.md) · [交接与验证记录](docs/HANDOFF.md) · [设计文档](docs/design/banzi-03-方案设计与实现.md)
 
 许可证为 [GPL-3.0-or-later](LICENSE)。

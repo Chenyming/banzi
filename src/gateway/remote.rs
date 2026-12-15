@@ -16,6 +16,11 @@ pub(super) async fn serve(services: Arc<Services>, listen: &str) -> Result<()> {
             "WebSocket 只允许监听回环地址(N-SEC-1),请经 VPN/frp 转发".into(),
         ));
     }
+    tracing::info!(
+        event = "gateway.listening",
+        origin = "Remote",
+        "Web 服务已监听"
+    );
     let slots = Arc::new(tokio::sync::Semaphore::new(32));
     let failures: Failures = Arc::new(Mutex::new(VecDeque::new()));
     loop {
@@ -164,7 +169,7 @@ async fn serve_authenticated(
          }},
          push=pushes.recv()=>match push{
           Ok(push)=>{ensure_active(&services,&conn)?;if matches!(push,crate::router::Push::SessionEvent(_) | crate::router::Push::AttentionAdded(_) | crate::router::Push::AttentionResolved(_) | crate::router::Push::TaskUpdated {..} | crate::router::Push::BoardUpdated {..}){crate::api::dispatch::replay_subscriptions(&services,&mut conn)?;None}else{notification_for(&mut conn,&push)}},
-          Err(RecvError::Lagged(_))=>{crate::api::dispatch::replay_subscriptions(&services,&mut conn)?;None},
+          Err(RecvError::Lagged(skipped))=>{tracing::warn!(event="gateway.lagged",origin="Remote",skipped);crate::api::dispatch::replay_subscriptions(&services,&mut conn)?;None},
           Err(RecvError::Closed)=>return Ok(()),
          },
          _=heartbeat.tick()=>{

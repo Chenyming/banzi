@@ -305,6 +305,7 @@ impl Attention {
             let card = item.append_card(&conn)?;
             conn.commit()?;
             if let Some(card) = card {
+                super::diagnostics::attention(&card);
                 let _ = self.pushes.send(Push::SessionEvent(Arc::new(card)));
             }
             item
@@ -402,6 +403,7 @@ impl Attention {
             hook(&tx, &item)?;
             tx.commit()?;
             if let Some(card) = card {
+                super::diagnostics::attention(&card);
                 let _ = self.pushes.send(Push::SessionEvent(Arc::new(card)));
             }
             item

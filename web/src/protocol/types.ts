@@ -22,6 +22,12 @@ export interface Member {
   capabilities: string[]
 }
 
+export interface EngineHealth {
+  ok: boolean
+  version: string | null
+  problems: string[]
+}
+
 export interface Team {
   name: string
   ok: boolean
@@ -44,9 +50,7 @@ export interface Task {
   wait_reason: string | null
   recovery_pending?: boolean
   recovery_available?: boolean
-  assignment_replay: boolean
   superagent_session: string | null
-  legacy_artifacts?: boolean
   task_dir: string
   cost_usd: number
   created_at: string
@@ -74,8 +78,6 @@ export interface Report {
 }
 
 export interface Assignment {
-  after: string[]
-  inputs: {from_assignment:string; artifact:string}[]
   id: string
   member: string
   cwd: string | null
@@ -91,6 +93,7 @@ export interface Assignment {
   activity: string | null
   report: Report | null
   merged: boolean
+  created_by?: string
   created_at: string
   started_at: string | null
   ended_at: string | null
@@ -98,7 +101,7 @@ export interface Assignment {
 }
 
 export interface CapabilityRequest {
-  envelope:{ summary:string; brief:string; done_criteria:string; result_format?:string; refs:string[]; target_hint?:string; kind?:string }
+  envelope:{ summary:string; brief:string; done_criteria:string; result_format?:string; refs:string[]; target_hint?:string; kind?:string; source_snapshot?:string }
   id: string
   requester: string
   assignment: string | null
@@ -139,16 +142,14 @@ export interface Delivery {
 }
 
 export interface BoardCard {
+  source_snapshot?: string | null
   result_format?: string | null
-  review_of?: string[]
   continue_of?: string | null
   max_turns?: number | null
   max_minutes?: number | null
   key: string
   brief: string
   done_criteria: string
-  after: string[]
-  inputs: {card: string; artifact: string}[]
   member?: string | null
   request_id?: string | null
 }
@@ -156,12 +157,12 @@ export interface BoardCard {
 export interface TaskTree {
   board: {
     revision: number
-    draft: BoardCard[]
     published: {card: BoardCard; version: number; curation_state?: string | null; curation_session?: string | null; assignment?: string; issue?: string; basis?: string}[]
     history: {card: BoardCard; version: number; curation_state?: string | null; curation_session?: string | null; assignment?: string}[]
     hold?: string
     reason?: string
-    drain: string[]
+    edit_blocked?: string | null
+    session_policy?: "reuse" | "new"
   }
   deliveries: Delivery[]
   task: Task
@@ -190,9 +191,10 @@ export interface Session {
   member: string
   task: string | null
   assignment: string | null
-  role: 'direct' | 'superagent' | 'dispatcher' | 'member'
+  role: 'direct' | 'superagent' | 'member'
   status: 'active' | 'closed'
   reopen_blocked: boolean
+  mode_reason?: string | null
   driver: Driver | null
   taken_over: boolean
   title: string
@@ -266,4 +268,13 @@ export interface Trace {
   turns: number
   tool_calls: number
   cost_usd: number | null
+}
+
+export interface SourceSnapshot {
+  id: string
+  source: string
+  head: string
+  tree: string
+  paths: string[]
+  verified_by: string[]
 }

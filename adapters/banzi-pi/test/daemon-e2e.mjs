@@ -42,8 +42,9 @@ const provider = createServer(async (request, response) => {
   }
   response.end('data: [DONE]\n\n')
 })
-async function until(label, callback, attempts = 240) {
-  for (let n = 0; n < attempts; n++) {
+async function until(label, callback, timeoutMs = 8_400) {
+  const deadline = performance.now() + timeoutMs
+  while (performance.now() < deadline) {
     const found = await callback()
     if (found) return found
     await new Promise(resolve => setTimeout(resolve, 35))
@@ -113,12 +114,19 @@ mode = "read"
   const base = ['--config-dir', config, '--data-dir', join(tmp, 'data')]
   const checked = JSON.parse(execFileSync(bin, [...base, '--json', 'teams', 'check'], { encoding: 'utf8' }))
   assert(checked.ok, q(checked))
+  await assert.rejects(access(join(tmp, 'data', 'runtime', 'pi')), { code: 'ENOENT' })
+  const coldStart = performance.now()
   daemon = spawn(bin, [...base, 'serve'], {
-    stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, PI_OFFLINE: '1', PI_CODING_AGENT_DIR: auth },
+    stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, BANZI_LOG: 'info', PI_OFFLINE: '1', PI_CODING_AGENT_DIR: auth },
   })
   daemon.stdout.on('data', chunk => { log += chunk })
   daemon.stderr.on('data', chunk => { log += chunk })
-  await until('本机 socket', () => access(socket).then(() => true, () => false), 2400)
+  await until('冷缓存 daemon 本机 socket', () => {
+    assert.equal(daemon.exitCode ?? daemon.signalCode, null, 'daemon 在开始监听前退出')
+    return access(socket).then(() => true, () => false)
+  }, 16 * 60_000)
+  console.log(`真实 daemon 冷缓存启动 ${((performance.now() - coldStart) / 1000).toFixed(2)} 秒`)
+  assert.match(log, /正在解包内置 Pi 运行包[\s\S]*内置 Pi 运行包已校验并发布[\s\S]*正在启动适配器/)
   link = createConnection(socket)
   const pending = new Map()
   let id = 0
@@ -148,7 +156,7 @@ mode = "read"
   }
   const prompt = (session, text) => rpc('sessions/prompt', { session, content: [{ type: 'text', text }] })
   const history = async session => (await rpc('sessions/history', { session })).entries.map(item => item.event)
-  await rpc('hello', { protocol: 21, client: { name: 'pi-daemon-test', version: '1' } })
+  await rpc('hello', { protocol: 22, client: { name: 'pi-daemon-test', version: '1' } })
   const health = await rpc('teams/check')
   assert.equal(health.engines.pi.version, '0.76.0')
   assert.equal(health.engines.pi.ok, true)
@@ -196,9 +204,9 @@ mode = "read"
   const task = await rpc('tasks/create', { team: 'demo', prompt: 'offline Pi verification' })
   const lead = await until('superagent 会话', async () => (await rpc('tasks/get', { task: task.id })).task.superagent_session)
   await prompt(lead, 'tools')
-  const tools = await until('superagent 工具表', async () => (await history(lead)).find(event => event.type === 'assistant_delta' && event.text.includes('assign')))
+  const tools = await until('superagent 工具表', async () => (await history(lead)).find(event => event.type === 'assistant_delta' && event.text.includes('edit_board')))
   for (const name of ['bash', 'edit', 'write', 'read', 'grep', 'find', 'ls']) assert(!tools.text.split(',').includes(name))
-  await prompt(lead, 'tool:assign {"member":"dev","brief":"准备工作树"}')
+  await rpc('tasks/assign', { task: task.id, member: 'dev', brief: '准备工作树' })
   const member = await until('工作树会话', async () => (await rpc('tasks/get', { task: task.id })).assignments.find(row => row.member === 'dev' && row.session))
   const { id: session, cwd } = await rpc('sessions/get', { session: member.session })
   await until('成员首轮', async () => (await history(session)).some(event => event.type === 'assistant_delta'))
@@ -210,13 +218,13 @@ mode = "read"
   assert.equal(await readFile(join(cwd, 'AGENTS.md'), 'utf8'), '保留规则\n')
   await prompt(session, 'tool:report_task {"status":"done","summary":"Pi 工作区已验证"}')
   await until('成员上报', async () => (await rpc('tasks/get', { task: task.id })).assignments.some(row => row.id === member.id && row.state === 'done'))
-  console.log('真实 daemon 验证通过：内置 Pi 本地模型对话、直接对话审批、superagent 工具限制与分派、工作树写入、规则保护、成员上报')
+  console.log('真实 daemon 验证通过：内置 Pi 本地模型对话、直接对话审批、superagent 工具限制、直接分派、工作树写入、规则保护、成员上报')
 } catch (error) {
   console.error(log.slice(-6000))
   throw error
 } finally {
   link?.destroy()
-  if (daemon && daemon.exitCode === null) {
+  if (daemon && daemon.exitCode === null && daemon.signalCode === null) {
     const event = new Promise(resolve => daemon.once('close', resolve))
     daemon.kill('SIGTERM')
     await event

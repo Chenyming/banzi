@@ -1,4 +1,4 @@
-//! worktree 模式:创建、自动提交、diff、删除(方案 5.3;R-WS-2、3、4)。
+//! worktree 模式:创建、diff、删除(方案 5.3;R-WS-2、3、4)。
 
 use super::git;
 use crate::error::{Error, Result};
@@ -113,29 +113,7 @@ async fn verify_checkout(repo: &Path, path: &Path, branch: Option<&str>) -> Resu
     Ok(())
 }
 
-/// 分派进入“已完成”或“失败”时:`git add -A && git commit -m "banzi(<任务>/<分派>): <summary>"`。
-/// 无改动时跳过并返回 None;否则返回提交号(R-WS-3)。
-pub async fn auto_commit(_worktree: &Path, _message: &str) -> Result<Option<String>> {
-    if git::is_clean(_worktree).await? {
-        return Ok(None);
-    }
-    git::run_ok(_worktree, &["add", "-A"]).await?;
-    if git::run(_worktree, &["diff", "--cached", "--quiet"])
-        .await?
-        .success
-    {
-        return Ok(None);
-    }
-    git::run_ok(_worktree, &["commit", "-m", _message]).await?;
-    Ok(Some(
-        git::run_ok(_worktree, &["rev-parse", "HEAD"])
-            .await?
-            .trim()
-            .to_owned(),
-    ))
-}
-
-/// 分支相对基准分支的 diff(`git diff <base>...<branch>`)。以提交为准,所以要在自动提交之后调。
+/// 分支相对基准分支的 diff(`git diff <base>...<branch>`)。展示已提交的改动。
 pub async fn diff(_worktree: &Worktree) -> Result<String> {
     git::run_ok(
         &_worktree.repo,
@@ -164,5 +142,60 @@ pub async fn remove(_worktree: &Worktree) -> Result<()> {
 /// 重启恢复:`git worktree prune`,并按数据库记录核对目录(方案第 9 节恢复步骤 3)。
 pub async fn reconcile(_repo: &Path) -> Result<()> {
     git::run_ok(_repo, &["worktree", "prune"]).await?;
+    Ok(())
+}
+
+/// 基于 HEAD 在独立索引中记录所选工作区内容。原索引始终保持原样。
+pub async fn capture_tree(
+    cwd: &Path,
+    scratch: &Path,
+    head: &str,
+    paths: &[String],
+) -> Result<String> {
+    let (index, _) = super::direct::IndexFile::create(scratch)?;
+    let env = index.env();
+    git::run_env(cwd, &["read-tree", head], &env).await?;
+    let mut args = vec!["--literal-pathspecs", "add", "-A", "--"];
+    if paths.is_empty() {
+        args.push(".");
+    } else {
+        args.extend(paths.iter().map(String::as_str));
+    }
+    git::run_env(cwd, &args, &env).await?;
+    Ok(git::run_env(cwd, &["write-tree"], &env)
+        .await?
+        .trim()
+        .to_owned())
+}
+
+/// 从预检树创建 Git 对象，再按预期旧分支头更新引用。
+pub async fn commit_tree(
+    cwd: &Path,
+    branch: &str,
+    head: &str,
+    tree: &str,
+    message: &str,
+) -> Result<String> {
+    let commit = git::run_ok(cwd, &["commit-tree", tree, "-p", head, "-m", message]).await?;
+    let commit = commit.trim();
+    git::run_ok(
+        cwd,
+        &[
+            "update-ref",
+            "-m",
+            "banzi manual worktree commit",
+            &format!("refs/heads/{branch}"),
+            commit,
+            head,
+        ],
+    )
+    .await?;
+    Ok(commit.to_owned())
+}
+
+pub async fn reset_committed_paths(cwd: &Path, paths: &[String]) -> Result<()> {
+    let mut args = vec!["--literal-pathspecs", "reset", "-q", "HEAD", "--"];
+    args.extend(paths.iter().map(String::as_str));
+    git::run_ok(cwd, &args).await?;
     Ok(())
 }

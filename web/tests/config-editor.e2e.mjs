@@ -73,7 +73,7 @@ try {
   }
 
   // 1. 全局配置表单：新增引擎 test(fake) + ext(fake-agent 外置适配器)、Agent lead/worker、默认带队人 lead
-  await page.getByRole('tab', { name: /^引擎/ }).click()
+  await page.getByRole('button', { name: '登记引擎', exact: true }).click()
   await page.getByPlaceholder('新引擎名称（如 pi、codex、demo）').fill('test')
   await page.getByRole('button', { name: '添加引擎' }).click()
   await pickOption('适配器 · adapter', /fake/)
@@ -98,6 +98,9 @@ try {
   await page.getByRole('combobox', { name: '选择模型 · model', exact: true }).waitFor()
   await pickOption('选择模型 · model', /fake-large/)
   assert.equal(await page.getByLabel('模型 · model', { exact: true }).last().inputValue(), 'fake-large')
+  const leadSkill = page.getByLabel('自带技能 · skills', { exact: true }).first()
+  await leadSkill.fill('guide')
+  await leadSkill.press('Enter')
   await pickOption('默认带队人 Agent · superagent.agent', 'lead')
   // 再次点开带队人下拉框，确认所有已定义 Agent（lead、worker）均完整显示而非被当前值过滤
   await page.getByRole('combobox', { name: '默认带队人 Agent · superagent.agent', exact: true }).click()
@@ -117,16 +120,27 @@ try {
   }
 
   await newDoc('项目组', 'first')
+  await page.getByRole('button', { name: '+ guide', exact: true }).click()
+  await page.getByRole('button', { name: '上移 tasks:first' }).click()
+  await page.getByRole('button', { name: '检查磁盘配置' }).click()
+  await page.getByText('本次检查不包含未保存的草稿。').waitFor()
   const aliasInput = page.getByLabel('展示别名 · aliases', { exact: true })
   await aliasInput.fill('alpha')
-  await aliasInput.press('Enter')
   await page.getByRole('tab', { name: /外部目录/ }).click()
+  await page.getByText('还有未添加的内容，请先点击添加或清空输入框。').waitFor()
+  assert.equal(await aliasInput.inputValue(), 'alpha')
+  await aliasInput.press('Enter')
+  await page.getByRole('button', { name: /填写仓库地址/ }).click()
   await page.getByLabel('仓库地址', { exact: true }).fill(repo)
-  await save()
+  await page.keyboard.press('Control+s')
+  await page.getByText('已保存', { exact: true }).waitFor()
+  await page.locator('#validation').filter({ hasText: 'banzi reload' }).waitFor()
 
   // 成员页列出全部登记目录，旧引用转换后可保存各目录权限。
   const teamFile = join(config, 'teams/first.toml')
   const first = await readFile(teamFile, 'utf8')
+  assert.match(first, /preload = \["guide"\]/)
+  assert.match(first, /"tasks:first".*"team:first"/)
   await mkdir(join(folder, "notes"))
   await mkdir(join(folder, "spec"))
   await writeFile(teamFile, first + `
@@ -153,8 +167,10 @@ workdir = "spec"
   const notesAccess = page.getByRole('combobox', { name: 'notes 权限' })
   await spec.waitFor()
   assert.equal(await spec.isChecked(), true)
-  assert.equal(await specAccess.inputValue(), 'read')
-  assert.equal(await specAccess.locator('option[value=write]').isDisabled(), true)
+  assert.equal(await specAccess.innerText(), '只读')
+  await specAccess.click()
+  assert.equal(await page.getByRole('option', { name: '读写' }).isDisabled(), true)
+  await page.keyboard.press('Escape')
   assert.equal(await notes.isChecked(), false)
   assert.equal(await notesAccess.isDisabled(), true)
   const checkboxBox = await notes.boundingBox()
@@ -162,8 +178,8 @@ workdir = "spec"
   assert.ok(checkboxBox && permissionsBox && permissionsBox.x > checkboxBox.x + checkboxBox.width)
   assert.equal(await page.getByText('写入模式', { exact: false }).count(), 0)
   await notes.check()
-  assert.equal(await notesAccess.inputValue(), 'read')
-  await notesAccess.selectOption('write')
+  assert.equal(await notesAccess.innerText(), '只读')
+  await pickOption('notes 权限', '读写')
   await spec.uncheck()
   await save()
   const updated = await readFile(teamFile, 'utf8')
@@ -171,7 +187,7 @@ workdir = "spec"
   assert.doesNotMatch(updated, /^(mode|workdir) =/m)
   await page.getByRole('button', { name: '从磁盘重读' }).click()
   await notes.waitFor()
-  assert.equal(await notesAccess.inputValue(), 'write')
+  assert.equal(await notesAccess.innerText(), '读写')
   assert.equal(await spec.isChecked(), false)
 
   // 3. 新建独立任务模板 deploy，在表单中设置 driver 与 prompt
@@ -189,12 +205,30 @@ workdir = "spec"
   const copied = await readFile(join(config, 'teams/second.toml'), 'utf8')
   assert.match(copied, /检查发布结果/)
   assert.match(copied, /alpha/)
+  assert.match(copied, /"tasks:second".*"team:second"/)
+  assert.doesNotMatch(copied, /(?:tasks|team):(?:first|standard)/)
+  assert.match(await readFile(teamFile, 'utf8'), /"tasks:first".*"team:first"/)
   const check = await (await api('check')).json()
   assert.equal(check.ok, true, JSON.stringify(check))
   const report = JSON.parse(execFileSync(binary, [...flags, '--json', 'config', 'check']))
   assert.equal(report.teams.length, 2)
   assert.equal(report.teams.find((t) => t.name === 'second').templates, 1)
 
+  // 角色变更保留已有授权，交由用户决定是否清理。新成员直接定位输入框。
+  await page.getByRole('button', { name: /项目组成员/ }).click()
+  await pickOption('特殊岗位 · role', /memory_curator/)
+  await page.getByText('记忆管理员不能附加外部目录或命令工具').waitFor()
+  await page.getByRole('button', { name: '移除不兼容的目录与命令工具授权' }).click()
+  await page.getByRole('button', { name: '添加成员' }).click()
+  await page.waitForFunction(() => document.activeElement === document.querySelector('#member-1 input'))
+  await page.getByLabel('成员 ID · id', { exact: true }).last().fill('superagent')
+  await page.getByText(/成员 ID 为系统保留名/).waitFor()
+  await page.getByRole('button', { name: 'TOML 源码' }).click()
+  assert.doesNotMatch(await page.locator('#raw').inputValue(), /add_dirs/)
+  page.once('dialog', (d) => d.accept())
+  await page.getByRole('button', { name: '从磁盘重读' }).click()
+  await notes.waitFor()
+  assert.equal(await notesAccess.innerText(), '读写')
   // 5. 外部修改冲突保护、破损 TOML 自动切源码修复与注释保留
   const file = join(config, 'config.toml'),
     original = await readFile(file, 'utf8')
@@ -219,6 +253,15 @@ workdir = "spec"
   await save()
   assert.match(await readFile(file, 'utf8'), /^# 保留注释/)
 
+  // 确认重读时，同一文件中只存在于控件里的非法输入也要清掉。
+  const days = page.getByLabel('原始记录保留天数 · raw_retention_days', { exact: true })
+  await days.fill('0')
+  await page.locator('#status').filter({ hasText: '输入未完成' }).waitFor()
+  page.once('dialog', dialog => dialog.accept())
+  await page.getByRole('button', { name: '从磁盘重读' }).click()
+  await page.locator('#status').filter({ hasText: '已保存' }).waitFor()
+  assert.equal(await days.inputValue(), '17')
+
   // 6. 主题切换与持久化（复用主界面 Radix Picker 与 banzi.theme）
   const expectTheme = (mode) =>
     page.waitForFunction((value) => document.documentElement.dataset.theme === value, mode)
@@ -242,6 +285,11 @@ workdir = "spec"
   await page.getByRole('button', { name: '关闭导航' }).click()
   assert.equal(await menu.getAttribute('aria-expanded'), 'false')
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+
+  for (const name of [/基本与角色/, /仓库与外部目录/, /^成员/, /^工具与能力/, /^内嵌模板/]) {
+    await page.getByRole('tab', { name }).click()
+    assert.ok(await page.locator('.page-body').evaluate(el => el.scrollWidth <= el.clientWidth), String(name))
+  }
 
   // 8. 破损项目组模板校验与零写入 data 目录
   await writeFile(join(config, 'team-templates/bad.toml'), 'name = [')

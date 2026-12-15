@@ -174,10 +174,6 @@ export function asStringArray(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : []
 }
 
-export function asNumberArray(value: unknown): number[] {
-  return Array.isArray(value) ? value.filter((item): item is number => typeof item === 'number') : []
-}
-
 export function hasOwnPath(root: unknown, path: PathPart[]): boolean {
   let cursor: unknown = root
   for (const part of path) {
@@ -275,3 +271,24 @@ export function applyDraftBatch(
 
 export type ChangeFn = (path: PathPart[], value: unknown, rawLiteral: string | null) => void
 export type BatchChangeFn = (edits: DraftEdit[]) => void
+
+// 只替换原组专属的挂载名。省略、显式空列表和自定义块各有不同含义。
+export function copiedMemoryChanges(source: Record<string, unknown>, name: string): ConfigChange[] {
+  const owner = asString(source.name)
+  const blocks = asRecord(source.memory).blocks
+  if (!owner || !Array.isArray(blocks)) return []
+  return blocks.flatMap((block, index) => {
+    if (block !== `team:${owner}` && block !== `tasks:${owner}`) return []
+    return [{ path: ['memory', 'blocks', index], literal: tomlLiteral(block.split(':')[0] + ':' + name) }]
+  })
+}
+
+export function teamRoles(team: Record<string, unknown>, global: Record<string, unknown>) {
+  const defaultLead = asString(asRecord(global.superagent).agent)
+  const lead = asString(asRecord(team.superagent).agent) || defaultLead
+  return { defaultLead, lead }
+}
+
+export function skillChoices(agent: Record<string, unknown>, position: Record<string, unknown>) {
+  return [...new Set([...asStringArray(agent.skills), ...asStringArray(position.skills)])]
+}

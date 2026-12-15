@@ -1,6 +1,6 @@
 # banzi 协议接口文档
 
-协议版本 **21**，客户端和服务端须同时升级。v21 增加恢复入口标记、提交核对、待办关闭原因及成员分支增量合并，允许续接已合并来源。v20 增加独立重启确认、仅发布、续接已取消分派及待办处理进度。v19 改用卡片标识声明依赖、按成员合并，增加预检、重排预览、显式恢复选项及手动工作树清理。v18 增加终态整理卡、可选归档路径和批量记忆读取。v17 将任务卡的审查、续接、输出格式和执行预算纳入任务板，按任务共享产物，移除分派的工具和技能参数及看板进程上限。v16 引入需求内任务板、独立派发会话及板上操作。v15 将普通成员的工作目录固定为 worktree，成员摘要改为返回外部目录权限与特殊岗位。真实引擎及整体验收范围见 [HANDOFF](../HANDOFF.md)。[fake 环境](06-fake.md) 可用于客户端开发。
+协议版本 **25**。客户端与服务端使用相同版本。任务看板显示逐卡分派和待派请求，所有成员按任务共享交付目录。[任务看板设计](../design/banzi-06-任务看板.md)说明交接过程，[fake 环境](06-fake.md)可用于联调。
 
 ## 连接、身份和错误
 
@@ -11,8 +11,8 @@
 连接后先调用 `hello`:
 
 ```json
-{"jsonrpc":"2.0","id":1,"method":"hello","params":{"protocol":21,"client":{"name":"banzi-android","version":"0.1.0"},"token":"设备令牌"}}
-{"jsonrpc":"2.0","id":1,"result":{"server_id":"服务端持久ID","version":"0.1.0","protocol":21,"device":"phone","capabilities":["teams","sessions","attention","tasks","board","memory","files","breakers","skills","prompts"]}}
+{"jsonrpc":"2.0","id":1,"method":"hello","params":{"protocol":25,"client":{"name":"banzi-android","version":"0.1.0"},"token":"设备令牌"}}
+{"jsonrpc":"2.0","id":1,"result":{"server_id":"服务端持久ID","version":"0.1.0","protocol":25,"device":"phone","capabilities":["teams","sessions","attention","tasks","board","memory","files","breakers","skills","prompts"]}}
 ```
 
 本机不需要 `token`,身份为 `local`;WebSocket 必填设备令牌。设备令牌只在创建时返回一次,服务端保存哈希。`server_id` 变更时客户端不能沿用旧游标。服务能力表示接口已接线,运行中会话的引擎能力见 `SessionInfo.capabilities`。转接程序在本机通过 `mcp:{session,token}` 握手,随后只能调用 `mcp/message`。
@@ -66,14 +66,14 @@
 | `sessions/prompt` | `{session,content:[PromptBlock]}`(banzi 自研文本/附件块,见[会话事件模型](../design/banzi-05-会话事件模型.md)) | `null`;接收/排队成功,不是模型完成 |
 | `sessions/cancel` | `{session}` | `null`;取消当前轮次 |
 | `sessions/close` | `{session}` | `SessionInfo`。关闭成员会话前须先结束绑定到该会话的分派。关闭后归档只读历史、推进 `generation` 并围栏旧投递。 |
-| `sessions/reopen` | `{session}` | `SessionInfo`。若该成员在同一项目组的任一任务中存在未终态分派，返回错误并保留当前会话。否则在原工作区上开启空上下文的新会话。 |
+| `sessions/reopen` | `{session}` | `SessionInfo`。在 Agent 空闲时于原工作区开启空上下文的新会话。成员任务采用 `reuse` 时允许手动新开，未绑定的排队卡可沿用新会话。`new` 模式由分派启动时创建会话，手动请求返回错误。 |
 | `sessions/set_model` | `{session,model}` | `null` |
 | `sessions/set_mode` | `{session,mode}` | `null`;系统强制的角色限制仍有效 |
 | `sessions/set_thinking` | `{session,thinking}` | `null` |
 | `sessions/rename` | `{session,title}` | `null` |
 | `sessions/take_over` / `sessions/hand_back` | `{session}` | `null`;会话级控制权 |
 
-SessionInfo 字段: `id,team,member,task,assignment,role,status,reopen_blocked,driver,taken_over,title,cwd,created_at,updated_at,activity,turn,last_seq,settings,capabilities?`（单成员单实例，已移除 `instance` 字段；`status` 为 `active/closed`）。`reopen_blocked` 表示项目组内仍有该成员的未终态分派。无关联对象的字段可为 null。`role` 为 `superagent/dispatcher/member/direct`;`driver` 为 `me/superagent/collab` 或 null。
+SessionInfo 字段: `id,team,member,task,assignment,role,status,reopen_blocked,mode_reason,driver,taken_over,title,cwd,created_at,updated_at,activity,turn,last_seq,settings,capabilities?`（单成员单实例，已移除 `instance` 字段；`status` 为 `active/closed`）。`reopen_blocked` 表示该成员的轮次、已绑定执行或任务策略阻止手动新开。仅未绑定会话的排队项不阻止重开。`settings.mode` 为引擎实际启用的模式，`mode_reason` 提供已知的收紧原因。无关联对象的字段可为 null。`role` 为 `superagent/member/direct`;`driver` 为 `me/superagent/collab` 或 null。
 
 `settings` 包含已知的 `model`、`mode`、`thinking`。引擎启动时初始化，设置变化按字段合并，历史会话也可读取。`sessions/set_model` 和 `sessions/set_thinking` 仅在实例运行且会话空闲时接受非空值，成功后对该会话的下一轮生效。请求成功时，快照与会话覆盖一同记录引擎确认的实际值。切换模型引起的思考强度变化会反映在快照中。恢复同一会话时，用户已单独设置的字段采用确认值，其余字段继承 agent 默认配置。运行中的实例返回 `capabilities`（例如 `set_model`、`set_mode`、`set_thinking`、`cancel`），没有运行实例时省略。创建成功的响应和启动通知都包含启动后的快照。
 
@@ -86,7 +86,7 @@ SessionInfo 字段: `id,team,member,task,assignment,role,status,reopen_blocked,d
 {"jsonrpc":"2.0","id":3,"result":null}
 ```
 
-## 项目组、任务与编排
+## 项目组、任务与看板
 
 接口复用 `src/orchestrator/ops.rs` 的参数类型,工具和 API 共用同一编排实现。API 带 task,agent 工具由所属会话填入 task。所有任务操作都可能因状态/归属/限额被拒绝。
 
@@ -99,14 +99,17 @@ SessionInfo 字段: `id,team,member,task,assignment,role,status,reopen_blocked,d
 | `tasks/get` / `tasks/status` | `{task}` | TaskTree |
 | `tasks/cancel` / `tasks/take_over` | `{task}` | TaskInfo |
 | `tasks/hand_over` | `{task,driver}` | TaskInfo;driver=collab 或 superagent |
-| `tasks/set_assignment_replay` | `{task,enabled}` | TaskInfo，立即切换任务开关 |
 | `tasks/save_template` | `{task,id}` | 生成的模板路径字符串 |
 | `tasks/trace` | `{task}` | TaskTrace |
 | `tasks/export` / `tasks/archive` | `{task}` | `{path}`;仅终态任务,export 额外扫描疑似凭据 |
 | `tasks/recover` | `{task,allow_fresh?:bool}` | TaskInfo。默认只恢复原会话，明确允许时才可回退到新会话 |
-| `tasks/validate_board` | `{task,revision,redo?}` | BoardValidation。只读预检已保存草稿 |
-| `tasks/edit_board` | `{task,revision,action,cards?,redo?,reason?,preview?}` | BoardPlan；动作可取 `save/publish/publish_only/pause` |
-| `tasks/assign` | `{task,member,brief,done_criteria?,result_format?,continue_of?,review_of?,max_turns?,max_minutes?,request_id?,idempotency_key?,inputs?,after?}` | `{assignment,state}`;启动可排队 |
+| `tasks/set_session_policy` | `{task,revision,policy}`，`policy` 为 `reuse/new` | BoardPlan。用户可按任务设置复用或新开 |
+| `tasks/worktree_changes` | `{assignment,paths?}` | `{head,tree,paths,files,diff,preview}`。文件条目为 `{path,index,worktree}`，两个状态字段遵循 Git porcelain；空路径列表预览全部 |
+| `tasks/create_snapshot` | `{assignment,paths?}` | SourceSnapshot。保存不可变源码树 |
+| `tasks/snapshots` | `{task}` | SourceSnapshot 列表 |
+| `tasks/commit_worktree` | `{assignment,paths,message,preview,verification?}` | `{commit}`。路径非空；`verification` 为已完成的校验分派 |
+| `tasks/update_card_brief` | `{assignment,revision,brief,done_criteria?}` | 修改排队中且尚未开始投递的任务卡，返回 null |
+| `tasks/assign` | `{task,member,brief,done_criteria?,result_format?,continue_of?,review_of?,max_turns?,max_minutes?,request_id?,idempotency_key?,source_snapshot?}` | `{assignment,state}`;启动可排队 |
 | `tasks/send_message` | `{assignment,content,idempotency_key?}` | 投递 ID（`dl_…`） |
 | `tasks/review_delivery` | `{task,delivery_id,decision,reason}` | 投递 ID。核查 `uncertain` 时填 `delivered` 或 `undelivered` 及依据。确认未送达且目标仍有效时，可对普通消息显式提交 `retry`，成功返回新 ID。引擎提问的应答只能通过原提问通道提交。 |
 | `tasks/cancel_tool` | `{request}` | ToolRequestInfo 或 CapabilityRequestInfo。已终态请求返回状态错误 |
@@ -122,46 +125,45 @@ SessionInfo 字段: `id,team,member,task,assignment,role,status,reopen_blocked,d
 
 TeamSummary 的 `roots` 是登记根目录数组，每项包含 `name` 和展开 `~` 后的 `path`，配置损坏的项目组返回空数组。`repo` 返回受管仓库的 `url`、`branch`、`meta_branch`、`commands` 和可选 `setup_hook`，配置损坏时为 null。每个 `members[]` 条目返回 `add_dirs`（目录名到 `read` 或 `write` 的映射）和 `role`（普通成员为 `null`，记忆管理员为 `memory_curator`）。直接对话与新分派自动使用 Git worktree，分派记录用 `workdir: "@repo"` 标识受管仓库，并保留历史记录的工作目录与模式字段。任务创建后即可使用 `task_dir` 浏览工作区与产物目录（已移除 `plan_path` 与 `PLAN.md`）。
 
-`BoardPlan` 含 `revision,draft,published,history,hold,reason,drain`。新需求的版本从 0 开始。写入需带读取时的版本，版本冲突时重新读取并合并。发布时卡片必填 `key,brief,done_criteria`，可填 `member,after,inputs,request_id,result_format,max_turns,max_minutes,review_of,continue_of`。`after` 是前置卡片标识数组，`inputs` 的每项为 `{card,artifact}`，其来源须同时列入 `after`。`published` 和 `history` 中每项含 `card,version,assignment,issue,basis,curation_state,curation_session`。
+`BoardPlan` 含 `revision,published,history,hold,reason,edit_blocked,session_policy`。`published` 是已派发卡片和记忆整理卡。待分派协助从 `TaskTree.capability_requests` 的 `pending` 项读取。修改排队卡时须提供读取时的版本。
 
 整理卡的 `assignment` 为空，`curation_state` 为 `queued/starting/running/done/failed` 之一，`curation_session` 为会话 ID 或 null，`issue` 保留失败原因。普通卡两个整理字段均为 null。整理卡只能由用户通过 `memory/extract` 发布，订阅原任务的 `board_changed` 事件可见 `action=extract`、`card`、`version`、`member`、`state`。
 
-- `review_of` 为目标卡片 key 数组，隐含前置依赖并提供只读参考和 `diff`。`continue_of` 为原卡片 key，沿用原成员和工作树。来源允许 `done/failed/cancelled`，已合并仍可续接。未结束来源可先规划，中断来源须先处理。直接调用 `tasks/assign` 时同样使用已发布且已绑定执行的卡片 key。`after` 是 key 数组，`inputs` 使用 `{card,artifact}`。输入和审查自动补入前置依赖。执行记录保留实际分派 ID 和 `from_assignment`。`tools`、`skills`、`add_dirs` 和 `workdir` 不可指定。
+- `review_of` 引用本任务已完成的分派 ID 数组，用于读取对应工作树和差异。`continue_of` 引用同成员的已结束分派，沿用工作树。
 - `result_format` 为字符串。以 `{` 开头时须为 JSON Schema 对象，`done` 时校验 `result`。其他文字作提示。登记能力以其配置的结果 schema 为准。
-- 派发会话收到 `{overview,cards:[{task,request,candidates}]}`，每张卡调用一次 `dispatch_choice({card,member?,reason})`，`card` 为 key。省略成员表示需要澄清。`me` 驱动下新增协助等待用户指定或发布，开启代分派且有唯一有效匹配时可直接采用。同组历史可以跨任务复用。
-- `save` 提交完整的 `cards` 数组。允许草稿缺少验收条件、依赖不全或成环。保存不派发，用户可指定成员。
-- 只读预检返回 `{revision,valid,errors,warnings,impact,preview}`，诊断含 `{card,field,message}`。`impact` 包含 `added,removed,modified,affected_completed,rebind_queued,unchanged` 六个卡片 key 数组。受影响的完成项默认保留。修改 `redo` 后重新预检，把最新 `preview` 和相同的 `redo` 交给发布。执行状态或选项变化时拒绝过期预览。未提供预览时仍在写事务内重新校验。
-- `publish` 发布已保存的整批草稿。存在暂停点或失败时仅用户可发布，`redo` 可显式指定要重新执行的卡片标识。
 - `TaskInfo.recovery_available` 表示存在可处理的恢复事项，`recovery_pending` 仅表示重启待确认。`tasks/recover` 不代替回答 `ask_me`、同意或拒绝合并、调整限额及解除人工暂停。恢复后若仍有未决问题或合并确认，返回 `waiting_for_me`，不会分派、启动或自动唤醒。
-- `publish_only` 仅用户可用，发布后保持暂停。存在未处理的中断时，`publish` 和 `publish_only` 均保留 `interrupted`，不会自动恢复。Web 的“发布并恢复”在发布成功且仍需恢复时另调 `tasks/recover`。
-- `pause` 由用户设置暂停点，`reason` 可记录原因。再次设置可纳入新发现的必需协助。`hold` 为 `drain`、`failed`、`interrupted`、`paused` 或 null，`drain` 数组给出点前分派。
-- 用户直接调用 `tasks/assign` 会登记一张指定成员的已发布卡片。superagent 通过 `edit_board` 拆解和发布，派发角色通过 `dispatch_choice` 选人。成员的 `request_delegate` 产生需要回送结果的卡片，`propose_card` 只向草稿追加提议。改板事件为 `board_changed`。
+- `board.edit_blocked` 给出看板暂不可派发的原因。`board.session_policy` 默认为 `reuse`。
+- 卡片及直接分派的 `source_snapshot` 可引用本任务的 `snap_*`，用于在独立检出中校验源码。其标识由 `tasks/create_snapshot` 或成员工具 `create_source_snapshot` 返回。SourceSnapshot 为 `{id,source,head,tree,paths,verified_by}`。验证成功从分派完成记录读取，并核对实际 Git 树。
+- 成员上报保留改动和索引。手动提交前用同一文件列表重新预览，带 `preview` 提交。指定验证分派时，基准 SHA 和源码树必须一致。业务事件 `source_snapshot_created` 记录快照、文件列表和 Git 树，`worktree_committed` 记录确认的提交及其依据。
+- 用户使用 `tasks/assign`，superagent 使用 `assign_card(member,request_id?,brief?,done_criteria?)`。直接派发须提供非空说明。superagent 关联请求时可省略说明，使用原请求内容。手动模式下仅允许带队人在用户直接发起的轮次中派发。
+- 卡片 ID 由系统生成。看板中按 `card.request_id` 关联请求，使用 `requester` 查来源分派的成员。直接派发取 `AssignmentInfo.created_by`（`me` 或 `superagent`）。`board.published` 中的 `assignment` 指向执行记录。未绑定执行的请求独立显示，避免重复计数。
+- `tasks/update_card_brief` 仅对当前 `queued` 且 `session` 与 `started_at` 均为空的卡生效。传当前 `board.revision` 和完整的新说明、完成标准。省略或清空标准时删除原标准。修改更新卡片与分派记录，增加版本并写 `board_changed`（`action=update_brief`）。过期版本或已启动时拒绝覆盖。
 
-daemon 重启后所有未结束任务进入 `waiting_for_me` 并置 `recovery_pending=true`。待确认期间允许用户回答、编辑、发布或新增排队分派，暂缓启动和回送。显式恢复不解除已有人工暂停，未启动的任务也需要确认。业务成员意外退出时仅暂停该任务。恢复只处理当前发布且仍为 `interrupted` 的执行。重排时可删卡或选择重做。`done/failed/cancelled` 三种任务终态保留工作树，允许用户手动合并和清理，清理事件为 `worktrees_cleaned`。
+daemon 重启后所有未结束任务进入 `waiting_for_me` 并置 `recovery_pending=true`。待确认期间允许用户回答问题或添加排队卡，暂缓启动和回送。未启动的任务也需要确认。业务成员意外退出时仅暂停该任务。恢复处理仍为 `interrupted` 的执行。`done/failed/cancelled` 三种任务终态保留工作树，允许用户手动合并和清理，清理事件为 `worktrees_cleaned`。
 
-TaskTree 为 `{task:TaskInfo,board:BoardPlan,assignments:[AssignmentInfo],sessions:[SessionInfo],deliveries:[Delivery],capability_requests:[CapabilityRequestInfo],attention:[AttentionItem],cursor}`。TaskInfo 含 `id,team,task_dir,title,driver,state,wait_reason,recovery_pending,legacy_artifacts,assignment_replay,superagent_session,cost_usd,wakeups,created_at,updated_at,ended_at,summary`（已移除 `plan_path`/`plan_approval`/`plan_approved`）。TaskState: `new/running/waiting_for_me/done/failed/cancelled`（已移除 `planning`/`awaiting_plan`）。AssignmentState: `queued/running/waiting/blocked/done/failed/cancelled/interrupted`。`AssignmentInfo.cwd` 是该分派会话的实际工作目录，未创建会话时为 null。成员通过 `report_task` 上报 `done` 后分派完成。每次分派（含续接）产生独立 ID，例如 `a_1`。
+TaskTree 为 `{task:TaskInfo,board:BoardPlan,assignments:[AssignmentInfo],sessions:[SessionInfo],deliveries:[Delivery],capability_requests:[CapabilityRequestInfo],attention:[AttentionItem],cursor}`。TaskInfo 含 `id,team,task_dir,title,driver,state,wait_reason,recovery_pending,recovery_available,superagent_session,cost_usd,wakeups,created_at,updated_at,ended_at,summary`（已移除 `plan_path`/`plan_approval`/`plan_approved`）。TaskState: `new/running/waiting_for_me/done/failed/cancelled`（已移除 `planning`/`awaiting_plan`）。AssignmentState: `queued/running/waiting/blocked/done/failed/cancelled/interrupted`。`AssignmentInfo.cwd` 是该分派会话的实际工作目录，未创建会话时为 null。成员通过 `report_task` 上报 `done` 后分派完成。每次分派（含续接）产生独立 ID，例如 `a_1`。
 
-任务进入运行阶段时启动 superagent。`me` 模式下可直接向其会话发 `sessions/prompt`。只读工具允许查询本任务，修改性编排调用仅在用户直接发起的轮次内放行。切回 `me` 时清理待投递的自动唤醒，切回自动编排时向常驻会话发送自上次切到 `me` 以来的分派与合并摘要。
+任务进入运行阶段时启动 superagent。`me` 模式下可直接向其会话发 `sessions/prompt`。只读工具允许查询本任务。superagent 在有效轮次通过 `assign_card` 逐卡派发。切回 `me` 时清理待投递的自动唤醒，切回自动派发时向常驻会话发送自上次切到 `me` 以来的分派与合并摘要。
 
 `tasks/trace` 的 `worktree_setup_finished` 事件包含分派 ID、`success`、`log_path` 和 `outcome`。初始化失败会阻止启动成员。
 
-### 能力请求与代分派
+### 运行时委派
 
-成员调用 `request_delegate(summary,brief,done_criteria,result_format?,refs?,target_hint?,kind?,args?)`，返回 `{request_id}`。`kind` 选择项目组登记且授权的能力，`args` 遵循能力的输入 schema。普通协助省略这两个字段。信封保存在任务板的 `capability_requests` 中，`envelope` 保留完整请求。CLI 用 `tasks result c_1` 查结果，任务板选人后绑定唯一执行分派。用户也可以在 `tasks/assign` 提供 `request_id` 直接绑定。
+成员调用 `request_delegate(summary,brief,done_criteria,result_format?,refs?,target_hint?,kind?,args?,source_snapshot?)`，返回 `{request_id}`。`kind` 选择项目组登记且授权的能力，`args` 遵循能力的输入 schema。普通协助省略这两个字段，可以附上来源分派自己的 `source_snapshot` 交接源码。信封保存在任务板的 `capability_requests` 中，`envelope` 保留完整请求。CLI 用 `tasks result c_1` 查结果，任务板选人后绑定唯一执行分派。用户也可以在 `tasks/assign` 提供 `request_id` 直接绑定。
 
-`report_task(status,summary,result?,request_id?,artifacts?)` 校验活动分派和调用会话代次。信封执行分派必须传回绑定的 ID。进展和受阻保持开放，完成和失败关闭信封。产物路径相对于 `tasks/<任务>/artifacts/`。升级前的任务标记 `legacy_artifacts=true`，继续使用该目录下的分派 ID 子目录。执行记录用 `inputs: [{from_assignment,artifact}]` 和 `after` 记录绑定时的实际分派 ID。请求参数使用卡片 key。
+`report_task(status,summary,result?,request_id?,artifacts?)` 校验活动分派和调用会话代次。承接委派须传回绑定的请求 ID。进展和受阻保持开放，完成和失败关闭该次委派。产物路径相对于 `tasks/<任务>/artifacts/`，请求的 `refs` 相对于任务目录。终态结果逐卡回到仍在等待的来源会话，允许其他卡继续排队或执行。
 
-`assign` 和 `send_message` 的可选 `idempotency_key` 按任务和操作名隔离。同键同参返回已有分派或投递 ID，异参返回状态冲突。`tasks/assign` 在解析卡片引用前匹配原始请求，重排后仍返回首次分派 ID 及其当前状态。最新绑定查看 `tasks/get.board.published`。重启后通过 `tasks/get.deliveries` 查阅各次投递的状态、代次、轮次和原因，关联会话通过 `delivery_state_changed` 事件同步。分派详情中的 `request` 指向绑定的信封；`created_by` 和 `replay_basis` 记录分派来源。
+成员工具 `team_info` 返回 `{overview,team,rules,task,task_dir,assignment,brief,done_criteria,result_format,capability_requests,handoff}`。`capability_requests` 是该成员有权申请的能力 ID。直接分派的 `handoff` 为 null，承接请求时为 `{request_id,requester,kind,args,refs,source_snapshot}`。执行说明取分派当前值。原请求的 `envelope` 留供追溯。详见[数据交换示例](../agent-data-exchange.md)。
 
-任务级 `assignment_replay` 默认关闭，由用户在进行中切换，与驱动方无关。开启后，可根据同一项目组内明确完成的分派，或创建时所选的已审阅模板，为符合条件的请求代分派。冲突和无匹配交给当前驱动方。
+`assign` 和 `send_message` 的可选 `idempotency_key` 按任务和操作名隔离。同键同参返回已有分派或投递 ID，异参返回状态冲突。`tasks/assign` 按原始参数匹配幂等请求。最新绑定查看 `tasks/get.board.published`。重启后通过 `tasks/get.deliveries` 查阅各次投递的状态、代次、轮次和原因，关联会话通过 `delivery_state_changed` 事件同步。分派详情中的 `request` 指向绑定的信封；`created_by` 记录派发方。
 
-`tasks/trace` 返回业务事件的 `seq` 和 `assignment`。分派事件包括 `params` 和 `replay_basis`，依据形如 `{event}` 或 `{template,version,step}`。开关变化记录在 `assignment_replay_changed`，能力请求的事件为 `capability_requested` 和 `capability_state_changed`。
+
+任务事件按 `seq` 排序。`capability_requested` 记录来源分派及 `{request,capability,args,envelope}`。`assignment_created` 记录执行分派及 `{params,card,version,basis}`，其中 `params.request_id` 可为空。`assignment_reported` 保存 `{generation,report,state,verified_source}`。取消或超时可查 `capability_state_changed`。
 
 ## 待处理项
 
 `attention/list {}` → 当前未处理项数组。每项为 `{id,kind,team,task,assignment,session,title,payload,options,created_at,resolution?}`。options 是 `{id,label,desc?}` 数组;回答必须使用实际返回的 option id。`resolution` 为 `{by,at,answer,reason}`。`reason` 区分 `resolved`（已处理）、`task_ended`（任务终止）、`superseded`（被替换）和 `session_ended`（会话结束）。失效项保留历史，不能继续放行。终态仍保留记忆审核和项目组熔断。
 
-自动提交未能核实时，`task_waiting` 待办带 `payload.commit_intent` 和 `assignment`。用户手动核对并整理工作树后，可用 `confirm_commit` 按原报告结算，或通过恢复和重排继续执行。确认仅核对当前卡片、分支及干净的工作树，不创建提交，也不解除重启待确认。
 
 `attention/answer` 的参数把 Answer **平铺**,不是嵌套 `answer`:
 
@@ -169,7 +171,7 @@ TaskTree 为 `{task:TaskInfo,board:BoardPlan,assignments:[AssignmentInfo],sessio
 {"jsonrpc":"2.0","id":4,"method":"attention/answer","params":{"id":"n_1","option":"deny","text":"拒绝本次操作"}}
 ```
 
-需要执行外部操作时，`payload.processing=true` 表示已占用该待办。处理失败时保留原 ID，`payload.last_error` 记录原因。`attention/added` 同时用于更新现有待办，客户端按 ID 合并。无法恢复原会话时原待办增加 `recover_fresh`，仅用户选择才允许新会话。查看任务编排不提交应答。恢复或合并成功、取消任务、明确拒绝合并、完成审核或丢弃草稿后关闭相应待办。权限决定和问题答案成功记录后可关闭。
+需要执行外部操作时，`payload.processing=true` 表示已占用该待办。处理失败时保留原 ID，`payload.last_error` 记录原因。`attention/added` 同时用于更新现有待办，客户端按 ID 合并。无法恢复原会话时原待办增加 `recover_fresh`，仅用户选择才允许新会话。打开任务看板可继续查看待办。恢复或合并成功、取消任务、明确拒绝合并、完成审核或丢弃草稿后关闭相应待办。权限决定和问题答案成功记录后可关闭。
 
 返回处理后的 AttentionItem。先回答者生效,后到者收到状态错误。Answer 字段为 `option?,text?,updated_input?`。引擎不支持修改工具输入时不能依赖 `updated_input` 生效。
 
@@ -181,7 +183,7 @@ TaskTree 为 `{task:TaskInfo,board:BoardPlan,assignments:[AssignmentInfo],sessio
 | access_request | member、path、reason | 确认已读;仍需修改配置 |
 | memory_proposal | 提议 id 和内容 | accept / reject |
 | task_waiting | 失败原因、unknown_effects 等 | 按 options 恢复或取消 |
-| capability_request | request、assignment、capability、args | 通过 tasks/assign 分派或 tasks/cancel_tool 取消 |
+| capability_request | request、assignment、capability、args、envelope | 通过 `tasks/assign` 传 `request_id` 派发，或通过 `tasks/cancel_tool` 传 `request` 取消 |
 | assignment_ended | 分派结果 | 确认已读 |
 | breaker_opened | target、reason | reset |
 
@@ -237,13 +239,15 @@ restart 令 daemon 退出,由服务管理器重启;drain 会拒绝新轮次,等�
 | 9 | 2026-12-02 | 常驻 superagent、worktree 初始化、拟改动和结构化提问选项 |
 | 10 | 2026-12-05 | 手动重载向已认证设备返回代数和错误，增加规则文件编辑、技能同步和按任务提炼草稿。记忆工具按当前项目组挂载清单检索，可用 `block` 指定记忆块。 |
 | 11 | 2026-12-07 | `get_team` 和 `list_members` 返回的成员 `skills` 字段返回显式技能名数组。模型和思考强度支持会话级覆盖。 |
+| 24 | 2026-12-15 | 统一任务看板、逐卡派发、排队编辑、独立回送、会话策略和源码快照。 |
+| 25 | 2026-12-15 | 删除 `TaskInfo.legacy_artifacts`，统一任务交付目录。成员工具 `team_info` 增加 `handoff`，继续提供当前成员的可请求能力。 |
+
+## 工具和 CLI 补充
 
 记忆工具 `memory_propose {layer,path?,content,evidence}` 省略 path 新建，指定已有条目相对路径修订。提议只交完整正文与依据，沿用原始元数据并记录最新来源。批准时核对原文。`memory_search {query,block?,tags?}` 支持本项目的 `tasks:<项目组>` 只读任务记录。`memory_read` 传 `{block,path}` 或 `{layer,path}` 返回字符串，传 `{items:[{block,path}]}` 返回有序字符串数组，1 至 5 项，合计最多 256 KiB。单条参数与 items 互斥。
 
 业务事件 `config_changed.data` 为 `{generation,ok,error,broken_teams:[{team,errors}]}`;全局配置失败不替换快照,因此 generation 不变。成功重载影响后续分派/工具请求,进程级设置在空闲后重建实例;监听地址仍需重启。
 
-`tasks/cancel_tool` 与 superagent 的 `cancel_tool` 共用 `{request:"r_1"}`,CLI 为 `banzi tasks cancel-tool r_1`。成功返回取消后的 ToolRequestInfo,状态和 tool_state_changed 事件在同一事务写入;重复取消或已完成请求返回 -32004。成员收到取消结果,其他排队请求继续执行。工具失败次数达到配置的熔断窗口阈值时通知 superagent 一次,并保留给我的熔断待处理项;重置前不重复通知。
+用户通过 `tasks/cancel_tool` 或 `banzi tasks cancel-tool r_1` 取消命令请求。成员收到取消结果，其他排队请求继续执行。传 `c_1` 可取消委派请求。重复取消或已完成时返回状态错误。
 
 常用 CLI 查看命令默认输出可读文本,脚本使用全局 `--json` 获取完整结果(例如 `banzi --json status`、`banzi tasks status t_1 --json`)。`status --watch` 每次显示一个完整快照;ACP、MCP 和 `sessions log --raw` 保持各自格式。设备示例:`banzi devices add phone --url wss://banzi.example.com/`;配置了 gateway.public_url 后可省略 --url。首版提供完整链接,没有内置二维码渲染。
-
-协议 6 增加能力请求、执行分派关联、分派轨迹和任务级代分派开关。

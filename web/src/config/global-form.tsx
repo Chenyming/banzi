@@ -164,6 +164,7 @@ function AgentOptionsEditor({
                   aria-label="新增选项键名"
                   placeholder="选项键，如 modelProvider"
                   value={newKey}
+                  data-pending={newKey.trim() ? true : undefined}
                   onChange={(e) => {
                     setNewKey(e.target.value)
                     setAddError('')
@@ -174,12 +175,13 @@ function AgentOptionsEditor({
                   aria-label="新增选项 JSON 值"
                   placeholder='JSON 值，如 "gemini" 或 true'
                   value={newValue}
+                  data-pending={newValue.trim() ? true : undefined}
                   onChange={(e) => {
                     setNewValue(e.target.value)
                     setAddError('')
                   }}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
+                    if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
                       e.preventDefault()
                       addCustomOption()
                     }
@@ -354,7 +356,7 @@ export function GlobalForm({
               value={typeof gateway.socket === 'string' ? gateway.socket : undefined}
               monospace
               placeholder="默认 ~/.local/state/banzi/control.sock"
-              help="CLI、ACP 和 MCP 使用的 Unix socket。"
+              help="CLI、ACP 和 MCP 使用的 Unix socket，修改后需重启服务。"
               onChange={(v) => onChange(['gateway', 'socket'], v, v === undefined ? null : tomlLiteral(v))}
             />
             <TextField
@@ -709,6 +711,7 @@ export function GlobalForm({
                         monospace
                         suggestions={modeSuggestions}
                         placeholder="例如 full-access / default / read-only"
+                        help="普通执行成员使用 Codex、agy 或 Pi 时默认全权限。带队人和记忆管理员的限制由系统按岗位执行。"
                         onChange={(v) =>
                           onChange(['agents', name, 'mode'], v, v === undefined ? null : tomlLiteral(v))
                         }
@@ -917,7 +920,7 @@ export function GlobalForm({
             label="隔离引擎原生记忆 · memory.isolate_native"
             checked={typeof memory.isolate_native === 'boolean' ? memory.isolate_native : true}
             explicit={Object.hasOwn(memory, 'isolate_native')}
-            help="默认开启：独立运行目录禁止引擎读取/生成用户全局原生记忆。"
+            help="默认开启。适配器按引擎能力隔离原生记忆，项目记忆单独挂载和审核。"
             onChange={(v) => onChange(['memory', 'isolate_native'], v, tomlLiteral(v))}
             onReset={() => onChange(['memory', 'isolate_native'], undefined, null)}
           />
@@ -1165,7 +1168,7 @@ export function GlobalForm({
 
       <SectionCard
         title="工作树授权策略 · [policies.worktree]"
-        subtitle="处理引擎提交的权限请求。"
+        subtitle="仅处理引擎上报的请求。全权限模式下直接执行的工具不会触发审批。ask 不会覆盖 allow。"
         actions={customPolicy && (
           <Button
             variant="ghost"

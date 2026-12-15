@@ -32,7 +32,7 @@
 
 `audit_drain_crash`。A 运行，B 排队依赖 A。设暂停点，仅 A 属于收尾集合。停止 A 后 `hold` 从 `drain` 变为 `interrupted`。恢复 A 后 `hold=null`，收尾集合仍有 A。A 完成后 B 直接启动，用户尚未重新发布。
 
-[中断处理](../../src/orchestrator/db.rs)覆盖已有暂停原因，[恢复操作](../../src/orchestrator/recovery.rs)清空中断标记。与[暂停点规则](../design/banzi-06-任务编排.md)不符。上一轮测试覆盖了 daemon 重启时保留暂停，单成员退出走另一条路径。
+[中断处理](../../src/orchestrator/db.rs)覆盖已有暂停原因，[恢复操作](../../src/orchestrator/recovery.rs)清空中断标记。与[暂停点规则](../design/banzi-06-任务看板.md)不符。上一轮测试覆盖了 daemon 重启时保留暂停，单成员退出走另一条路径。
 
 **已确认**　人工暂停、当前执行中断、失败待处理及重启待确认独立判定。保留原收尾集合，恢复异常只解除对应限制。仅用户明确继续推进才能解除人工暂停。收尾期间新增的必需协助由用户决定是否纳入。
 

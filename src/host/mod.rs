@@ -35,7 +35,6 @@ use tokio::sync::mpsc;
 #[serde(rename_all = "lowercase")]
 pub enum SessionRole {
     Superagent,
-    Dispatcher,
     Member,
     /// 不属于任何任务的直接对话(`sessions/create`)。
     Direct,
@@ -101,6 +100,7 @@ pub struct InstanceInfo {
 }
 
 struct Running {
+    launch_dirs: Vec<crate::engine::AddDir>,
     generation: i64,
     team: TeamId,
     instance: InstanceId,
@@ -345,12 +345,16 @@ impl Host {
         let tools = spec.banzi_tools.tools.clone();
 
         let (sender, mut receiver) = mpsc::unbounded_channel();
-        let settings = crate::event::Settings {
+        let mut settings = crate::event::Settings {
             model: spec.model.clone(),
             mode: spec.permission_mode.clone(),
             thinking: spec.thinking.clone(),
         };
         let mut session = adapter.start(spec, sender).await?;
+        let mode_reason = session.effective_mode().and_then(|(mode, reason)| {
+            settings.mode = Some(mode);
+            reason
+        });
         let pid = session.pid();
         let started = if let Some(pid) = pid {
             process_identity(pid).await?
@@ -366,11 +370,12 @@ impl Host {
         }
         let generation = if let Some(store) = self.store.get() {
             store.conn().query_row(
-                "UPDATE sessions SET launch_signature=?,tool_schema=?,settings=?,generation=generation+1,closed_at=NULL WHERE id=? AND user_closed=0 RETURNING generation",
+                "UPDATE sessions SET launch_signature=?,tool_schema=?,settings=?,mode_reason=?,generation=generation+1,closed_at=NULL WHERE id=? AND user_closed=0 RETURNING generation",
                 rusqlite::params![
                     definition,
                     serde_json::to_string(&tools)?,
                     serde_json::to_string(&settings)?,
+                    mode_reason,
                     crate::store::seq_of(request.session.as_str())
                 ],
                 |row| row.get::<_,i64>(0),
@@ -384,6 +389,7 @@ impl Host {
             .insert(
                 request.session.clone(),
                 Running {
+                    launch_dirs: request.add_dirs.clone(),
                     generation,
                     team: request.team.clone(),
                     instance: request.instance.clone(),
@@ -479,6 +485,10 @@ impl Host {
 
     pub async fn cancel(&self, session: &SessionId) -> Result<()> {
         self.session(session)?.lock().await.cancel().await
+    }
+
+    pub async fn effective_mode(&self, id: &SessionId) -> Result<Option<(String, Option<String>)>> {
+        Ok(self.session(id)?.lock().await.effective_mode())
     }
 
     pub async fn set_config(&self, id: &SessionId, changes: &Settings) -> Result<Settings> {
@@ -626,6 +636,26 @@ impl Host {
             }
         }
         Ok(())
+    }
+
+    pub fn launch_dirs_changed(
+        &self,
+        session: &SessionId,
+        dirs: &[crate::engine::AddDir],
+    ) -> Result<bool> {
+        let running = self
+            .running
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let entry = running
+            .get(session)
+            .ok_or_else(|| Error::NotFound("实例不存在".into()))?;
+        Ok(entry.launch_dirs.len() != dirs.len()
+            || entry
+                .launch_dirs
+                .iter()
+                .zip(dirs)
+                .any(|(a, b)| a.path != b.path || a.writable != b.writable))
     }
 
     pub fn needs_restart(&self, session: &SessionId) -> Result<bool> {

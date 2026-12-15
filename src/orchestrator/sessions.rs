@@ -44,9 +44,10 @@ impl Orchestrator {
         reopen: bool,
     ) -> Result<crate::router::SessionInfo> {
         Self::require_me(&caller)?;
+        let schedule = self.scheduling.lock().await;
         let launch = self.launching.lock().await;
         let info = self.router.get_session(&session)?;
-        if matches!(info.role, SessionRole::Superagent | SessionRole::Dispatcher)
+        if info.role == SessionRole::Superagent
             || info.role == SessionRole::Direct && info.task.is_some()
         {
             return Err(Error::Denied("只支持关闭或重开执行成员的会话".into()));
@@ -55,6 +56,18 @@ impl Orchestrator {
         let replacement = if reopen {
             if self.router.is_stopping() {
                 return Err(Error::InvalidState("daemon 正在退出".into()));
+            }
+            if let Some(task) = &info.task
+                && self.board_plan(task)?.session_policy == ExecutionSessionPolicy::New
+            {
+                return Err(Error::InvalidState("任务已设置默认新开".into()));
+            }
+            if !self
+                .worktree_setup_slots(None, &info.team, &info.member)
+                .1
+                .is_empty()
+            {
+                return Err(Error::InvalidState("该成员正在准备工作树".into()));
             }
             if info.reopen_blocked {
                 return Err(Error::InvalidState("该成员还有未结束的分派".into()));
@@ -111,8 +124,10 @@ impl Orchestrator {
             let _operation = operation.lock().await;
             self.router.seal_session(&session, |tx| {
                 if reopen && tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM members_with_unfinished_assignments WHERE team=? AND member=?)",
-                    rusqlite::params![info.team.as_str(), info.member.as_str()], |row| row.get::<_, bool>(0),
+                    "SELECT EXISTS(SELECT 1 FROM busy_member_sessions WHERE team=?1 AND member=?2) OR
+                     EXISTS(SELECT 1 FROM sessions WHERE id=?3 AND turn<>'idle') OR
+                     EXISTS(SELECT 1 FROM session_prompts WHERE session_id=?3 AND state='in_flight')",
+                    rusqlite::params![info.team.as_str(), info.member.as_str(), super::db::id(session.as_str(), "s_")?], |row| row.get::<_, bool>(0),
                 )? {
                     return Err(Error::InvalidState("该成员还有未结束的分派".into()));
                 }
@@ -158,6 +173,7 @@ impl Orchestrator {
             self.router.get_session(&session)
         };
         drop(launch);
+        drop(schedule);
         self.host.flush_session(&session).await;
         self.schedule().await?;
         result
@@ -183,7 +199,7 @@ impl Orchestrator {
             let task_dir = self.dirs.task(&next.team, task);
             let scratch = self.dirs.scratch(&next.team, task, &instance);
             std::fs::create_dir_all(&scratch)?;
-            let artifacts = crate::workspace::shared::artifact_dir(&task_dir, None)?;
+            let artifacts = crate::workspace::shared::artifact_dir(&task_dir)?;
             self.router
                 .launch(LaunchRequest {
                     session: next.id.clone(),
@@ -505,12 +521,6 @@ impl Orchestrator {
                     });
                     self.finish_curation(session, curation_error).await?;
                 }
-                if info.role == SessionRole::Dispatcher {
-                    if self.host.is_running(session) {
-                        self.host.stop(session).await?;
-                    }
-                    self.router.close_session(session)?;
-                }
                 self.flush_wakes(session).await?;
                 self.schedule().await
             }
@@ -545,12 +555,6 @@ impl Orchestrator {
         if info.role == SessionRole::Direct && info.task.is_some() {
             let _ = request.responder.send(PermissionDecision::Deny {
                 message: "整理会话仅可使用记忆工具".into(),
-            });
-            return Ok(());
-        }
-        if info.role == SessionRole::Dispatcher {
-            let _ = request.responder.send(PermissionDecision::Deny {
-                message: "派发会话仅可提交成员选择".into(),
             });
             return Ok(());
         }

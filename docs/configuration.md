@@ -8,7 +8,7 @@
 
 运行 `banzi config` 打开浏览器，编辑当前配置目录。即使目录尚未创建或原文件 TOML 有误，也可以启动编辑器。编辑器和静态页面都随 banzi 分发，使用独立的本机回环端口，无需启动 daemon 或配对设备。终端会打印本次访问的完整链接，按 Ctrl-C 关闭编辑器。
 
-配置页默认跟随系统主题，也可在文件导航底部选择 One Light 或 One Dark。窄屏上点击左上角的导航按钮可切换文件或主题。
+配置页默认跟随系统主题，也可在文件导航底部选择 One Light 或 One Dark。窄屏上点击左上角的导航按钮可切换文件或主题。右上角的刷新图标从磁盘重读当前文件，保存图标写入当前文件。桌面可用 `⌘S` 或 `Ctrl+S` 保存。
 
 ```sh
 banzi config
@@ -22,7 +22,11 @@ banzi --config-dir /srv/banzi/config config --port 8787 --no-open
 - **创建可复用的项目组模板**：点「新建」选「项目组模板」，保存到 `team-templates/<标识>.toml`。模板采用项目组字段。从现有项目组复制时，其独立任务模板也会合入新文件的 `templates`。以后从该模板创建项目组会产生独立副本，修改来源不影响副本。daemon 的项目组名单只读取 `teams/*.toml`。
 - **创建任务模板**：点「新建」选「任务模板」，选择所属项目组，填写标识和标题，再设置 `prompt`、`driver`、`members`、`reference_flow` 等字段。保存位置为 `teams/<项目组名>.templates.d/<标识>.toml`。内嵌任务模板也可从项目组的 `templates` 字段编辑。
 
-新建和编辑先写入页面草稿。「保存文件」检查 TOML 结构和字段类型后写入单个文件，并展示磁盘配置的检查结果。涉及其他文件的引用可分步补齐，再点「检查磁盘配置」。若文件在页面打开后被其他编辑器修改，保存会提示冲突并保留页面草稿。确认配置后手动执行 `banzi reload`，网关监听地址变更按下文说明重启。
+首次使用时，先在全局配置登记引擎、定义 Agent 并保存。进入项目组「基本与角色」后，从顶部「受管仓库」填写仓库地址，再从「项目组成员」添加执行成员。带队人会显示继承的 Agent 和配置中的引擎、模型。成员列表显示职责说明，展开后可调整授权和技能。预加载候选同时包含 Agent 自带技能和本组追加技能。
+
+「记忆挂载」可用上下箭头调整顺序。移除全部挂载会显式保存 `blocks = []`，点击「恢复默认」则移除该字段。复制项目组或项目组模板时，显式挂载的 `team:<原组>` 和 `tasks:<原组>` 会指向新组，保留自定义块及其顺序。复制后请核对仓库地址和目录授权。
+
+新建和编辑先写入页面草稿。列表输入和键值对需要点「添加」或按回车确认。状态为「输入未完成」时，先处理控件里的内容，再切换分组或保存。「检查磁盘配置」只读取已保存的文件。「保存文件」检查 TOML 结构和字段类型后写入单个文件，并展示磁盘配置的检查结果。涉及其他文件的引用可分步补齐，再点「检查磁盘配置」。若文件在页面打开后被其他编辑器修改，保存会提示冲突并保留页面草稿。确认配置后手动执行 `banzi reload`，网关监听地址变更按下文说明重启。
 
 ## 最小示例
 
@@ -84,8 +88,10 @@ Linux 和 macOS 使用相同的默认目录。全局选项可放在子命令前�
 | `--data-dir <目录>`、`BANZI_DATA_DIR` | 上表数据目录 | 启动和访问同一实例时使用同一值。例如 `export BANZI_DATA_DIR=/srv/banzi/data`。同机多实例还要分别设置网关端口和 socket。 |
 | `--json` | 关闭 | 输出供脚本读取的完整结果，例如 `banzi --json teams check`。 |
 | `-h`、`--help`、`-V`、`--version` | — | 查询子命令参数或程序版本，例如 `banzi tasks create --help`。 |
-| `BANZI_LOG` | `info` | 标准错误日志级别。可选 `error`、`warn`、`info`、`debug`、`trace`。例如 `BANZI_LOG=debug banzi serve`。 |
+| `BANZI_LOG` | `info` | 标准错误及 daemon 文件日志级别。在启动时读取。可选 `error`、`warn`、`info`、`debug`、`trace`。例如 `BANZI_LOG=debug banzi serve`。 |
 | `BANZI_WS_TARGET` | `ws://127.0.0.1:8765` | 仅在用 Vite 开发或预览前端时设置 WebSocket 代理目标。内置 Web 与 daemon 共用网关。 |
+
+`banzi serve` 拿到单实例锁后同时写入标准错误和 `<数据目录>/logs/banzi.log`。文件为 JSON Lines，单份 20 MiB，另保留四份备份，权限 `0600`。请勿将 stderr 重定向到这个文件。查询启动、自检、投递、轮次和调度等待原因见[运行诊断](diagnostics.md)。
 
 文件字段的默认值见下表。“必填”指声明该条目时必须填写。“省略”表示程序没有为该字段配置值。动态表名如 `<引擎>` 由你命名，引用处使用同一名称。普通配置表拒绝未知字段。`options`、`env`、`commands` 和 JSON Schema 各有自己的键空间。
 
@@ -194,7 +200,7 @@ banzi sessions set-thinking s_1 high
 
 ### 限额、授权、熔断和恢复
 
-v17 移除了全局进程上限。升级前请从旧配置的 `[limits]` 中删除 `max_agents_total`，配置解析会拒绝未知字段。通过项目组并发任务数和任务内 `max_workers` 控制负载。
+通过项目组并发任务数和任务内 `max_workers` 控制负载。仅等待委派回报的成员让出任务内的名额，本成员仍按单实例串行接单。
 
 | `[limits]` 字段 | 默认值 | 控制范围 |
 | --- | --- | --- |
@@ -246,17 +252,16 @@ inject = "search_only"
 
 ### 项目组、记忆、技能和带队人
 
-升级到客户端协议 v14 时，请从项目组配置及模板删去 `[superagent].plan_approval` 和 `[[members]]` 中的 `max_instances`。如有脚本读取 `BANZI_INSTANCE`，改为读取 `BANZI_MEMBER`。数据库迁移保留旧任务文件与分派 ID。
+成员按项目组内的 ID 标识，同一成员只有一个活动实例。待分派卡由用户或 superagent 指定执行成员。
 
 | 字段 | 默认值 | 用法与示例 |
 | --- | --- | --- |
 | 顶层 `name` | 必填 | 项目组唯一标识，例如 `"demo"`。使用字母、数字、短横线或下划线，CLI 的 `--team` 使用这个标识。 |
 | 顶层 `aliases` | `[]` | 供客户端展示的别名，例如 `["示例项目", "演示"]`。 |
 | 顶层 `rules_file` | 省略 | 项目组通用规则的 UTF-8 文件，例如 `"rules/demo.md"`。相对全局配置目录解析。规则进入角色提示词，并用于新建的 worktree。已有通用规则应完整保留，可以按需追加说明。 |
-| `dispatcher_agent` | 沿用项目组 superagent 的 agent 定义 | 可在项目组配置页选择全局 agent 定义。派发角色用独立会话从合法成员中选人，并记录理由。 |
 | `[memory].blocks` | `["team:<当前项目组名>", "tasks:<当前项目组名>", "global"]` | 按列出的顺序挂载。`["team:demo", "tasks:demo", "global", "release"]` 会把前例的资料块一起挂载。显式数组替换默认清单，`[]` 表示不挂载。名称不可重复，自定义块须先在全局登记。 |
 | `[workspace].cache_disk_limit_gb` | 省略，不设上限 | 项目组的成员构建缓存总容量，例如 `20`，每单位为 1024³ 字节。清理时从最久未修改的空闲成员缓存开始回收。 |
-| `[superagent].agent` | 继承全局默认 | 指定本项目的轻量调度者，如 `"lead"`（仅根据用户输入与任务板信封拆解分派，不做任务调研，不写 `PLAN.md`）。必须引用已登记的 agent 定义。 |
+| `[superagent].agent` | 继承全局默认 | 引用已登记的 Agent 定义。带队人按当前目标、委派说明及成员职责逐卡派发 |
 | `[superagent].max_concurrent_tasks` | `3` | 项目组同时取得运行名额的任务数，其余新任务排队。 |
 | `[superagent].max_workers` | `4` | 每个任务并发执行的成员数（单成员单实例，同一成员不可同时启动多次）。 |
 | `[superagent].extra_rules` | 省略 | 追加到带队人提示词的文本，例如 `"合并前汇总验证结果"`。这里直接写正文。 |
@@ -284,14 +289,14 @@ inject = "search_only"
 | --- | --- | --- |
 | `id` | 必填 | 项目组内唯一成员 ID，例如 `"reviewer"`。命名规则同项目组，保留名为 `superagent`。 |
 | `agent` | 必填 | 引用全局定义，例如 `"worker"`。同一定义可供多个成员使用。 |
-| `description` | 继承 agent 定义 | 覆盖本岗位职责，例如 `"检查发布清单"`。 |
+| `description` | 继承 Agent 定义 | 普通成员的岗位职责，例如“检查发布清单”。记忆管理员始终显示固定职责 |
 | `add_dirs` | `{}` | 外部目录名到权限的映射，例如 `{ spec = "read", notes = "write" }`。只附加选中的目录。权限受该目录的 `max_access` 限制。 |
 | `tools` | `[]` | 本成员可用的项目命令工具名，例如 `["list_files"]`。命令键统一在 `repo.commands` 登记。卡片和分派不能覆盖该列表。 |
 | `capabilities` | `[]` | 本成员能**承接**的能力 ID，如 `["inspect"]`。能**发起**请求的成员在能力的 `requesters` 中指定。 |
 | `skills` | `[]` | 项目专属技能，追加到 agent 的显式技能清单。执行 `banzi skills sync demo reviewer` 同步该成员。 |
 | `preload` | `[]` | 从 agent 和成员已选择、已同步的技能中挑选要预读正文的项，如 `["code-review"]`。 |
 | `cache_env` | `{}` | 给该成员配置环境变量，值中的 `{cache}` 替换为该成员缓存目录（`cache/<成员>/`）。例如 `{ CARGO_TARGET_DIR = "{cache}/target" }`。（单成员单实例，已移除 `max_instances`） |
-| `role` | 省略，普通成员 | 可选 `"memory_curator"`，供 `banzi memory extract <任务ID>` 从已结束任务提炼待审核的记忆。由用户在原任务板发布，专用成员仅可检索、读取和提议。省略 `add_dirs` 和 `tools`。 |
+| `role` | 省略，普通成员 | `"memory_curator"` 固定为只读记忆管理员。成员及 Agent 的职责和角色提示词不会覆盖此岗位。仅在终态任务手动提炼记忆时运行，可检索、读取及提议，不能承接普通卡。省略 `add_dirs` 和 `tools` |
 | `auto_approve` | `[]` | 在模式策略之外自动放行的类别名，例如 `["registered_commands"]`。可选类别见“限额、授权、熔断和恢复”。 |
 | `auto_approve_commands` | `[]` | 在模式策略之外放行的命令前缀，如 `["cargo check"]`。按整条命令或带参数边界的前缀匹配，追加的复杂 shell 表达式不能靠普通前缀放行。 |
 
@@ -299,7 +304,6 @@ inject = "search_only"
 
 `add_dirs` 会传给引擎。Codex 为包含只读目录的会话使用工作区沙箱，agy 为文件工具配置目录规则，Pi 在内置编辑工具中检查附加目录权限。任意 Shell、外部 MCP 和第三方适配器的文件访问还取决于各自的沙箱与宿主账户权限。
 
-升级已有配置时，旧 `read` 和 `workdir` / `workdirs` 的引用会转换为附加目录。旧 `mode = "direct"` 且启用独占写入的目录保留读写授权，其余按只读处理。成员页首次调整目录授权时写入 `add_dirs` 并移除该成员的旧字段。旧命令键在含义唯一时补入 `repo.commands`，有冲突时在 `repo.commands` 显式登记。已有外部目录会话可查看历史，继续执行请从 worktree 发起新会话。
 
 程序采用**单成员单实例**模型（按需拉起，同一成员不可同时启动多次，移除 `BANZI_INSTANCE` 与 `<成员>-1` 编号命名），向成员进程注入 `BANZI_TEAM`（项目组名）、`BANZI_MEMBER`（成员 ID）与 `BANZI_PORT_BASE`（该成员 100 个端口的起点，从 20000 起按成员分配）。例如在构建脚本中用 `"$BANZI_MEMBER"` 区分日志。
 
@@ -309,7 +313,7 @@ inject = "search_only"
 
 | `[[tools]]` 字段 | 默认值 | 用法与示例 |
 | --- | --- | --- |
-| `name` | 必填 | 工具唯一名称，如 `"list_files"`。所有内置编排工具名（如 `report_task`、`request_delegate`、`team_info`、`memory_*`、`assign` 等）均为保留字，配置校验禁止自定义命令工具重名覆盖。 |
+| `name` | 必填 | 工具唯一名称，如 `"list_files"`。所有内置编排工具名（如 `report_task`、`request_delegate`、`team_info`、`memory_*`、`assign_card`、`create_source_snapshot` 等）均为保留字，配置校验禁止自定义命令工具重名覆盖。 |
 | `description` | 必填 | 给调用方的用途说明，如 `"列出给定路径下受 Git 跟踪的文件"`。 |
 | `command` | 必填 | 受管仓库 `repo.commands` 中的键，例如 `"list"`。 |
 | `input_schema` | `{ type = "object", properties = {} }` | 用 TOML 表表达 JSON Schema，顶层须为 `object`。`required` 指定必填参数，`additionalProperties = false` 拒绝多余参数。 |
@@ -320,12 +324,11 @@ inject = "search_only"
 
 | `[[capabilities]]` 字段 | 默认值 | 用法与示例 |
 | --- | --- | --- |
-| `id` | 必填 | 唯一 ID，限英文字母、数字、短横线、下划线，保留 `access`。例如 `"inspect"` 会生成工具 `request_inspect`。 |
+| `id` | 必填 | 唯一 ID，限英文字母、数字、短横线、下划线，保留 `access`。如 `"inspect"` 对应 `request_delegate` 的 `kind = "inspect"` |
 | `description` | 必填 | 给请求方的用途说明，宜写清需要提供什么以及能收到什么。 |
 | `requesters` | 必填 | 允许发起请求的成员 ID 数组，如 `["reviewer"]`。 |
 | `input_schema` | 必填 | 对请求参数的 JSON Schema，顶层必须为 `object`。 |
 | `result_schema` | 必填 | 对执行成员上报的 `result` 的 JSON Schema。例如要求返回 `files` 字符串数组。 |
-| `history_match_fields` | 省略，比对完整参数 | 开启历史代分派时，可只比较指定的输入属性，例如 `["path"]`。属性必须在 `input_schema.properties` 声明。`[]` 会跳过参数字段比较，仍须匹配能力、请求方并得出唯一选择。 |
 | `timeout_minutes` | 省略，不设截止时间 | 从**请求受理**起算的分钟数，包含等待分派和排队的时间。 |
 | `max_calls_per_task` | `20` | 每个任务对这项能力发起请求的总上限，独立于命令工具的调用计数。 |
 
@@ -354,13 +357,12 @@ description = "请求执行成员列出指定路径下的文件，结果放在 f
 requesters = ["reviewer"]
 input_schema = { type = "object", properties = { path = { type = "string" } }, required = ["path"], additionalProperties = false }
 result_schema = { type = "object", properties = { files = { type = "array", items = { type = "string" } } }, required = ["files"] }
-history_match_fields = ["path"]
 timeout_minutes = 10
 ```
 
 ## 任务模板
 
-模板可写在项目组文件的 `[[templates]]` 中，也可放在 `teams/<项目组名>.templates.d/<模板名>.toml`。独立文件从 `id` 开始，使用 `[[reference_flow]]` 定义步骤。内联模板的步骤写作 `[[templates.reference_flow]]`。同一项目组内为每个模板使用唯一 ID。
+模板可写在项目组文件的 `[[templates]]` 中，也可放在 `teams/<项目组名>.templates.d/<模板名>.toml`。独立文件从 `id` 开始，使用 `[[reference_flow]]` 定义分工示例。内联模板的示例写作 `[[templates.reference_flow]]`。同一项目组内为每个模板使用唯一 ID。
 
 | 模板字段 | 默认值 | 用法与示例 |
 | --- | --- | --- |
@@ -368,16 +370,11 @@ timeout_minutes = 10
 | `driver` | `"me"` | `"me"` 由用户驱动，`"collab"` 由用户与带队人协作，`"superagent"` 由带队人驱动。单次 `--driver` 优先。 |
 | `members` | `[]` | 限定该模板任务可分派的成员。省略或空数组时使用项目组成员范围。 |
 | `prompt` | 必填 | 任务说明，可用 `{参数名}`。用 `--arg 参数名=值` 逐项提供替换值。创建时直接提供任务说明会覆盖模板提示词。 |
-| `reference_flow` | `[]` | 给带队人参考的步骤数组。实际分派由驱动方决定。 |
+| `reference_flow` | `[]` | 可选分工示例，供用户编辑模板时参考。示例不注入会话，也不触发分派 |
 
-| 每个参考步骤的字段 | 默认值 | 用法与示例 |
+| 每项示例的字段 | 默认值 | 用法与示例 |
 | --- | --- | --- |
 | `member`、`brief` | 均必填 | 执行成员 ID 及分派说明，例如 `member = "inspector"`。 |
-| `after` | `[]` | 建议在所列步骤之后执行。下标从 **0** 开始，`[0]` 表示在第一步之后。 |
-| `continue_of` | 省略 | 记录续接哪个先前步骤的会话，使用从 0 开始的下标，例如 `0`。 |
-| `request` | 省略 | 若步骤对应一次明确的能力分派，可记录下列字段供历史代分派匹配。 |
-| `request.capability`、`request.requester` | 写 `request` 时均必填 | 能力 ID 和发起请求的成员 ID。步骤的 `member` 是承接方。 |
-| `request.args` | 写 `request` 时必填 | 内容为 JSON 对象的 **TOML 字符串**，例如 `'{"path":"{path}"}'`。字符串值支持任务模板参数替换。 |
 
 **独立文件 `~/.config/banzi/teams/demo.templates.d/inspect-path.toml`**。先创建父目录。此例使用上面的 `reviewer`、`inspector` 和 `inspect` 能力。
 
@@ -395,8 +392,6 @@ brief = "确定要检查的范围，提交 inspect 请求"
 [[reference_flow]]
 member = "inspector"
 brief = "执行文件检查，回报清单"
-after = [0]
-request = { capability = "inspect", requester = "reviewer", args = '{"path":"{path}"}' }
 ```
 
 重载后用模板创建任务。可重复传 `--arg`。也可以用 `banzi tasks save-template <任务ID> --id <模板名>` 将已有任务的分派记录保存为独立模板。

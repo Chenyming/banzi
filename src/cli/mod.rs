@@ -56,6 +56,9 @@ pub enum Command {
         /// 关闭工具的逐次审批转发。
         #[arg(long)]
         no_permissions: bool,
+        /// 仅准备运行包，供宿主在握手前调用。
+        #[arg(long, hide = true, conflicts_with = "no_permissions")]
+        prepare: bool,
     },
     /// 外置适配器协议一致性检查,未提供触发提示词的能力标为 skipped。
     AdapterCheck(adapter_check::Args),
@@ -95,7 +98,7 @@ pub enum Command {
     /// 项目组。
     #[command(subcommand)]
     Teams(TeamsCommand),
-    /// 任务管理与编排。
+    /// 任务看板与任务管理。
     #[command(subcommand)]
     Tasks(TasksCommand),
     /// 待处理项(需要我处理)。
@@ -144,33 +147,40 @@ pub enum TeamsCommand {
     List,
 }
 
-fn parse_artifact_input(input: &str) -> serde_json::Result<crate::orchestrator::ops::CardInput> {
-    serde_json::from_str(input)
-}
-
 #[derive(Subcommand, Debug)]
 pub enum TasksCommand {
-    /// 保存草稿、发布任务板或设置暂停点。cards 为包含完整卡片数组的 JSON 文件。
-    Board {
-        #[arg(long)]
-        preview: Option<String>,
+    /// 切换任务级执行会话策略。
+    SessionPolicy {
         task: String,
         revision: i64,
-        #[arg(value_parser=["save","publish","publish_only","pause"])]
-        action: String,
-        #[arg(long)]
-        cards: Option<std::path::PathBuf>,
-        #[arg(long)]
-        reason: Option<String>,
-        #[arg(long, value_delimiter = ',')]
-        redo: Vec<String>,
+        #[arg(value_parser=["reuse","new"])]
+        policy: String,
     },
-    /// 只读检查已保存草稿，预览发布影响。
-    ValidateBoard {
-        task: String,
-        revision: i64,
-        #[arg(long, value_delimiter = ',')]
-        redo: Vec<String>,
+    /// 查看成员工作树状态与所选文件 diff。
+    WorktreeChanges {
+        assignment: String,
+        #[arg(long = "path")]
+        paths: Vec<String>,
+    },
+    /// 从成员工作树登记只读源码快照。
+    CreateSnapshot {
+        assignment: String,
+        #[arg(long = "path")]
+        paths: Vec<String>,
+    },
+    /// 列出任务源码快照和验证记录。
+    Snapshots { task: String },
+    /// 提交经预览确认的成员工作树文件。
+    CommitWorktree {
+        assignment: String,
+        #[arg(long = "path", required = true)]
+        paths: Vec<String>,
+        #[arg(long)]
+        message: String,
+        #[arg(long)]
+        preview: String,
+        #[arg(long)]
+        verification: Option<String>,
     },
     // ---- 任务管理 ----
     /// 发起任务。
@@ -210,7 +220,7 @@ pub enum TasksCommand {
     Archive { task: String },
     /// 导出任务的记录。
     Export { task: String },
-    /// 我来驱动:superagent 暂停编排。
+    /// 我来驱动，superagent 仅响应直接对话。
     TakeOver { task: String },
     /// 让 superagent 接入:它之前没参与这个任务就启动它,参与过就把这段时间的摘要发给它。
     HandOver {
@@ -219,12 +229,6 @@ pub enum TasksCommand {
         #[arg(long, default_value = "collab")]
         driver: String,
     },
-    /// 即时切换任务的历史代分派。
-    AssignmentReplay {
-        task: String,
-        #[arg(value_parser = ["on", "off"])]
-        setting: String,
-    },
     /// 从任务生成模板草案。
     SaveTemplate {
         task: String,
@@ -232,7 +236,7 @@ pub enum TasksCommand {
         id: String,
     },
 
-    // ---- 编排(与 superagent 的 MCP 工具一一对应)----
+    // ---- 任务看板与执行操作----
     /// 分派给成员。
     Assign {
         task: String,
@@ -247,24 +251,20 @@ pub enum TasksCommand {
         /// 要承接的能力请求。
         #[arg(long)]
         request_id: Option<String>,
-        /// 前置任务卡标识，可重复。
-        #[arg(long)]
-        after: Vec<String>,
-        /// JSON 对象，包含 card 和 artifact，可重复指定。
-        #[arg(long="input",value_parser=parse_artifact_input)]
-        inputs: Vec<crate::orchestrator::ops::CardInput>,
         #[arg(long)]
         idempotency_key: Option<String>,
-        /// 续接的任务卡标识。
+        /// 同成员已结束的分派 ID。
         #[arg(long)]
         continue_of: Option<String>,
-        /// 审查的任务卡标识，可重复。
+        /// 已完成的分派 ID，可重复。
         #[arg(long = "review")]
         review_of: Vec<String>,
         #[arg(long)]
         max_turns: Option<u32>,
         #[arg(long)]
         max_minutes: Option<u32>,
+        #[arg(long)]
+        source_snapshot: Option<String>,
     },
     /// 核查未确认的投递；确认未送达后可显式重发。
     ReviewDelivery {
@@ -321,7 +321,7 @@ pub enum TasksCommand {
 pub enum AttentionCommand {
     /// 列出未处理的项。
     List,
-    /// 统一应答:权限请求、提问、计划审批、合并确认、追加目录、记忆提议。
+    /// 统一应答:权限请求、提问、合并确认、追加目录、记忆提议。
     Answer {
         id: String,
         /// 选项标识,如 allow / deny / approve / reject。
@@ -413,18 +413,28 @@ pub fn run(cli: Cli) -> Result<()> {
     {
         return config_editor::serve(dirs, port, no_open);
     }
-    if let Command::Pi { no_permissions } = cli.command {
-        return crate::engine::pi_runtime::run(&dirs, no_permissions);
-    }
     // 日志写标准错误:`acp` 和 `mcp` 的标准输出是协议通道,不能混入别的内容。级别由 BANZI_LOG 控制。
-    let level = std::env::var("BANZI_LOG")
-        .ok()
-        .and_then(|level| level.parse().ok())
-        .unwrap_or(tracing::Level::INFO);
-    tracing_subscriber::fmt()
-        .with_writer(std::io::stderr)
-        .with_max_level(level)
-        .init();
+    if !matches!(cli.command, Command::Serve) {
+        let level = std::env::var("BANZI_LOG")
+            .ok()
+            .and_then(|level| level.parse().ok())
+            .unwrap_or(tracing::Level::INFO);
+        tracing_subscriber::fmt()
+            .with_writer(std::io::stderr)
+            .with_max_level(level)
+            .init();
+    }
+    if let Command::Pi {
+        no_permissions,
+        prepare,
+    } = cli.command
+    {
+        return if prepare {
+            crate::engine::pi_runtime::prepare(&dirs).map(|_| ())
+        } else {
+            crate::engine::pi_runtime::run(&dirs, no_permissions)
+        };
+    }
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
@@ -650,33 +660,33 @@ fn tasks_request(command: TasksCommand) -> Result<(&'static str, Value)> {
                 all,
             })?,
         ),
-        TasksCommand::ValidateBoard {
+        TasksCommand::SessionPolicy {
             task,
             revision,
-            redo,
+            policy,
         } => (
-            m::TASKS_VALIDATE_BOARD,
-            json!({"task":task,"revision":revision,"redo":redo}),
+            m::TASKS_SET_SESSION_POLICY,
+            json!({"task":task,"revision":revision,"policy":policy}),
         ),
-        TasksCommand::Board {
+        TasksCommand::WorktreeChanges { assignment, paths } => (
+            m::TASKS_WORKTREE_CHANGES,
+            json!({"assignment":assignment,"paths":paths}),
+        ),
+        TasksCommand::CreateSnapshot { assignment, paths } => (
+            m::TASKS_CREATE_SNAPSHOT,
+            json!({"assignment":assignment,"paths":paths}),
+        ),
+        TasksCommand::Snapshots { task } => (m::TASKS_SNAPSHOTS, task_ref(task)),
+        TasksCommand::CommitWorktree {
+            assignment,
+            paths,
+            message,
             preview,
-            task,
-            revision,
-            action,
-            cards,
-            reason,
-            redo,
-        } => {
-            let cards = cards
-                .map(std::fs::read)
-                .transpose()?
-                .map(|bytes| serde_json::from_slice::<Value>(&bytes))
-                .transpose()?;
-            (
-                m::TASKS_EDIT_BOARD,
-                json!({ "task":task,"revision":revision,"action":action,"preview":preview,"cards":cards,"reason":reason,"redo":redo }),
-            )
-        }
+            verification,
+        } => (
+            m::TASKS_COMMIT_WORKTREE,
+            json!({"assignment":assignment,"paths":paths,"message":message,"preview":preview,"verification":verification}),
+        ),
         TasksCommand::Trace { task } => (m::TASKS_TRACE, task_ref(task)),
         TasksCommand::Cancel { task } => (m::TASKS_CANCEL, task_ref(task)),
         TasksCommand::Archive { task } => (m::TASKS_ARCHIVE, task_ref(task)),
@@ -687,13 +697,6 @@ fn tasks_request(command: TasksCommand) -> Result<(&'static str, Value)> {
             to_value(&HandOverParams {
                 task: task.as_str().into(),
                 driver: parse_driver(&driver)?,
-            })?,
-        ),
-        TasksCommand::AssignmentReplay { task, setting } => (
-            m::TASKS_SET_ASSIGNMENT_REPLAY,
-            to_value(&AssignmentReplayParams {
-                task: task.into(),
-                enabled: setting == "on",
             })?,
         ),
         TasksCommand::SaveTemplate { task, id } => (
@@ -710,16 +713,16 @@ fn tasks_request(command: TasksCommand) -> Result<(&'static str, Value)> {
             done,
             result_format,
             request_id,
-            after,
-            inputs,
             idempotency_key,
             continue_of,
             review_of,
             max_turns,
             max_minutes,
+            source_snapshot,
         } => (
             m::TASKS_ASSIGN,
             to_value(&DirectCard {
+                source_snapshot,
                 task: task.into(),
                 member: member.into(),
                 brief,
@@ -728,8 +731,6 @@ fn tasks_request(command: TasksCommand) -> Result<(&'static str, Value)> {
                 max_turns,
                 max_minutes,
                 request_id: request_id.map(Into::into),
-                after,
-                inputs,
                 idempotency_key,
                 continue_of,
                 review_of,

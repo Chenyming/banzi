@@ -1,6 +1,6 @@
 # banzi 开发交接文档
 
-> 2026-12-14 更新，对应设计文档 v0.5.0、任务编排跟踪表及编排复评。供后续开发和验收使用。
+> 2026-12-15 更新。目标设计见[任务看板](design/banzi-06-任务看板.md)，与 v25 的差异见第 8 节。第 8、10 节按时间保留历史方案及实测范围。
 > 本文记录实现、验证、剩余工作和设计偏离。它不重复设计文档的内容,只给指向。
 
 ## 1. 现状
@@ -9,13 +9,13 @@
 
 | 项 | 当前验证状态 |
 |---|---|
-| 常规测试 | 2026-12-14，macOS arm64 的协议 v21 常规回归通过 268 项，14 项按默认配置忽略，另排除 1 项已登记的 Pi 冷缓存测试。Linux arm64 上一次全量记录为 2026-11-30 的 155 项。详见第 10 节 |
-| 真实 Codex | 0.156.0 + `gpt-5.6-luna`:有效配置基线通过;原生记忆 v1/v2 正负 canary、options 冲突拒绝、resume/换模式通过。旧 workspace requirements 失败是探针配置错误,不是已证实的上游阻塞 |
-| 真实任务 | 用户驱动和 superagent 驱动的并行、审查、续接与合并均通过。会话及任务接管、插话、分派轮次上限和构建请求往返已实测 |
+| 常规测试 | 客户端协议 v25 的 Rust 测试 246 项通过，11 项默认忽略。Web 单测 16 项和两套浏览器联调通过。详见第 10 节。Linux arm64 上一次全量记录为 2026-11-30 的 155 项 |
+| 真实 Codex | 0.177.3 的启动与权限设置、真实模型工具调用、恢复及取消通过。同成员两张 worktree 卡复用会话，自审期间 Git 查询和文件写入均未请求审批。既有 0.156.0 实测记录见方案第 13 节 |
+| 真实任务 | 早期实测覆盖并行、审查、续接、合并和构建请求往返。新看板的成员接力与源码交接用 fake 验证，尚未跑真实 Yocto 构建 |
 | ACP | macOS 上 fake 与真实 Codex 均通过空闲重启和活动输出、审批等待、工具等待期间的强杀，以及持续离线的验收。重连期限覆盖握手和恢复，旧 prompt 不重发，迟到审批失效 |
-| 数据库 | 当前 schema 为 v18，包含会话快照、委派信封、投递账本和调用幂等记录 |
-| 协议 | banzi v21，外置适配器 v4。接口目录见 [协议文档](api/README.md) |
-| 能力请求 | 已实现手动分派、派发会话批量选人、默认关闭的同组历史代分派、检出与构建交接，由 fake 集成测试覆盖。Android 客户端仍使用 acp-mux |
+| 数据库 | 当前 SQLite schema 为 v19。沿用既有迁移记录，运行时仅使用逐卡派发和任务级交付目录 |
+| 协议 | banzi v25，外置适配器 v4。接口目录见 [协议文档](api/README.md) |
+| 任务看板 | 用户或 superagent 逐卡选人，成员可持续投递协助。按成员串行、按请求回送报告和产物引用。支持源码快照、排队说明修改与手动提交 |
 | 运行辅助 | stderr 轮转、周期清理、配置重载事件、drain、adapter-check 已实现;systemd/launchd/CI 模板已提供,未安装或远端运行 |
 
 **已实现并有测试覆盖:** socket/WebSocket、设备认证与吊销、会话历史与续传、权限与问题先答生效、任务/分派、会话关闭与重开、名额排队、命令工具与单请求取消/失败升级、worktree/直接写入检查点/合并、模板、接管、恢复分派、成员技能清单与预加载、记忆检索/新增与修改提议/审阅、终态任务手动发布只读整理卡、16MiB 协议输入限制、设备完整连接链接和常用 CLI 可读输出。Host 使用每实例 home、进程组、PID 启动时间核验、配置变更后的空闲重启和 resume 签名。关闭直接会话后再次 prompt,先排空旧事件,能 resume 就恢复线程,否则带历史摘要启动并保留原始日志。daemon 有单实例锁、drain、命令回收、事件落盘和 WAL checkpoint。
@@ -52,11 +52,12 @@ banzi fake-agent                              # 说适配器协议的参考程�
 | 方向讨论 | [design/banzi-01-方向讨论.md](design/banzi-01-方向讨论.md) | 做什么、不做什么、已定决策。**动手前必读第 1、2 节** |
 | 需求设计 | [design/banzi-02-需求设计.md](design/banzi-02-需求设计.md) | 编号需求 `R-XXX-n` 和验收口径 |
 | 方案设计与实现 | [design/banzi-03-方案设计与实现.md](design/banzi-03-方案设计与实现.md) | 配置、机制、协议、实测清单 |
-| 任务编排 | [design/banzi-06-任务编排.md](design/banzi-06-任务编排.md) | 任务板、派发角色、依赖与资源死锁检查、验收场景 |
-| 编排整改跟踪 | [任务编排、恢复与成果管理跟踪表](reviews/2026-12-13-orchestration-tracker.md) | 2026-12-13 确认的十项决策、复现证据、验收清单与进度 |
+| 运行诊断 | [诊断字段与等待原因](diagnostics.md)、[banzi-debug](skills/banzi-debug/SKILL.md) | 按启动、任务、分派、投递、会话和轮次排障 |
+| 任务看板 | [看板设计](design/banzi-06-任务看板.md) · [数据交换](agent-data-exchange.md) | 逐卡派发、结果回送与恢复 |
+| 历史复评 | [恢复与成果管理跟踪表](reviews/2026-12-13-orchestration-tracker.md) | 旧版实测记录。派发与回送规则以上一行的看板设计为准 |
 | 开发计划 | [design/banzi-04-开发计划.md](design/banzi-04-开发计划.md) | 阶段划分和每阶段的验收 |
 | 本文 | `HANDOFF.md` | 设计要点、目录、分阶段指南和验证记录 |
-| 接口文档 | [api/README.md](api/README.md) | banzi 协议 v21，含方法目录与游标规则 |
+| 接口文档 | [api/README.md](api/README.md) | banzi 协议 v25，含方法目录与游标规则 |
 | 适配器协议 | [adapter-protocol.md](adapter-protocol.md) | 外置适配器（自研 agent、边车）与 banzi 之间的协议 v4，banzi 一侧已实现 |
 
 规则(来自方向讨论):下层文档与上层冲突时以上层为准。代码注释里的 `R-TASK-5` 指需求编号,"方案 4.3"指方案文档的章节。
@@ -74,7 +75,7 @@ flowchart LR
         bridge["acp_bridge<br/>banzi acp"]
         relay["cli::relay<br/>banzi mcp(仅转接投递的引擎)"]
     end
-    app["Android App"]
+    app["内置 Web / Android App"]
 
     subgraph daemon["banzi serve"]
         gw["gateway<br/>本机 socket / WebSocket"]
@@ -107,7 +108,7 @@ flowchart LR
 
 1. **我发一条消息:** `gateway::serve_socket` → `api::dispatch`(`sessions/prompt`)→ `Orchestrator::user_prompt` → `Router::prompt`(记录用户消息、忙时排队)→ `Host::prompt` → `EngineSession::prompt`。回来的路:适配器发 `EngineEvent` → `Host` 的事件泵 → `daemon::EventWiring` → `Router::publish`(编 seq、写快照)→ `Push::SessionEvent` → 各连接按订阅过滤后发 `sessions/event`。
 2. **权限请求(所有引擎同一条路):** 引擎在自己的通道上发出请求(Claude Code 是 stdout 上的 `can_use_tool` 控制请求,Codex 是 app-server 的审批请求)→ 适配器归一成 `EngineEvent::Permission`(带 `ToolAction` 和 `responder`)→ `Host` 的事件泵 → `daemon::EventWiring` → `Orchestrator::on_engine_event` → `authorize` → `policy::classify` / `decide`。放行则直接回 `responder`;否则建待处理项、推给所有客户端、通知我,等 `attention/answer` → `Orchestrator::answer_attention` → `responder` → 适配器按引擎的格式写回。全程不经 MCP。
-3. **一次分派。** 用户可以直接调用 `tasks/assign`。superagent 通过 `edit_board` 保存并发布任务卡，`schedule_cards` 按用户指定、有效历史选择或派发会话的决定选人。两条路径都通过 `queue_card_assignment` 写入分派和事件。调度器检查依赖、暂停点与并发限制，准备成员的固定工作树并启动或复用会话。成员通过 `report_task` 上报，编排器按驱动模式处理结果和通知。
+3. **一次分派。** 用户调用 `tasks/assign`，superagent 调用 `assign_card`。两条入口都通过 `queue_card_assignment` 写入分派和事件。执行成员忙时排队。成员可以在执行中通过 `request_delegate` 投递卡片，被选中的执行人上报结果后，系统将报告作为消息送回来源会话。
 
 ### 3.2 模块依赖顺序
 
@@ -132,13 +133,7 @@ flowchart LR
 
 ### 3.3 八条贯穿全局的设计
 
-**(1) 编排接口只有一套(R-TASK-12)。** `Orchestrator` 的每个公开方法就是一个编排操作,第一个参数是 `ops::Caller`(我 / superagent / 成员 / 系统)。参数类型定义在 `orchestrator/ops.rs`,三处共用:
-
-- `api::dispatch` 把 `tasks/*` 方法的 `params` 直接解成这些类型;
-- `tools::catalog` 用 `schemars` 从这些类型生成工具的参数 schema(去掉 `task` 字段,由会话填入);
-- CLI 用这些类型构造请求。
-
-权限检查、事件记录、协作时告知 superagent 都写在 `Orchestrator` 的方法里,入口层(api、tools、cli)不写。这样"同一操作由我和 superagent 各做一次,事件记录除来源外相同"的验收不用额外保证。
+**(1) 派发入口共用业务逻辑(R-TASK-12)。** CLI 和 Web 通过 `tasks/assign` 传入 `DirectCard`，superagent 通过 `assign_card` 传入 `DispatchCardParams`，工具的任务和调用方由会话确定。两个入口都在 `Orchestrator` 内校验身份、任务和成员，在 `queue_card_assignment` 中写入分派及事件。API、工具与 CLI 负责解析和分发。
 
 **(2) 并发模型:锁内决定,锁外执行。** 权威状态在 SQLite;`Orchestrator::runtime` 只放可丢弃的运行时数据(待回答的 oneshot、唤醒队列、定时器)。每个操作三步:锁内(同步锁 + SQLite 事务)校验、状态机迁移、写状态和事件和意图、收集副作用;锁外执行副作用(起进程、git、发 prompt);结果经 `on_*` 方法重新进锁。同步锁的守卫不是 `Send`,持锁 `await` 编译不过。意图表 `intents` 里剩下的条目就是崩溃恢复时要核对的东西。详见 `orchestrator/mod.rs` 开头。
 
@@ -150,7 +145,7 @@ flowchart LR
 
 banzi 给 agent 的工具(编排、上报、命令工具)也由适配器负责送达:默认内带(`ToolDelivery::InBand`,工具表登记给引擎,调用以 `ToolCall` 事件上来,不启动额外进程,不需要凭据);只有接收不了内带工具的引擎才用 `banzi mcp` 转接(`ToolDelivery::Relay`)。两条路在 `tools::ToolService::call` 汇合,工具实现只有一份。
 
-**(6) 待处理项:router 登记,orchestrator 生效。** `router::attention` 只做登记、先到者生效、广播;应答之后的效果(放行工具、批准计划、执行合并、恢复任务……)由 `Orchestrator::answer_attention` 按类型分发。外部入口一律调 orchestrator。
+**(6) 待处理项:router 登记,orchestrator 生效。** `router::attention` 只做登记、先到者生效、广播;应答之后的效果(放行工具、处理委派、执行合并、恢复任务……)由 `Orchestrator::answer_attention` 按类型分发。外部入口一律调 orchestrator。
 
 **(7) 上游不认识引擎,只认能力(R-ENG-10)。** 每个适配器用 `engine::Capabilities` 如实声明:发不发权限请求和提问、能否取消 / 中途换模型 / 换模式、能否 resume / fork、能否挂外部 MCP、banzi 工具怎么送达、报不报费用。host 和 orchestrator 按能力降级(调用前拒绝并说明原因、`teams check` 提示 agent 定义用不了的功能),不写 `if 引擎 == …`。新增引擎(pi、opencode、自研 agent)的步骤在 `engine/mod.rs` 开头;做完那五步之后不应该需要改任何上游模块。
 
@@ -158,7 +153,7 @@ banzi 给 agent 的工具(编排、上报、命令工具)也由适配器负责�
 
 superagent 和成员用同一种定义,**差别全部由位置决定、由系统强制**,代码里对应三处:工具表按 `SessionRole` 生成(`tools::catalog::tools_for`);`host/spec.rs` 给 superagent 位置的会话加 `SessionSpec::deny_actions`(禁改文件、禁执行命令、禁起子 agent,适配器映射成引擎的工具名);`Orchestrator::authorize` 对 superagent 位置的这类权限请求直接拒绝(给禁不掉工具的引擎兜底)。不要通过在 agent 定义里写 `deny_tools`、或者靠提示词来实现这些约束。
 
-我和 superagent 是同一级的编排者。默认由我驱动（`Driver::Me`），常驻 superagent 可响应直接对话。`hand_over_task` 开启自动唤醒，`take_over_task` 切回手动。
+我和 superagent 共用单卡派发操作。提交、合并和结束任务由我控制。默认由我驱动（`Driver::Me`），常驻 superagent 可响应直接对话。`hand_over_task` 开启自动唤醒，`take_over_task` 切回手动。
 
 ### 3.4 身份和连接
 
@@ -181,14 +176,15 @@ superagent 和成员用同一种定义,**差别全部由位置决定、由系统
 | 目录/文件 | 当前内容 |
 |---|---|
 | `src/config/` | TOML、定义/位置分离、路径校验、模板目录、内容指纹热加载 |
-| `src/store/` | SQLite、追加迁移 v2–v18、设备令牌哈希、业务事件 |
+| `src/store/` | SQLite、追加迁移 v2–v19、设备令牌哈希、业务事件 |
 | `src/engine/codex.rs`、`codex/` | app-server 启动/控制、独立 home、审批/提问/内带工具、事件翻译、版本校验 |
 | `src/engine/fake.rs`、`fake/` | 可编脚本的确定性引擎 |
-| `src/engine/external.rs`、`mcp_frame.rs`、`log.rs` | 外置适配器 v1、工具帧、stderr 大小轮转 |
+| `src/engine/external.rs`、`mcp_frame.rs`、`log.rs` | 外置适配器 v4、工具帧、stderr 大小轮转 |
 | `src/engine/claude.rs` | 顺延的 Claude 接口草案;仍有 2 个 nyi,不可使用 |
 | `src/host/` | 实例进程、home/cache/端口、resume 签名、事件泵、孤儿进程回收 |
 | `src/router/` | 会话快照/事件流/提示队列、attention 独立持久通知流 |
-| `src/orchestrator/{task_flow,assign_flow,merge_flow,wake_flow,db}.rs` | 任务/分派/报告/合并、数据库操作 |
+| `src/orchestrator/{task_flow,assign_flow,merge_flow,wake_flow,db}.rs` | 任务、分派、报告、合并与数据库操作 |
+| `src/orchestrator/{board,capabilities,wait_graph,commit,schedule_log}.rs` | 看板、委派回送、资源等待检查、源码快照与提交、调度诊断 |
 | `src/orchestrator/sessions.rs`、`commands.rs` | 对话/控制/权限、命令队列/回收/结果唤醒 |
 | `src/orchestrator/recovery.rs`、`curation.rs` | 中断恢复、意图核对、周期维护、记忆整理队列 |
 | `src/orchestrator/{task,assignment,policy,wake,limits,prompts,breaker,template}.rs` | 状态机、策略、限额、提示和模板 |
@@ -196,7 +192,7 @@ superagent 和成员用同一种定义,**差别全部由位置决定、由系统
 | `src/records/` | 原始 NDJSON、断尾修复、压缩/恢复追加、trace、导出扫描 |
 | `src/memory.rs`、`skills.rs`、`notify.rs` | 记忆 Git/提议/审阅凭据、技能原生/中心投递、ntfy |
 | `src/tools/` | 按角色工具表与 JSON Schema、内带/MCP 统一分发 |
-| `src/api/` | 协议 v21、方法分发、文件接口、共用 socket 客户端 |
+| `src/api/` | 协议 v25、方法分发、文件接口、共用 socket 客户端 |
 | `src/gateway/`、`daemon.rs` | socket/WebSocket、鉴权、游标补发、装配、drain |
 | `src/acp_bridge.rs` | ACP v1 会话投影,声明实际支持的能力 |
 | `src/cli/` | CLI、fake-agent、MCP relay、adapter-check;输出为 JSON |
@@ -228,12 +224,12 @@ superagent 和成员用同一种定义,**差别全部由位置决定、由系统
 
 每个阶段的范围和验收以开发计划第 2 节为准。这里给的是顺序、落点和容易踩的地方。每完成一个阶段,按开发计划第 6 节更新方案文档、接口文档版本和估算。
 
-### 当前验收矩阵（2026-11-30）
+### 验收矩阵（2026-12-15 更新任务看板）
 
 | 阶段 | 已实现/已验收 | 尚未完成的验收或功能 |
 |---|---|---|
 | 1 | Codex 真实控制协议、直接会话、非空计划和推理增量、macOS 真实 Codex 断线矩阵和 Linux fake ACP。WebSocket 认证、设备链接、游标、配置监视与 stderr 轮转已有覆盖 | 其他 Codex 版本的运行时兼容性、Linux 真实引擎断线和后台进程回收 |
-| 2a | 真实 Luna 覆盖完整并行编排、会话和任务接管与交还、用户插话、分派轮次限额、命令熔断与失败唤醒，以及构建能力请求往返。历史代分派有 fake 集成覆盖 | 更长任务的免审批稳定性和真实构建成员 |
+| 2a | fake 覆盖逐卡派发、多层交接、失败回送、同成员排队、快照核验和恢复。历史真实模型结果见第 10 节 | 真实项目中的多次配方修改、构建和日志反馈 |
 | 2b | 记录/清理/恢复/熔断/检查点/端口/费用能力降级/通知/总览/adapter-check、单请求取消与失败升级、协议输入限制 | 任意崩溃点、磁盘写满全矩阵、Linux 后代进程;未知外部效果必须人工核对 |
 | 3 | 两层 Markdown+Git、提议/审阅/整理、原生记忆 v1/v2 canary、恢复和换模式隔离、规则文件审批拒绝 | 规则与记忆分离，实际文件隔离取决于引擎与宿主环境 |
 | 更多引擎 | agy-headless 已接入，含四组 agy 1.5.20 协议录制。Pi SDK 0.76.0 边车已实现，通过模拟模型与真实 daemon 联调 | Pi 真实供应商模型验收，Claude 与 opencode 接入 |
@@ -293,7 +289,7 @@ acp-mux 用 smol,banzi 用 tokio;迁移的是逻辑,不是照搬代码。
 2. `create_task`(driver = me)、`status`、`list_tasks`、`cancel_task`。
 3. `workspace::worktree`、`workspace::shared`。
 4. `assign` + `schedule`(名额、排队)+ 首条 prompt(`prompts.rs`)。
-5. `ToolService::caller` 解析成员身份。工具表由角色、成员配置和审查关系决定。成员用 `report_task` 上报，用 `team_info` 重读任务全览和分派要求。
+5. `ToolService::caller` 解析成员身份。工具表由角色和成员配置决定，差异读取按当前审查范围授权。成员用 `report_task` 上报，用 `team_info` 重读任务全览和分派要求。
 6. `policy::classify` 的细分(登记命令、越界路径),把 `authorize` 接上策略。验收:一个典型实现分派全程不需要我批准(R-AUTH-2)。
 7. 命令工具:`call_tool`、`workspace::command::run`、同实例串行、结果唤醒。
 8. `diff`、`merge`(我直接执行)、`finish` / `fail`。
@@ -357,6 +353,31 @@ acp-mux 用 smol,banzi 用 tokio;迁移的是逻辑,不是照搬代码。
 - 涉及引擎行为的地方先实测再写,不要凭记忆写 Claude Code 的输出格式。
 
 ## 8. 骨架对设计文档的解释、补充和偏离
+
+### 2026-12-15 通用协作与消息回送，待实现
+
+用户确认取消项目组业务能力目录、源码快照和业务验证判定。用户或 superagent 选人，banzi 负责受理、排队、投递、记录和按来源回送。目标见[任务看板](design/banzi-06-任务看板.md)。同时调整单会话串行、原子成员、独立移交、未上报提示、分派计时与产物归档。
+
+本次为架构修订。v25 代码、[现行 API](api/README.md)、[配置](configuration.md)和[源码快照交接示例](agent-data-exchange.md)仍有旧行为。实施时同步替换客户端和协议，无需旧版升级或兼容分支。引擎适配器的 `Capabilities`、会话事件快照、权限和命令工具继续保留。
+
+### 2026-12-15 试用后调整为任务看板
+
+任务以单卡派发和运行时委派推进。用户或 superagent 选择执行成员，系统按成员排队。成员发现职责外工作时提交委派，子卡每次形成结果后回到来源会话。移除整板发布、预设依赖和历史代分派入口。
+
+**2026-12-15 · 看板复核。** 统一任务交付目录。委派执行使用派发或排队编辑后的说明，原始请求留在看板记录。成员接手卡片后仍可投递协助，压缩上下文后可通过 `team_info` 重读交接信息。模板导出保留分工示例，移除步骤依赖。客户端协议升至 v25。
+
+以下为历史设计和实测记录。与现行看板冲突的审核发布、依赖、派发角色和历史选人规则均已废止。
+
+**2026-12-15 · 设计确认时的基线。** [编排设计](design/banzi-06-任务看板.md)与 [UI 规范](gui-spec.md)采用新的审核、会话与交付规则。以下记录当时客户端协议 v21、适配器 v4 与 SQLite v18 的差异。
+
+- 旧版 superagent 可发布，运行中仍能保存草稿。目标为按职责提案、用户独占发布，先暂停并等本任务全部静止才可改板。任务 `t_1` 的第 7、8 版草稿已删卡，旧版排队分派仍启动，需验证暂停、应用移除与队列撤销的原子性。
+- 旧版普通分派可能换会话，排队也会阻止手动新开。目标按任务选择复用或默认新开，复用时只允许空闲成员即时新开。同成员审查导致的实际权限降级见[方案第 13 节](design/banzi-03-方案设计与实现.md#permission-review-20261215)。
+- 旧版上报终态可能自动提交，分支 Diff 无法展示全部未提交改动。目标为保留现场、用户手动触发提交。升级时只核对旧提交意图。
+- Web 目标为独立任务编排画布和上下分屏的 Workspace，双侧栏、成员总览与两级全屏仅做过离线原型验证。上线前需实现后端校验、多端同步及真实引擎回归。线上字段变化时另行更新协议版本和接口文档。
+
+**2026-12-15 · 实施记录。** 协议 v22、SQLite v19 已加入用户审核、任务级会话策略和工作树操作。预检返回实际选人，superagent 的提议进入未发布草稿。用户暂停并等全部相关 Agent 静止后可编辑任务板，批准移除时在同一事务内撤销未启动分派。上报完成会保留成员工作树现场。用户可预览未提交内容，按文件提交，并核对过检的源码快照。Web 引入 React Flow + Dagre，任务编排独立成页，Workspace 合并文件和会话。全量回归、浏览器与真实 Codex 验证见第 10 节。
+
+2026-12-14 配置界面复核。独立编辑器仍沿用旧目录命令提示，复制项目组时未更新显式的本组记忆块引用，预加载候选遗漏 Agent 自带技能。Web 预览仍提到已移除的计划路径。按现有配置加载规则与客户端 v21 修正展示和编辑行为，独立编辑器只写磁盘，运行中的 daemon 仍由用户手动重载。
 
 2026-12-14 [R9 至 R16](reviews/2026-12-14-orchestration-recheck.md) 已确认。原方案中重启补做提交、已合并来源禁止续接、单一等待原因等规则与本轮决定不一致。按确认结果调整为重启只核对提交、允许增量合并及续接、独立保留暂停和待处理原因。同步修复记忆隔离、协助取消、待办关闭与提交追溯。
 
@@ -448,7 +469,7 @@ Web 首版遵循 `gui-spec.md` v0.15 的五标签与全宽 Agents 布局。`web-
 | 68 | 常驻 superagent 与 `me` 模式语义调整（2026-12-01） | 调整 `banzi-02`（R-TASK-11/R-TASK-14）、`banzi-03`（§4.3/§4.5/§4.8）与 `docs/gui-spec.md`（v0.8）：任务始终常驻 superagent；`driver = me` 仅关闭系统自动唤醒，保留我直接向 superagent 对话时触发的查询与编排执行能力，同时保留直连成员能力 | 避免切到 `me` 后 superagent 沦为无法协助的旁观者，贴合“我口头指挥 SA 编排 + 随时直连成员”的真实心智 | 后端已实现，SQLite v9 记录活动轮次来源 |
 | 69 | 已实现 | 仓库级 Worktree `setup_hook`：Team `roots` 配置支持可选初始化脚本，创建成员 worktree 时自动执行并输出日志（见 `docs/gui-spec.md` §4.5） |
 | 70 | 已实现 | 结构化审批/提问载荷升级：`permission` 增加可选 `proposed_diff` 预览，`question` 增加可选 `options` 多选决策数组（见 `docs/gui-spec.md` §4.5） |
-| 71 | 已定稿 | GUI 视觉与交互终版定稿为方向 A（One Dark/Light + `shadcn/ui` New York + 非原生 `Select` + 三端统一 Web 架构），终版可交互原型已留存 `docs/prototypes/banzi-gui-direction-a.html`，规格见 `docs/gui-spec.md` v0.15 |
+| 71 | 已定稿 | GUI 视觉与交互终版定稿为方向 A（One Dark/Light + `shadcn/ui` New York + 非原生 `Select` + 三端统一 Web 架构），终版可交互原型已留存 `docs/prototypes/banzi-gui-direction-a.html`，当前交互规格见 [UI 设计规范](gui-spec.md) |
 | 72 | 手动配置重载（R-TEAM-1） | 运行期间由用户通过 CLI `banzi reload` 或 Web UI（`daemon/reload`）显式加载已保存的配置和规则正文。 | 启动和手动重载时一起加载规则正文。Web 保存后可继续编辑，重载失败保留上次生效配置。 | 设计已归入[方案设计与实现 第 3.4 节](design/banzi-03-方案设计与实现.md#34-手动配置重载banzi-reload--daemonreload)，已接通 CLI 与已认证的 Web 连接。 |
 | 73 | 仓库规则文件（R-MEM-5） | 以第 83 项为准，撤销允许 Agent 追加说明的旧提议。 | 规则文件由用户维护，不存记忆。系统可投递规则副本。 | 保留对可识别编辑请求的拒绝。 |
 | 74 | 手动分发技能与提炼记忆（R-SKILL-3、R-MEM-3） | 通过 CLI 或 Web 手动同步成员私有技能，忙碌成员返回活跃会话。结束任务后可手动提炼草稿，用户审核归档后才进入正式记忆。 | CLI 与 Web 共用协议 v10。 | 已接通，自动化验收使用 fake 引擎。 |
@@ -458,12 +479,16 @@ Web 首版遵循 `gui-spec.md` v0.15 的五标签与全宽 Agents 布局。`web-
 | 78 | 统一委派、投递账本与执行流可视化（2026-12-10 定稿） | 成员通过新接口 `request_delegate` 提交信封（能力参数为 `kind`、`args`），通过 `report_task` 上报。系统生成的 `request_id` 关联信封，调用方提供的 `idempotency_key` 用于分派和发消息去重。先持久化投递意图再发送，结果未知时保留 `uncertain` 待人工核查。进展和受阻保持信封开放。按分派目录交付产物，创建下游分派时校验依赖，启动前校验输入清单和真实路径。 | 每次分派、投递与上报可追溯；任务板、信箱、执行状态和投递状态由持久化记录驱动，审计可导出到 `records/`。 | 运行时、CLI 和 Web 已接入协议 v13。fake 引擎集成测试覆盖信封上报、上游产物交接、重启后保留待核查投递、幂等去重和人工核查后显式重发。见方案第 4.2–4.5、5.2 节及数据交换设计第 3 节。 |
 | 79 | 弱化 superagent 并移除 `PLAN.md`、单成员单实例与子 Agent 会话关闭重开（2026-12-12 变更） | ① `superagent` 收口为纯任务拆解与调度者，仅根据用户输入、任务板信封与成员回报分配任务，不深挖任务代码细节、不做调查调研、不写计划文档；彻底移除 `PLAN.md`、`PLAN.md.saved`、`shared_write`、`plan_approval`、`Planning`/`AwaitingPlan`、`plan_path` 及相关待处理项与提示词注入。② 移除子 agent 多实例支持（移除 `max_instances`、`BANZI_INSTANCE`、`instance` 字段及 `<成员>-<实例>` 编号命名），子 agent 按需拉起但同一成员不可同时启动多次，工作区/分支/缓存/日志统一以 `<成员>` 命名。每次分派继续使用独立的自增 ID（如 `a_1`）。③ 新增子 agent 会话显式关闭与重开能力（`sessions/close`、`sessions/reopen`、CLI 与 Web UI 按钮）：成员在同一项目组内有任意未终态分派时，Web「新开会话」置灰，服务端拒绝重开。可重开时归档旧会话为只读历史、推进 `generation` 并围栏旧投递，在原工作区启动空上下文的新会话。 | 消除 superagent 过度介入与维护 `PLAN.md` 的噪音，简化多实例并发心智与命名混乱，提供直观的会话上下文重置手段。 | 设计文档已更新（`banzi-01/02/03/05`、`workspace-layout.md`、`agent-data-exchange.md`、`gui-spec.md`），后端、CLI、Web 与示例提示词接入协议 v14。适配器协议 v4 增加禁止读取的角色动作。 |
 | 80 | 成员固定使用工作树与按成员授权外部目录（2026-12-12） | 普通成员的任务分派与直接对话都使用受管仓库的工作树。项目组仍登记外部目录与最高权限，成员以 `add_dirs = { 目录名 = "read" / "write" }` 指定需要访问的目录和权限。外部路径承担附加资料及输出，命令工具在工作树中执行。 | 用户要求删除配置界面的写入模式和工作目录选择，面板按目录行显示复选框及权限下拉框。 | 已接入配置编辑器、任务分派、直接对话和客户端协议 v15。旧成员目录引用转换为附加目录，历史任务记录保留。验证覆盖工作树分配、配置读写、只读上限和浏览器端到端。 |
-| 81 | 任务板编排与独立派发（2026-12-12 确认） | superagent 拆解需求并写板，人工可编辑。关系就绪后整批发布，按用户指定、有效历史匹配、派发模型的顺序选人。编排器检查依赖与资源等待环，协助结果收齐后拼接回送。暂停点前分派收尾后由用户重排，失败时停止该需求的自动推进。 | 单成员单实例下，即使任务依赖无环，也可能因选中正在等待结果的成员而互等。 | 已接入 SQLite v13、CLI 与 Web 任务页，支持校验整批关系、独立选人和保留历史快照。已确认方向见[方向讨论第 2.1 节](design/banzi-01-方向讨论.md)，执行规则与验收场景见[任务编排设计](design/banzi-06-任务编排.md)。 |
+| 81 | 任务板编排与独立派发（2026-12-12 确认） | superagent 拆解需求并写板，人工可编辑。关系就绪后整批发布，按用户指定、有效历史匹配、派发模型的顺序选人。编排器检查依赖与资源等待环，协助结果收齐后拼接回送。暂停点前分派收尾后由用户重排，失败时停止该需求的自动推进。 | 单成员单实例下，即使任务依赖无环，也可能因选中正在等待结果的成员而互等。 | 已接入 SQLite v13、CLI 与 Web 任务页，支持校验整批关系、独立选人和保留历史快照。已确认方向见[方向讨论第 2.1 节](design/banzi-01-方向讨论.md)，执行规则与验收场景见[任务编排设计](design/banzi-06-任务看板.md)。 |
 | 82 | 任务级成果与编排收尾（2026-12-13） | 同任务同成员固定工作树，共用任务产物目录，按任务合并成员分支。技能、工具与外部目录由配置决定。取消全局进程上限，保留任务与成员并发约束。项目组共享历史，不打分。手动驱动的新协助默认等用户。 | 执行记录用于追溯。任务卡表达目标、输入、输出、审查和续接关系。收尾期间只放行必要协助。 | 协议 v17、SQLite v14，新增任务全览与批量派发。 |
 | 83 | 任务记录与记忆整理（2026-12-13） | 任务记录作为项目专属只读 Block，按需从 SQLite 生成，覆盖历史和新任务。派发历史独立。仓库规则文件不存记忆。用户在任务结束后手动发布整理卡，专用成员只交草稿。 | 保留原任务终态和历史，不重跑业务分派。正式项目记忆位于独立 meta 工作树，用户审核归档，保留冲突检查与恢复凭据。 | 协议 v18、SQLite v15。优先提供最终结果，保留修订元数据，暂缓 FTS5。 |
 | 84 | 编排、恢复与成果管理（2026-12-13 确认） | 按当前发布版本恢复，统一直接分派与任务卡，整批预检并预览重排影响。允许合并失败成果，终态保留工作树供用户手动合并和清理。取消执行规格版本化。 | 撤销历史分派复活及自动清理行为，配置重载保持独立。 | 已实现主要流程，详见[独立跟踪表](reviews/2026-12-13-orchestration-tracker.md)的验收记录。 |
 
 任意回复分叉尚需确定历史截点及引擎能力契约。现行引擎接口可处理会话级恢复与分叉，未提供从指定回复截断后分叉的统一语义。
+
+**运行诊断（2026-12-14）。** `banzi serve` 取得锁后启用结构化文件日志，保留终端输出。请求号在单次启动内有效，异步操作通过投递 ID、会话和轮次关联。调度记录在原有判断分支产生，仅用于诊断，不引入新的业务状态、网络字段或数据库迁移。详细字段和保留策略见[运行诊断](diagnostics.md)。
+
+**内置 Pi 冷启动（2026-12-14）。** 保留命令行阻塞启动。daemon 在自检和恢复完成后才开放本地 socket 和 Web，安装进度写入标准错误。宿主单次准备运行包最多等待 15 分钟，适配器启动后单独计时 10 秒握手。自检期间收到 `SIGTERM` 或 `SIGINT` 会结束安装子进程。发布前和缓存复用时检查关键文件，已发布缓存异常时保留现场并提示移走对应摘要目录。详见 [Pi 冷启动复测](reviews/2026-12-13-pi-cold-start.md)。
 
 **Web 部署（2026-12-06）。** 按用户要求，构建时将 Web 页面和资源嵌入 `banzi`。daemon 的同一个回环端口提供首页、静态资源、`/health` 和经过设备认证的 WebSocket。两种发布目标都只需分发一个可执行文件。
 
@@ -485,7 +510,7 @@ Web 首版遵循 `gui-spec.md` v0.15 的五标签与全宽 Agents 布局。`web-
 | 验证 | 全权限引擎边界 | 保留实际进入审批通道的规则文件编辑拒绝。该检查不等于宿主机隔离，见第 8 节第 66、83 项。 |
 | P1 | 崩溃与存储故障验收 | HFS+、APFS、Linux tmpfs 独立卷 ENOSPC 和 Git 已合并至 SQLite 记账之间的强杀通过。Linux 外置适配器随 daemon 强杀退出，同组后台后代在重启后继续存活。仍需修复后台进程回收，并验收 Linux 持久卷和其他跨介质崩溃窗口。见 [故障验收](fault-validation.md) |
 | P1 | Linux 上的活动轮次断线验收 | macOS 上真实 Codex 断线矩阵以及 Linux 上 6 项 fake ACP 测试已通过。Linux 真实 Codex 仍需验收 |
-| P1 | 真实复杂编排与引擎专项验收 | 已覆盖真实 superagent 完整编排、会话与任务接管、插话、分派轮次限额、命令熔断与失败唤醒、Luna 构建请求往返，以及非空计划与推理增量。仍需真实构建成员、实际技能中心和 MCP instructions |
+| P1 | 真实看板交接与引擎专项验收 | 旧版实测含接管、插话、限额、熔断、Luna 构建请求往返与推理增量。新看板待验证真实成员修改 .bb 后交接快照、执行 Yocto 构建和多轮回送，另需验证实际技能中心和 MCP instructions |
 | P2 | 交付整理与独立验收 | 外部通知、远端 CI 验收和旧进度清理。部署方式由用户选择 |
 
 App 是独立开发线;pi/opencode/自研 agent 和定期记忆整理仍属于后续阶段,不混入本轮核心收尾。
@@ -498,6 +523,59 @@ App 是独立开发线;pi/opencode/自研 agent 和定期记忆整理仍属于�
 - **第 8 节里标"待确认"的各条。**
 
 ## 10. 验证记录
+
+### 2026-12-15 任务看板复核与协议 v25
+
+- [看板集成测试](../tests/task_flow/kanban.rs)验证同成员排队编辑、逐卡回送、未提交的 .bb 快照交接，以及单名额下开发成员、构建成员和第三名成员连续投卡并逐层收到报告。承接委派时可通过 `team_info` 重读交接信息并继续投卡。检查了错误配置无法覆盖记忆管理员的职责，以及命令行待派、已派卡的概要与去重。
+- Rust 全量复测中曾有 6 个会话用例等待 daemon 握手超时。保持超时阈值，改用 `RUST_TEST_THREADS=4 cargo test` 后 246 项通过，0 项失败，11 项默认忽略。`cargo clippy --all-targets` 和 `python3 script/check-layers.py` 通过。
+- Web 单测 16 项通过。内置 Web 与真实 daemon、fake 成员完成投卡、排除来源成员、编辑派发、回送及详情检查。浏览器另覆盖点击外部关闭菜单、侧栏折叠、桌面宽弹窗和手机布局。独立配置编辑器联调通过。见[看板实测截图](design/banzi-06-任务看板.md)与[工作台布局](gui-spec.md#工作台布局)。
+- 本轮没有调用真实模型或执行 Yocto 构建。修改 .bb 后委派编译由系统提示词引导，真实引擎遵循情况仍需实测。复现步骤见[数据交接示例](agent-data-exchange.md)。
+
+
+### 2026-12-15 统一使用任务看板
+
+协议 v24 统一逐卡派发。旧编排模式、依赖画布、整板发布、独立派发角色和历史自动选人入口已移除。验证了待恢复时排队、确认后恢复投递、同成员串行、逐卡回传和源码快照交接。内置 Web 与独立配置编辑器均通过浏览器联调。
+
+### 2026-12-15 任务看板
+
+- fake 验证同一成员的第二张卡排队，更新说明后按更新内容投递；旧版本编辑请求被拒绝。
+- fake 验证 superagent 派发一张成员委派卡，失败报告在另一张卡仍待分派时回到来源会话，来源成员随即投递复查卡。
+- fake 验证未提交的 `.bb` 变更通过源码快照交给另一成员，验证记录指向该快照及执行分派。
+- Chromium 连接真实 daemon 验证逐卡派发、排队编辑、详情宽度与窄屏布局、任务操作及公用选择器的外部点击关闭、主侧栏折叠。Rust 全量通过 283 项，默认忽略 14 项。Clippy、分层和 18 项 Web 单测通过。协议为 v23，SQLite 为 v20。
+
+### 2026-12-15 编排审核、会话、源码交接和 Web
+
+- `cargo test -- --test-threads=2` 通过 280 项，默认忽略 14 项。`cargo clippy --all-targets`、`python3 script/check-layers.py`、Web 生产构建、18 项 Web 单测及独立配置页浏览器测试通过。
+- fake 专项覆盖用户预检批准、暂停收尾拒绝改板、派发会话创建到关闭期间锁定编辑、撤下排队卡并重启、协助只入草稿、复用与默认新开、空闲手动重开。源码快照用独立检出运行 `cc -fsyntax-only`，对比实际 Git 树，覆盖过期预览、重复请求和未选文件的暂存保留。
+- Playwright 用 Chrome 连接真实 daemon 的内置 Web，验证画布拖拽、拖线保存、自动排列、箭头、小地图、50 张卡和减少动效。验证 Workspace 文件预览、切换会话、独立调整双侧栏、全屏、策略切换、收尾、撤下队列、手动预览提交和合并。已检查任务编排、Workspace 和 50 卡画布截图，文件位于工作区 `tmp/dec15-screens/`。
+- 真实 Codex 0.177.3 通过启动与权限设置、真实模型的内带工具、设置、恢复和取消。隔离 Git 仓库中，同一成员的实现与自审卡均完成，两卡复用会话，实际模式为 `danger-full-access`，Git 查询与文件写入共触发零项审批，工作树保留未提交改动。真实 Yocto 构建和长时间运行仍待验收，本机未发现 `bitbake`。
+- 真实 Luna 的 6 项任务专项在首轮和定向复测中均取得通过结果，覆盖只读、写入后的手动提交与合并、superagent 单卡和四卡草稿的用户审核与发布、双成员并行、异步检查、只读审查、成员会话复用、能力请求批准和结果回送、命令熔断单次通知、接管插话与轮次限额暂停。
+- 原 HFS 环境的并行回归曾出现 daemon 启动超时。临时 APFS 隔离目录及本地签名后的构建产物复测，ACP 会话套件和命令行协议套件均通过。
+
+### 2026-12-14 运行诊断
+
+`cargo test --offline -- --test-threads=2` 通过 274 项、默认忽略 14 项。补充首个引擎更新的来源约束和回归后，复跑库测试 97 项及真实 daemon 退出专项，均通过。Clippy、格式、模块分层和差异空白检查通过。
+
+- 真实 daemon 配合 fake 引擎，核对本机请求、投递、审批、首段回复、轮次结束及退出日志的关联，检查输入和输出正文未写入文件。另验证轮转、半行清理、权限、调度原因去重和工具耗时配对。
+- 隔离目录中连续两次配置加载失败，核对启动 ID 与错误阶段，用 [banzi-debug](skills/banzi-debug/SKILL.md) 中的离线命令查询。文件不可用时确认标准错误仍可输出。未做日志队列持续过载和真实供应商长时间运行测试。
+
+### 2026-12-14 内置 Pi 冷启动
+
+运行包从 31,125 个文件缩到 3,842 个。原 HFS 双进程回归保留 120 秒上限，在 89.18 秒通过，覆盖安装中断、旧摘要目录和缓存复用。并行负载下真实 daemon 安装耗时 172.37 秒，安装后的握手耗时 0.96 秒。本地模拟模型对话与随包搜索工具通过。补充复核已验证等锁时实时输出日志、阻塞监听、退出信号取消安装和损坏缓存拒绝复用。解包期间单独终止 daemon 后安装进程退出，安装锁释放。加入进度与关键文件校验后，真实 daemon 冷启动至 socket 就绪耗时 49.30 秒。并行运行解包探针时有 6 项会话测试等待连接超时，改用两个测试线程复跑后全部通过。分段耗时、打包取舍及尚待验证事项见 [Pi 冷启动复测](reviews/2026-12-13-pi-cold-start.md)。
+
+### 2026-12-14 Web 会话过程与任务板
+
+[Web 使用说明](web.md)与 [UI 设计规范](gui-spec.md)已同步。任务和直接会话共用活动行，思考与工具详情默认折叠，能否查看具体过程取决于适配器实际发送的事件。任务概览支持状态分栏、列表、依赖关系、卡片详情、逐卡编辑和整板预检。记忆审核按项目组查看草稿。客户端协议仍为 v21。
+
+Web 生产构建与 18 项单测通过。内置 Web、Vite 预览及独立配置页均使用隔离配置与 Chrome 验证，覆盖草稿预检失败后修正、卡片跨页返回、320px 布局、会话首段等待、思考合并、工具间隔、审批、重连和记忆归档。并行回归期间 Chrome 两次提前关闭，单独重跑内置 Web 联调通过。使用 fake 引擎与桌面窄视口，未验证真实模型和实体移动设备。
+
+全量 `cargo test` 中 `bundled_pi_processes_share_a_cold_cache_without_node_on_path` 再次在 120 秒超时。单独跳过该项后通过 268 项，默认忽略 14 项。Clippy、Rust 格式与分层检查通过。
+
+### 2026-12-14 配置编辑器与 Web 交互评审
+
+[评审记录](reviews/2026-12-14-config-web.md)覆盖项目组复制、角色继承、技能、记忆顺序、目录权限、草稿与重载反馈以及三种任务驱动方式。沿用客户端协议 v21、SQLite v18 和外置适配器 v4。Web 单测 14 项通过，生产构建、独立配置页、Chrome 与本地 daemon 联调均通过。浏览器使用 fake 引擎和隔离配置目录。
+
+Rust 常规回归 268 项通过，14 项默认忽略，显式跳过 1 项已登记的 Pi 冷缓存测试。Clippy、格式和分层检查通过。未运行真实模型专项，移动布局在 Chrome 窄视口验证。
 
 ### 2026-12-14 编排和记忆复核 R9 至 R16
 

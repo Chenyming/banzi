@@ -26,8 +26,6 @@ pub struct TeamConfig {
     /// superagent 位置:每个项目组有且只有一个(R-TEAM-9)。
     #[serde(default)]
     pub superagent: TeamSuperagentConfig,
-    /// 派发位置使用的 agent 定义，缺省沿用 superagent 的定义。
-    pub dispatcher_agent: Option<String>,
     /// 成员:每个条目引用一个 agent 定义,加上只属于本项目的绑定。
     #[serde(default)]
     pub members: Vec<MemberConfig>,
@@ -319,7 +317,6 @@ pub struct CapabilityConfig {
     pub requesters: Vec<String>,
     pub input_schema: serde_json::Value,
     pub result_schema: serde_json::Value,
-    pub history_match_fields: Option<Vec<String>>,
     pub timeout_minutes: Option<u32>,
     #[serde(default = "default_max_calls")]
     pub max_calls_per_task: u32,
@@ -331,14 +328,13 @@ impl CapabilityConfig {
     }
 }
 
-/// 任务模板(R-TASK-8、16、17)。`reference_flow` 是给 superagent 的参考流程,系统不解释执行。
+/// 任务模板。reference_flow 仅保存分工示例，供用户编辑时参考。
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TemplateConfig {
     pub id: String,
     pub title: String,
     /// 用这个模板创建任务时的驱动方:`me`(默认)、`collab`、`superagent`。
-    /// 流程固定、想直接交给 superagent 的模板写 `superagent`(R-TASK-11)。
     pub driver: Option<String>,
     #[serde(default)]
     pub members: Vec<String>,
@@ -354,23 +350,4 @@ pub struct FlowStep {
     pub member: String,
     /// 分派说明模板。
     pub brief: String,
-    /// 依赖的前序步骤(下标)。
-    #[serde(default)]
-    pub after: Vec<usize>,
-    /// 续接哪一步的会话(下标)。
-    pub continue_of: Option<usize>,
-    pub request: Option<FlowRequest>,
-}
-
-/// 模板中由驱动方明确分派并完成的请求，可用作代分派依据。
-#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct FlowRequest {
-    pub capability: String,
-    pub requester: String,
-    /// JSON 对象，支持任务模板参数替换。
-    pub args: String,
-    #[serde(rename = "workdir", skip_serializing)]
-    #[schemars(skip)]
-    _legacy_workdir: Option<String>,
 }

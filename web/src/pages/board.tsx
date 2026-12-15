@@ -4,17 +4,16 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { AttentionList } from '../components/attention'
 import type { AttentionActions } from '../components/attention'
 import { Blank, Button, dollars, elapsed, explain, Picker, Problem, Status } from '../components/ui'
-import type { Task, TaskTree, Team } from '../protocol/types'
+import type { EngineHealth, Task, TaskTree, Team } from '../protocol/types'
 import { refreshTeams, reloadResource, rpc, useData } from '../store'
 import { WorkspaceFiles } from '../components/files'
-import { display } from '../components/content'
 import { FormAdd } from './forms'
 
 export function Pulse({ tree, open }: { tree: TaskTree; open: (session: string) => void }) {
   const { task, assignments } = tree
   const members = [
     ...(task.superagent_session && !task.ended_at ? [{ id: 'superagent', session: task.superagent_session,
-      name: 'SA', activity: task.driver === 'me' ? 'superagent · 仅响应我的对话' : 'superagent · 自动编排', state: 'online' }] : []),
+      name: 'SA', activity: task.driver === 'me' ? 'superagent · 仅响应我的对话' : 'superagent · 自动派发', state: 'online' }] : []),
     ...assignments.filter(item => !item.ended_at || !assignments.some(next => next.id !== item.id && next.session && next.session === item.session && next.created_at >= item.created_at))
       .map(item => ({ id: item.id, session: item.session, name: item.member,
         activity: item.wait_reason ?? item.activity ?? item.brief,
@@ -72,7 +71,7 @@ export function BoardPage({ actions, teamPage, taskPage, create, nav }: {
         {attentionLoaded ? <AttentionList items={items} actions={actions} /> : !errors.attention && <Blank>正在读取待处理项…</Blank>}
       </section>
       <section className="stack">
-        <h2 className="section-title"><LayoutGrid size={17} /> Teams 状态</h2>
+        <h2 className="section-title"><LayoutGrid size={17} /> 项目组状态</h2>
         <Problem message={errors.board || errors.teams} retry={() => { reloadResource('board'); void refreshTeams() }} />
         <div className="team-grid">
           {teams.map(team => {
@@ -84,23 +83,23 @@ export function BoardPage({ actions, teamPage, taskPage, create, nav }: {
               <div className="row spread wrap">
                 <div className="row wrap min-zero"><h3 className="mono">{team.name}</h3>{count > 0
                   ? <span className="badge warning">⚠ {count} 待处理</span> : <Status state={team.ok ? 'ok' : 'error'} />}</div>
-                <Button variant="ghost" onClick={() => teamPage(team.name)}>Team 面板 <ChevronRight size={15} /></Button>
+                <Button variant="ghost" onClick={() => teamPage(team.name)}>项目组面板 <ChevronRight size={15} /></Button>
               </div>
               <div className="row wrap">
                 <span className="badge muted mono">{active.length} 运行任务</span>
-                <span className="badge muted mono">{team.roots.length} 路径</span>
-                <span className="badge muted mono">{team.members.length + Number(!!team.superagent)} Agents</span>
-                {tasks.length > 0 && <span className="badge muted mono" title="下列可见任务的费用小计">{dollars(tasks.reduce((sum, task) => sum + task.cost_usd, 0))}</span>}
+                <span className="badge muted mono">{new Set(active.flatMap(t => t.assignments.filter(a => a.session && !a.ended_at).map(a => a.member))).size} 名成员执行中</span>
+                <span className="badge muted mono">{team.members.length} 名成员</span>
+                {tasks.length > 0 && <span className="badge muted mono" title="当前任务列表的费用小计">{dollars(tasks.reduce((sum, task) => sum + task.cost_usd, 0))}</span>}
               </div>
               <div className="team-tasks">
                 {tasks.slice(0, 5).map(task => <TaskRow key={task.id} task={task} tree={active.find(tree => tree.task.id === task.id)}
                   open={() => taskPage(task.id)} openAgent={session => taskPage(task.id, session)} />)}
-                {!tasks.length && <p className="muted">该 Team 当前没有任务。</p>}
+                {!tasks.length && <p className="muted">此项目组暂无任务。</p>}
               </div>
             </section>
           })}
         </div>
-        {!teams.length && <Blank>{board ? '在服务器配置 Team 后，项目组与任务将在这里显示。' : '正在读取看板…'}</Blank>}
+        {!teams.length && <Blank>{board ? <span>在服务器运行 <code>banzi config</code> 新建项目组，保存后点击「重载配置」。</span> : '正在读取看板…'}</Blank>}
       </section>
     </div>
   </>
@@ -115,11 +114,27 @@ export function TeamPage({ team, nav, back, actions, taskPage, create, files }: 
   const loadedOlder = useRef(false)
   const [error, setError] = useState<string>()
   const [busy, setBusy] = useState(false)
-  const [health, setHealth] = useState<unknown>()
+  const settings = useRef<HTMLElement>(null)
+  const [revision, setRevision] = useState(0)
+  const [health, setHealth] = useState<Record<string, EngineHealth>>()
+  const [checking, setChecking] = useState(false)
+  const [checkError, setCheckError] = useState<string>()
+  async function checkConfig() {
+    setChecking(true)
+    setHealth(undefined)
+    setCheckError(undefined)
+    try {
+      const data = await rpc<{ engines: Record<string, EngineHealth> }>('teams/check')
+      setHealth(data.engines)
+      await refreshTeams()
+    } catch (error) { setCheckError(explain(error)) }
+    finally { setChecking(false) }
+  }
   const [syncing, setSyncing] = useState(false)
   const [syncResult, setSyncResult] = useState('')
   async function syncSkills() {
     setSyncing(true)
+    setSyncResult('')
     try {
       const results = await rpc<{ member: string; status: string; changes?: { added: string[]; updated: string[]; removed: string[] }; error?: string; active?: { task?: string; session: string }[] }[]>('skills/sync', { team: team.name })
       setSyncResult(results.map(item => {
@@ -172,7 +187,11 @@ export function TeamPage({ team, nav, back, actions, taskPage, create, files }: 
     <header className="page-header">
       <div className="row wrap min-zero">{nav}<Button className="desktop-back" variant="ghost" onClick={back}><ArrowLeft size={16} />总览</Button>
         <h1 className="mono">{team.name}</h1><Status state={team.ok ? 'ok' : 'error'} /></div>
-      <div className="row wrap"><Button onClick={files}><FolderCode size={16} /><span>工作区文件</span></Button>
+      <div className="row wrap">
+        <Button onClick={() => { settings.current?.focus(); settings.current?.scrollIntoView({ block: 'start' }) }}>
+          <Wrench size={16} />项目组配置
+        </Button>
+        <Button onClick={files}><FolderCode size={16} /><span>工作区文件</span></Button>
         {team.ok && ready && <FormAdd onClick={create} label="新建任务" />}</div>
     </header>
     <div className="page-body stack">
@@ -187,28 +206,42 @@ export function TeamPage({ team, nav, back, actions, taskPage, create, files }: 
       <section className="stack">
         <h2 className="section-title">任务</h2><Problem message={error} />
         {list.length ? <div className="card task-list">{list.map(task => <TaskRow key={task.id} task={task} tree={running.find(tree => tree.task.id === task.id)}
-          open={() => taskPage(task.id)} openAgent={session => taskPage(task.id, session)} />)}</div> : <Blank>此 Team 尚无任务。</Blank>}
+          open={() => taskPage(task.id)} openAgent={session => taskPage(task.id, session)} />)}</div> : <Blank>此项目组尚无任务。</Blank>}
         {before && <Button onClick={() => void moreTasks()} disabled={!ready || busy}>加载更早的任务</Button>}
       </section>
-      <section className="stack">
-        <div className="row spread wrap"><h2 className="section-title"><Wrench size={17} /> Team 配置</h2>
-          <ReloadConfig /><Button disabled={!ready || syncing || !team.ok} onClick={syncSkills}>同步技能</Button>
-          <Button disabled={!ready} onClick={async () => {
-            try {
-              const data = await rpc<{ engines: Record<string, unknown> }>('teams/check')
-              const engines = new Set(team.members.map(item => item.engine))
-              setHealth(Object.fromEntries(Object.entries(data.engines).filter(([name]) => engines.has(name))))
-              void refreshTeams()
-            } catch (error) { setError(explain(error)) }
-          }}>检查配置与引擎</Button></div>
-        <MemoryInbox key={'MemoryInbox-' + team.name} team={team.name} ready={ready} />
-        <SkillPicker key={'SkillPicker-' + team.name} team={team} ready={ready} />
-        <PromptFiles key={'PromptFiles-' + team.name} team={team} ready={ready} />
+      <section className="stack" tabIndex={-1} ref={settings} aria-label="项目组配置">
+        <div className="row spread wrap">
+          <h2 className="section-title"><Wrench size={17} />项目组配置</h2>
+          <ReloadConfig onReload={() => {
+            setRevision(value => value + 1)
+            setHealth(undefined)
+            setCheckError(undefined)
+            setSyncResult('')
+          }} />
+          <div className="row wrap">
+            <Button disabled={!ready || syncing || !team.ok} onClick={syncSkills}>{syncing ? '正在同步…' : '同步技能'}</Button>
+            <Button disabled={!ready || checking} onClick={checkConfig}>{checking ? '正在检查…' : '检查配置与引擎'}</Button>
+          </div>
+        </div>
+        <p className="muted">在服务器运行 <code>banzi config</code> 编辑仓库、成员和权限。保存后重载配置，变更技能还需同步。忙碌成员会跳过。</p>
+        {team.errors.map((error, index) => <Problem key={index} message={error} />)}
+        <Problem message={checkError} />
+        {health && <section className="card padded stack" aria-label="引擎检查结果">
+          <h3>服务已加载的引擎</h3>
+          {!Object.keys(health).length && <span className="muted">当前没有已登记的引擎。</span>}
+          {Object.entries(health).map(([name, result]) => <div key={name} className="row wrap">
+            <span className={`badge ${result.ok ? 'success' : 'danger'}`}>{result.ok ? '通过' : '异常'}</span>
+            <code>{name}</code><small className="muted">{result.version}</small>
+            {result.problems.map((issue, i) => <span className="text-danger" key={i}>{issue}</span>)}
+          </div>)}
+        </section>}
         {syncResult && <p role="status">{syncResult}</p>}
-        <div className="card padded stack">
-          <p className="muted">在服务器的 TOML 文件中修改根目录、初始化命令、成员与权限。保存后点击「重载配置」或执行 <code>banzi reload</code> 生效。</p>
-          {team.errors.map((error, index) => <Problem key={index} message={error} />)}
-          {health !== undefined && <pre className="payload">{display(health)}</pre>}
+        {team.ok && <>
+          <MemoryInbox key={'MemoryInbox-' + team.name} team={team.name} ready={ready} />
+          <SkillPicker key={'SkillPicker-' + team.name} team={team} ready={ready} revision={revision} />
+          <PromptFiles key={'PromptFiles-' + team.name} team={team} ready={ready} revision={revision} />
+        </>}
+        {team.ok && <div className="card padded stack">
           <div className="config-grid">
             {team.repo && <div className="stack"><h3>受管仓库</h3><code>{team.repo.url}</code>
               <span>业务分支 <code>{team.repo.branch}</code></span><span>资料分支 <code>{team.repo.meta_branch}</code></span>
@@ -222,11 +255,15 @@ export function TeamPage({ team, nav, back, actions, taskPage, create, files }: 
               {team.members.map(member => <div key={member.id} className="config-entry"><strong>{member.id}</strong>
                 {member.description && <span>{member.description}</span>}
                 <div className="row wrap"><code>{member.agent}</code><span className="badge muted">{member.role === 'memory_curator' ? '记忆管理员' : '独立 Git 工作树'}</span>
+                <small className="muted">引擎 <code>{member.engine}</code></small>
+                {Object.entries(member.add_dirs).map(([name, access]) =>
+                  <span key={name} className="badge muted">{name} · {access === 'write' ? '读写' : '只读'}</span>)}
+                {!!member.tools.length && <small className="muted">命令工具 {member.tools.join('、')}</small>}
                 {!!member.capabilities.length && <small className="muted">能力 {member.capabilities.join('、')}</small>}</div>
               </div>)}
             </div>
           </div>
-        </div>
+        </div>}
       </section>
     </div>
   </>
@@ -238,7 +275,7 @@ export function FilesPage({ teams, current, choose, nav, openFile }: {
   const team = teams.find(item => item.name === current) ?? teams[0]
   return <>
     <header className="page-header"><div className="row wrap">{nav}<h1>工作区文件</h1></div>
-      {team && <Picker label="选择 Team" value={team.name} options={teams.map(item => ({ value: item.name, label: item.name }))} change={choose} />}
+      {team && <Picker label="选择项目组" value={team.name} options={teams.map(item => ({ value: item.name, label: item.name }))} change={choose} />}
     </header>
     <div className="page-body">{team ? <WorkspaceFiles key={team.name} roots={team.roots} openFile={openFile} /> : <Blank>尚无可用 Team。</Blank>}</div>
   </>

@@ -15,19 +15,22 @@ impl Router {
         tx: Transaction<'_>,
         mut pushes: Vec<Push>,
     ) -> Result<()> {
+        let mut changes = Vec::new();
         {
-            let mut query=tx.prepare("SELECT h.seq,p.id,p.session_id,p.assignment_id,h.generation,h.turn_id,h.state,h.reason,p.retry_of,p.retry_allowed,substr(json_extract(p.prompt,'$.content[0].text'),1,240),h.reviewed
-                FROM delivery_history h JOIN session_prompts p ON p.id=h.delivery_id WHERE h.published=0 ORDER BY h.seq")?;
+            let mut query=tx.prepare("SELECT h.seq,p.id,p.session_id,p.assignment_id,h.generation,h.turn_id,h.state,h.reason,p.retry_of,p.retry_allowed,substr(json_extract(p.prompt,'$.content[0].text'),1,240),h.reviewed,s.team,s.task_id
+                FROM delivery_history h JOIN session_prompts p ON p.id=h.delivery_id JOIN sessions s ON s.id=p.session_id WHERE h.published=0 ORDER BY h.seq")?;
             let rows = query
                 .query_map([], |row| {
                     Ok((
                         row.get::<_, i64>(0)?,
                         read_delivery(row, 1)?,
                         row.get::<_, bool>(11)?,
+                        row.get::<_, String>(12)?,
+                        row.get::<_, Option<i64>>(13)?.map(TaskId::from_seq),
                     ))
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
-            for (seq, delivery, reviewed) in rows {
+            for (seq, delivery, reviewed, team, task) in rows {
                 if let Some(record) = self.delivery_recorder.get()
                     && let Some((task, cursor)) = record(&tx, &delivery, reviewed)?
                 {
@@ -42,10 +45,16 @@ impl Router {
                     )?;
                     pushes.push(Push::SessionEvent(Arc::new(card)));
                 }
+                changes.push((delivery, team, task));
                 tx.execute("UPDATE delivery_history SET published=1 WHERE seq=?", [seq])?;
             }
         }
         tx.commit()?;
+        for (d, team, task) in changes {
+            tracing::info!(event="delivery.state",team,task_id=task.as_ref().map(TaskId::as_str),
+                assignment_id=d.assignment_id.as_ref().map(AssignmentId::as_str),session_id=%d.session_id,
+                turn_id=d.turn_id.as_deref(),delivery_id=d.delivery_id,generation=d.generation,state=d.state);
+        }
         for push in pushes {
             self.push(push);
         }

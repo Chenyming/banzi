@@ -56,11 +56,6 @@ pub fn validate_team(global: &GlobalConfig, team: &TeamConfig, check_fs: bool) -
         }
     }
     // 每个项目组有且只有一个 superagent:位置是固定的,这里只检查放上去的 agent 定义。
-    if let Some(name) = &team.dispatcher_agent
-        && !global.agents.contains_key(name)
-    {
-        errors.push(format!("dispatcher_agent 引用了不存在的定义 {name}"));
-    }
     if let Err(error) = global.superagent_agent(team) {
         errors.push(error.to_string());
     }
@@ -100,6 +95,7 @@ pub fn validate_team(global: &GlobalConfig, team: &TeamConfig, check_fs: bool) -
             errors.push(format!("工具 {} 的 JSON Schema 无效:{error}", tool.name));
         }
         if [
+            "create_source_snapshot",
             "report_task",
             "request_delegate",
             "team_info",
@@ -107,10 +103,7 @@ pub fn validate_team(global: &GlobalConfig, team: &TeamConfig, check_fs: bool) -
             "memory_read",
             "memory_propose",
             "assign",
-            "edit_board",
-            "validate_board",
-            "dispatch_choice",
-            "propose_card",
+            "assign_card",
             "get_team",
             "list_members",
             "send_message",
@@ -168,11 +161,6 @@ pub fn validate_team(global: &GlobalConfig, team: &TeamConfig, check_fs: bool) -
         {
             errors.push(format!("能力 {name} 的输入或结果 schema 无效"));
         }
-        for field in capability.history_match_fields.iter().flatten() {
-            if capability.input_schema["properties"].get(field).is_none() {
-                errors.push(format!("能力 {name} 未声明匹配字段 {field}"));
-            }
-        }
         for requester in &capability.requesters {
             if team.member(requester).is_none() {
                 errors.push(format!("能力 {name} 的请求方 {requester} 未登记"));
@@ -191,15 +179,12 @@ pub fn validate_team(global: &GlobalConfig, team: &TeamConfig, check_fs: bool) -
         if !member_ids.insert(member.id.as_str()) {
             errors.push(format!("{who} 重复定义"));
         }
-        if member.id == "dispatcher" {
-            errors.push(format!("{who}: dispatcher 是保留名"));
-        }
         if member.id == crate::ids::MemberId::SUPERAGENT {
             errors.push(format!("{who}:`superagent` 是保留名"));
         }
         match global.agents.get(&member.agent) {
             None => errors.push(format!("{who} 引用了不存在的 agent 定义 {}", member.agent)),
-            Some(agent) if member.description.is_none() && agent.description.is_none() => {
+            Some(agent) if member.role.is_none() && member.description.is_none() && agent.description.is_none() => {
                 errors.push(format!(
                     "{who} 没有职责说明:在成员条目或 agent 定义 {} 里写 description",
                     member.agent

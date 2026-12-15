@@ -24,59 +24,8 @@ use super::task_flow::task_required;
 impl Orchestrator {
     pub async fn assign_card(&self, caller: Caller, card: DirectCard) -> Result<AssignResult> {
         Self::require_me(&caller)?;
-        // 幂等键标识用户提交的卡片请求，实际依赖可能已换绑或撤下。
-        let original = serde_json::to_value(&card)?;
-        let key = db::OperationKey {
-            task: &card.task,
-            operation: "assign",
-            key: card.idempotency_key.as_deref(),
-            params: original,
-        };
-        let prior = key.lookup(&self.store.conn())?;
-        if let Some(id) = prior {
-            let assignment = AssignmentId::from(id);
-            return Ok(AssignResult {
-                state: self.assignment_info(&assignment)?.state,
-                assignment,
-            });
-        }
-        let original = key.params;
-        let plan = self.board_plan(&card.task)?;
-        let resolve = |key: &str| -> Result<AssignmentId> {
-            if let Some(c) = plan.published.iter().find(|c| c.card.key == key) {
-                return c.assignment.clone().ok_or_else(|| {
-                    Error::InvalidState(format!(
-                        "卡片 {key} 版本 {} 尚未派发，请在任务板添加依赖",
-                        c.version
-                    ))
-                });
-            }
-            if let Some(previous) = plan
-                .history
-                .iter()
-                .chain(&plan.published)
-                .find(|c| c.assignment.as_ref().is_some_and(|a| a.as_str() == key))
-                && let Some(current) = plan
-                    .published
-                    .iter()
-                    .find(|c| c.card.key == previous.card.key)
-            {
-                return Err(Error::InvalidParams(format!(
-                    "请使用卡片 {}，当前版本 {}",
-                    current.card.key, current.version
-                )));
-            }
-            Err(Error::InvalidParams(format!(
-                "当前发布版本 {} 中没有卡片 {key}",
-                plan.revision
-            )))
-        };
-        let review = card
-            .review_of
-            .iter()
-            .map(|k| resolve(k))
-            .collect::<Result<Vec<_>>>()?;
         let params = AssignParams {
+            source_snapshot: card.source_snapshot,
             task: Some(card.task),
             member: card.member,
             brief: card.brief,
@@ -87,25 +36,46 @@ impl Orchestrator {
             idempotency_key: card.idempotency_key,
             request: card.request_id,
             workdir: None,
-            after: card
-                .after
-                .iter()
-                .map(|k| resolve(k))
-                .collect::<Result<_>>()?,
-            inputs: card
-                .inputs
-                .into_iter()
-                .map(|i| {
-                    Ok(ArtifactInput {
-                        from_assignment: resolve(&i.card)?,
-                        artifact: i.artifact,
-                    })
-                })
-                .collect::<Result<_>>()?,
-            continue_of: card.continue_of.as_deref().map(resolve).transpose()?,
-            review_of: (!review.is_empty()).then_some(review),
+            continue_of: card.continue_of.map(AssignmentId::from),
+            review_of: (!card.review_of.is_empty())
+                .then(|| card.review_of.into_iter().map(AssignmentId::from).collect()),
         };
-        self.submit_assignment(caller, params, Some(original)).await
+        self.submit_assignment(caller, params).await
+    }
+
+    pub async fn dispatch_card(
+        &self,
+        caller: Caller,
+        p: DispatchCardParams,
+    ) -> Result<AssignResult> {
+        let task = self.task_info(&p.task)?;
+        self.authorize_task(&caller, &task)?;
+        let request = p
+            .request_id
+            .as_ref()
+            .map(|id| request_on(&self.store.conn(), id))
+            .transpose()?;
+        let params = AssignParams {
+            task: Some(p.task),
+            member: p.member,
+            brief: p
+                .brief
+                .or_else(|| request.as_ref().map(|r| r.envelope.brief.clone()))
+                .unwrap_or_default(),
+            done_criteria: p
+                .done_criteria
+                .or_else(|| request.as_ref().map(|r| r.envelope.done_criteria.clone())),
+            request: p.request_id,
+            idempotency_key: None,
+            result_format: None,
+            workdir: None,
+            continue_of: None,
+            review_of: None,
+            max_turns: None,
+            max_minutes: None,
+            source_snapshot: None,
+        };
+        self.submit_assignment(caller, params).await
     }
 
     pub(super) async fn assign_flow(
@@ -113,17 +83,15 @@ impl Orchestrator {
         caller: Caller,
         p: AssignParams,
     ) -> Result<AssignResult> {
-        self.submit_assignment(caller, p, None).await
+        Self::require_me(&caller)?;
+        self.submit_assignment(caller, p).await
     }
-    async fn submit_assignment(
-        &self,
-        caller: Caller,
-        p: AssignParams,
-        original: Option<Value>,
-    ) -> Result<AssignResult> {
+    async fn submit_assignment(&self, caller: Caller, p: AssignParams) -> Result<AssignResult> {
         let task = self.task_info(&task_required(p.task.clone())?)?;
-        let (aid, created) =
-            self.queue_card_assignment(&caller, p.clone(), original, None, None)?;
+        let (aid, created) = {
+            let _schedule = self.scheduling.lock().await;
+            self.queue_card_assignment(&caller, p.clone())?
+        };
         if created {
             self.schedule().await?;
             self.collab_notice(
@@ -143,42 +111,22 @@ impl Orchestrator {
             assignment: aid,
         })
     }
-    pub(super) fn queue_card_assignment(
+    fn queue_card_assignment(
         &self,
         caller: &Caller,
         mut p: AssignParams,
-        original: Option<Value>,
-        replay_basis: Option<Value>,
-        card: Option<(&PublishedCard, &str, Option<&SessionId>)>,
     ) -> Result<(AssignmentId, bool)> {
         let task = self.task_info(&task_required(p.task.clone())?)?;
         self.authorize_task(caller, &task)?;
-        let _guard = self
-            .submitting_assignment
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let key_string = p.idempotency_key.clone();
         let key = db::OperationKey {
             task: &task.id,
             operation: "assign",
             key: key_string.as_deref(),
-            params: match original {
-                Some(v) => v,
-                None => serde_json::to_value(&p)?,
-            },
+            params: serde_json::to_value(&p)?,
         };
         if let Some(a) = key.lookup(&self.store.conn())? {
             return Ok((a.into(), false));
-        }
-        for dep in p
-            .review_of
-            .iter()
-            .flatten()
-            .chain(p.inputs.iter().map(|i| &i.from_assignment))
-        {
-            if !p.after.contains(dep) {
-                p.after.push(dep.clone());
-            }
         }
         let request = p
             .request
@@ -198,7 +146,7 @@ impl Orchestrator {
                 ));
             }
         }
-        let user_queue = card.is_none() && matches!(caller, Caller::Me { .. });
+        let user_queue = matches!(caller, Caller::Me { .. });
         if !(task.state.accepts_assignments() || user_queue && task.recovery_pending) {
             return Err(Error::InvalidState("任务当前不接受分派".into()));
         }
@@ -238,10 +186,37 @@ impl Orchestrator {
             {
                 return Err(Error::Denied("分派工作区与检出结果不一致".into()));
             }
+            if p.done_criteria.is_none() {
+                p.done_criteria = Some(request.envelope.done_criteria.clone());
+            }
             if request.envelope.kind.is_some() {
                 p.result_format = Some(self.capability_result_schema(&request.id)?);
             } else if p.result_format.is_none() {
                 p.result_format = request.envelope.result_format.clone();
+            }
+        }
+        if let Some(request) = &request
+            && request.envelope.source_snapshot.is_some()
+        {
+            if p.source_snapshot.is_some() && p.source_snapshot != request.envelope.source_snapshot
+            {
+                return Err(Error::InvalidParams(
+                    "源码快照必须与来源方交接的一致".into(),
+                ));
+            }
+            p.source_snapshot
+                .clone_from(&request.envelope.source_snapshot);
+        }
+        if let Some(snapshot) = &p.source_snapshot {
+            self.snapshot_on(&self.store.conn(), &task.id, snapshot)?;
+            if request
+                .as_ref()
+                .is_some_and(|r| r.envelope.source_snapshot.as_ref() != Some(snapshot))
+                || p.continue_of.is_some()
+            {
+                return Err(Error::InvalidParams(
+                    "独立快照校验不能与协助或续接共用工作树".into(),
+                ));
             }
         }
         board::result_validator(p.result_format.as_deref())?;
@@ -258,8 +233,7 @@ impl Orchestrator {
         if let Some(previous) = &p.continue_of {
             let a = self.assignment_info(previous)?;
             if a.task != task.id
-                || decision::continuation(a.state, a.member == p.member)
-                    != Ok(decision::Dependency::Ready)
+                || (!a.state.can_be_continued() || a.member != p.member)
                 || a.workdir != p.workdir
             {
                 return Err(Error::InvalidState(
@@ -267,38 +241,22 @@ impl Orchestrator {
                 ));
             }
         }
-        for dep in &p.after {
-            if self.assignment_info(dep)?.task != task.id {
-                return Err(Error::InvalidParams(
-                    "after 只接受本任务中已有的分派".into(),
-                ));
-            }
-        }
-        for input in &p.inputs {
-            shared::relative_path(std::path::Path::new(&input.artifact))?;
-            let source = self.assignment_info(&input.from_assignment)?;
-            if source.task != task.id || source.state != AS::Done && !p.after.contains(&source.id) {
-                return Err(Error::InvalidParams(
-                    "输入必须来自本任务已完成或列入 after 的分派".into(),
-                ));
-            }
-        }
         if let Some(review) = &p.review_of {
             for a in review {
                 let a = self.assignment_info(a)?;
-                if a.task != task.id || a.mode != Some(WriteMode::Worktree) {
-                    return Err(Error::Denied("只能审查本任务的 worktree 分派".into()));
+                if a.task != task.id || a.mode != Some(WriteMode::Worktree) || a.state != AS::Done {
+                    return Err(Error::Denied("只能审查本任务已完成的工作树分派".into()));
                 }
             }
         }
         let task_seq = id(task.id.as_str(), "t_")?;
         let params_json = serde_json::to_string(&p)?;
         let created = self.mutate_event(
-            self.event(caller, &task, None, EK::AssignmentCreated, json!({"params":p,"replay_basis":replay_basis})),
+            self.event(caller, &task, None, EK::AssignmentCreated, json!({"params":p})),
             |tx, event| {
                 let current = db::task_on(tx, &self.dirs, &task.id)?;
                 Self::authorize_task_on(tx, caller, &current, false)?;
-                if !(current.state.accepts_assignments() || user_queue && current.recovery_pending) || replay_basis.is_some() && !current.assignment_replay {
+                if !(current.state.accepts_assignments() || user_queue && current.recovery_pending) {
                     return Err(Error::InvalidState("任务当前不接受此分派".into()));
                 }
                 if tx.query_row("SELECT EXISTS(SELECT 1 FROM task_boards WHERE task_id=? AND merging=1)",[task_seq],|r|r.get::<_,bool>(0))? {
@@ -313,28 +271,11 @@ impl Orchestrator {
                         return Err(Error::InvalidState("能力请求已分派或超时".into()));
                     }
                 }
-                let board_hold: Option<String> = tx.query_row("SELECT hold FROM task_boards WHERE task_id=?",[task_seq],|r|r.get(0)).optional()?.flatten();
-                let drain_request = if let Some(req)=&request {
-                    wait_graph::check(tx,&task.team,req,&p.member,&p.after)?;
-                    tx.query_row("SELECT EXISTS(SELECT 1 FROM board_drain_requests WHERE request_id=?)",[id(req.id.as_str(),"c_")?],|r|r.get::<_,bool>(0))?
-                } else {false};
-                let drains = drain_request || if let Some((snapshot, _, _)) = card {
-                    board_hold.as_deref() == Some("drain") && tx.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM board_drain_cards WHERE task_id=? AND card=?)",
-                        params![task_seq, snapshot.card.key], |r|r.get::<_,bool>(0))?
-                } else { false };
-                if !(board::may_advance(board_hold.as_deref(),drains) || user_queue && current.recovery_pending) {
-                    return Err(Error::InvalidState("任务板暂停，等待用户重排".into()));
+                if let Some(reason) = board::edit_blocked(tx,task_seq)? {
+                    return Err(Error::InvalidState(reason));
                 }
-                if let Some((snapshot,_,_))=card {
-                    let published:bool=tx.query_row("SELECT user_published FROM board_cards WHERE task_id=? AND card=? AND version=?",params![task_seq,snapshot.card.key,snapshot.version],|r|r.get(0))?;
-                    if !board::may_select(current.driver,request.is_some(),published,replay_basis.is_some()){
-                        return Err(Error::InvalidState("手动驱动的协助等待用户发布".into()));
-                    }
-                }
-                let managed=tx.query_row("SELECT EXISTS(SELECT 1 FROM task_boards WHERE task_id=?)",[task_seq],|r|r.get::<_,bool>(0))?;
-                if managed && card.is_none() && !matches!(caller,Caller::Me{..}) {
-                    return Err(Error::InvalidState("请在任务板上保存并发布分派".into()));
+                if let Some(req) = &request {
+                    wait_graph::check(tx, &task.team, req, &p.member)?;
                 }
                 let count = tx.query_row("SELECT count(*) FROM assignments WHERE task_id=?", [task_seq], |r| r.get(0))?;
                 limits::check_new_assignment(&config.global.limits, &limits::TaskCounters { assignments_total: count, ..Default::default() })?;
@@ -351,7 +292,6 @@ impl Orchestrator {
                         return Err(Error::InvalidState("此分派已经被续接，请续接最新分派".into()));
                     }
                 }
-                let direct=if managed && card.is_none(){Some(board::prepare_user_card(tx,task_seq,&p)?)}else{None};
                 tx.execute(
                     "INSERT INTO assignments(task_id,member,continue_of,created_by,state,params,workdir,mode,created_at) VALUES(?,?,?,?,'queued',?,?,?,?)",
                     params![task_seq, p.member.as_str(), p.continue_of.as_ref().map(|a| id(a.as_str(),"a_")).transpose()?,
@@ -359,23 +299,14 @@ impl Orchestrator {
                 )?;
                 let seq = tx.last_insert_rowid();
                 if let Some(request) = &p.request {
-                    tx.execute("UPDATE capability_requests SET assignment_id=?,state='assigned',replay_basis=? WHERE id=?",
-                        params![seq, replay_basis.as_ref().map(Value::to_string), id(request.as_str(), "c_")?])?;
+                    tx.execute("UPDATE capability_requests SET assignment_id=?,state='assigned' WHERE id=?",
+                        params![seq, id(request.as_str(), "c_")?])?;
                 }
-                if let Some((card,basis,session))=card {
-                    if tx.execute("UPDATE board_cards SET assignment_id=?,basis=?,issue=NULL WHERE task_id=? AND card=? AND version=? AND current=1 AND assignment_id IS NULL AND issue IS NULL AND decision_session IS ?",params![seq,basis,task_seq,card.card.key,card.version,session.map(|s|id(s.as_str(),"s_")).transpose()?])?!=1{
-                        return Err(Error::InvalidState("派发决定已过期，请读取当前任务板".into()));
-                    }
-                    event.data["card"]=json!(card.card.key);event.data["version"]=json!(card.version);event.data["basis"]=json!(basis);
-                }
-                if let Some((key,version))=direct{
-                    if tx.execute("UPDATE board_cards SET assignment_id=? WHERE task_id=? AND card=? AND version=? AND current=1 AND assignment_id IS NULL",params![seq,task_seq,key,version])?!=1{
-                        return Err(Error::InvalidState("直接分派的卡片已变化".into()));
-                    }
-                    event.data["version"]=json!(version);
-                    event.data["card"]=json!(key);event.data["basis"]=json!("用户指定");
-                }
-                if drains {tx.execute("INSERT OR IGNORE INTO board_drain VALUES(?,?)",params![task_seq,seq])?;}
+                let basis = if matches!(caller, Caller::Superagent { .. }) {"superagent 指定"} else {"用户指定"};
+                let (card, version) = board::record_assignment_card(tx,task_seq,seq,&p,basis)?;
+                event.data["card"]=json!(card);
+                event.data["version"]=json!(version);
+                event.data["basis"]=json!(basis);
                 let assignment = AssignmentId::from_seq(seq);
                 key.record(tx,assignment.as_str())?;
                 event.assignment = Some(assignment.clone());
@@ -392,7 +323,8 @@ impl Orchestrator {
         if self.router.is_stopping() {
             return Ok(());
         }
-        let _schedule = self.scheduling.lock().await;
+        let mut waits = self.scheduling.lock().await;
+        waits.begin();
         let _launch = self.launching.lock().await;
         if self.router.is_stopping() {
             return Ok(());
@@ -405,6 +337,7 @@ impl Orchestrator {
                 continue;
             }
             let Ok(team) = config.team(&task.team) else {
+                waits.task(task, "team_unavailable");
                 continue;
             };
             let active = self
@@ -416,9 +349,11 @@ impl Orchestrator {
                 })
                 .count();
             if active >= team.superagent.max_concurrent_tasks as usize {
+                waits.task(task, "team_capacity");
                 continue;
             }
             if self.member_breaker(&task.team, "superagent")?.is_some() {
+                waits.task(task, "breaker_open");
                 continue;
             }
             if let Err(error) = self.start_superagent(task).await {
@@ -447,14 +382,22 @@ impl Orchestrator {
         }
         for old in tasks {
             let task = self.task_info(&old.id)?;
-            if task.recovery_pending
-                || !task.state.accepts_assignments()
-                || self.store.conn().query_row(
-                    "SELECT merging FROM task_boards WHERE task_id=?",
-                    [id(task.id.as_str(), "t_")?],
-                    |r| r.get::<_, bool>(0),
-                )?
-            {
+            if task.recovery_pending {
+                waits.task(&task, "recovery_pending");
+                continue;
+            }
+            if !task.state.accepts_assignments() {
+                if task.state == TS::WaitingForMe {
+                    waits.task(&task, "waiting_for_user");
+                }
+                continue;
+            }
+            if self.store.conn().query_row(
+                "SELECT merging FROM task_boards WHERE task_id=?",
+                [id(task.id.as_str(), "t_")?],
+                |r| r.get::<_, bool>(0),
+            )? {
+                waits.task(&task, "merging");
                 continue;
             }
             self.reconcile_capabilities(&task).await?;
@@ -462,11 +405,15 @@ impl Orchestrator {
                 continue;
             }
             if self.has_current_interruption(&task.id)? {
+                waits.task(&task, "interrupted");
                 continue;
             }
-            self.schedule_cards(&task).await?;
             for a in self.task_assignments(&task.id)? {
-                if a.state != AS::Queued || self.worktree_setup_active(&a.id) {
+                if a.state != AS::Queued {
+                    continue;
+                }
+                if self.worktree_setup_active(&a.id) {
+                    waits.assignment(&a, "worktree_setup");
                     continue;
                 }
                 if !board::may_start(
@@ -475,18 +422,21 @@ impl Orchestrator {
                     id(a.id.as_str(), "a_")?,
                 )? {
                     self.queue_reason(&a, "任务板已暂停")?;
+                    waits.assignment(&a, "board_paused");
                     continue;
                 }
                 if let Some(reason) = self.member_breaker(&task.team, a.member.as_str())? {
                     self.queue_reason(&a, &format!("breaker_open：{reason}"))?;
+                    waits.assignment(&a, "breaker_open");
                     continue;
                 }
-                if let Err(error) = self.start_assignment(&task, &a).await {
+                if let Err(error) = self.start_assignment(&task, &a, &mut waits).await {
                     self.assignment_start_failed(&task, &a, &error)?;
                 }
             }
             self.deliver_deferred_answers(&task).await?;
         }
+        waits.finish();
         self.run_curators().await
     }
     pub(super) fn assignment_start_failed(
@@ -524,7 +474,7 @@ impl Orchestrator {
     }
 
     fn queue_reason(&self, a: &AssignmentInfo, reason: &str) -> Result<()> {
-        let reason = if reason.starts_with("waiting_deps") || reason.starts_with("breaker_open") {
+        let reason = if reason.starts_with("breaker_open") {
             reason.to_owned()
         } else {
             format!("waiting_slot：{reason}")
@@ -574,7 +524,12 @@ impl Orchestrator {
             .ok_or_else(|| Error::InvalidState("任务没有此路径的 Git 基准".into()))
     }
 
-    async fn start_assignment(&self, task: &TaskInfo, a: &AssignmentInfo) -> Result<()> {
+    async fn start_assignment(
+        &self,
+        task: &TaskInfo,
+        a: &AssignmentInfo,
+        waits: &mut schedule_log::ScheduleLog,
+    ) -> Result<()> {
         let config = self.config.current();
         let team = config.team(&task.team)?;
         let member = team
@@ -584,81 +539,9 @@ impl Orchestrator {
         let task_dir = self.dirs.task(&task.team, &task.id);
         if let Some(request) = &p.request {
             let conn = self.store.conn();
-            wait_graph::check(
-                &conn,
-                &task.team,
-                &request_on(&conn, request)?,
-                &p.member,
-                &p.after,
-            )?;
+            wait_graph::check(&conn, &task.team, &request_on(&conn, request)?, &p.member)?;
         }
-        for dep in &p.after {
-            let source = self.assignment_info(dep)?;
-            let decision = decision::dependency(source.state);
-            if decision != decision::Dependency::Ready {
-                let reason = format!("waiting_deps：{} {:?}", dep, source.state);
-                if decision == decision::Dependency::NeedsUser
-                    && a.wait_reason.as_deref() != Some(&reason)
-                {
-                    self.task_attention(
-                        task,
-                        AK::TaskWaiting,
-                        &reason,
-                        json!({"assignment":a.id,"dependency":dep}),
-                        &[("ack", "已读")],
-                    )?;
-                }
-                return self.queue_reason(a, &reason);
-            }
-        }
-        let mut input_paths = Vec::new();
-        for input in &p.inputs {
-            let upstream = self.assignment_info(&input.from_assignment)?;
-            let path = std::path::Path::new(&input.artifact);
-            let declared = {
-                let conn = self.store.conn();
-                let mut stmt=conn.prepare("SELECT DISTINCT j.value FROM events e, json_each(e.data,'$.report.artifacts') j
-                    WHERE e.assignment_id=? AND e.kind='assignment_reported'")?;
-                let mut entries = stmt.query([id(upstream.id.as_str(), "a_")?])?;
-                let mut found = false;
-                while let Some(entry) = entries.next()? {
-                    if path.starts_with(entry.get::<_, String>(0)?) {
-                        found = true;
-                        break;
-                    }
-                }
-                found
-            };
-            match shared::validate_artifact(
-                &task_dir,
-                task.legacy_artifacts.then_some(&upstream.id),
-                path,
-            ) {
-                Ok(file) if declared => input_paths.push(format!(
-                    "{}：{} ({})",
-                    upstream.id,
-                    file.display(),
-                    upstream.report.map(|r| r.summary).unwrap_or_default()
-                )),
-                _ => {
-                    let reason = format!(
-                        "waiting_deps：{} 缺少已上报的产物 {}",
-                        upstream.id, input.artifact
-                    );
-                    if a.wait_reason.as_deref() != Some(&reason) {
-                        self.task_attention(
-                            task,
-                            AK::TaskWaiting,
-                            &reason,
-                            json!({"assignment":a.id}),
-                            &[("ack", "已读")],
-                        )?;
-                    }
-                    return self.queue_reason(a, &reason);
-                }
-            }
-        }
-        let artifact_dir = shared::artifact_dir(&task_dir, task.legacy_artifacts.then_some(&a.id))?;
+        let artifact_dir = shared::artifact_dir(&task_dir)?;
 
         let (preparing, reserved) =
             self.worktree_setup_slots(Some(&task.id), &task.team, &a.member);
@@ -668,6 +551,7 @@ impl Orchestrator {
             .filter(uses_worker)
             .count();
         if active + preparing >= team.superagent.max_workers as usize {
+            waits.assignment(a, "task_capacity");
             return self.queue_reason(a, "等待任务内的并发名额");
         }
         let previous = p
@@ -683,57 +567,46 @@ impl Orchestrator {
                 |r| Ok((r.get::<_, String>(0)?, PathBuf::from(r.get::<_, String>(1)?))),
             ).optional()?
         };
-        let mut reuse = previous
+        let policy = self.board_plan(&task.id)?.session_policy;
+        let request = p
+            .request
             .as_ref()
-            .and_then(|a| a.session.as_ref())
-            .filter(|s| self.host.is_running(s))
-            .cloned();
-        if reuse.is_none()
-            && p.review_of.as_ref().is_none_or(Vec::is_empty)
-            && member.preload.is_empty()
-            && let Some(prior) = &previous
-            && let Some(cwd) = &prior.cwd
-        {
-            for session in self
-                .router
-                .list_sessions(Some(&task.team), Some(&task.id))?
-                .into_iter()
-                .rev()
-            {
-                if session.member == a.member
-                    && session.assignment.is_none()
-                    && session.cwd == std::path::Path::new(cwd)
-                    && session.status == crate::router::SessionStatus::Active
-                    && self
-                        .host
-                        .running_capabilities(&session.id)
-                        .is_some_and(|c| c.live_tool_update)
-                {
-                    reuse = Some(session.id);
-                    break;
-                }
-            }
-        }
-        if let Some(session) = reuse.clone() {
-            let previous_params = previous
+            .map(|r| request_on(&self.store.conn(), r))
+            .transpose()?;
+        let snapshot = p
+            .source_snapshot
+            .as_ref()
+            .map(|key| self.snapshot_on(&self.store.conn(), &task.id, key))
+            .transpose()?;
+        let dedicated = request.as_ref().filter(|r| r.capability == "checkout");
+        let use_shared_worktree = snapshot.is_none()
+            && dedicated.is_none()
+            && request
                 .as_ref()
-                .map(|a| self.assignment_params(&a.id))
-                .transpose()?;
-            let changed = previous_params.is_some_and(|old| old.review_of != p.review_of);
-            if self.host.needs_restart(&session)? || changed || task.legacy_artifacts {
-                if self.router.turn_state(&session) != TurnState::Idle {
-                    return self.queue_reason(a, "等待原会话结束以应用新配置");
-                }
-                self.host.stop(&session).await?;
-                reuse = None;
-            }
-        }
+                .is_none_or(|r| r.args["checkout_request"].is_null());
+        let reuse = if let Some(session) = &a.session {
+            Some(session.clone())
+        } else if policy == ExecutionSessionPolicy::Reuse && use_shared_worktree {
+            self.store
+                .conn()
+                .query_row(
+                    "SELECT id FROM sessions WHERE task_id=? AND member=? AND role='member'
+                 AND user_closed=0 AND EXISTS(SELECT 1 FROM assignments a WHERE a.session_id=sessions.id AND a.branch IS NOT NULL) ORDER BY id DESC LIMIT 1",
+                    params![id(task.id.as_str(), "t_")?, a.member.as_str()],
+                    |r| r.get::<_, i64>(0),
+                )
+                .optional()?
+                .map(SessionId::from_seq)
+        } else {
+            None
+        };
         let mut instances = self.host.instances();
-        if reuse.is_none() {
+        {
             // 终态实例没有活动轮次时才能释放,避免 report 应答尚未返回就结束进程。
             for i in instances.clone() {
                 if i.team == task.team
                     && i.instance.member == a.member
+                    && Some(&i.session) != reuse.as_ref()
                     && self.router.turn_state(&i.session) == TurnState::Idle
                 {
                     let busy:bool=self.store.conn().query_row("SELECT EXISTS(SELECT 1 FROM assignments WHERE session_id=? AND state IN ('queued','running','waiting','blocked'))",[id(i.session.as_str(),"s_")?],|r|r.get(0))?;
@@ -754,11 +627,13 @@ impl Orchestrator {
                 |row| row.get::<_, bool>(0),
             )?
         {
+            waits.assignment(a, "member_busy");
             return self.queue_reason(a, "等待该成员结束当前分派");
         }
         if let Some(session) = &reuse
             && self.router.turn_state(session) != TurnState::Idle
         {
+            waits.assignment(a, "turn_active");
             return self.queue_reason(a, "等待原会话本轮结束");
         }
         let instance = InstanceId {
@@ -770,30 +645,45 @@ impl Orchestrator {
         let source = self.dirs.team_repo(&task.team);
         let rules = team.rules_text.clone();
         let (_, agent) = config.global.agent_for(team, a.member.as_str())?;
-        let request = p
-            .request
-            .as_ref()
-            .map(|request| request_on(&self.store.conn(), request))
-            .transpose()?;
         let prepared = request
             .as_ref()
             .map(|request| self.checkout_source(&request.task, &request.requester, &request.args))
             .transpose()?
             .flatten();
         let mut branch = None;
-        let cwd = if let Some((prepared, _)) = &prepared {
+        let cwd = if let Some(snapshot) = &snapshot {
+            let path = task_dir
+                .join("worktrees")
+                .join(format!("{}-{}", snapshot.id, a.member));
+            let existing = path.exists();
+            worktree::ensure_detached(&source, &path, &snapshot.head, Some(&rules)).await?;
+            if !existing {
+                crate::workspace::git::run_ok(
+                    &path,
+                    &["read-tree", "--reset", "-u", &snapshot.tree],
+                )
+                .await?;
+            }
+            if !existing && path.join(".gitmodules").exists() {
+                crate::workspace::git::run_ok(
+                    &path,
+                    &["submodule", "update", "--init", "--recursive"],
+                )
+                .await?;
+            }
+            self.verify_source_snapshot(&path, snapshot).await?;
+            path
+        } else if let Some((prepared, _)) = &prepared {
             let path = self.assignment_cwd(prepared)?;
             self.check_worktree_setup(&path)?;
             if !self.acquire_lease(task, a, &path)? {
+                waits.assignment(a, "lease_busy");
                 return self.queue_reason(a, "等待已检出工作区的租约");
             }
             path
         } else {
             let (_, base) = self.base(task, crate::config::MANAGED_REPO)?;
             // 独立检出的指定提交是可租用的构建输入，不能在成员的业务分支上切换 HEAD。
-            let dedicated = request.as_ref().filter(|r| {
-                r.capability == "checkout" || task.legacy_artifacts && r.envelope.kind.is_some()
-            });
             let path = if let Some(request) = dedicated {
                 self.dirs
                     .task(&task.team, &task.id)
@@ -850,11 +740,20 @@ impl Orchestrator {
                 worktree::ensure_detached(&source, &path, &base, Some(&rules)).await?;
             }
             if let Some(command) = setup {
+                waits.assignment(a, "worktree_setup");
                 return self.start_worktree_setup(task, a, instance, path, command, intent);
             }
             self.intent_done(intent)?;
             path
         };
+        if let Some(session) = &reuse
+            && self.router.get_session(session)?.cwd.canonicalize()? != cwd.canonicalize()?
+        {
+            self.release_lease(a)?;
+            return Err(Error::InvalidState(
+                "当前会话绑定了其他工作目录，请选择默认新开后重新分派".into(),
+            ));
+        }
         if let Some(request) = &request {
             self.verify_checkout_dependency(request, &cwd).await?;
         }
@@ -887,13 +786,25 @@ impl Orchestrator {
         }
         if let Some(review) = &p.review_of {
             for other in review {
-                dirs.push(AddDir {
-                    path: self.assignment_cwd(&self.assignment_info(other)?)?,
-                    writable: false,
-                });
+                let path = self
+                    .assignment_cwd(&self.assignment_info(other)?)?
+                    .canonicalize()?;
+                if path != cwd.canonicalize()? && !dirs.iter().any(|dir| dir.path == path) {
+                    dirs.push(AddDir {
+                        path,
+                        writable: false,
+                    });
+                }
             }
         }
         let new_session = reuse.is_none();
+        let restart = if let Some(session) = &reuse
+            && self.host.is_running(session)
+        {
+            self.host.launch_dirs_changed(session, &dirs)? || self.host.needs_restart(session)?
+        } else {
+            false
+        };
         let session = match reuse {
             Some(s) => s,
             None => {
@@ -910,7 +821,7 @@ impl Orchestrator {
                     .id
             }
         };
-        // 先绑定，host 在启动时据此提供审查工具;状态在进程准备完成后再迁移。
+        // 先绑定分派身份，进程准备完成后再迁移状态。
         let bound = self.store.conn().execute(
             "UPDATE assignments SET instance=1,session_id=?,branch=?,mode='worktree',workdir='@repo' WHERE id=? AND state='queued'
              AND task_id IN (SELECT id FROM tasks WHERE state='running')",
@@ -927,16 +838,17 @@ impl Orchestrator {
             self.release_lease(a)?;
             return Ok(());
         }
-        if !self.host.is_running(&session) {
-            let old_session = a
-                .session
-                .as_ref()
-                .or_else(|| previous.as_ref().and_then(|a| a.session.as_ref()));
+        if restart || !self.host.is_running(&session) {
             let resume = self
                 .host
-                .resume_candidate(&task.team, a.member.as_str(), old_session, &session)
+                .resume_candidate(
+                    &task.team,
+                    a.member.as_str(),
+                    (!new_session).then_some(&session),
+                    &session,
+                )
                 .await?;
-            if a.session.is_some()
+            if !new_session
                 && resume.is_none()
                 && !self.store.conn().query_row(
                     "SELECT allow_fresh FROM assignments WHERE id=?",
@@ -945,8 +857,11 @@ impl Orchestrator {
                 )?
             {
                 return Err(Error::InvalidState(
-                    "原会话不可恢复，请核对后在任务板重做该卡片".into(),
+                    "原会话不可恢复，请核对后恢复并允许新会话".into(),
                 ));
+            }
+            if restart {
+                self.host.stop(&session).await?;
             }
             let intent = self.intent(
                 "launch",
@@ -964,11 +879,7 @@ impl Orchestrator {
                     system_prompt: prompts::member_system_prompt(
                         team,
                         member,
-                        member
-                            .description
-                            .as_deref()
-                            .or(agent.description.as_deref())
-                            .unwrap_or_default(),
+                        config.global.description_of(member),
                         &rules,
                     ),
                     extra_deny_tools: vec![],
@@ -1025,7 +936,7 @@ impl Orchestrator {
             },
         )?;
         if a.session.is_some() && self.has_open_capability(&a.id)? {
-            // 恢复等待中的请求方，协助收齐后再一次性唤醒，避免重复请求。
+            // 恢复等待中的请求方，由调度器逐卡回送结果，避免重复请求。
             self.change_assignment(
                 &Caller::System,
                 &self.assignment_info(&a.id)?,
@@ -1052,11 +963,9 @@ impl Orchestrator {
             artifact_dir.display()
         ));
         text.push_str(&format!("\n本成员草稿目录：{}。", scratch.display()));
-        if !input_paths.is_empty() {
-            text.push_str(&format!(
-                "\n# 上游输入（只读参考）\n{}",
-                input_paths.join("\n")
-            ));
+        if let Some(snapshot) = &snapshot {
+            text.push_str(&format!("
+校验源码快照 {}，基准 {}，源码树 {}。在此独立检出中执行验收，写入构建日志并上报，勿修改源码或提交。",snapshot.id,snapshot.head,snapshot.tree));
         }
         if let Some(review) = &p.review_of {
             for target in review {
@@ -1069,9 +978,9 @@ impl Orchestrator {
         }
         if let Some(request) = &request {
             text.push_str(&format!(
-                "\n委派信封 {}：{}。用 report_task 上报并填写 request_id={}。",
+                "\n委派交接 {}：{}。用 report_task 上报并填写 request_id={}。",
                 request.id,
-                serde_json::to_string(&request.envelope)?,
+                serde_json::to_string(&Handoff::from(request))?,
                 request.id
             ));
         }
@@ -1173,11 +1082,7 @@ impl Orchestrator {
             return Err(Error::Denied("上报的 request_id 与当前分派绑定不符".into()));
         }
         for artifact in &report.artifacts {
-            shared::validate_artifact(
-                &task_dir,
-                task.legacy_artifacts.then_some(aid),
-                std::path::Path::new(artifact),
-            )?;
+            shared::validate_artifact(&task_dir, std::path::Path::new(artifact))?;
         }
         let next = match report.status {
             ReportStatus::Progress => a.state,
@@ -1217,18 +1122,24 @@ impl Orchestrator {
         } else {
             None
         };
-        let mut commit = None;
-        let mut commit_intent = None;
-        if next.is_terminal() && a.mode == Some(WriteMode::Worktree) && a.branch.is_some() {
-            let (intent, sha) = self
-                .commit_report(&task, &a, generation, &report, next)
-                .await?;
-            commit_intent = Some(intent);
-            commit = sha;
-        }
-        self.mutate(self.event(&caller,&task,Some(a.id.clone()),EK::AssignmentReported,json!({"generation":generation,"report":report,"state":next,"commit":commit})),|tx|{
-            if tx.execute("UPDATE assignments SET report=?,state=?,commit_sha=COALESCE(?,commit_sha),ended_at=CASE WHEN ? THEN ? ELSE ended_at END WHERE id=? AND state='running' AND EXISTS(SELECT 1 FROM sessions WHERE id=assignments.session_id AND generation=? AND closed_at IS NULL) AND NOT EXISTS(SELECT 1 FROM capability_requests WHERE assignment_id=assignments.id AND state<>'assigned')",params![serde_json::to_string(&report)?,name(&next)?,commit,next.is_terminal(),chrono::Utc::now().to_rfc3339(),id(aid.as_str(),"a_")?,generation])?!=1{return Err(Error::InvalidState("分派在上报期间已结束".into()));}
-            if let Some(intent) = commit_intent { tx.execute("DELETE FROM intents WHERE id=?", [intent])?; }
+        let verified = if next == AS::Done {
+            if let Some(key) = self.assignment_params(aid)?.source_snapshot {
+                let source = self.snapshot_on(&self.store.conn(), &task.id, &key)?;
+                self.verify_source_snapshot(&self.assignment_cwd(&a)?, &source)
+                    .await?;
+                Some(source)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        self.mutate(self.event(&caller,&task,Some(a.id.clone()),EK::AssignmentReported,json!({"generation":generation,"report":report,"state":next,"verified_source":verified})),|tx|{
+            if tx.execute("UPDATE assignments SET report=?,state=?,ended_at=CASE WHEN ? THEN ? ELSE ended_at END WHERE id=? AND state='running' AND EXISTS(SELECT 1 FROM sessions WHERE id=assignments.session_id AND generation=? AND closed_at IS NULL) AND NOT EXISTS(SELECT 1 FROM capability_requests WHERE assignment_id=assignments.id AND state<>'assigned')",params![serde_json::to_string(&report)?,name(&next)?,next.is_terminal(),chrono::Utc::now().to_rfc3339(),id(aid.as_str(),"a_")?,generation])?!=1{return Err(Error::InvalidState("分派在上报期间已结束".into()));}
+            if let Some(snapshot) = &verified {
+                tx.execute("INSERT INTO snapshot_verifications(snapshot_id,assignment_id) VALUES(?,?)",
+                    params![id(&snapshot.id,"snap_")?,id(a.id.as_str(),"a_")?])?;
+            }
             Ok(())
         })?;
         if next.is_terminal() {
@@ -1305,9 +1216,15 @@ impl Orchestrator {
             brief: p.brief,
             done_criteria: p.done_criteria,
             result_format: p.result_format,
+            handoff: p
+                .request
+                .as_ref()
+                .map(|id| request_on(&self.store.conn(), id))
+                .transpose()?
+                .as_ref()
+                .map(Handoff::from),
             capability_requests: team
                 .member(a.member.as_str())
-                .filter(|_| p.request.is_none())
                 .map(|member| {
                     team.capabilities
                         .iter()

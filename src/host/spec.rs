@@ -45,7 +45,7 @@ pub(super) fn build(
         ]
     } else {
         match request.role {
-            SessionRole::Superagent | SessionRole::Dispatcher => {
+            SessionRole::Superagent => {
                 vec![
                     ActionKind::Read,
                     ActionKind::Edit,
@@ -63,7 +63,7 @@ pub(super) fn build(
         !curator
             && !matches!(
                 request.role,
-                SessionRole::Superagent | SessionRole::Dispatcher
+                SessionRole::Superagent
             )
     }) {
         if let Some(server) = config.global.mcp.get(name) {
@@ -84,10 +84,7 @@ pub(super) fn build(
         }
     }
 
-    // 默认借用带队人的模型设置时，带队人的拆解提示词不适用于派发角色。
-    let mut system_prompt = if curator
-        || (request.role == SessionRole::Dispatcher && team.dispatcher_agent.is_none())
-    {
+    let mut system_prompt = if curator {
         Some(request.system_prompt.clone())
     } else {
         agent.system_prompt(&request.system_prompt)

@@ -439,6 +439,110 @@ async fn oversized_unterminated_output_kills_adapter_and_fails_pending_start() {
 }
 
 #[tokio::test]
+async fn bundled_pi_stops_with_daemon_while_waiting_for_install_lock() {
+    use std::{fs, process::Stdio};
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
+    for signal in [libc::SIGTERM, libc::SIGINT] {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = dir.path().join("cfg");
+        let data = dir.path().join("data");
+        let cache = data.join("runtime/pi");
+        let socket = dir.path().join("s");
+        fs::create_dir_all(cfg.join("teams")).unwrap();
+        fs::create_dir_all(cache.join(".installing")).unwrap();
+        fs::write(cache.join(".installing/owner"), b"other").unwrap();
+        fs::write(
+            cfg.join("config.toml"),
+            format!(
+                r#"[gateway]
+listen = "127.0.0.1:0"
+socket = {socket:?}
+[engines.pi]
+adapter = "pi"
+version = "0.76.0"
+"#
+            ),
+        )
+        .unwrap();
+        let lock = fs::File::create(cache.join("install.lock")).unwrap();
+        lock.lock().unwrap();
+        let mut daemon = tokio::process::Command::new(env!("CARGO_BIN_EXE_banzi"))
+            .arg("--config-dir")
+            .arg(cfg)
+            .arg("--data-dir")
+            .arg(data)
+            .arg("serve")
+            .env("BANZI_LOG", "info")
+            .stderr(Stdio::piped())
+            .process_group(0)
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let pid = daemon.id().unwrap() as i32;
+        let mut log = BufReader::new(daemon.stderr.take().unwrap()).lines();
+        tokio::time::timeout(Duration::from_secs(15), async {
+            while let Some(line) = log.next_line().await.unwrap() {
+                if line.contains("正在等待其他进程完成内置 Pi 安装") {
+                    return;
+                }
+            }
+            panic!("安装进程未报告等锁状态");
+        })
+        .await
+        .expect("应在安装结束前收到等锁日志");
+        assert!(!socket.exists());
+        // 只通知 daemon。独立进程组内的安装者应随自检取消退出。
+        assert_eq!(unsafe { libc::kill(pid, signal) }, 0);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            assert!(daemon.wait().await.unwrap().success());
+            while unsafe { libc::kill(-pid, 0) } == 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("中止 daemon 后仍有安装进程");
+        assert_eq!(fs::read(cache.join(".installing/owner")).unwrap(), b"other");
+        assert!(!socket.exists());
+    }
+}
+
+#[tokio::test]
+async fn bundled_pi_rejects_incomplete_published_cache() {
+    let data = tempfile::tempdir().unwrap();
+    let root = data
+        .path()
+        .join("runtime/pi")
+        .join(include_str!(concat!(env!("OUT_DIR"), "/pi.sha256")));
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("keep"), b"original").unwrap();
+    for args in [&["pi", "--prepare"][..], &["pi"][..]] {
+        let output = tokio::time::timeout(
+            Duration::from_secs(10),
+            tokio::process::Command::new(env!("CARGO_BIN_EXE_banzi"))
+                .arg("--data-dir")
+                .arg(data.path())
+                .args(args)
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let message = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        assert!(
+            message.contains("bin/node")
+                && message.contains("移走")
+                && message.contains(&*root.to_string_lossy()),
+            "{message}"
+        );
+        assert_eq!(std::fs::read(root.join("keep")).unwrap(), b"original");
+    }
+}
+
+#[tokio::test]
 async fn bundled_pi_processes_share_a_cold_cache_without_node_on_path() {
     use std::{path::Path, process::Stdio};
     use tokio::io::AsyncWriteExt;
@@ -470,7 +574,7 @@ async fn bundled_pi_processes_share_a_cold_cache_without_node_on_path() {
             .unwrap();
         let output = tokio::time::timeout(Duration::from_secs(120), child.wait_with_output())
             .await
-            .unwrap()
+            .expect("内置 Pi 安装或握手超时")
             .unwrap();
         assert!(
             output.status.success(),
@@ -486,20 +590,59 @@ async fn bundled_pi_processes_share_a_cold_cache_without_node_on_path() {
     }
 
     let data = tempfile::tempdir().unwrap();
-    let partial = data.path().join("runtime/pi/.installing");
-    std::fs::create_dir_all(&partial).unwrap();
+    let cache = data.path().join("runtime/pi");
+    let partial = cache.join(".installing");
+    let previous = cache.join("0".repeat(64));
+    std::fs::create_dir_all(&previous).unwrap();
+    std::fs::write(previous.join("previous"), b"old runtime").unwrap();
+    let mut installer = tokio::process::Command::new(env!("CARGO_BIN_EXE_banzi"));
+    let mut installer = installer
+        .arg("--data-dir")
+        .arg(data.path())
+        .args(["pi", "--prepare"])
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while !partial.is_dir() {
+            assert!(installer.try_wait().unwrap().is_none());
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("内置 Pi 安装进程没有建立临时目录");
+    installer.kill().await.unwrap();
+    assert!(partial.is_dir());
     std::fs::write(partial.join("interrupted"), b"incomplete").unwrap();
     tokio::join!(
         initialize(data.path(), false),
         initialize(data.path(), true)
     );
-    let installed: Vec<_> = std::fs::read_dir(data.path().join("runtime/pi"))
+    let installed: Vec<_> = std::fs::read_dir(&cache)
         .unwrap()
         .map(|entry| entry.unwrap().path())
-        .filter(|path| path.is_dir())
+        .filter(|path| path.is_dir() && path != &previous)
         .collect();
     assert_eq!(installed.len(), 1);
     assert!(installed[0].join("bin/node").is_file());
+    assert!(!installed[0].join("interrupted").exists());
+    assert!(installed[0].join("LICENSE-node").is_file());
+    assert!(installed[0].join("tools/rg").is_file());
+    assert!(installed[0].join("tools/fd").is_file());
+    assert_eq!(
+        std::fs::read(previous.join("previous")).unwrap(),
+        b"old runtime"
+    );
+
+    // 同摘要复用缓存，即使另一个版本正在持锁安装也能完成握手。
+    let lock = std::fs::File::options()
+        .write(true)
+        .open(cache.join("install.lock"))
+        .unwrap();
+    lock.lock().unwrap();
+    tokio::time::timeout(Duration::from_secs(30), initialize(data.path(), false))
+        .await
+        .expect("复用 Pi 运行包时握手超时");
 }
 
 #[tokio::test]

@@ -98,12 +98,13 @@ TMPDIR="$PWD/docs/tmp" TEMP="$PWD/docs/tmp" TMP="$PWD/docs/tmp" \
 
 ```json
 {
-  "type": "tool", "name": "report_task", "arguments": {"status": "done"},
+  "type": "tool", "name": "report_task", "arguments": {"status": "done", "summary": "已核对结果"},
   "echo_result": true,
   "on_success": [{"type": "message", "text": "工具成功"}],
   "on_error": [{"type": "message", "text": "工具失败"}]
 }
 ```
+验证委派时，让来源成员的一轮调用 `request_delegate`，提供 `summary`、`brief` 和 `done_criteria`。用返回的请求 ID 派发给另一成员，执行方在 `report_task.arguments` 中填写 `request_id`。来源成员下一轮可用 `contains` 匹配回传的报告摘要。完整测试见[看板用例](../../tests/task_flow/kanban.rs)。
 
 工具必须在 `SessionSpec.banzi_tools.tools` 或之后 `set_tools` 提供的表里。检查在执行步骤时发生,所以等待权限/提问期间也可更新工具表。已有请求不撤回;之后的调用使用最新表。未登记的工具不向上游派发,本轮以错误结束。参数的业务验证仍由 ToolService 负责,fake 不执行 JSON Schema 校验。`echo_result` 默认 false;开启后先把结果文字作为消息发出,再按 `is_error` 选择分支。
 

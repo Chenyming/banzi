@@ -39,7 +39,7 @@ pub async fn serve_socket(services: Arc<Services>, path: &Path) -> Result<()> {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
     }
-    tracing::info!(socket = %path.display(), "本机 socket 已监听");
+    tracing::info!(event="gateway.listening",origin="Local",socket = %path.display(), "本机 socket 已监听");
     loop {
         let (stream, _) = listener.accept().await?;
         let services = services.clone();
@@ -76,7 +76,7 @@ async fn serve_local(services: Arc<Services>, stream: UnixStream) -> Result<()> 
                     else {notification_for(&mut conn,&push)}
                 },
                 Err(RecvError::Lagged(skipped)) => {
-                    tracing::debug!(skipped,"连接落后,从持久事件补发");
+                    tracing::warn!(event="gateway.lagged",origin="Local",skipped,"连接落后,从持久事件补发");
                     crate::api::dispatch::replay_subscriptions(&services,&mut conn)?;
                     None
                 }
@@ -120,7 +120,53 @@ async fn handle_frame(services: &Services, conn: &mut Conn, frame: &str) -> Opti
             ));
         }
     };
-    let result = dispatch(services, conn, &incoming.method, incoming.params).await;
+    use crate::api::methods as m;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use tracing::Instrument as _;
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    // 请求号由服务生成，避免把客户端任意 ID、未知方法名和参数写入诊断文件。
+    let request_id = NEXT.fetch_add(1, Ordering::Relaxed);
+    let operation = match incoming.method.as_str() {
+        name @ (m::HELLO
+        | m::SUBSCRIBE
+        | m::TASKS_CREATE
+        | m::TASKS_CANCEL
+        | m::TASKS_RECOVER
+        | m::TASKS_REVIEW_DELIVERY
+        | m::TASKS_MERGE
+        | m::TASKS_FINISH
+        | m::TASKS_ASSIGN
+        | m::TASKS_SEND_MESSAGE
+        | m::SESSIONS_CREATE
+        | m::SESSIONS_CLOSE
+        | m::SESSIONS_REOPEN
+        | m::SESSIONS_PROMPT
+        | m::SESSIONS_CANCEL
+        | m::ATTENTION_ANSWER
+        | m::DAEMON_RELOAD
+        | m::DAEMON_RESTART) => name,
+        _ => "other",
+    };
+    let span = tracing::info_span!("rpc",request_id,rpc_method=operation,origin=?conn.origin);
+    let result = async {
+        let started = std::time::Instant::now();
+        let track = operation != "other" && operation != m::SUBSCRIBE;
+        if track {
+            tracing::info!(event = "rpc.received");
+        }
+        let result = dispatch(services, conn, &incoming.method, incoming.params).await;
+        let elapsed_ms = started.elapsed().as_millis() as u64;
+        if let Err(error) = &result {
+            tracing::warn!(event = "rpc.failed", error_code = error.code(), elapsed_ms);
+        } else if track || elapsed_ms >= 1000 {
+            tracing::info!(event = "rpc.completed", elapsed_ms);
+        } else {
+            tracing::debug!(event = "rpc.completed", elapsed_ms);
+        }
+        result
+    }
+    .instrument(span)
+    .await;
     let id = incoming.id?;
     Some(match result {
         Ok(result) => Outgoing::result(id, result),

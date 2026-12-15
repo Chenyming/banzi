@@ -37,6 +37,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("orchestration-v16.sql"),
     include_str!("recovery-v17.sql"),
     include_str!("decisions-v18.sql"),
+    include_str!("board-review-v19.sql"),
 ];
 
 #[derive(Clone)]

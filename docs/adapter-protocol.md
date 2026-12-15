@@ -1,6 +1,6 @@
 # banzi 适配器协议
 
-> 协议版本号 `3`，2026-12-08 更新。banzi 一侧已经实现(`src/engine/external.rs`),参考程序是 `banzi fake-agent`(第 11 节)。
+> 协议版本号 `4`，2026-12-15 更新。banzi 一侧已经实现(`src/engine/external.rs`),参考程序是 `banzi fake-agent`(第 11 节)。
 > 对应需求 R-ENG-8、R-ENG-9、R-ENG-10、R-ENG-13;上层设计见方案设计与实现第 2.1 节。
 
 ## 1. 定位
@@ -303,7 +303,7 @@ daemon 根据应答发布一次 `settings_changed`，并在同一事务中保存
 
 ### 5.9 banzi 工具:`tools`、`session/tool_call`、`session/set_tools`
 
-banzi 按角色提供工具。superagent 使用 `edit_board`、`status`、`propose_merge` 等编排工具，派发角色使用 `dispatch_choice`，执行成员使用 `report_task`、`team_info` 和配置授权的命令工具。`session/start` 的 `tools` 数组包含工具定义，例如下方的上报工具。
+banzi 按岗位提供工具。superagent 用 `status`、`list_members` 查阅看板与成员，用 `assign_card` 选人。执行成员使用 `team_info`、`request_delegate`、`create_source_snapshot`、`report_task` 和配置授权的命令工具。记忆整理会话只使用记忆工具。工具参数由会话的工具表提供，协议封装不随任务卡变化。
 
 ```json
 {"name":"report_task",

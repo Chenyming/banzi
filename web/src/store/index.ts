@@ -397,12 +397,22 @@ function notice(method: string, params: unknown) {
   } else if (method === 'sessions/event' || method === 'sessions/turn_state') {
     const id = (params as SessionEvent | TurnNotice).session
     const sub = subscriptions.get(`session:${id}`)
+    if (method === 'sessions/turn_state') {
+      for (const [task, tree] of Object.entries(get().tasks)) {
+        if (tree.sessions.some(s => s.id === id)) {
+          const taskSub = subscriptions.get(`task:${task}`)
+          if (taskSub) queueSummary(`task:${task}`, taskSub)
+        }
+      }
+    }
     if (!sub) return
     if (method === 'sessions/event') sub.sessionQueue.push(params as SessionEvent)
     else sub.turn = params as TurnNotice
     queueSession(id, sub)
   } else if (method === 'sessions/changed') {
     const info = params as Session
+    const taskSub = info.task && subscriptions.get(`task:${info.task}`)
+    if (taskSub) queueSummary(`task:${info.task}`, taskSub)
     if (info.role === 'direct') set(s => ({ direct: { ...s.direct, [info.id]: info } }))
     if (get().sessions[info.id] || subscriptions.has(`session:${info.id}`)) {
       const view = sessionState(info.id)

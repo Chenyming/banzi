@@ -1,6 +1,6 @@
-import { ChevronDown, ChevronRight, Plus, RotateCcw, Trash2 } from 'lucide-react'
+import { ArrowDown, ArrowUp, GitBranch, Users, ChevronDown, ChevronRight, Plus, RotateCcw, Trash2 } from 'lucide-react'
 import { useState } from 'react'
-import { Blank, Button, IconButton } from '../components/ui'
+import { Blank, Button, IconButton, Picker } from '../components/ui'
 import {
   AddNamedBar,
   JsonField,
@@ -20,6 +20,8 @@ import {
   hasOwnPath,
   isRecord,
   POLICY_CATEGORIES,
+  skillChoices,
+  teamRoles,
   tomlLiteral,
 } from './model'
 import type { BatchChangeFn, ChangeFn } from './model'
@@ -56,12 +58,14 @@ const MEMBER_ROLE_OPTIONS = [{ value: 'memory_curator', label: 'memory_curator �
 
 export function TeamForm({
   tab,
+  navigate,
   data,
   global,
   onChange,
   onBatchChange,
 }: {
   tab: TeamTab
+  navigate: (tab: TeamTab) => void
   data: Record<string, unknown>
   global: Record<string, unknown>
   onChange: ChangeFn
@@ -80,7 +84,16 @@ export function TeamForm({
   const capabilities = Array.isArray(data.capabilities) ? data.capabilities : []
   const templates = Array.isArray(data.templates) ? data.templates : []
 
-  const globalAgents = Object.keys(asRecord(global.agents))
+  const agents = asRecord(global.agents)
+  const globalAgents = Object.keys(agents)
+  const roles = teamRoles(data, global)
+  const leadAgent = asRecord(agents[roles.lead])
+  function roleHelp(name: string) {
+    if (!name) return '请在本组选择 Agent，或先在全局配置中设置默认带队人。'
+    if (!Object.hasOwn(agents, name)) return `全局配置中找不到 Agent「${name}」。`
+    const agent = asRecord(agents[name])
+    return [asString(agent.engine), asString(agent.model)].filter(Boolean).join(' · ')
+  }
   const globalMemoryBlocks = Object.keys(asRecord(asRecord(global.memory).blocks))
   const rootNames = Object.keys(roots)
   const memberIds = members
@@ -99,18 +112,46 @@ export function TeamForm({
 
   if (tab === 'basic') {
     const customMemoryBlocks = hasOwnPath(data, ['memory', 'blocks'])
-    const memoryBlockSuggestions = [
+    const defaults = [
       ...(teamName ? [`team:${teamName}`, `tasks:${teamName}`] : []),
       'global',
-      ...globalMemoryBlocks,
     ]
+    const memoryBlockSuggestions = [...defaults, ...globalMemoryBlocks]
+    const blocks = customMemoryBlocks ? asStringArray(memory.blocks) : defaults
+    const branch = asString(repo.branch) || 'main'
+    const metaBranch = asString(repo.meta_branch) || 'banzi/meta'
+    const ordinary = members.filter(member => !asRecord(member).role).length
+    const setBlocks = (next: string[]) => onChange(['memory', 'blocks'], next, tomlLiteral(next))
+    function moveBlock(index: number, offset: number) {
+      const next = [...blocks]
+      next.splice(index + offset, 0, ...next.splice(index, 1))
+      setBlocks(next)
+    }
     return (
       <div className="stack">
+        <div className="team-links card">
+          <button type="button" onClick={() => navigate('roots')}>
+            <GitBranch size={17} />
+            <span className="min-zero"><strong>受管仓库</strong>
+              {asString(repo.url).trim()
+                ? <span className="ellipsis mono" title={asString(repo.url)}>{asString(repo.url)} · {branch}</span>
+                : <span className="missing">填写仓库地址（必填）</span>}
+            </span>
+            <ChevronRight size={16} />
+          </button>
+          <button type="button" onClick={() => navigate('members')}>
+            <Users size={17} />
+            <span><strong>项目组成员</strong>
+              <span>{members.length ? `${ordinary} 名执行成员 · ${members.length - ordinary} 名记忆管理员` : '添加执行成员'}</span>
+            </span>
+            <ChevronRight size={16} />
+          </button>
+        </div>
         <SectionCard
           title="项目组基本信息"
           subtitle="项目组唯一标识用于 CLI --team 及任务模板目录名。"
         >
-          <div className="form-grid-3">
+          <div className="form-grid">
             <TextField
               label="项目组标识 · name"
               value={teamName}
@@ -125,6 +166,7 @@ export function TeamForm({
               value={typeof data.rules_file === 'string' ? data.rules_file : undefined}
               monospace
               placeholder="相对全局配置目录，如 rules/demo.md"
+              help={`优先使用资料分支 ${metaBranch} 的 rules.md，缺少时读取此文件。`}
               onChange={(v) => onChange(['rules_file'], v, v === undefined ? null : tomlLiteral(v))}
             />
           </div>
@@ -138,7 +180,7 @@ export function TeamForm({
               }
             />
             <NumberField
-              label="实例缓存上限（GB）· workspace.cache_disk_limit_gb"
+              label="项目组缓存上限（GB）· workspace.cache_disk_limit_gb"
               value={
                 typeof workspace.cache_disk_limit_gb === 'number'
                   ? workspace.cache_disk_limit_gb
@@ -150,59 +192,22 @@ export function TeamForm({
               onChange={(v, raw) => onChange(['workspace', 'cache_disk_limit_gb'], v, raw)}
             />
           </div>
-          <div className="sub-card stack">
-            <div className="row spread wrap">
-              <div className="row">
-                <h3>挂载记忆块 · [memory].blocks</h3>
-                <span className={`badge ${customMemoryBlocks ? 'brand' : 'muted'}`}>
-                  {customMemoryBlocks ? '已自定义' : '默认（项目 + 任务记录 + global）'}
-                </span>
-              </div>
-              {customMemoryBlocks && (
-                <Button
-                  variant="ghost"
-                  className="reset-inline"
-                  onClick={() => onChange(['memory', 'blocks'], undefined, null)}
-                >
-                  <RotateCcw size={13} /> 恢复默认
-                </Button>
-              )}
-            </div>
-            <StringListField
-              label="记忆块顺序"
-              values={
-                customMemoryBlocks
-                  ? asStringArray(memory.blocks)
-                  : [...(teamName ? [`team:${teamName}`, `tasks:${teamName}`] : []), 'global']
-              }
-              suggestions={memoryBlockSuggestions}
-              keepEmpty
-              help="显式清空为 [] 表示不挂载任何记忆块；点上方「恢复默认」回到默认清单。"
-              onChange={(next) => onChange(['memory', 'blocks'], next, tomlLiteral(next))}
-            />
-          </div>
         </SectionCard>
 
         <SectionCard
-          title="项目组带队人 · [superagent]"
-          subtitle="每个项目组有且仅有一位带队人；不填 agent 时继承全局 [superagent].agent。"
+          title="带队人"
+          subtitle="带队人为看板上的任务选择执行成员。"
         >
-          <div className="form-grid-3">
+          <div className="form-grid">
             <SelectField
               label="Agent 定义 · superagent.agent"
               value={typeof superagent.agent === 'string' ? superagent.agent : undefined}
-              unsetLabel="继承全局默认"
+              unsetLabel={roles.defaultLead ? `继承全局 · ${roles.defaultLead}` : '全局未指定'}
+              help={roleHelp(roles.lead)}
               options={globalAgents.map((n) => ({ value: n, label: n }))}
               onChange={(v) =>
                 onChange(['superagent', 'agent'], v, v === undefined ? null : tomlLiteral(v))
               }
-            />
-            <SelectField
-              label="派发角色 · dispatcher_agent"
-              value={typeof data.dispatcher_agent === 'string' ? data.dispatcher_agent : undefined}
-              unsetLabel="沿用带队人的 Agent 定义"
-              options={globalAgents.map(n => ({ value: n, label: n }))}
-              onChange={v => onChange(['dispatcher_agent'], v, v === undefined ? null : tomlLiteral(v))}
             />
             <NumberField
               label="并发任务上限 · max_concurrent_tasks"
@@ -248,8 +253,9 @@ export function TeamForm({
             <StringListField
               label="预加载技能正文 · preload"
               values={asStringArray(superagent.preload)}
-              suggestions={asStringArray(superagent.skills)}
+              suggestions={skillChoices(leadAgent, superagent)}
               placeholder="需已列入技能清单并同步"
+              help="候选项包含 Agent 自带技能和本组追加技能。修改后先重载配置，再同步技能。"
               onChange={(next, remove) =>
                 onChange(
                   ['superagent', 'preload'],
@@ -260,6 +266,37 @@ export function TeamForm({
             />
           </div>
         </SectionCard>
+        <SectionCard
+          title="记忆挂载 · memory.blocks"
+          subtitle="按下方顺序挂载。任务记录只读，派发历史独立保留。移除全部挂载会写入空列表。"
+          badge={<span className="badge muted">{customMemoryBlocks ? '自定义' : '默认'}</span>}
+          actions={customMemoryBlocks && (
+            <Button variant="ghost" onClick={() => onChange(['memory', 'blocks'], undefined, null)}>
+              <RotateCcw size={13} /> 恢复默认
+            </Button>
+          )}
+        >
+          <ol className="block-order">
+            {blocks.map((block, index) => (
+              <li key={index} className="row">
+                <span className="muted">{index + 1}</span>
+                <code>{block}</code>
+                <span className="muted small">{block === 'global' ? '全局记忆' : block === `tasks:${teamName}` ? '项目任务记录' : block === `team:${teamName}` ? '项目记忆' : globalMemoryBlocks.includes(block) ? '自定义记忆' : '未找到此块'}</span>
+                <div className="row right">
+                  <IconButton label={`上移 ${block}`} disabled={!index} onClick={() => moveBlock(index, -1)}><ArrowUp size={15} /></IconButton>
+                  <IconButton label={`下移 ${block}`} disabled={index === blocks.length - 1} onClick={() => moveBlock(index, 1)}><ArrowDown size={15} /></IconButton>
+                  <IconButton label={`移除 ${block}`} onClick={() => setBlocks(blocks.filter((_, i) => i !== index))}><Trash2 size={14} /></IconButton>
+                </div>
+              </li>
+            ))}
+          </ol>
+          {!blocks.length && <p className="muted">当前不挂载任何记忆块。</p>}
+          <div className="row wrap">
+            {memoryBlockSuggestions.filter(block => !blocks.includes(block)).map(block =>
+              <Button key={block} onClick={() => setBlocks([...blocks, block])}><Plus size={14} />{block}</Button>
+            )}
+          </div>
+        </SectionCard>
       </div>
     )
   }
@@ -267,7 +304,7 @@ export function TeamForm({
   if (tab === 'roots') {
     return (
       <div className="stack">
-        <SectionCard title="受管 Git 仓库 · [repo]">
+        <SectionCard title="受管 Git 仓库 · [repo]" subtitle="成员在业务分支的独立工作树中执行任务。项目规则、记忆和技能存放在资料分支。">
           <div className="form-grid">
             {([['url', '仓库地址', 'Git URL 或本地路径'], ['branch', '业务分支', 'main'], ['meta_branch', '项目资料分支', 'banzi/meta'], ['setup_hook', '工作树初始化命令', '可选']] as const).map(([key,label,placeholder]) => (
               <TextField key={key} label={label} value={typeof repo[key] === 'string' ? String(repo[key]) : undefined}
@@ -275,6 +312,8 @@ export function TeamForm({
                 onChange={(v) => onChange(['repo', key], v, v === undefined ? null : tomlLiteral(v))} />
             ))}
           </div>
+          {(repo.branch ?? 'main') === (repo.meta_branch ?? 'banzi/meta') &&
+            <p className="field-error" role="alert">业务分支和项目资料分支必须不同。</p>}
           <KeyValueField label="仓库命令 · commands" entries={asRecord(repo.commands) as Record<string,string>}
             help="合并每个分派后执行 check。"
             onSet={(k,v) => onChange(['repo','commands',k], v, tomlLiteral(v))}
@@ -377,6 +416,7 @@ export function TeamForm({
                 }
                 onChange(['members', members.length], init, tomlLiteral(init))
                 setCollapsed((prev) => ({ ...prev, [`member:${members.length}`]: false }))
+                requestAnimationFrame(() => document.querySelector<HTMLInputElement>(`#member-${members.length} input`)?.focus())
               }}
             >
               <Plus size={15} /> 添加成员
@@ -390,6 +430,19 @@ export function TeamForm({
             const role = typeof member.role === 'string' ? member.role : undefined
             const isCurator = role === 'memory_curator'
             const addDirs = memberDirectories(member, roots)
+            const agent = asRecord(agents[asString(member.agent)])
+            const description = isCurator ? '只读记忆管理员' : asString(member.description) || asString(agent.description)
+            const issues: string[] = []
+            if (!id || !/^[\p{L}\p{N}_-]+$/u.test(id)) issues.push('请填写有效成员 ID')
+            else if (id === 'superagent') issues.push('成员 ID 为系统保留名')
+            else if (memberIds.filter(name => name === id).length > 1) issues.push('成员 ID 重复')
+            if (!globalAgents.includes(asString(member.agent))) issues.push('找不到 Agent 定义')
+            if (!description) issues.push('请补充职责说明')
+            const incompatible = isCurator && (Object.keys(addDirs).length > 0 || asStringArray(member.tools).length > 0)
+            if (incompatible) issues.push('记忆管理员不能附加外部目录或命令工具')
+            const choices = skillChoices(agent, member)
+            const missing = asStringArray(member.preload).filter(name => !choices.includes(name))
+            if (missing.length) issues.push(`预加载技能未选配：${missing.join('、')}`)
             function changeDirectory(name: string, access: DirAccess | undefined) {
               const next = { ...addDirs }
               if (access) next[name] = access
@@ -407,7 +460,7 @@ export function TeamForm({
               if (typeof v === 'string') cacheEnv[k] = v
             }
             const key = `member:${idx}`
-            const isCollapsed = !!collapsed[key]
+            const isCollapsed = collapsed[key] ?? (members.length > 1 && !!id)
             const hasAdvanced =
               asStringArray(member.skills).length > 0 ||
               asStringArray(member.preload).length > 0 ||
@@ -416,25 +469,36 @@ export function TeamForm({
               asStringArray(member.auto_approve_commands).length > 0
 
             return (
-              <div key={idx} className={`config-item-card ${isCollapsed ? 'collapsed' : ''}`}>
+              <div key={idx} id={`member-${idx}`} className={`config-item-card ${isCollapsed ? 'collapsed' : ''}`}>
                 <div className="row spread config-item-head">
                   <button
                     type="button"
                     className="config-item-summary"
                     aria-expanded={!isCollapsed}
-                    onClick={() => toggleCollapse(key)}
+                    onClick={() => setCollapsed(prev => ({ ...prev, [key]: !isCollapsed }))}
                   >
                     {isCollapsed ? <ChevronRight size={16} /> : <ChevronDown size={16} />}
-                    <strong className="mono">{id || `成员 #${idx + 1}`}</strong>
-                    {typeof member.agent === 'string' && member.agent && (
-                      <span className="badge brand mono">{member.agent}</span>
-                    )}
-                    {role && <span className="badge warning mono">{role}</span>}
+                    <span className="member-summary min-zero">
+                      <span className="row wrap">
+                        <strong className="mono">{id || `成员 #${idx + 1}`}</strong>
+                        {typeof member.agent === 'string' && member.agent && (
+                          <span className="badge brand mono">{member.agent}</span>
+                        )}
+                        {isCurator && <span className="badge muted">记忆管理员</span>}
+                        <small className="mono muted">{[asString(agent.engine), asString(agent.model)].filter(Boolean).join(' · ')}</small>
+                      </span>
+                      {isCollapsed && description && <span className="muted ellipsis">{description}</span>}
+                      {!!issues.length && <small className="field-error">{issues.join('，')}</small>}
+                    </span>
                   </button>
                   <IconButton
                     label={`删除成员 ${id || idx + 1}`}
                     variant="danger"
-                    onClick={() => onChange(['members', idx], undefined, null)}
+                    onClick={() => {
+                      if (id && !window.confirm(`从当前草稿移除成员「${id}」？请同步核对模板与能力引用。`)) return
+                      onChange(['members', idx], undefined, null)
+                      setCollapsed({})
+                    }}
                   >
                     <Trash2 size={15} />
                   </IconButton>
@@ -484,11 +548,12 @@ export function TeamForm({
                         }
                       />
                     </div>
-                    <TextareaField
+                    {!isCurator && <TextareaField
                       label="职责说明 · description"
                       value={typeof member.description === 'string' ? member.description : undefined}
                       rows={2}
-                      placeholder="省略则继承所引用 Agent 定义的职责说明"
+                      placeholder={asString(agent.description) || '填写职责，供带队人派发时参考'}
+                      help={agent.description ? '留空时沿用 Agent 的职责说明。' : undefined}
                       onChange={(v) =>
                         onChange(
                           ['members', idx, 'description'],
@@ -496,13 +561,20 @@ export function TeamForm({
                           v === undefined ? null : tomlLiteral(v),
                         )
                       }
-                    />
+                    />}
+                    {isCurator && <div className="sub-card stack">
+                      <span>任务结束后，由你发布整理卡。记忆管理员只读资料并提交草稿，归档需你审核。</span>
+                      {incompatible && <Button onClick={() => {
+                        const keys = ['add_dirs', ...legacyDirectoryFields, 'tools'].filter(key => Object.hasOwn(member, key))
+                        onBatchChange(keys.map(key => ({ path: ['members', idx, key], value: undefined, literal: null })))
+                      }}>移除不兼容的目录与命令工具授权</Button>}
+                    </div>}
                     {!isCurator && (
                       <>
                         <fieldset className="member-dirs">
                           <legend>外部目录 · add_dirs</legend>
-                          {rootNames.length === 0 && <p className="muted small">请先在「外部目录」登记路径。</p>}
-                          {rootNames.map(name => {
+                          {rootNames.length === 0 && <p className="muted small">请先在「仓库与外部目录」登记路径。</p>}
+                          {[...new Set([...rootNames, ...Object.keys(addDirs)])].map(name => {
                             const root = asRecord(roots[name])
                             const access = addDirs[name]
                             return (
@@ -515,18 +587,22 @@ export function TeamForm({
                                   />
                                   <span>
                                     <strong>{name}</strong>
+                                    {!rootNames.includes(name) && <small className="field-error">目录已移除，请取消勾选或重新登记。</small>}
+                                    {rootNames.includes(name) && access === 'write' && root.max_access !== 'write' &&
+                                      <small className="field-error">超过只读上限，请改为只读。</small>}
                                     {typeof root.path === 'string' && <code className="muted small">{root.path}</code>}
                                   </span>
                                 </label>
-                                <select
-                                  aria-label={`${name} 权限`}
+                                <Picker
+                                  label={`${name} 权限`}
                                   disabled={access === undefined}
                                   value={access ?? 'read'}
-                                  onChange={event => changeDirectory(name, event.target.value === 'write' ? 'write' : 'read')}
-                                >
-                                  <option value="read">只读</option>
-                                  <option value="write" disabled={root.max_access !== 'write'}>读写</option>
-                                </select>
+                                  options={[
+                                    { value: 'read', label: '只读' },
+                                    { value: 'write', label: '读写', disabled: root.max_access !== 'write' },
+                                  ]}
+                                  change={value => changeDirectory(name, value === 'write' ? 'write' : 'read')}
+                                />
                               </div>
                             )
                           })}
@@ -578,7 +654,7 @@ export function TeamForm({
                           <StringListField
                             label="预加载技能正文 · preload"
                             values={asStringArray(member.preload)}
-                            suggestions={asStringArray(member.skills)}
+                            suggestions={choices}
                             onChange={(next, remove) =>
                               onChange(
                                 ['members', idx, 'preload'],
@@ -589,7 +665,7 @@ export function TeamForm({
                           />
                         </div>
                         <KeyValueField
-                          label="实例环境变量 · cache_env"
+                          label="成员环境变量 · cache_env"
                           entries={cacheEnv}
                           keyPlaceholder="变量名（如 CARGO_TARGET_DIR）"
                           valuePlaceholder="支持 {cache} 占位（如 {cache}/target）"
@@ -639,7 +715,7 @@ export function TeamForm({
       <div className="stack">
         <SectionCard
           title="命令工具 · [[tools]]"
-          subtitle="由系统在成员工作目录直接执行已登记的 root 命令，不经过模型解析。"
+          subtitle="由系统在成员工作目录直接执行在 repo.commands 中登记的命令，不经过模型解析。"
           badge={<span className="badge muted mono">{tools.length} 个工具</span>}
           actions={
             <Button
@@ -706,7 +782,7 @@ export function TeamForm({
                         optional={false}
                         monospace
                         suggestions={commandKeys}
-                        placeholder="roots.*.commands 中的键名"
+                        placeholder="repo.commands 中的键名"
                         onChange={(v) =>
                           onChange(['tools', idx, 'command'], v ?? '', tomlLiteral(v ?? ''))
                         }
@@ -871,18 +947,6 @@ export function TeamForm({
                         keepEmpty
                         onChange={(next) =>
                           onChange(['capabilities', idx, 'requesters'], next, tomlLiteral(next))
-                        }
-                      />
-                      <StringListField
-                        label="历史匹配字段 · history_match_fields"
-                        values={asStringArray(cap.history_match_fields)}
-                        placeholder="省略表示比对完整参数"
-                        onChange={(next, remove) =>
-                          onChange(
-                            ['capabilities', idx, 'history_match_fields'],
-                            remove ? undefined : next,
-                            remove ? null : tomlLiteral(next),
-                          )
                         }
                       />
                     </div>

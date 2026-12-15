@@ -87,15 +87,15 @@
 
 - `AttentionKind`：`permission` \| `question` \| `merge_proposal` \| `capability_dispatch` \| `access_request` \| `memory_proposal`（已移除 `plan_approval` 与 `plan_modified`）。
 
-### 3.5 banzi 编排原生事件
+### 3.5 任务看板与投递事件
 
-下表为协议 v13 的第 78 项事件契约。新工具与事件随协议版本一次切换，没有存量事件转换。当前已发布接口见[API 文档](../api/README.md)。
+下表对应客户端协议 v25。按请求 ID 更新委派状态，按分派 ID 关联执行说明和报告。会话中的状态通知与送回来源会话的结果消息分别记录。当前接口见[API 文档](../api/README.md)。
 
 | `type` | 产生方 | 字段 | 说明 |
 |---|---|---|---|
 | `assignment_brief` | daemon | `assignment_id`: string、`brief`: string、`criteria?`: string、`result_format?`: string、`workdir`: string、`continue_of?`: string | 成员会话开头注入的分派说明卡片（已移除 `plan_path`） |
 | `member_report` | daemon | `assignment_id`: string、`request_id?`: string、`generation`: uint64、`status`: `progress` \| `blocked` \| `done` \| `failed`、`summary`: string、`result?`: any、`artifacts?`: string[] | 成员调用统一 `report_task` 工具并通过强校验（`request_id` 归属、`generation` 围栏与共享区 `artifacts` 路径）后生成的结构化结果卡片 |
-| `delegate_envelope_updated` | daemon | `request_id`: string、`from_member`: string、`from_assignment`: string、`kind?`: string、`summary`: string、`status`: `open` \| `awaiting_dispatch` \| `dispatched` \| `completed` \| `failed` \| `timeout` \| `cancelled` \| `interrupted`、`executor_member?`: string、`executor_assignment?`: string、`refs?`: string[]、`artifacts?`: string[]、`log_path?`: string | 成员调用统一 `request_delegate` 生成任务板信封及其编排、执行、回传的状态推进卡片 |
+| `delegate_envelope_updated` | daemon | `request_id`: string、`from_member`: string、`from_assignment`: string、`kind?`: string、`summary`: string、`status`: `open` \| `awaiting_dispatch` \| `dispatched` \| `completed` \| `failed` \| `timeout` \| `cancelled` \| `interrupted`、`executor_member?`: string、`executor_assignment?`: string、`refs?`: string[]、`artifacts?`: string[]、`log_path?`: string | 成员调用统一 `request_delegate` 生成委派信封。状态变化显示来源、执行成员与结果摘要 |
 | `delivery_state_changed` | daemon | `delivery_id`: string、`session_id`: string、`assignment_id?`: string、`generation`: uint64、`turn_id?`: string、`state`: `pending` \| `queued` \| `in_flight` \| `acknowledged` \| `uncertain` \| `fenced`、`reason?`: string | 与账本同事务提交。进入 `in_flight` 起必须携带目标 `turn_id`；人工核查结论写入 `reason`。客户端按投递 ID 展示当前状态 |
 
 ## 4. 适配器产出边界

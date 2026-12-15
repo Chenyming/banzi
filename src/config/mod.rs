@@ -321,12 +321,6 @@ impl GlobalConfig {
         team: &'a TeamConfig,
         member: &str,
     ) -> Result<(&'a str, &'a AgentConfig)> {
-        if member == "dispatcher" {
-            if let Some(name) = &team.dispatcher_agent {
-                return self.agent(name).map(|agent| (name.as_str(), agent));
-            }
-            return self.superagent_agent(team);
-        }
         if member == crate::ids::MemberId::SUPERAGENT {
             return self.superagent_agent(team);
         }
@@ -345,6 +339,9 @@ impl GlobalConfig {
 
     /// 成员的职责说明:成员条目里写了就用它,否则用 agent 定义的。校验保证两处至少有一处。
     pub fn description_of<'a>(&'a self, member: &'a MemberConfig) -> &'a str {
+        if member.role == Some(MemberRole::MemoryCurator) {
+            return "只读记忆管理员，核对任务记录并提交可复用经验或修订草稿";
+        }
         member
             .description
             .as_deref()

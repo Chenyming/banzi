@@ -7,7 +7,7 @@ import { basename, RichText, SourceCode } from './content'
 import { Blank, Button, bytes, copy, explain, IconButton, Picker, Problem } from './ui'
 
 interface Selection { path: string; size?: number }
-type WorkspaceRoot = Root & { branch?: string }
+export type WorkspaceRoot = Root & { branch?: string }
 const binaryExtension = /\.(?:avif|bmp|gif|ico|jpe?g|png|svg|webp|pdf|mp[34]|mov|wasm|zip|gz|zst|exe|woff2?|sqlite)$/i
 
 function useDirectory(path: string, revision: number) {
@@ -173,7 +173,7 @@ export function FileReader({ file, revision = 0, openFile }: {
   </div>
 }
 
-export function WorkspaceFiles({ roots, openFile }: { roots: WorkspaceRoot[]; openFile: (path: string) => void }) {
+export function WorkspaceFiles({ roots, openFile, divider, tools }: { roots: WorkspaceRoot[]; openFile: (path: string) => void; divider?: React.ReactNode; tools?: React.ReactNode | ((root: WorkspaceRoot) => React.ReactNode) }) {
   const [rootPath, setRootPath] = useState(roots[0]?.path ?? '')
   const root = roots.find(item => item.path === rootPath) ?? roots[0]
   const [folder, setFolder] = useState<string>()
@@ -182,12 +182,12 @@ export function WorkspaceFiles({ roots, openFile }: { roots: WorkspaceRoot[]; op
   const [hidden, setHidden] = useState(false)
   const [revision, setRevision] = useState(0)
   const ready = useData(s => s.connection.phase === 'ready')
-  if (!root) return <Blank>这个 Team 尚未登记工作区路径。</Blank>
+  if (!root) return <Blank>此项目组尚未登记工作区路径。</Blank>
   const path = folder ?? root.path
   const fromRoot = path.startsWith(root.path + '/') ? path.slice(root.path.length).split('/').filter(Boolean) : []
   const select = (item: Selection) => { setFile(item); setReading(true) }
 
-  return <div className={`card workspace ${reading ? 'reading' : ''}`}>
+  return <div className={`card workspace ${divider ? "split-files" : ""} ${reading ? 'reading' : ''}`}>
     <div className="workspace-toolbar row wrap">
       <Picker label="切换根目录" value={root.path} options={roots.map(item => ({
         value: item.path, label: item.branch ? `${item.name} · ${item.branch}（只读）` : item.name,
@@ -200,6 +200,7 @@ export function WorkspaceFiles({ roots, openFile }: { roots: WorkspaceRoot[]; op
         {path !== root.path && !fromRoot.length && <span className="mono ellipsis">{path}</span>}
       </div>
       <div className="row right">
+        {typeof tools === "function" ? tools(root) : tools}
         <IconButton label={hidden ? '隐藏隐藏文件' : '显示隐藏文件'} aria-pressed={hidden} onClick={() => setHidden(!hidden)}><Eye size={16} /></IconButton>
         <IconButton label="复制目录路径" onClick={() => copy(path)}><Copy size={15} /></IconButton>
         <IconButton label="刷新目录" disabled={!ready} onClick={() => setRevision(current => current + 1)}><RefreshCw size={15} /></IconButton>
@@ -209,6 +210,7 @@ export function WorkspaceFiles({ roots, openFile }: { roots: WorkspaceRoot[]; op
       <div className="file-tree-panel">
         <DirectoryTree key={path} path={path} revision={revision} hidden={hidden} current={file?.path} select={select} navigate={setFolder} />
       </div>
+      {divider}
       <div className="file-reader-panel">
         <Button className="back-to-files" variant="ghost" onClick={() => setReading(false)}><ArrowLeft size={16} />返回目录</Button>
         {file ? <FileReader key={file.path} file={file} revision={revision} openFile={openFile} /> : <Blank>选择文件以查看内容。</Blank>}

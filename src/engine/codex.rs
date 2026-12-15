@@ -305,6 +305,24 @@ impl EngineAdapter for CodexAppServer {
             "thread/start"
         };
         let response = link.rpc(method, params).await?;
+        let actual_sandbox = response["sandbox"]["type"]
+            .as_str()
+            .and_then(|mode| match mode {
+                "dangerFullAccess" => Some("danger-full-access"),
+                "workspaceWrite" => Some("workspace-write"),
+                "readOnly" => Some("read-only"),
+                _ => None,
+            })
+            .unwrap_or(sandbox);
+        let mode_reason = if forced_read {
+            Some("当前岗位只读".to_owned())
+        } else if has_readonly_dirs && sandbox != mode {
+            Some("会话含只读附加目录".to_owned())
+        } else if actual_sandbox != sandbox {
+            Some("引擎返回了不同的实际权限模式".to_owned())
+        } else {
+            None
+        };
         let thread = response["thread"]["id"]
             .as_str()
             .ok_or_else(|| Error::InvalidState("Codex 未返回 thread.id".into()))?
@@ -325,7 +343,8 @@ impl EngineAdapter for CodexAppServer {
             stop: Some(stop),
             model: spec.model,
             thinking: spec.thinking,
-            mode: sandbox.into(),
+            mode: actual_sandbox.into(),
+            mode_reason,
             forced_read,
             has_readonly_dirs,
             roots,
@@ -386,6 +405,7 @@ struct Session {
     model: Option<String>,
     thinking: Option<String>,
     mode: String,
+    mode_reason: Option<String>,
     forced_read: bool,
     has_readonly_dirs: bool,
     roots: Vec<PathBuf>,
@@ -406,6 +426,9 @@ impl Session {
 impl EngineSession for Session {
     fn pid(&self) -> Option<u32> {
         Some(self.pid)
+    }
+    fn effective_mode(&self) -> Option<(String, Option<String>)> {
+        Some((self.mode.clone(), self.mode_reason.clone()))
     }
     async fn prompt(&mut self, prompt: Prompt) -> Result<()> {
         let mut input = Vec::new();
@@ -486,7 +509,11 @@ impl EngineSession for Session {
             self.mode = old;
             return Err(e);
         }
-        Ok(Settings::default())
+        self.mode_reason = None;
+        Ok(Settings {
+            mode: Some(self.mode.clone()),
+            ..Settings::default()
+        })
     }
     async fn set_thinking(&mut self, level: &str) -> Result<Settings> {
         self.link

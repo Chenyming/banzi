@@ -20,7 +20,7 @@ pub enum AssignmentState {
     Waiting,
     /// 受阻:`report blocked` 或提问,等回答。
     Blocked,
-    /// `report done` → 自动提交。
+    /// `report done` → 保存上报结果。
     Done,
     /// `report failed`;轮次或墙钟超限。
     Failed,

@@ -1,6 +1,6 @@
 # banzi 编排重构后复评
 
-2026-12-13，基线为 `f54a67d` 加当时未提交的工作区，客户端协议 v19，SQLite v16。对照[原跟踪表](2026-12-13-orchestration-tracker.md)、[需求](../design/banzi-02-需求设计.md)、[方案](../design/banzi-03-方案设计与实现.md)、[编排设计](../design/banzi-06-任务编排.md)和[记忆设计](../memory-system.md)。
+2026-12-13，基线为 `f54a67d` 加当时未提交的工作区，客户端协议 v19，SQLite v16。对照[原跟踪表](2026-12-13-orchestration-tracker.md)、[需求](../design/banzi-02-需求设计.md)、[方案](../design/banzi-03-方案设计与实现.md)、[编排设计](../design/banzi-06-任务看板.md)和[记忆设计](../memory-system.md)。
 
 **2026-12-14 已落实 R1 至 R8 的代码和文档变更，客户端协议 v20，SQLite v17。** P0 共 1 项，P1 共 4 项，P2 共 3 项。各条先记录复评时观察到的行为，再列出确认后的验收条件。R4 改为允许续接已取消的分派，R6 降至 P2。
 
@@ -27,7 +27,7 @@
 
 `republish_loses_recover` 中，A 中断，B 等待 A。原样发布后 `hold=None`，A 仍为 `Interrupted`，B 仍为 `Queued`，显式恢复被拒绝。`probe_interrupted_helper` 中，协助成员中断后原样发布，请求方仍为 `Waiting`，协助请求为 `Interrupted`，同样无法恢复。
 
-原[发布逻辑](../../src/orchestrator/board.rs#L818)仅在 `failed` 时标记已审核失败，随后清除所有暂停原因。[恢复入口](../../src/orchestrator/recovery.rs#L279)却依赖 `interrupted` 暂停标志。[编排设计](../design/banzi-06-任务编排.md#L76)对普通中断与协助中断还分别规定了恢复和失败汇总两种行为，修复后的选择条件见下文。
+原[发布逻辑](../../src/orchestrator/board.rs#L818)仅在 `failed` 时标记已审核失败，随后清除所有暂停原因。[恢复入口](../../src/orchestrator/recovery.rs#L279)却依赖 `interrupted` 暂停标志。[编排设计](../design/banzi-06-任务看板.md)对普通中断与协助中断还分别规定了恢复和失败汇总两种行为，修复后的选择条件见下文。
 
 - [x] 采用方案 A。发布后按当前发布卡片重新计算待处理中断。只要有一项未处理，整个任务保持暂停，包括无依赖的独立卡。已运行的成员可收尾。
 - [x] “仅发布”保留暂停和未变卡片的恢复入口。“发布并恢复”显式恢复保留的中断执行。原会话不可恢复时按 R8 请求许可。取消任务时保留现场。

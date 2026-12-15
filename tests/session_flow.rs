@@ -959,6 +959,7 @@ async fn daemon_drain_rejects_new_rounds_accepts_answer_and_flushes_before_exit(
             .arg("--data-dir")
             .arg(&dirs.data)
             .arg("serve")
+            .env("BANZI_LOG", "info")
             .stderr(std::process::Stdio::inherit())
             .kill_on_drop(true)
             .spawn()
@@ -997,7 +998,7 @@ async fn daemon_drain_rejects_new_rounds_accepts_answer_and_flushes_before_exit(
     call(
         &mut c,
         m::SESSIONS_PROMPT,
-        json!({"session":session,"content":[{"type":"text","text":"开始"}]}),
+        json!({"session":session,"content":[{"type":"text","text":"PRIVATE_PROMPT_123"}]}),
     )
     .await;
     let attention = tokio::time::timeout(Duration::from_secs(5), async {
@@ -1042,6 +1043,51 @@ async fn daemon_drain_rejects_new_rounds_accepts_answer_and_flushes_before_exit(
         })
         .unwrap();
     assert!(events.contains("DRAIN_FINISHED"));
+    let log = std::fs::read_to_string(dirs.daemon_log()).unwrap();
+    assert!(
+        !log.contains("DRAIN_FINISHED")
+            && !log.contains("PRIVATE_PROMPT_123")
+            && !log.contains("不能开始新轮次")
+    );
+    let rows: Vec<Value> = log
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let record = |key: &str| {
+        rows.iter()
+            .find(|r| r["event"] == key)
+            .unwrap_or_else(|| panic!("缺少 {key}"))
+    };
+    assert_eq!(
+        rows.iter().filter(|r| r["event"] == "daemon.start").count(),
+        1
+    );
+    assert!(
+        rows.iter()
+            .all(|r| r["boot_id"] == record("daemon.start")["boot_id"])
+    );
+    assert_eq!(rows.last().unwrap()["event"], "daemon.stop");
+    let sent = record("prompt.submitted");
+    assert_eq!(sent["session_id"], session);
+    assert_eq!(sent["rpc_method"], m::SESSIONS_PROMPT);
+    assert!(sent["request_id"].is_u64() && sent["turn_id"].is_string());
+    assert!(rows.iter().any(|r| r["event"] == "delivery.state"
+        && r["state"] == "queued"
+        && r["delivery_id"] == sent["delivery_id"]
+        && r["request_id"] == sent["request_id"]));
+    for key in [
+        "turn.started",
+        "attention.pending",
+        "attention.resolved",
+        "turn.first_update",
+        "turn.first_text",
+        "turn.completed",
+    ] {
+        assert_eq!(record(key)["turn_id"], sent["turn_id"], "{key}");
+        assert_eq!(record(key)["session_id"], session);
+    }
+    assert!(record("turn.completed")["elapsed_ms"].is_u64());
+    assert!(record("rpc.failed")["error_code"].is_i64());
     let unresolved: i64 = store
         .conn()
         .query_row(

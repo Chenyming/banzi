@@ -88,7 +88,11 @@ async fn audit_recover_question() {
 }
 #[tokio::test]
 async fn audit_merge_recover() {
-    let h = setup(json!([{"steps":[{"type":"wait"}]}]), "worktree").await;
+    let h = setup(
+        json!([{"steps":[{"type":"wait"}]},{"steps":[{"type":"wait"}]}]),
+        "worktree",
+    )
+    .await;
     let task = create(&h, Driver::Me).await;
     let o = &h.s.orchestrator;
     let first = o.assign(me(), assign(&task)).await.unwrap();
@@ -132,6 +136,17 @@ async fn audit_merge_recover() {
     )
     .await
     .unwrap();
+    h.s.router
+        .cancel(a.session.as_ref().unwrap())
+        .await
+        .unwrap();
+    wait(&h, &task, |t| {
+        t.sessions
+            .iter()
+            .all(|s| s.turn == banzi::router::TurnState::Idle)
+    })
+    .await;
+    commit_all(&h, &a.id).await;
     let r2 = merge().await;
     let t = tree(&h, &task).await;
     r2.unwrap();
@@ -140,19 +155,11 @@ async fn audit_merge_recover() {
     let log = banzi::workspace::git::run_ok(&cwd, &["log", "-1", "--format=%B"])
         .await
         .unwrap();
-    assert!(
-        log.contains(&format!("banzi({task}/{}): 完成", a.id))
-            && log.contains("Member: dev")
-            && log.contains("Card-Version: ")
-            && log.contains("Status: done")
-    );
+    assert_eq!(log.trim(), "Commit test changes");
     let log = banzi::workspace::git::run_ok(&h.repo, &["log", "-1", "--format=%B"])
         .await
         .unwrap();
     assert!(log.contains(&format!("merge({task}/dev)")) && log.contains("Source-Commit: "));
-    // fake 的 wait 不会自行结束轮次。关闭已完成的实例，续接应复用原目录。
-    h.s.host.stop(a.session.as_ref().unwrap()).await.unwrap();
-    h.s.host.flush_session(a.session.as_ref().unwrap()).await;
     let mut next = assign(&task);
     next.continue_of = Some(a.id.clone());
     o.assign(me(), next).await.unwrap();
@@ -171,12 +178,17 @@ async fn audit_merge_recover() {
     )
     .await
     .unwrap();
-    let log = banzi::workspace::git::run_ok(&cwd, &["log", "-1", "--format=%B"])
+    h.s.router
+        .cancel(next.session.as_ref().unwrap())
         .await
         .unwrap();
-    assert!(
-        log.contains(&format!("banzi({task}/{}): 完成", next.id)) && log.contains("Status: failed")
-    );
+    wait(&h, &task, |t| {
+        t.sessions
+            .iter()
+            .all(|s| s.turn == banzi::router::TurnState::Idle)
+    })
+    .await;
+    commit_all(&h, &next.id).await;
     assert!(!tree(&h, &task).await.assignments[1].merged);
     merge().await.unwrap();
     assert!(h.repo.join("continued").exists());
@@ -237,128 +249,6 @@ async fn audit_memory_commit_error() {
     );
 }
 #[tokio::test]
-async fn audit_drain_crash() {
-    for restart in [false, true] {
-        drain_after_exit(restart).await;
-    }
-}
-async fn drain_after_exit(restart: bool) {
-    let h = setup(json!([{"steps":[{"type":"wait"}]}]), "worktree").await;
-    add_test_member(&h, "reader", "worktree");
-    let task = create(&h, Driver::Me).await;
-    let o = &h.s.orchestrator;
-    let first = o.assign(me(), assign(&task)).await.unwrap();
-    let mut b = assign(&task);
-    b.member = "reader".into();
-    b.after.push(first.assignment.clone());
-    o.assign(me(), b).await.unwrap();
-    let p = board_edit(
-        &h,
-        &task,
-        tree(&h, &task).await.board.revision,
-        "pause",
-        Value::Null,
-    )
-    .await
-    .unwrap();
-    stop_requester(&h, &task).await;
-    let interrupted = tree(&h, &task).await.board;
-    let s = if restart {
-        restart_services(&h).await
-    } else {
-        h.s.clone()
-    };
-    let o = &s.orchestrator;
-    o.recover_task_flow(me(), task.clone(), true).await.unwrap();
-    let t = tree(&h, &task).await;
-    o.report(
-        Caller::Member {
-            task: task.clone(),
-            assignment: first.assignment,
-            session: t.assignments[0].session.clone().unwrap(),
-        },
-        serde_json::from_value(json!({"status":"done","summary":"已收尾"})).unwrap(),
-    )
-    .await
-    .unwrap();
-    o.schedule().await.unwrap();
-    let end = tree(&h, &task).await;
-    assert_eq!(p.hold.as_deref(), Some("drain"));
-    assert_eq!(interrupted.hold.as_deref(), Some("interrupted"));
-    assert_eq!(t.board.hold.as_deref(), Some("drain"));
-    assert_eq!(p.drain, end.board.drain);
-    assert_eq!(end.assignments[1].state, AssignmentState::Queued);
-}
-#[tokio::test]
-async fn audit_cancel_help_during_interrupt() {
-    for resume_first in [true, false] {
-        cancel_help_in_order(resume_first).await;
-    }
-}
-async fn cancel_help_in_order(resume_first: bool) {
-    let (h, task) = interrupted_with_running_helper().await;
-    let o = &h.s.orchestrator;
-    let t = tree(&h, &task).await;
-    o.cancel_assignment(
-        me(),
-        AssignmentRef {
-            assignment: t.assignments[1].id.clone(),
-        },
-    )
-    .await
-    .unwrap();
-    let t = tree(&h, &task).await;
-    let hold = t.board.hold;
-    if resume_first {
-        o.recover_task_flow(me(), task.clone(), true).await.unwrap();
-        o.schedule().await.unwrap();
-        assert!(
-            !h.s.store
-                .conn()
-                .query_row(
-                    "SELECT delivered OR failure_reviewed FROM capability_requests",
-                    [],
-                    |r| r.get::<_, bool>(0)
-                )
-                .unwrap()
-        );
-    }
-    let t = tree(&h, &task).await;
-    let p = board_edit(&h, &task, t.board.revision, "publish", Value::Null)
-        .await
-        .unwrap();
-    if !resume_first {
-        o.recover_task_flow(me(), task.clone(), true).await.unwrap();
-    }
-    for _ in 0..4 {
-        o.schedule().await.unwrap();
-    }
-    let t = tree(&h, &task).await;
-    let again = board_edit(&h, &task, t.board.revision, "publish", Value::Null).await;
-    for _ in 0..4 {
-        o.schedule().await.unwrap();
-    }
-    let t = tree(&h, &task).await;
-    assert_eq!(hold.as_deref(), Some("failed"));
-    assert_eq!(p.hold.as_deref(), (!resume_first).then_some("interrupted"));
-    again.unwrap();
-    assert_eq!(
-        t.capability_requests[0].state,
-        CapabilityRequestState::Cancelled
-    );
-    assert_eq!(
-        h.s.store
-            .conn()
-            .query_row(
-                "select delivered,failure_reviewed from capability_requests",
-                [],
-                |r| Ok((r.get::<_, bool>(0)?, r.get::<_, bool>(1)?))
-            )
-            .unwrap(),
-        (true, true)
-    );
-}
-#[tokio::test]
 async fn audit_unanswered_after_restart() {
     let h = setup(json!([{"steps":[{"type":"wait"}]}]), "worktree").await;
     let task = create(&h, Driver::Superagent).await;
@@ -390,32 +280,6 @@ async fn audit_unanswered_after_restart() {
             .assignments[0]
             .state,
         AssignmentState::Running
-    );
-}
-#[tokio::test]
-async fn audit_old_commit_after_redo() {
-    let (h, task, cwd) = failed_commit().await;
-    let git = |args| banzi::workspace::git::run_ok(&cwd, args);
-    let mut p = tree(&h, &task).await.board;
-    p.draft[0].brief = "A2 重新执行".into();
-    let p = board_edit(&h, &task, p.revision, "save", json!(p.draft))
-        .await
-        .unwrap();
-    board_edit(&h, &task, p.revision, "publish", Value::Null)
-        .await
-        .unwrap();
-    let t = tree(&h, &task).await;
-    assert_eq!(t.assignments[1].state, AssignmentState::Running);
-    std::fs::write(cwd.join("out.txt"), "A2 改了一半").unwrap();
-    drop(restart_services(&h).await);
-    let s = restart_services(&h).await;
-    let end = s.orchestrator.status(me(), TaskRef { task }).await.unwrap();
-    assert_eq!(end.assignments[0].state, AssignmentState::Interrupted);
-    assert_eq!(end.assignments[1].state, AssignmentState::Interrupted);
-    assert!(git(&["show", "HEAD:out.txt"]).await.is_err());
-    assert_eq!(
-        std::fs::read_to_string(cwd.join("out.txt")).unwrap(),
-        "A2 改了一半"
     );
 }
 #[tokio::test]
@@ -469,27 +333,23 @@ async fn failed_commit() -> (Harness, TaskId, std::path::PathBuf) {
     let first = o.assign(me(), assign(&task)).await.unwrap();
     let a = tree(&h, &task).await.assignments.remove(0);
     let cwd = std::path::PathBuf::from(a.cwd.as_ref().unwrap());
-    let git = |args| banzi::workspace::git::run_ok(&cwd, args);
-    let dotgit = git(&["rev-parse", "--absolute-git-dir"]).await.unwrap();
-    let lock = std::path::PathBuf::from(dotgit.trim()).join("index.lock");
+    let head = banzi::workspace::git::run_ok(&cwd, &["rev-parse", "HEAD"])
+        .await
+        .unwrap();
+    let session = a.session.unwrap();
+    let card = tree(&h, &task).await.board.published.remove(0);
+    let data = json!({"task":task,"assignment":first.assignment,"branch":a.branch,"before":head.trim(),
+        "session":session,"version":card.version,"card":card.card.key,"state":"done",
+        "report":{"status":"done","summary":"A1 第一次上报"}});
     std::fs::write(cwd.join("out.txt"), "A1 已完成").unwrap();
-    std::fs::write(&lock, "busy").unwrap();
-    let r = o
-        .report(
-            Caller::Member {
-                task: task.clone(),
-                assignment: first.assignment,
-                session: a.session.unwrap(),
-            },
-            serde_json::from_value(json!({"status":"done","summary":"A1 第一次上报"})).unwrap(),
+    h.s.store
+        .conn()
+        .execute(
+            "INSERT INTO intents(kind,data,created_at) VALUES('auto_commit',?,?)",
+            rusqlite::params![data.to_string(), chrono::Utc::now().to_rfc3339()],
         )
-        .await;
-    assert!(r.is_err());
-    std::fs::remove_file(&lock).unwrap();
-    assert_eq!(
-        tree(&h, &task).await.assignments[0].state,
-        AssignmentState::Interrupted
-    );
+        .unwrap();
+    stop_requester(&h, &task).await;
 
     (h, task, cwd)
 }
@@ -525,7 +385,10 @@ async fn audit_confirm_after_two_restarts() {
         )
     };
     assert!(confirm().await.is_err());
-    banzi::workspace::worktree::auto_commit(&cwd, "人工核对")
+    banzi::workspace::git::run_ok(&cwd, &["add", "-A"])
+        .await
+        .unwrap();
+    banzi::workspace::git::run_ok(&cwd, &["commit", "-m", "人工核对"])
         .await
         .unwrap();
     confirm().await.unwrap();
@@ -579,35 +442,6 @@ async fn audit_exit_while_question_open() {
     );
 }
 #[tokio::test]
-async fn audit_superseded_question() {
-    let (h, task, q) = blocked_question().await;
-    stop_requester(&h, &task).await;
-    let p = board_edit(
-        &h,
-        &task,
-        tree(&h, &task).await.board.revision,
-        "save",
-        json!([]),
-    )
-    .await
-    .unwrap();
-    assert!(h.s.router.attention.get(&q).unwrap().resolution.is_none());
-    board_edit(&h, &task, p.revision, "publish", Value::Null)
-        .await
-        .unwrap();
-    let s = restart_services(&h).await;
-    assert_eq!(
-        s.router
-            .attention
-            .get(&q)
-            .unwrap()
-            .resolution
-            .unwrap()
-            .reason,
-        banzi::router::attention::CloseReason::Superseded
-    );
-}
-#[tokio::test]
 async fn audit_concurrent_cancel_answer() {
     let h = setup(json!([{"steps":[{"type":"wait"}]}]), "worktree").await;
     let task = create(&h, Driver::Superagent).await;
@@ -622,40 +456,42 @@ async fn audit_concurrent_cancel_answer() {
 }
 
 async fn pending_merge() -> (Harness, TaskId, AttentionId) {
-    let h = setup(json!([{"steps":[{"type":"wait"}]}]), "worktree").await;
+    let h = setup(
+        json!([{"steps":[{"type":"wait"}]},{"steps":[]},{"steps":[]},{"steps":[]}]),
+        "worktree",
+    )
+    .await;
     let task = create(&h, Driver::Superagent).await;
     let o = &h.s.orchestrator;
+    let lead = tree(&h, &task).await.task.superagent_session.unwrap();
+    h.s.router.cancel(&lead).await.unwrap();
+    wait(&h, &task, |t| t.board.edit_blocked.is_none()).await;
     let a = o.assign(me(), assign(&task)).await.unwrap();
     let t = tree(&h, &task).await;
+    let cwd = std::path::PathBuf::from(t.assignments[0].cwd.as_ref().unwrap());
+    std::fs::write(cwd.join("merge-me"), "legacy").unwrap();
     o.report(
         Caller::Member {
             task: task.clone(),
-            assignment: a.assignment,
+            assignment: a.assignment.clone(),
             session: t.assignments[0].session.clone().unwrap(),
         },
         serde_json::from_value(json!({"status":"done","summary":"完成"})).unwrap(),
     )
     .await
     .unwrap();
-    o.merge(
-        Caller::Superagent {
-            task: task.clone(),
-            session: t.task.superagent_session.unwrap(),
-        },
-        MergeParams {
-            task: Some(task.clone()),
-            members: vec![],
-        },
-    )
-    .await
-    .unwrap();
-    let q = tree(&h, &task)
+    h.s.router
+        .cancel(t.assignments[0].session.as_ref().unwrap())
         .await
-        .attention
-        .into_iter()
-        .find(|n| n.kind == AttentionKind::MergeConfirm)
-        .unwrap()
-        .id;
+        .unwrap();
+    wait(&h, &task, |t| {
+        t.sessions
+            .iter()
+            .all(|s| s.turn == banzi::router::TurnState::Idle)
+    })
+    .await;
+    commit_all(&h, &a.assignment).await;
+    let q = legacy_merge_notice(&h, &task, &a.assignment).id;
 
     (h, task, q)
 }
@@ -682,30 +518,6 @@ async fn audit_question_and_merge() {
     assert!(!t.task.recovery_available);
     audit_answer(&h, q).await.unwrap();
     assert_eq!(tree(&h, &task).await.task.state, TaskState::Running);
-}
-#[tokio::test]
-async fn audit_publish_only_exit() {
-    let h = setup(json!([{"steps":[{"type":"wait"}]}]), "worktree").await;
-    let task = create(&h, Driver::Me).await;
-    let o = &h.s.orchestrator;
-    o.assign(me(), assign(&task)).await.unwrap();
-    let p = tree(&h, &task).await.board;
-    let p = board_edit(&h, &task, p.revision, "publish_only", Value::Null)
-        .await
-        .unwrap();
-    assert_eq!(p.hold.as_deref(), Some("paused"));
-    stop_requester(&h, &task).await;
-    o.recover_task_flow(me(), task.clone(), true).await.unwrap();
-    let t = tree(&h, &task).await;
-    assert_eq!(t.board.hold.as_deref(), Some("paused"));
-    assert_eq!(t.assignments[0].state, AssignmentState::Queued);
-    board_edit(&h, &task, t.board.revision, "publish", Value::Null)
-        .await
-        .unwrap();
-    assert_eq!(
-        tree(&h, &task).await.assignments[0].state,
-        AssignmentState::Running
-    );
 }
 #[tokio::test]
 async fn audit_memory_revision() {

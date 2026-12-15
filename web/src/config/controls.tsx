@@ -383,11 +383,12 @@ export function StringListField({
           <input
             id={inputId}
             value={draft}
+            data-pending={draft.trim() ? true : undefined}
             placeholder={placeholder}
             list={suggestions?.length ? listId : undefined}
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter') {
+              if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
                 e.preventDefault()
                 addItem()
               }
@@ -474,6 +475,7 @@ export function KeyValueField({
             aria-label={`${label} 新键名`}
             placeholder={keyPlaceholder}
             value={newKey}
+            data-pending={newKey.trim() ? true : undefined}
             onChange={(e) => {
               setNewKey(e.target.value)
               setError('')
@@ -484,9 +486,10 @@ export function KeyValueField({
             aria-label={`${label} 新值`}
             placeholder={valuePlaceholder}
             value={newVal}
+            data-pending={newVal.trim() ? true : undefined}
             onChange={(e) => setNewVal(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter') {
+              if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
                 e.preventDefault()
                 add()
               }
@@ -620,12 +623,13 @@ export function AddNamedBar({
           aria-label={placeholder}
           placeholder={placeholder}
           value={name}
+          data-pending={name.trim() ? true : undefined}
           onChange={(e) => {
             setName(e.target.value)
             setError('')
           }}
           onKeyDown={(e) => {
-            if (e.key === 'Enter') {
+            if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
               e.preventDefault()
               submit()
             }

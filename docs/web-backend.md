@@ -1,14 +1,14 @@
 # banzi Web 端后端与接入架构设计
 
-> 版本：v0.6（2026-12-05，补充 W3 记忆工作台 `memory/*`、项目组技能选配/空闲同步 `skills/*` 与提示词编辑 `prompts/*` 协议扩展规划），基于 banzi v0.5.0（首版 W1+W2 对接协议 v9；会话事件模型 `banzi-05`）。
-> 已确认前提：① Web 构建产物随 banzi 二进制分发，由 daemon 提供；远程 HTTPS 可使用反向代理；② 前端代码**同仓演进**（`banzi/web/`）；③ 首版范围 **W1 + W2**（总览 + 待处理 + 会话 + 任务指挥台 + 工作区文件浏览）。
+> 2026-12-15 修订，采用[客户端协议 v25](api/README.md)。会话事件见[会话事件模型](design/banzi-05-会话事件模型.md)，任务交接见[任务看板](design/banzi-06-任务看板.md)。
+> Web 前端位于同仓的 `web/`，构建产物随 banzi 二进制分发，由 daemon 提供。远程 HTTPS 可使用反向代理。
 > 配套文档：面向 UI/UX 设计师的独立需求与原语规范见 [banzi GUI 产品需求与设计原语规范（三端合一）](gui-spec.md)。
 
 ---
 
 ## 1. 架构总览与边界原则
 
-banzi 后端已通过 `src/gateway/remote.rs` 与 `src/api/dispatch.rs` 提供完整的 **banzi 协议 over WebSocket**（当前 v21，含 JSON-RPC 2.0 文本帧、设备令牌认证、四条独立游标订阅流、16MiB 帧上限、心跳与吊销检查）。
+banzi 后端已通过 `src/gateway/remote.rs` 与 `src/api/dispatch.rs` 提供完整的 **banzi 协议 over WebSocket**（当前 v25，含 JSON-RPC 2.0 文本帧、设备令牌认证、四条独立游标订阅流、16MiB 帧上限、心跳与吊销检查）。
 
 本机浏览器直接访问 daemon，远程浏览器可通过反向代理访问同一个端口。
 
@@ -121,7 +121,7 @@ stateDiagram-v2
     [*] --> Disconnected
     Disconnected --> Connecting: connect()
     Connecting --> Handshaking: ws.onopen
-    Handshaking --> Ready: hello 成功 (protocol=9)
+    Handshaking --> Ready: hello 成功 (protocol=25)
     Handshaking --> AuthError: -32002 / 未认证 / 设备吊销
     Handshaking --> VersionMismatch: -32001 (含 client/server 版本)
     Ready --> Reconnecting: 网络断开 / 心跳超时 / 异常关闭
@@ -152,7 +152,7 @@ stateDiagram-v2
 |---|---|---|---|---|
 | `attention` | 连接 `Ready` 后常驻订阅 | 独立持久通知 `cursor` | `attention/added`、`attention/resolved` | 先 `subscribe` 并缓冲通知 → `attention/list` → 按 `id` 合并并重放缓冲 |
 | `board` | 总览页或左侧栏可见时订阅 | 全局业务事件 `seq` | `board/updated { cursor }`（≤1 次/秒） | 收到提示后防抖调用 `board/get` 更新快照 |
-| `task:<id>` | 打开对应任务指挥台时订阅，离开时 `unsubscribe` | 全局业务事件 `seq` | `tasks/updated { task, cursor }` | 收到提示后调用 `tasks/get` 刷新任务树 |
+| `task:<id>` | 打开对应任务页时订阅，离开时 `unsubscribe` | 全局业务事件 `seq` | `tasks/updated { task, cursor }` | 收到提示后调用 `tasks/get` 刷新任务树 |
 | `session:<id>` | 打开对应会话（含右侧分屏抽屉）时订阅，关闭时 `unsubscribe` | 会话内 `seq` | `sessions/event`（未合并增量）+ `sessions/turn_state`（非持久） | 先 `subscribe` 并缓冲 → `sessions/get` + `sessions/history` → 丢弃 `seq <= last_seq` 的缓冲帧，顺序应用其余增量 |
 
 > 非持久通知处理：`sessions/changed` 会自动推送给所有普通连接，用于刷新侧边栏直接对话列表和标题；打开或重连会话时，用 `sessions/get` 同步 `turn` 和 `settings`。后续设置变更随已订阅会话的 `settings_changed` 事件送达，仅合并事件中出现的字段。
@@ -165,13 +165,13 @@ stateDiagram-v2
 
 ---
 
-## 5. 首版（W1 + W2）接口映射矩阵
+## 5. Web 页面与接口映射
 
-| 模块 | 页面能力 | 对应协议方法（v9） | 备注 |
+| 模块 | 页面能力 | 对应协议方法（v25） | 备注 |
 |---|---|---|---|
-| 连接 | 握手 / 版本与能力校验 | `hello` | `protocol: 9`，`client.name: "banzi-web"` |
+| 连接 | 握手 / 版本与能力校验 | `hello` | `protocol: 25`，`client.name: "banzi-web"` |
 | 总览（W1） | 全局看板（进程数/排队/运行中/最近/项目组） | `board/get` + `subscribe("board")` | — |
-| 总览（W1） | 项目组详情与成员列表 | `teams/list`、`teams/get`、`teams/check` | `teams/check` 同时提供引擎健康状态；v8 `TeamSummary.roots` 提供工作区根目录 |
+| 总览（W1） | 项目组详情与成员列表 | `teams/list`、`teams/get`、`teams/check` | `teams/check` 同时提供引擎健康状态；`TeamSummary.roots` 提供工作区根目录 |
 | 待处理（W1） | 全局待处理列表与实时增删 | `attention/list` + `subscribe("attention")` | 覆盖 11 类 `AttentionKind` |
 | 待处理（W1） | 审批/回答/确认 | `attention/answer` | 注意参数**平铺** `{ id, option?, text?, updated_input? }`；先答生效，后到遇 `-32004` 提示“已由其他端处理” |
 | 会话（W1） | 直接对话创建/列表/重命名 | `sessions/list`、`sessions/create`、`sessions/rename` | 仅直接对话走 `sessions/create` |
@@ -179,24 +179,24 @@ stateDiagram-v2
 | 会话（W1） | 切换模型/模式/思考深度 | `sessions/set_model`、`sessions/set_mode`、`sessions/set_thinking` | 依 `SessionInfo.capabilities` 展示操作，空闲时可输入模型 ID 或思考强度，保存后对当前会话生效 |
 | 会话（W1） | 会话级接管/交回 | `sessions/take_over`、`sessions/hand_back` | — |
 | 任务（W2） | 新建/列表/详情/取消/恢复/结束/失败 | `tasks/create`、`tasks/list`、`tasks/get`、`tasks/cancel`、`tasks/recover`、`tasks/finish`、`tasks/fail` | — |
-| 任务（W2） | 驱动权切换、代分派开关 | `tasks/take_over`、`tasks/hand_over`、`tasks/set_assignment_replay` | 已移除 `tasks/approve_plan` |
-| 任务（W2） | 分派、发消息、取消分派/工具/能力请求、查结果 | `tasks/assign`、`tasks/send_message`、`tasks/cancel_assignment`、`tasks/cancel_tool`、`tasks/get_result` | `tasks/assign` 支持 `continue_of`、`review_of`、`request` |
-| 改动与文件（W2） | 成员分支 Diff 与按序合并 | `tasks/diff`、`tasks/merge` | 合并失败停住不回滚，前端清晰展示失败位置 |
+| 任务（W2） | 驱动方与成员会话策略 | `tasks/take_over`、`tasks/hand_over`、`tasks/set_session_policy` | 切换后保留待派卡 |
+| 任务看板（W2） | 单卡派发、排队编辑、取消、查结果 | `tasks/assign`、`tasks/update_card_brief`、`tasks/cancel_assignment`、`tasks/cancel_tool`、`tasks/get_result` | 关联委派使用 `request_id`。编辑使用 `board.revision` |
+| 改动与文件（W2） | 分支、源码快照、手动提交与按序合并 | `tasks/diff`、`tasks/worktree_changes`、`tasks/create_snapshot`、`tasks/snapshots`、`tasks/commit_worktree`、`tasks/merge` | 提交前预览并校验范围 |
 | 改动与文件（W2） | 工作区浏览、文件读取 | `workspace/browse`、`files/read` | `files/read` 默认 64KiB 分段续读（已移除 `PLAN.md` 与 `tasks/shared_write`） |
-| 时间线（W2） | 任务业务事件轨迹 | `tasks/trace` | 含分派参数、代分派依据、能力请求状态变化 |
+| 时间线（W2） | 任务业务事件轨迹 | `tasks/trace` | 来源、派发人、执行成员、委派与报告 |
 
 ---
 
-## 6. 工作区文件浏览与协议 v8 目标升级方案（已定稿）
+## 6. 工作区文件浏览和会话元数据
 
-为避免多次零碎升协议版本（`AGENTS.md` 规定线上格式变更同步更新 `docs/api/` 并提升 `PROTOCOL_VERSION`，不做旧版兼容层），将工作区文件浏览与 Web/多端所需元数据统一纳入 **banzi 协议 v8**（不改动 SQLite schema）。
+任务页从 `tasks/get` 读取看板、委派和会话。工作台通过 `task_dir` 浏览任务目录，使用会话的 `cwd` 定位执行成员的工作目录。
 
-### 6.1 协议 v8 已定稿变更清单
+### 6.1 文件与会话字段
 
-| # | 涉及位置 | 协议 v8 定稿设计 | 解决的问题 |
+| # | 涉及位置 | 当前设计 | 解决的问题 |
 |---|---|---|---|
 | 1 | `TeamSummary`（`src/api/types.rs`、`dispatch.rs`） | 新增 `roots: Vec<{ name, path }>`（返回 `expand_tilde` 后的规范化路径） | Web / App 打开「工作区文件」时可直接列出项目组全部登记根目录 |
-| 2 | `TaskInfo`（`src/orchestrator/ops.rs`、`db.rs`） | 新增 `task_dir: String`、`plan_path: String`（由 `dirs.task(team, task)` / `dirs.task_plan(team, task)` 实时计算） | 任务刚创建、尚无分派时即可直接打开任务「文件」Tab 浏览共享目录与 `PLAN.md` |
+| 2 | `TaskInfo`（`src/orchestrator/ops.rs`、`db.rs`） | `task_dir: String` 指向任务目录 | 任务刚创建时也能从工作台浏览文件。上报产物相对于 `artifacts/` 解析。 |
 | 3 | `files.rs::allowed()` 回归校验（`src/api/files.rs`） | 经核对 `src/paths.rs:109-113`，worktree 位于 `dirs.task(team, task)/worktrees/<instance>`，**已在现有 `dirs.team(id)/tasks` 白名单内**（且经 `canonicalize` 防符号链接逃逸）；无需新增额外目录规则，已覆盖 worktree 文件读取、目录浏览和越界链接拒绝。前端通过 `SessionInfo.cwd` 或 `<task_dir>/worktrees/<instance>` 定位成员 worktree | 成员会话工具卡可预览 worktree 文件。`report.artifacts` 仍引用任务目录直属、以成员名加点开头的产出文件 |
 | 4 | `workspace/browse`（`src/api/files.rs`） | `entries` 新增可选 `size?: u64`（仅在 `kind.is_file()` 时填充，目录与符号链接省略）；扫描目录超过 2000 项时停止扫描、对已扫描的 2000 项按名称排序并返回 `truncated: true`，不再直接报 `-32006`（注：为避免超大目录全量遍历，截断发生在文件系统枚举序而非严格字典序前 2000 项） | 点开文件前即可展示体积；浏览 `node_modules` 等超大目录不再报错中断 |
 | 5 | `files/read`（`src/api/files.rs`） | 将 `limit` 下限由 `1` 调整为 `4`（`clamp(4, 1024 * 1024)`）；当 `truncated == true` 且尾部 `Utf8Error::error_len().is_none()`（切在多字节 UTF-8 字符中间）时，向前回退 1–3 字节至 `valid_up_to()` 再计算 `next_offset`（若 `valid_up_to() == 0` 仍报 `-32602` 防零步进死循环）；真二进制/非法 UTF-8 仍返回 `-32602` | 彻底消除大中文文档/代码按 64KiB 分段续读时的误报，同时避免极小 `limit` 导致续读卡死 |
@@ -235,7 +235,7 @@ stateDiagram-v2
    - `gateway/remote.rs` 单连接顺序分发 `handle_frame`，前端对 `workspace/browse`、`files/read`、`tasks/diff` 限制同页并发 ≤ 3，确保不阻塞审批与发送消息。
 ---
 
-### 6.3 协议 v9 增量
+### 6.3 项目组、审批及派发会话
 
 项目组根目录可包含 `setup_hook`。审批卡使用 `payload.proposed_diff` 展示拟改动，提问卡根据 `options` 中的 `id`、`label`、可选 `desc` 呈现备选项。点击一项即提交其 ID。任务的 `superagent_session` 在任务获准启动时可用，手动模式保持该会话在线。
 
@@ -270,7 +270,7 @@ banzi/
 
 ### 8.1 零成本 `fake` 环境联调
 
-开发期不依赖真实模型：直接启动仓库已有的 `fake` daemon（详见 `docs/api/06-fake.md`），通过 `vite.config.ts` 将 `/ws` 代理到本机 `127.0.0.1:<fake_port>`，即可在毫秒级响应下覆盖全部编排流、11 类待处理项、能力请求、合并失败、熔断与断线续传。
+使用 [fake 成员](api/06-fake.md) 和隔离的 daemon 验证 Web。运行 `npm --prefix web run test:e2e` 覆盖成员投卡、修改说明、指定执行人、上报和来源会话收到结果，以及菜单关闭、导航折叠、详情宽度与窄屏布局。独立配置编辑器用 `npm --prefix web run test:config` 验证。
 
 ### 8.2 分阶段验收标准
 
@@ -281,6 +281,6 @@ banzi/
   4. 会话页完整渲染 `banzi-05` 全部事件类型（含历史合并 `origin` 还原）、支持取消、接管/交回、模型/模式/思考深度切换。
 - **W2 验收**：
   1. 任务 4-Tab 指挥台（状态 / 时间线 / 改动 / 文件）+ 右侧可折叠会话分屏完整可用。
-  2. 支持我驱动发起任务、分派（含续接/审查/关联能力请求）、发消息、取消、计划审批、代分派开关、按序合并与任务终结。
+  2. 验证手动派发、关联委派、同成员排队、修改执行说明、回传、发消息、取消、手动提交和任务结束。
   3. 工作区文件浏览完整可用：支持在项目组登记根目录、任务共享目录与成员 worktree（只读）间切换、懒加载目录树（含文件大小与超 2000 项 `truncated` 提示）、64KiB 分段续读（含中文多字节边界）、二进制文件占位提示，以及从会话/工具卡路径一键跳转预览。
   4. 反向代理（Nginx/Caddy）实测通过：HTTPS 页面 + WSS `/ws` + Origin 校验 + 长连接 30 分钟空闲不中断。

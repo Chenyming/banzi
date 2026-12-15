@@ -520,7 +520,10 @@ impl External {
         }
     }
 
-    fn command(&self) -> Result<tokio::process::Command> {
+    async fn command(
+        &self,
+        env: Option<&BTreeMap<String, String>>,
+    ) -> Result<tokio::process::Command> {
         if self.kind == AdapterKind::Pi {
             if self.command.is_some() {
                 return Err(Error::Config(
@@ -532,12 +535,12 @@ impl External {
                     "内置 Pi 引擎的 args 仅支持 --no-permissions".into(),
                 ));
             }
-            let mut command = tokio::process::Command::new(std::env::current_exe()?);
-            if let Some(data) = &self.data_dir {
-                command.arg("--data-dir").arg(std::path::absolute(data)?);
-            }
-            command.arg("pi").args(&self.args);
-            return Ok(command);
+            let data = self
+                .data_dir
+                .clone()
+                .or_else(|| env?.get(crate::paths::ENV_DATA_DIR).map(Into::into));
+            let dirs = crate::paths::Dirs::resolve(None, data);
+            return super::pi_runtime::adapter_command(&dirs, &self.args).await;
         }
         let program = self
             .command
@@ -556,6 +559,7 @@ impl External {
     }
 
     async fn initialize(&self, link: &Link) -> Result<Handshake> {
+        let started = std::time::Instant::now();
         let result = link
             .request(
                 "initialize",
@@ -563,11 +567,7 @@ impl External {
                     "protocol_version": ADAPTER_PROTOCOL_VERSION,
                     "host": { "name": "banzi", "version": env!("CARGO_PKG_VERSION") },
                 }),
-                if self.kind == AdapterKind::Pi {
-                    START_TIMEOUT
-                } else {
-                    HANDSHAKE_TIMEOUT
-                },
+                HANDSHAKE_TIMEOUT,
             )
             .await?;
         let result: InitializeResult = serde_json::from_value(result).map_err(|error| {
@@ -589,13 +589,14 @@ impl External {
             .handshake
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(handshake.clone());
+        tracing::debug!(adapter = ?self.kind, elapsed = ?started.elapsed(), "适配器握手完成");
         Ok(handshake)
     }
 
     /// 探测:启动、`initialize`、`shutdown`。不建会话。
     async fn probe(&self) -> Result<Handshake> {
         let mut process = spawn(Launch {
-            command: self.command()?,
+            command: self.command(None).await?,
             cwd: None,
             env: None,
             stderr_log: None,
@@ -651,7 +652,7 @@ impl EngineAdapter for External {
 
     async fn list_models(&self, query: &ModelQuery) -> Result<Vec<ModelInfo>> {
         let mut process = spawn(Launch {
-            command: self.command()?,
+            command: self.command(None).await?,
             cwd: None,
             env: None,
             stderr_log: None,
@@ -694,7 +695,7 @@ impl EngineAdapter for External {
         events: mpsc::UnboundedSender<EngineEvent>,
     ) -> Result<Box<dyn EngineSession>> {
         let process = spawn(Launch {
-            command: self.command()?,
+            command: self.command(Some(&spec.env)).await?,
             cwd: Some(&spec.cwd),
             env: Some(&spec.env),
             stderr_log: spec.stderr_log.as_deref(),

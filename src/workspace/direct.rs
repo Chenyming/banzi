@@ -2,7 +2,7 @@
 use super::git;
 use crate::error::Result;
 use std::path::{Path, PathBuf};
-struct IndexFile(PathBuf);
+pub(super) struct IndexFile(PathBuf);
 impl Drop for IndexFile {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.0);
@@ -16,22 +16,8 @@ pub async fn checkpoint(root: &Path, scratch: &Path) -> Result<Option<String>> {
     {
         return Ok(None);
     }
-    let tmp = scratch;
-    std::fs::create_dir_all(tmp)?;
-    let stamp = chrono::Utc::now().timestamp_micros();
-    let mut random = [0u8; 8];
-    getrandom::fill(&mut random)
-        .map_err(|e| crate::Error::Other(anyhow::anyhow!("随机数失败:{e}")))?;
-    let unique = format!(
-        "{stamp}-{}-{:016x}",
-        std::process::id(),
-        u64::from_le_bytes(random)
-    );
-    let index = IndexFile(tmp.join(format!("{unique}.index")));
-    let env = vec![(
-        "GIT_INDEX_FILE".into(),
-        index.0.to_string_lossy().into_owned(),
-    )];
+    let (index, unique) = IndexFile::create(scratch)?;
+    let env = index.env();
     git::run_env(root, &["read-tree", "--empty"], &env).await?;
     git::run_env(root, &["add", "-A", "--", "."], &env).await?;
     let tree = git::run_env(root, &["write-tree"], &env)
@@ -48,6 +34,27 @@ pub async fn checkpoint(root: &Path, scratch: &Path) -> Result<Option<String>> {
     )
     .await?;
     Ok(Some(tree))
+}
+impl IndexFile {
+    pub(super) fn create(tmp: &Path) -> Result<(Self, String)> {
+        std::fs::create_dir_all(tmp)?;
+        let stamp = chrono::Utc::now().timestamp_micros();
+        let mut random = [0u8; 8];
+        getrandom::fill(&mut random)
+            .map_err(|e| crate::Error::Other(anyhow::anyhow!("随机数失败:{e}")))?;
+        let unique = format!(
+            "{stamp}-{}-{:016x}",
+            std::process::id(),
+            u64::from_le_bytes(random)
+        );
+        Ok((Self(tmp.join(format!("{unique}.index"))), unique))
+    }
+    pub(super) fn env(&self) -> Vec<(String, String)> {
+        vec![(
+            "GIT_INDEX_FILE".into(),
+            self.0.to_string_lossy().into_owned(),
+        )]
+    }
 }
 pub async fn diff(root: &Path, start: &str, end: &str) -> Result<String> {
     for tree in [start, end] {

@@ -44,6 +44,13 @@ export function AttentionCard({ item, actions, inline = false }: { item: Attenti
   const connected = useData(s => s.connection.phase === 'ready')
   const [kind, Icon, tone] = attentionKinds[item.kind] ?? [item.kind, AlertTriangle, 'warning']
   const payload = item.payload ?? {}
+  const member = useData(s => {
+    const tree = item.task && (s.tasks[item.task] ?? s.board?.running.find(t => t.task.id === item.task))
+    const assignment = item.assignment ?? payload.assignment
+    return (tree && tree.assignments.find(a => a.id === assignment)?.member)
+      || (item.session && (s.sessions[item.session]?.info?.member ?? s.direct[item.session]?.member))
+      || (typeof payload.member === 'string' ? payload.member : undefined)
+  })
   const action = payload.action as { command?: string; path?: string } | undefined
   const rawPath = payload.path ?? action?.path
   const path = typeof rawPath === 'string' ? rawPath : undefined
@@ -114,7 +121,7 @@ export function AttentionCard({ item, actions, inline = false }: { item: Attenti
     <button type="button" className="attention-header" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
       <span className="attention-icon"><Icon size={17} /></span>
       <span className="attention-main">
-        <span className="attention-context mono">{item.team ?? '全局'}{item.task && ` / ${item.task}`}{item.assignment && ` / ${item.assignment}`}</span>
+        <span className="attention-context mono">{item.team ?? '全局'}{item.task && ` / ${item.task}`}{item.assignment && ` / ${item.assignment}`}{member && ` / ${member}`}</span>
         <strong>{item.title}</strong>
         {typeof command === 'string' && !expanded && <code className="ellipsis">{command}</code>}
       </span>
@@ -130,7 +137,7 @@ export function AttentionCard({ item, actions, inline = false }: { item: Attenti
       {reason && <p>{reason}</p>}
       {payload.processing === true && <p role="status">处理中…</p>}
       {!resolved && typeof payload.last_error === 'string' && <p role="alert">{payload.last_error}</p>}
-      {!resolved && item.kind === 'task_waiting' && item.task && <Button onClick={() => actions.openPlan(item.task!)}>查看任务编排</Button>}
+      {!resolved && item.kind === 'task_waiting' && item.task && <Button onClick={() => actions.openPlan(item.task!)}>查看任务看板</Button>}
       {path && (['access_request', 'memory_proposal'].includes(item.kind) ? <code>{path}</code> : <PathChip path={path} open={value => void previewFile(value)} />)}
       {item.kind === 'memory_proposal' && <>
         {typeof payload.diff === 'string' && <pre className="payload diff-preview">{payload.diff}</pre>}
@@ -139,7 +146,7 @@ export function AttentionCard({ item, actions, inline = false }: { item: Attenti
       {item.kind === 'merge_confirm' && mergeOrder.length > 0 && <ol className="merge-order">
         {mergeOrder.map((assignment, index) => <li key={index}><code>{display(assignment)}</code></li>)}
       </ol>}
-      {item.kind === 'access_request' && <div className="muted">在服务器的 Team TOML 中登记该目录后生效。</div>}
+      {item.kind === 'access_request' && <div className="muted">请在 banzi config 登记外部目录并授权给成员，保存后重载配置。</div>}
       {payload.unknown_effects === true && <div className="problem">此前执行可能留下未知副作用，请核对现场。</div>}
       {item.kind === 'merge_confirm' && item.task && <Button onClick={() => actions.openChanges(item.task!)}><FileDiff size={15} />查看改动</Button>}
       {proposed.length > 0 && <div className="stack"><strong>拟改动</strong>{proposed.map((file, index) => <div key={`${file.path}:${index}`}>

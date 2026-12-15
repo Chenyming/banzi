@@ -470,9 +470,17 @@ cargo build --locked --release
 
 构建脚本按 Cargo 的目标平台选取运行时。macOS 使用 nodejs.org 的 arm64 发行包，Linux 使用 Docker 官方 Node Alpine 镜像中固定摘要的 amd64 文件层。搜索工具取自各自项目的 GitHub Release。构建机直接通过 HTTPS 获取并校验 SHA-256。下载缓存在仓库 `tmp/pi-downloads/`，离线构建前可从已成功构建的机器复制。交叉编译命令见 [README](../README.md#x86_64-linux-静态版)。
 
+构建时合并 TypeBox、OpenAI、Anthropic 和 Mistral 的 SDK 入口，保留 Pi SDK 的动态加载路径、运行资源和许可证。运行包只提供内置适配器使用的依赖和 Node.js 默认解析条件。开发所用的源文件和类型信息由 `npm ci` 安装在构建机。
+
 将目标平台的 `banzi` 复制到部署机，按第 3.2 节登记引擎并配置模型凭据。替换旧版二进制后，先重启 daemon 以加载新版程序。以后只改配置时执行 `banzi reload`，并用 `banzi teams check` 检查运行中 daemon 的 SDK 版本和握手。原有显式启动 Node 脚本的 `external` 配置仍可运行。切换到内置版时把 `adapter` 改成 `"pi"`，移除旧的 `command` 和 JS 入口参数。
 
-首次使用时，`banzi pi` 将运行包原子发布到 `<数据目录>/runtime/pi/<SHA-256>/`。数据目录需要可写且允许执行程序。同一版本的多个实例共享运行包，实例 home 和模型凭据按第 5.4 节管理。升级后新进程使用新摘要的目录。停止使用旧版本的所有 Pi 实例后可以删除旧摘要目录。
+首次使用或摘要变化时，`banzi serve` 在命令行等待内置 Pi 安装与自检，完成启动恢复后才开放本地 socket 和 Web 服务。宿主给单次安装 15 分钟，覆盖等锁、清理残留、解包、校验和原子发布。适配器启动后另计 10 秒 `initialize` 时限。直接运行 `banzi pi` 也能独立安装。
+
+- **看进度**　默认标准错误实时显示等锁、清理、解包文件数与耗时、发布和启动适配器。若安装进程连续 10 秒没有新日志，宿主会报告累计等待时间。用 `BANZI_LOG=debug banzi serve` 查看锁等待、缓存复用和握手耗时。Web 不承担安装进度展示。
+- **中断启动**　自检期间按 Ctrl+C 或向 daemon 发送 `SIGTERM` 会一并终止安装子进程。下次启动的持锁进程会清理上次留下的 `.installing/`。
+- **处理损坏**　发布与复用时检查关键文件及权限。若提示缓存不完整，停止使用该版本的进程，将日志指定的 `<数据目录>/runtime/pi/<SHA-256>/` 移出缓存，再启动。无需删除其他摘要目录或安装锁。详见[冷启动复测](reviews/2026-12-13-pi-cold-start.md)。
+
+数据目录需要可写且允许执行程序。同一版本的多个实例共享运行包，实例 home 和模型凭据按第 5.4 节管理。升级后新进程使用新摘要的目录。停止使用旧版本的所有 Pi 实例后可以删除旧摘要目录。
 
 `banzi pi` 通过标准输入输出收发协议帧，日志写到标准错误。开发时可用以下命令测试：
 
@@ -526,7 +534,7 @@ x86_64 Linux 发布文件已在 Alpine 3.25、Debian 12 和仅放入 `banzi` 的
    ```
 2. 接入 banzi daemon 的真实场景验收（结果回填 `banzi-03` 第 13.8 节，脱敏录制归档至 `tests/fixtures/pi/0.76.0/`）：
    - **直接对话**：`read`/`grep`/`ls` 免打扰，`edit`/`bash` 触发审批；
-   - **worktree 成员分派**：自动放行工作区内编辑与登记命令，拦截 `git push` 与 `AGENTS.md`/`CLAUDE.md` 修改，调用 `report` 完成分派并自动提交；
+   - **worktree 成员分派**：自动放行工作区内编辑与登记命令，拦截 `git push` 与 `AGENTS.md`/`CLAUDE.md` 修改，调用 `report_task` 完成分派，保留工作树供用户手动提交；
    - **superagent 位置**：`deny_actions` 禁用 `edit`/`write`/`bash`，仅凭 banzi 编排工具完成 `get_team` → `assign` → 唤醒 → `finish_task`；
    - **续接与恢复**：关闭进程后按 `session_id` 恢复上下文并回忆口令；
    - **技能隔离**：在用户全局 `~/.pi/agent/skills` 与仓库 `.pi/skills` 放置 canary 技能，确认 `skill_dirs` 未包含时模型不可见。

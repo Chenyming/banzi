@@ -275,6 +275,7 @@ impl Orchestrator {
                             return Ok(false);
                         }
                     }
+                    "worktree_commit" => return self.check_manual_commit(&task,intent,&data).await,
                     "auto_commit" if data.get("report").is_some() => return self.check_commit(&task,intent,&data,false).await,
                     _ => return Ok(false),
                 }
@@ -350,7 +351,7 @@ impl Orchestrator {
                         .is_none()
                 {
                     return Err(Error::FreshSessionRequired(format!(
-                        "{} 无法恢复原会话，请核对工作树后选择允许新会话或重排",
+                        "{} 无法恢复原会话，请核对工作树后选择允许新会话",
                         a.member
                     )));
                 }
@@ -374,7 +375,7 @@ impl Orchestrator {
             if revision!=board.revision {return Err(Error::InvalidState("恢复期间任务板已更新".into()));}
             if tx.execute("UPDATE tasks SET recovery_pending=0,state=?,wait_reason=?,updated_at=? WHERE id=? AND state=?",params![name(&target)?,reason,chrono::Utc::now().to_rfc3339(),seq,name(&task.state)?])?!=1{return Err(Error::InvalidState("任务状态已变化".into()));}
             if interrupted {
-                tx.execute("UPDATE task_boards SET hold=manual_hold,reason=manual_reason,revision=revision+1 WHERE task_id=? AND hold='interrupted'",[seq])?;
+                tx.execute("UPDATE task_boards SET hold=NULL,reason=NULL,revision=revision+1 WHERE task_id=? AND hold='interrupted'",[seq])?;
             }
             for a in &interrupted_ids {
                 let changed=tx.execute("UPDATE assignments SET state='queued',ended_at=NULL,started_at=NULL,allow_fresh=?,wait_reason=NULL WHERE id=? AND state='interrupted' AND EXISTS(SELECT 1 FROM board_cards WHERE current=1 AND assignment_id=assignments.id)",params![allow_fresh,id(a.id.as_str(),"a_")?])?;

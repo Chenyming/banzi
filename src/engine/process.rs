@@ -27,6 +27,23 @@ pub(crate) fn kill_process_group(pid: u32) {
     }
 }
 
+#[cfg(target_os = "linux")]
+pub(super) fn kill_on_parent_exit(command: &mut Command) {
+    let parent = std::process::id();
+    // SAFETY: fork 后只使用异步信号安全的系统调用，覆盖设置死亡信号前父进程退出的窗口。
+    unsafe {
+        command.pre_exec(move || {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if libc::getppid() as u32 != parent {
+                return Err(io::Error::from_raw_os_error(libc::ESRCH));
+            }
+            Ok(())
+        });
+    }
+}
+
 pub(super) struct ManagedProcess {
     pub child: Child,
     pub pid: u32,
@@ -49,21 +66,7 @@ impl ManagedProcess {
             .kill_on_drop(true)
             .process_group(0);
         #[cfg(target_os = "linux")]
-        {
-            let parent = std::process::id();
-            // SAFETY: fork 后只使用异步信号安全的系统调用，覆盖设置死亡信号前父进程退出的窗口。
-            unsafe {
-                command.pre_exec(move || {
-                    if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) < 0 {
-                        return Err(io::Error::last_os_error());
-                    }
-                    if libc::getppid() as u32 != parent {
-                        return Err(io::Error::from_raw_os_error(libc::ESRCH));
-                    }
-                    Ok(())
-                });
-            }
-        }
+        kill_on_parent_exit(&mut command);
         let mut child = command.spawn()?;
         let pid = child
             .id()

@@ -1,9 +1,10 @@
-import { Bell, ChevronDown, ChevronRight, CircleAlert, Command, FolderCode, LayoutGrid, Menu, MessageSquare, Monitor, Plus, Search, Settings, X } from 'lucide-react'
+import { BookOpen, Bell, ChevronDown, ChevronRight, CircleAlert, Command, FolderCode, LayoutGrid, Menu, MessageSquare, Monitor, PanelLeftClose, PanelLeftOpen, Plus, Search, Settings, X } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Toaster } from 'sonner'
 import { AttentionList } from './components/attention'
 import type { AttentionActions } from './components/attention'
 import { FileReader } from './components/files'
+import { MemoryInbox } from './components/team-settings'
 import { SessionPanel } from './components/session'
 import { Blank, Button, IconButton, Modal, Picker, Problem, Status } from './components/ui'
 import type { Task } from './protocol/types'
@@ -14,7 +15,7 @@ import { Brand, Login } from './pages/login'
 import { TaskPage, taskTabs } from './pages/task'
 import type { TaskTab } from './pages/task'
 
-type Page = 'board' | 'team' | 'task' | 'direct' | 'files' | 'nav'
+type Page = 'board' | 'team' | 'task' | 'direct' | 'files' | 'memory' | 'nav'
 interface Route { page: Page; id?: string; tab?: TaskTab; detail?: string }
 type Theme = 'system' | 'light' | 'dark'
 const themes = [{ value: 'system', label: '跟随系统' }, { value: 'light', label: 'One Light' }, { value: 'dark', label: 'One Dark' }]
@@ -22,8 +23,8 @@ const themes = [{ value: 'system', label: '跟随系统' }, { value: 'light', la
 function readRoute(): Route {
   try {
     const [page, id, tab, detail] = location.hash.slice(1).split('/').filter(Boolean).map(decodeURIComponent)
-    if (page === 'task' && id) return { page, id, tab: taskTabs.find(([key]) => key === tab)?.[0] ?? 'summary', detail }
-    if (page === 'team' && id || page === 'direct' || page === 'files' || page === 'nav') return { page, id }
+    if (page === 'task' && id) return { page, id, tab: tab === 'files' ? 'agents' : taskTabs.find(([key]) => key === tab)?.[0] ?? 'summary', detail }
+    if (page === 'team' && id || page === 'direct' || page === 'files' || page === 'memory' || page === 'nav') return { page, id }
   } catch { /* 无效的页面路径回到总览。 */ }
   return { page: 'board' }
 }
@@ -75,9 +76,9 @@ function useTheme() {
   return { theme, setTheme, resolved }
 }
 
-function Sidebar({ route, go, newSession, settings, theme, setTheme }: {
+function Sidebar({ route, go, newSession, settings, theme, setTheme, collapsed, toggle }: {
   route: Route; go: (route: Route) => void; newSession: () => void; settings: () => void
-  theme: Theme; setTheme: (theme: Theme) => void
+  theme: Theme; setTheme: (theme: Theme) => void; collapsed: boolean; toggle: () => void
 }) {
   const board = useData(s => s.board)
   const status = useData(s => s.connection)
@@ -92,17 +93,22 @@ function Sidebar({ route, go, newSession, settings, theme, setTheme }: {
     .filter((task, index, list) => list.findIndex(other => other.id === task.id) === index)
   const direct = Object.values(directs).sort((a, b) => b.updated_at.localeCompare(a.updated_at))
   return <aside className="sidebar" aria-label="主导航">
-    <div className="sidebar-brand row spread"><button type="button" className="plain" onClick={() => go({ page: 'board' })}><Brand /></button>
-      {board && <span className="badge muted mono">运行实例 {board.agents_running}</span>}</div>
+    <div className="sidebar-brand row spread">
+      <button type="button" className="plain" onClick={() => go({ page: 'board' })}><Brand /></button>
+      <IconButton className="sidebar-toggle" label={collapsed ? '展开侧边栏' : '收起侧边栏'}
+        aria-expanded={!collapsed} onClick={toggle}>{collapsed ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}</IconButton>
+    </div>
     <div className="sidebar-scroll stack">
       <nav className="stack nav-main">
         <button type="button" className="nav-row" aria-current={route.page === 'board' ? 'page' : undefined} onClick={() => go({ page: 'board' })}>
           <LayoutGrid size={17} /><span>总览</span>{count > 0 && <span className="count has-count right">{count}</span>}</button>
         <button type="button" className="nav-row" aria-current={route.page === 'files' ? 'page' : undefined} onClick={() => go({ page: 'files' })}>
           <FolderCode size={17} /><span>工作区文件</span></button>
+        <button type="button" className="nav-row" aria-current={route.page === 'memory' ? 'page' : undefined} onClick={() => go({ page: 'memory' })}>
+          <BookOpen size={17} /><span>记忆审核</span></button>
       </nav>
       <section className="stack sidebar-section">
-        <h2>Teams</h2>
+        <h2>项目组</h2>
         {teams.map(team => {
           const tasks = all.filter(item => item.team === team.name)
           return <div className="sidebar-team" key={team.name}>
@@ -133,6 +139,7 @@ function Sidebar({ route, go, newSession, settings, theme, setTheme }: {
         {status.hello && <div className="row wrap mono muted small">
           <span>banzi {status.hello.version}</span><span>协议 v{status.hello.protocol}</span>
         </div>}</div>
+      {board && <span className="muted mono small">运行实例 {board.agents_running}</span>}
       <div className="row spread">
         <div className="theme-picker row"><Monitor size={15} /><Picker label="主题" options={themes} value={theme} change={value => setTheme(value as Theme)} /></div>
         <IconButton label="连接设置" onClick={settings}><Settings size={17} /></IconButton>
@@ -148,7 +155,7 @@ function QuickSearch({ close, go }: { close: () => void; go: (route: Route) => v
   const direct = useData(s => s.direct)
   const tasks = [...(board?.running.map(item => item.task) ?? []), ...(board?.queued ?? []), ...(board?.recent ?? [])]
   const entries: { label: string; sub: string; route: Route }[] = [
-    ...teams.map(team => ({ label: team.name, sub: 'Team', route: { page: 'team', id: team.name } as Route })),
+    ...teams.map(team => ({ label: team.name, sub: '项目组', route: { page: 'team', id: team.name } as Route })),
     ...tasks.map(task => ({ label: task.title, sub: `${task.team} / ${task.id}`, route: { page: 'task', id: task.id, tab: 'summary' } as Route })),
     ...Object.values(direct).map(session => ({ label: session.title, sub: `${session.team} / ${session.member}`, route: { page: 'direct', id: session.id } as Route })),
     { label: '工作区文件', sub: '文件', route: { page: 'files' } },
@@ -188,6 +195,12 @@ function ConnectionNotice({ settings }: { settings: () => void }) {
 
 function Workbench({ theme, setTheme }: { theme: Theme; setTheme: (theme: Theme) => void }) {
   const [locationRoute, go] = useRoute()
+  const [collapsed, setCollapsed] = useState(() => {
+    try { return localStorage.getItem('banzi.sidebarCollapsed') === 'true' } catch { return false }
+  })
+  useEffect(() => {
+    try { localStorage.setItem('banzi.sidebarCollapsed', String(collapsed)) } catch { /* 当前页仍可折叠。 */ }
+  }, [collapsed])
   const [previousPage, setPreviousPage] = useState<Route>({ page: 'board' })
   const viewingNav = locationRoute.page === 'nav'
   const route = viewingNav ? previousPage : locationRoute
@@ -221,7 +234,7 @@ function Workbench({ theme, setTheme }: { theme: Theme; setTheme: (theme: Theme)
   const openFile = useCallback((path: string) => setFile(path), [])
   const actions = useMemo<AttentionActions>(() => ({
     openFile,
-    openPlan: id => { setInbox(false); go({ page: 'task', id, tab: 'summary' }) },
+    openPlan: id => { setInbox(false); go({ page: 'task', id, tab: 'plan' }) },
     openChanges: id => { setInbox(false); go({ page: 'task', id, tab: 'changes' }) },
     assignRequest: (id, request) => { setInbox(false); setRequest(request); go({ page: 'task', id, tab: 'summary' }) },
   }), [go, openFile])
@@ -229,9 +242,10 @@ function Workbench({ theme, setTheme }: { theme: Theme; setTheme: (theme: Theme)
   const openTask = (id: string, detail?: string) => go({ page: 'task', id, tab: detail ? 'agents' : 'summary', detail })
   const nav = <IconButton className="mobile-nav" label="打开导航" onClick={() => { setPreviousPage(route); go({ page: 'nav' }) }}><Menu size={20} /></IconButton>
 
-  return <div className={`app-shell ${viewingNav ? 'show-nav' : ''}`}>
+  return <div className={`app-shell ${viewingNav ? 'show-nav' : ''}`} data-sidebar-collapsed={collapsed}>
     <Sidebar route={route} go={go} newSession={() => setNewSession(true)}
-      settings={() => setSettings(true)} theme={theme} setTheme={setTheme} />
+      settings={() => setSettings(true)} theme={theme} setTheme={setTheme}
+      collapsed={collapsed} toggle={() => setCollapsed(value => !value)} />
     <main className="stage" id="main">
       <div className="stage-toolbar row spread">
         <span className="stage-context row min-zero"><span className="toolbar-status"><Status state={ready ? 'connected' : 'disconnected'} compact /></span>
@@ -246,11 +260,23 @@ function Workbench({ theme, setTheme }: { theme: Theme; setTheme: (theme: Theme)
       {route.page === 'team' && (activeTeam ? <TeamPage key={activeTeam.name} team={activeTeam} nav={nav} back={() => go({ page: 'board' })}
         actions={actions} taskPage={openTask} create={() => setCreateTask({ team: activeTeam.name })} files={() => go({ page: 'files', id: activeTeam.name })} />
         : <><header className="page-header"><div className="row">{nav}<h1>{route.id}</h1></div></header><div className="page-body">
-          <Problem message={teamError} /><Blank>等待加载 Team 配置，或该 Team 已从配置中移除。</Blank></div></>)}
+          <Problem message={teamError} /><Blank>等待加载项目组配置，或该项目组已从配置中移除。</Blank></div></>)}
       {route.page === 'task' && <TaskPage key={route.id} id={route.id!} tab={route.tab ?? 'summary'}
         session={route.tab === 'agents' ? route.detail : undefined} branch={route.tab === 'changes' ? route.detail : undefined}
         pendingRequest={request} clearRequest={() => setRequest(undefined)} nav={nav} teamPage={openTeam} actions={actions}
         navigate={(tab, detail) => go({ page: 'task', id: route.id, tab, detail }, route.tab === tab)} />}
+      {route.page === 'memory' && <>
+        <header className="page-header"><div className="row wrap">{nav}<h1>记忆审核</h1></div>
+          {!!teams.length && <Picker label="按项目组筛选" value={activeTeam?.name ?? '*'}
+            options={[{ value: '*', label: '全部项目组' }, ...teams.map(t => ({ value: t.name, label: t.name }))]}
+            change={id => go({ page: 'memory', id: id === '*' ? undefined : id })} />}</header>
+        <div className="page-body stack">
+          <p className="muted">草稿需由你审核归档后才会参与检索。修订已有条目时，请先核对来源和差异。</p>
+          <Problem message={teamError} />
+          {!teams.length && !teamError && <Blank>尚无可用项目组。</Blank>}
+          {(activeTeam ? [activeTeam] : teams).map(t => <MemoryInbox key={t.name} team={t.name} ready={ready} standalone />)}
+        </div>
+      </>}
       {route.page === 'files' && <FilesPage teams={teams} current={route.id} choose={id => go({ page: 'files', id })} nav={nav} openFile={openFile} />}
       {route.page === 'direct' && <>
         <header className="page-header"><div className="row">{nav}<h1>直接对话</h1></div>

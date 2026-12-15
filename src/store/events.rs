@@ -39,6 +39,8 @@ event_kinds! {
     DeliveryStateChanged => "delivery_state_changed",
     AssignmentReported => "assignment_reported",
     MessageSent => "message_sent",
+    SourceSnapshotCreated => "source_snapshot_created",
+    WorktreeCommitted => "worktree_committed",
     AutoCommitted => "auto_committed",
     // 合并
     MergeProposed => "merge_proposed",

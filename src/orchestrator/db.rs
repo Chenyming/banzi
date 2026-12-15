@@ -95,7 +95,6 @@ pub(super) fn task_on(
             Ok(TaskInfo {
                 recovery_pending: row.get("recovery_pending")?,
                 recovery_available: row.get("recovery_available")?,
-                legacy_artifacts: row.get("legacy_artifacts")?,
                 task_dir: dirs.task(&team, task).to_string_lossy().into_owned(),
                 id: task.clone(),
                 team,
@@ -103,7 +102,6 @@ pub(super) fn task_on(
                 driver: decode_name(row.get("driver")?)?,
                 state: decode_name(row.get("state")?)?,
                 wait_reason: row.get("wait_reason")?,
-                assignment_replay: row.get("assignment_replay")?,
                 superagent_session: row.get::<_, Option<i64>>("lead")?.map(SessionId::from_seq),
                 cost_usd: row.get("cost_usd")?,
                 wakeups: row.get("wakeups")?,
@@ -122,10 +120,10 @@ pub(super) fn assignment_on(
     assignment: &AssignmentId,
 ) -> Result<AssignmentInfo> {
     let seq = id(assignment.as_str(), "a_")?;
-    let mut info=conn.query_row("SELECT a.*, s.activity, s.cwd, c.id AS capability_request, COALESCE(c.replay_basis,(SELECT json_extract(e.data,'$.replay_basis') FROM events e WHERE e.assignment_id=a.id AND e.kind='assignment_created' LIMIT 1)) AS replay_basis FROM assignments a LEFT JOIN sessions s ON a.session_id=s.id LEFT JOIN capability_requests c ON c.assignment_id=a.id WHERE a.id=?",[seq],|r| {
+    let mut info=conn.query_row("SELECT a.*, s.activity, s.cwd FROM assignments a LEFT JOIN sessions s ON a.session_id=s.id WHERE a.id=?",[seq],|r| {
         let p:AssignParams=decode(r.get("params")?)?;
         let member:String=r.get("member")?;
-        Ok(AssignmentInfo {inputs:p.inputs,after:p.after,id:assignment.clone(),task:TaskId::from_seq(r.get("task_id")?),member:member.into(),cwd:r.get("cwd")?,session:r.get::<_,Option<i64>>("session_id")?.map(SessionId::from_seq),continue_of:r.get::<_,Option<i64>>("continue_of")?.map(AssignmentId::from_seq),created_by:r.get("created_by")?,created_at:r.get("created_at")?,request:p.request,replay_basis:r.get::<_,Option<String>>("replay_basis")?.map(decode).transpose()?,done_criteria:p.done_criteria,state:decode_name(r.get("state")?)?,wait_reason:r.get("wait_reason")?,brief:p.brief,workdir:r.get("workdir")?,mode:r.get::<_,Option<String>>("mode")?.map(decode_name).transpose()?,branch:r.get("branch")?,turns:r.get("turns")?,report:r.get::<_,Option<String>>("report")?.map(decode).transpose()?,merged:r.get::<_,Option<String>>("merged_at")?.is_some(),activity:r.get("activity")?,started_at:r.get("started_at")?,ended_at:r.get("ended_at")?,tool_requests:vec![]})
+        Ok(AssignmentInfo {id:assignment.clone(),task:TaskId::from_seq(r.get("task_id")?),member:member.into(),cwd:r.get("cwd")?,session:r.get::<_,Option<i64>>("session_id")?.map(SessionId::from_seq),continue_of:r.get::<_,Option<i64>>("continue_of")?.map(AssignmentId::from_seq),created_by:r.get("created_by")?,created_at:r.get("created_at")?,request:p.request,done_criteria:p.done_criteria,state:decode_name(r.get("state")?)?,wait_reason:r.get("wait_reason")?,brief:p.brief,workdir:r.get("workdir")?,mode:r.get::<_,Option<String>>("mode")?.map(decode_name).transpose()?,branch:r.get("branch")?,turns:r.get("turns")?,report:r.get::<_,Option<String>>("report")?.map(decode).transpose()?,merged:r.get::<_,Option<String>>("merged_at")?.is_some(),activity:r.get("activity")?,started_at:r.get("started_at")?,ended_at:r.get("ended_at")?,tool_requests:vec![]})
     }).optional()?.ok_or_else(||Error::NotFound(format!("分派 {assignment}")))?;
     info.tool_requests = conn
         .prepare("SELECT * FROM tool_requests WHERE assignment_id=? ORDER BY id")?
@@ -299,22 +297,8 @@ impl Orchestrator {
                     | EventKind::CapabilityStateChanged
             ) && let Some(task) = &event.task
                 && let Some(state) = event.data["state"].as_str()
-                && matches!(state, "failed" | "cancelled" | "interrupted" | "timed_out")
+                && state == "interrupted"
             {
-                let request = event.data["request"]
-                    .as_str()
-                    .map(|r| id(r, "c_"))
-                    .transpose()?;
-                let assignment = event
-                    .assignment
-                    .as_ref()
-                    .map(|a| id(a.as_str(), "a_"))
-                    .transpose()?;
-                let active:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM capability_requests c JOIN assignments a ON a.id=c.requester_id
-                    WHERE (c.id=? OR (c.assignment_id=? AND c.state='assigned')) AND c.delivered=0 AND (a.state IN ('running','waiting','blocked') OR
-                    (a.state IN ('interrupted','queued') AND EXISTS(SELECT 1 FROM board_cards WHERE current=1 AND assignment_id=a.id))))",
-                    params![request,assignment],|r|r.get(0))?;
-                if board::needs_intervention(state, active) {
                     let a = event.data["request"]
                         .as_str()
                         .or_else(|| event.assignment.as_ref().map(|v| v.as_str()))
@@ -327,19 +311,11 @@ impl Orchestrator {
                             .unwrap_or("执行未完成")
                     );
                     let seq = id(task.as_str(), "t_")?;
-                    let desired = if state == "interrupted" {
-                        "interrupted"
-                    } else {
-                        "failed"
-                    };
-                    let hold:String=tx.query_row("UPDATE task_boards SET revision=revision+1,
-                       hold=CASE WHEN hold='failed' THEN hold ELSE ? END,reason=CASE WHEN hold='failed' AND ?='interrupted' THEN reason ELSE ? END WHERE task_id=? RETURNING hold",
-                       params![desired,desired,reason,seq],|r|r.get(0))?;
+                    tx.execute("UPDATE task_boards SET revision=revision+1,hold='interrupted',reason=? WHERE task_id=?", params![reason,seq])?;
                     let mut board_event = event.clone();
                     board_event.kind = EventKind::BoardChanged;
-                    board_event.data = json!({"hold":hold,"reason":reason});
+                    board_event.data = json!({"hold":"interrupted","reason":reason});
                     Store::append_event_on(&tx, &board_event)?;
-                }
             }
             let assignment_ended = event.kind == EventKind::AssignmentStateChanged
                 && (matches!(event.data["state"].as_str(), Some("cancelled" | "failed"))
@@ -373,7 +349,7 @@ impl Orchestrator {
         };
         Ok(value)
     }
-    /// 终态和重排必须与待办失效同事务。保留记忆审核和项目组熔断。
+    /// 终态状态变更必须与待办失效同事务。保留记忆审核和项目组熔断。
     pub(super) fn close_inactive_notices(
         tx: &Connection,
         task: &TaskId,
@@ -456,6 +432,7 @@ impl Orchestrator {
             let changed=tx.execute("UPDATE tasks SET state=?,wait_reason=?,updated_at=?,ended_at=CASE WHEN ? THEN ? ELSE ended_at END WHERE id=? AND state=?",params![name(&state)?,reason,chrono::Utc::now().to_rfc3339(),state.is_terminal(),chrono::Utc::now().to_rfc3339(),id(task.id.as_str(),"t_")?,name(&task.state)?])?;
             if changed!=1{return Err(Error::InvalidState("任务状态已变化,请重新读取".into()));} Ok(())
         })?;
+        tracing::info!(event="task.state",team=%task.team,task_id=%task.id,state=?state,operation=?change);
         self.task_info(&task.id)
     }
     pub(super) fn change_assignment(
@@ -472,6 +449,7 @@ impl Orchestrator {
             let changed=tx.execute("UPDATE assignments SET state=?,wait_reason=?,ended_at=CASE WHEN ? THEN ? ELSE ended_at END WHERE id=? AND state=?",params![name(&state)?,reason,state.is_terminal(),chrono::Utc::now().to_rfc3339(),id(assignment.id.as_str(),"a_")?,name(&assignment.state)?])?;
             if changed!=1{return Err(Error::InvalidState("分派状态已变化,请重新读取".into()));} Ok(())
         })?;
+        tracing::info!(event="assignment.state",team=%task.team,task_id=%task.id,assignment_id=%assignment.id,member=%assignment.member,state=?state,operation=?change);
         self.assignment_info(&assignment.id)
     }
     pub(super) fn intent(&self, kind: &str, data: Value) -> Result<i64> {

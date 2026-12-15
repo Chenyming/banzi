@@ -1,4 +1,4 @@
-import type { SessionEvent, Usage } from './types'
+import type { SessionEvent, TurnState, Usage } from './types'
 
 export interface Row { key: string; frame: SessionEvent }
 export interface Transcript {
@@ -9,6 +9,8 @@ export interface Transcript {
   turnUsage?: Usage
   totalUsage?: Usage
   latestUsageSeq: number
+  started?: SessionEvent
+  latest?: SessionEvent
 }
 
 export const emptyTranscript: Transcript = {
@@ -28,9 +30,9 @@ function eventKey({ turn_id, event, seq }: SessionEvent) {
 }
 
 function mergeTool(old: SessionEvent['event'], incoming: SessionEvent['event']): SessionEvent['event'] {
-  if (incoming.type !== 'tool_call_updated' || incoming.origin) return incoming
+  if (incoming.type !== 'tool_call_updated') return incoming
   if (old.type === 'tool_call_started') {
-    return { ...incoming, title: incoming.title ?? old.title, origin: { kind: old.kind, name: old.name, input: old.input } }
+    return { ...incoming, title: incoming.title ?? old.title, origin: incoming.origin ?? { kind: old.kind, name: old.name, input: old.input } }
   }
   if (old.type !== 'tool_call_updated') return incoming
   return {
@@ -48,6 +50,14 @@ export function applyFrames(base: Transcript, frames: SessionEvent[], snapshot =
     next.textTailAt = undefined
     next.cursor = Math.max(next.cursor, frame.seq)
     const event = frame.event
+    if ((event.type === 'thought_delta' || event.type === 'assistant_delta') && !event.text) {
+      if (canExtendText) next.textTailAt = frame.seq
+      continue
+    }
+    // 历史工具快照按首次出现位置排列，更新序号可能大于后面的行。
+    if (event.type === 'turn_started' && frame.seq > (next.started?.seq ?? -1)) next.started = frame
+    if (['turn_started', 'turn_completed', 'thought_delta', 'assistant_delta', 'tool_call_started', 'tool_call_updated', 'plan_updated', 'member_report'].includes(event.type)
+      && frame.seq > (next.latest?.seq ?? -1)) next.latest = frame
     if (event.type === 'usage_updated') {
       if (frame.seq >= next.latestUsageSeq) {
         next.latestUsageSeq = frame.seq
@@ -100,8 +110,43 @@ export function prependHistory(current: Transcript, entries: SessionEvent[]): Tr
   const rows = [...older.rows.filter(row => !current.indexes.has(row.key)), ...current.rows]
   return {
     ...current,
+    started: current.started ?? older.started,
     totalUsage: current.totalUsage ?? older.totalUsage,
     rows,
     indexes: new Map(rows.map((row, index) => [row.key, index])),
   }
+}
+
+export interface Activity {
+  title: string
+  start?: string
+  updated?: string
+  waiting?: boolean
+  ended?: boolean
+  duration?: string
+  thoughtSeq?: number
+  turn?: string
+}
+
+export function turnActivity(stream: Transcript, state: TurnState, question?: string): Activity | undefined {
+  const { latest, started } = stream
+  const event = latest?.event
+  const start = started && started.turn_id === latest?.turn_id ? started.ts : undefined
+  const timing = { start, updated: latest?.ts, turn: latest?.turn_id }
+  if (question || state === 'waiting_for_input') return { ...timing, title: question ?? '等待回答', waiting: true }
+  if (state === 'idle') {
+    if (event?.type !== 'turn_completed' || event.error || event.reason !== 'completed') return
+    const ms = start && latest ? Date.parse(latest.ts) - Date.parse(start) : NaN
+    return { title: '本轮已完成', ended: true, duration: ms >= 0 ? (ms < 1000 ? '不足 1 秒' : `${Math.floor(ms / 1000)} 秒`) : undefined }
+  }
+  if (!latest || event?.type === 'turn_completed') return { title: '正在等待 Agent 响应' }
+  const running = stream.rows.filter(({ frame }) => frame.turn_id === latest.turn_id && frame.seq >= (started?.seq ?? 0)
+    && (frame.event.type === 'tool_call_started' || (frame.event.type === 'tool_call_updated' && frame.event.status === 'running')))
+  const tool = running[0]?.frame.event
+  if (tool?.type === 'tool_call_started' || tool?.type === 'tool_call_updated') {
+    return { ...timing, title: running.length > 1 ? `${running.length} 项工具执行中` : `执行中 · ${tool.title || '工具调用'}` }
+  }
+  if (event?.type === 'thought_delta') return { ...timing, title: '思考中', thoughtSeq: latest.seq }
+  if (event?.type === 'assistant_delta') return { ...timing, title: '正在输出' }
+  return { ...timing, title: event?.type === 'turn_started' ? '正在等待 Agent 响应' : '等待 Agent 继续响应' }
 }

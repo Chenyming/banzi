@@ -52,58 +52,63 @@ fn attention_title(item: &Value) -> String {
     title
 }
 fn task_tree(tree: &Value) -> String {
-    let mut lines = vec![format!(
-        "{}  历史代分派:{}",
-        task_line(&tree["task"]),
-        if tree["task"]["assignment_replay"].as_bool() == Some(true) {
-            "开启"
-        } else {
-            "关闭"
-        }
-    )];
+    let mut lines = vec![task_line(&tree["task"])];
     let board = &tree["board"];
-    if let Some(revision) = board["revision"].as_i64() {
+    let assignments = &tree["assignments"];
+    let requests = &tree["capability_requests"];
+    let origin = |request: &Value| {
+        rows(assignments)
+            .find(|a| a["id"] == request["requester"])
+            .map_or_else(|| field(request, "requester"), |a| field(a, "member"))
+    };
+    let pending = rows(requests).filter(|r| r["state"] == "pending").count();
+    lines.push(format!(
+        "  任务看板 · 待分派 {pending} 张 · 已分派 {} 张",
+        rows(&board["published"]).count()
+    ));
+    if !board["reason"].is_null() {
+        lines.push(format!("  暂停 · {}", field(board, "reason")));
+    }
+    for request in rows(requests).filter(|r| r["assignment"].is_null()) {
         lines.push(format!(
-            "  任务板版本 {revision} · 草稿 {} 张 · 已发布 {} 张",
-            rows(&board["draft"]).count(),
-            rows(&board["published"]).count()
+            "  {}  [{}] {} → {}  {}",
+            field(request, "id"),
+            field(request, "state"),
+            origin(request),
+            if request["state"] == "pending" {
+                "待选择"
+            } else {
+                "—"
+            },
+            field(&request["envelope"], "summary")
         ));
     }
-    if let Some(reason) = board["reason"].as_str() {
-        lines.push(format!(
-            "  任务板暂停 · {}",
-            text(&Value::String(reason.into()))
-        ));
-    }
-    for card in rows(&board["published"]) {
-        if let Some(state) = card["curation_state"].as_str() {
-            lines.push(format!(
-                "  记忆整理 · {} · {state} · {} · {}",
-                field(&card["card"], "member"),
-                field(card, "curation_session"),
-                field(card, "issue")
-            ));
-            continue;
+    for a in rows(assignments) {
+        let (label, source, summary) = match rows(requests).find(|r| r["assignment"] == a["id"]) {
+            Some(r) => (
+                format!("{} / {}", field(a, "id"), field(r, "id")),
+                origin(r),
+                field(&r["envelope"], "summary"),
+            ),
+            None => (
+                field(a, "id"),
+                if a["created_by"] == "me" {
+                    "用户".to_owned()
+                } else {
+                    field(a, "created_by")
+                },
+                field(a, "brief"),
+            ),
+        };
+        let mut short = summary.chars().take(80).collect::<String>();
+        if summary.len() > short.len() {
+            short.push('…');
         }
         lines.push(format!(
-            "  卡片 {} · {} · 分派 {} · {}",
-            field(&card["card"], "key"),
-            field(&card["card"], "brief"),
-            field(card, "assignment"),
-            field(card, "issue")
-        ));
-    }
-    for a in rows(&tree["assignments"]) {
-        lines.push(format!(
-            "  {}  {}  [{}] {}",
-            field(a, "id"),
-            field(a, "member"),
+            "  {label}  [{}] {source} → {}  {short}",
             field(a, "state"),
-            field(a, "brief")
+            field(a, "member")
         ));
-        if !a["replay_basis"].is_null() {
-            lines.push(format!("    代分派依据:{}", field(a, "replay_basis")));
-        }
         if let Some(reason) = a["wait_reason"].as_str() {
             lines.push(format!("    等待:{}", text(&Value::String(reason.into()))));
         }
@@ -117,14 +122,13 @@ fn task_tree(tree: &Value) -> String {
             ));
         }
     }
-    for request in rows(&tree["capability_requests"]) {
+    for card in rows(&board["published"]).filter(|c| !c["curation_state"].is_null()) {
         lines.push(format!(
-            "  能力请求 {}  {}  [{}]  {} → {}",
-            field(request, "id"),
-            field(request, "capability"),
-            field(request, "state"),
-            field(request, "requester"),
-            field(request, "assignment")
+            "  记忆整理  [{}] 用户 → {}  {}  {}",
+            field(card, "curation_state"),
+            field(&card["card"], "member"),
+            field(card, "curation_session"),
+            field(card, "issue")
         ));
     }
     for item in rows(&tree["attention"]) {
@@ -155,15 +159,6 @@ pub(super) fn render(method: &str, value: &Value, json: bool) -> Result<String> 
             lines
         }
         m::TASKS_STATUS | m::TASKS_GET => vec![task_tree(value)],
-        m::TASKS_SET_ASSIGNMENT_REPLAY => vec![format!(
-            "{}  历史代分派:{}",
-            field(value, "id"),
-            if value["assignment_replay"].as_bool() == Some(true) {
-                "开启"
-            } else {
-                "关闭"
-            }
-        )],
         m::TASKS_LIST => rows(value).map(task_line).collect(),
         m::ATTENTION_LIST => rows(value)
             .map(|v| {
@@ -255,6 +250,25 @@ pub(super) fn render(method: &str, value: &Value, json: bool) -> Result<String> 
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn task_cards_show_origin_and_summary_once() {
+        let tree = json!({
+            "assignments":[
+                {"id":"a_1","created_by":"me","member":"dev","brief":"修改配方","state":"waiting"},
+                {"id":"a_2","created_by":"superagent","member":"builder","brief":"执行说明","state":"running"}
+            ],
+            "board":{"published":[{},{}]},
+            "capability_requests":[
+                {"id":"c_1","requester":"a_1","assignment":"a_2","state":"assigned","envelope":{"summary":"编译验证"}},
+                {"id":"c_2","requester":"a_2","assignment":null,"state":"pending","envelope":{"summary":"检查日志"}}
+            ]
+        });
+        let output = task_tree(&tree);
+        assert!(output.contains("用户 → dev  修改配方"));
+        assert!(output.contains("a_2 / c_1  [running] dev → builder  编译验证"));
+        assert!(output.contains("c_2  [pending] builder → 待选择  检查日志"));
+        assert_eq!(output.matches("c_1").count(), 1);
+    }
     #[test]
     fn text_escapes_terminal_controls_and_json_preserves_original() {
         let v = json!([{"name":"a\u{1b}[2J\nb","revoked":false}]);

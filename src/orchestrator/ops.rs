@@ -106,6 +106,7 @@ pub struct CreateSessionParams {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DirectCard {
+    pub source_snapshot: Option<String>,
     pub task: TaskId,
     pub member: MemberId,
     pub brief: String,
@@ -115,25 +116,38 @@ pub struct DirectCard {
     pub max_minutes: Option<u32>,
     pub idempotency_key: Option<String>,
     pub request_id: Option<CapabilityRequestId>,
-    #[serde(default)]
-    pub after: Vec<String>,
-    #[serde(default)]
-    pub inputs: Vec<CardInput>,
     pub continue_of: Option<String>,
     #[serde(default)]
     pub review_of: Vec<String>,
 }
 
-/// 执行记录只存实际绑定的分派。协议入口通过 DirectCard 引用当前卡片。
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DispatchCardParams {
+    pub task: TaskId,
+    pub member: MemberId,
+    /// 待分派的成员委派。填写后可沿用来源方的说明和完成标准。
+    pub request_id: Option<CapabilityRequestId>,
+    pub brief: Option<String>,
+    pub done_criteria: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateCardBrief {
+    pub assignment: AssignmentId,
+    pub revision: i64,
+    pub brief: String,
+    pub done_criteria: Option<String>,
+}
+
+/// 执行记录引用实际分派 ID。
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct AssignParams {
+    pub source_snapshot: Option<String>,
     pub task: Option<TaskId>,
     /// 成员 ID,只能从项目组名单中选。
     pub member: MemberId,
-    #[serde(default)]
-    pub after: Vec<AssignmentId>,
-    #[serde(default)]
-    pub inputs: Vec<ArtifactInput>,
     pub idempotency_key: Option<String>,
     /// 关联待分派的委派信封。
     #[serde(rename = "request_id")]
@@ -179,12 +193,6 @@ pub struct ToolRequestRef {
 pub struct ResultRef {
     pub request: Option<CapabilityRequestId>,
     pub assignment: Option<AssignmentId>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct AssignmentReplayParams {
-    pub task: TaskId,
-    pub enabled: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -268,7 +276,7 @@ pub struct ReadTranscriptParams {
     pub limit: Option<u32>,
 }
 
-/// 我调用 `tasks/merge`:直接执行。superagent 调用 `propose_merge`:进入待处理项等我确认。
+/// 用户通过 `tasks/merge` 合并指定成员分支。
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MergeParams {
@@ -316,14 +324,11 @@ pub struct RequestAccessParams {
 pub use crate::event::ReportStatus;
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct ArtifactInput {
-    pub from_assignment: AssignmentId,
-    pub artifact: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DelegateParams {
+    /// 当前分派创建的不可变源码快照，用于交给验证成员。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_snapshot: Option<String>,
     pub summary: String,
     pub brief: String,
     pub done_criteria: String,
@@ -340,7 +345,7 @@ pub struct DelegateParams {
 pub struct ReportParams {
     pub request_id: Option<CapabilityRequestId>,
     pub status: ReportStatus,
-    /// 一句话总结;分派结束时用作自动提交的提交信息。
+    /// 一句话总结，供看板和来源成员查看。
     pub summary: String,
     /// 结构化结果,按分派说明里的结果格式填写。
     #[serde(default)]
@@ -363,6 +368,32 @@ pub struct TeamInfo {
     pub done_criteria: Option<String>,
     pub result_format: Option<String>,
     pub capability_requests: Vec<String>,
+    pub handoff: Option<Handoff>,
+}
+
+/// 交接材料与当前执行说明分开，避免将原始信封中被修改的指令再次投递。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Handoff {
+    pub request_id: CapabilityRequestId,
+    pub requester: AssignmentId,
+    pub kind: Option<String>,
+    pub args: Option<serde_json::Value>,
+    pub refs: Vec<String>,
+    pub source_snapshot: Option<String>,
+}
+
+impl From<&CapabilityRequestInfo> for Handoff {
+    fn from(request: &CapabilityRequestInfo) -> Self {
+        let envelope = &request.envelope;
+        Self {
+            request_id: request.id.clone(),
+            requester: request.requester.clone(),
+            kind: envelope.kind.clone(),
+            args: envelope.args.clone(),
+            refs: envelope.refs.clone(),
+            source_snapshot: envelope.source_snapshot.clone(),
+        }
+    }
 }
 
 /// 命令工具调用的立即返回(R-TOOL-3)。
@@ -383,7 +414,6 @@ pub struct TaskInfo {
     pub recovery_pending: bool,
     /// 存在可由用户显式恢复的中断或挂起。恢复时仍须检查限额和会话。
     pub recovery_available: bool,
-    pub legacy_artifacts: bool,
     pub task_dir: String,
     pub id: TaskId,
     pub team: TeamId,
@@ -391,7 +421,6 @@ pub struct TaskInfo {
     pub driver: Driver,
     pub state: TaskState,
     pub wait_reason: Option<String>,
-    pub assignment_replay: bool,
     pub superagent_session: Option<SessionId>,
     pub cost_usd: f64,
     pub wakeups: u32,
@@ -403,8 +432,6 @@ pub struct TaskInfo {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AssignmentInfo {
-    pub after: Vec<AssignmentId>,
-    pub inputs: Vec<ArtifactInput>,
     pub id: AssignmentId,
     pub task: TaskId,
     pub member: MemberId,
@@ -412,11 +439,10 @@ pub struct AssignmentInfo {
     pub cwd: Option<String>,
     pub session: Option<SessionId>,
     pub continue_of: Option<AssignmentId>,
-    /// `me`、`superagent` 或历史代分派的 `system`。
+    /// `me`、`superagent` 。
     pub created_by: String,
     pub created_at: String,
     pub request: Option<CapabilityRequestId>,
-    pub replay_basis: Option<serde_json::Value>,
     pub done_criteria: Option<String>,
     pub state: AssignmentState,
     pub wait_reason: Option<String>,
@@ -478,10 +504,11 @@ pub struct Board {
     pub cursor: i64,
 }
 
-/// 卡片标识在同一需求内稳定。硬依赖和产物输入引用卡片标识。
+/// 卡片标识在同一任务内稳定。
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct BoardCard {
+    pub source_snapshot: Option<String>,
     #[serde(default)]
     pub key: String,
     #[serde(default)]
@@ -491,81 +518,26 @@ pub struct BoardCard {
     pub result_format: Option<String>,
     pub max_turns: Option<u32>,
     pub max_minutes: Option<u32>,
-    /// 引用同一任务内的卡片标识。续接沿用该卡成员。
+    /// 续接同一任务内的已结束分派。
     pub continue_of: Option<String>,
-    #[serde(default)]
-    pub review_of: Vec<String>,
     pub member: Option<MemberId>,
-    #[serde(default)]
-    pub after: Vec<String>,
-    #[serde(default)]
-    pub inputs: Vec<CardInput>,
     pub request_id: Option<CapabilityRequestId>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
-pub struct CardInput {
-    pub card: String,
-    pub artifact: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub enum BoardAction {
-    Save,
-    Publish,
-    PublishOnly,
-    Pause,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct EditBoard {
-    pub task: TaskId,
-    pub revision: i64,
-    pub action: BoardAction,
-    pub preview: Option<String>,
-    /// save 保存完整草稿。publish 发布已保存版本。
-    pub cards: Option<Vec<BoardCard>>,
-    /// 暂停后由用户显式选择按原说明重新执行的卡片。
-    #[serde(default)]
-    pub redo: Vec<String>,
-    pub reason: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct BoardValidation {
-    pub revision: i64,
-    pub valid: bool,
-    pub errors: Vec<BoardIssue>,
-    pub warnings: Vec<BoardIssue>,
-    pub impact: BoardImpact,
-    pub preview: String,
+pub enum ExecutionSessionPolicy {
+    #[default]
+    Reuse,
+    New,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ValidateBoard {
+pub struct SetSessionPolicy {
     pub task: TaskId,
     pub revision: i64,
-    #[serde(default)]
-    pub redo: Vec<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct BoardIssue {
-    pub card: Option<String>,
-    pub field: String,
-    pub message: String,
-}
-
-#[derive(Debug, Default, Clone, Serialize, Deserialize)]
-pub struct BoardImpact {
-    pub added: Vec<String>,
-    pub removed: Vec<String>,
-    pub modified: Vec<String>,
-    pub affected_completed: Vec<String>,
-    pub rebind_queued: Vec<String>,
-    pub unchanged: Vec<String>,
+    pub policy: ExecutionSessionPolicy,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -583,24 +555,38 @@ pub struct PublishedCard {
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct BoardPlan {
     pub revision: i64,
-    pub draft: Vec<BoardCard>,
     pub published: Vec<PublishedCard>,
     pub history: Vec<PublishedCard>,
     pub hold: Option<String>,
     pub reason: Option<String>,
-    pub drain: Vec<AssignmentId>,
+    pub edit_blocked: Option<String>,
+    pub session_policy: ExecutionSessionPolicy,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct DispatchChoice {
-    pub card: String,
-    /// 候选成员。信息不足时省略并在 reason 中说明。
-    pub member: Option<MemberId>,
-    pub reason: String,
+#[serde(deny_unknown_fields)]
+pub struct WorktreeSelection {
+    pub assignment: AssignmentId,
+    #[serde(default)]
+    pub paths: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct CardProposal {
-    pub brief: String,
-    pub done_criteria: String,
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CommitWorktree {
+    pub assignment: AssignmentId,
+    pub paths: Vec<String>,
+    pub message: String,
+    pub preview: String,
+    pub verification: Option<AssignmentId>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SourceSnapshot {
+    pub id: String,
+    pub source: AssignmentId,
+    pub head: String,
+    pub tree: String,
+    pub paths: Vec<String>,
+    pub verified_by: Vec<AssignmentId>,
 }

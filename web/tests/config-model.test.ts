@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   applyDraftBatch,
+  copiedMemoryChanges, teamRoles, skillChoices,
   applyDraftEdit,
   fileLabel,
   tomlLiteral,
@@ -69,4 +70,21 @@ test('file classification and labels stay consistent', () => {
   assert.equal(fileLabel('config.toml'), 'config.toml')
   assert.equal(fileLabel('teams/demo.toml'), 'demo')
   assert.equal(fileLabel('teams/demo.templates.d/release.toml'), 'demo / release')
+})
+
+test('项目组复制仅改写本组记忆与任务记录，保留顺序和显式空挂载', () => {
+  const blocks = ['tasks:old', 'global', 'shared', 'team:old', 'team:other']
+  assert.deepEqual(copiedMemoryChanges({ name: 'old', memory: { blocks } }, 'new'), [
+    { path: ['memory', 'blocks', 0], literal: '"tasks:new"' },
+    { path: ['memory', 'blocks', 3], literal: '"team:new"' },
+  ])
+  assert.deepEqual(copiedMemoryChanges({ name: 'old', memory: { blocks: [] } }, 'new'), [])
+  assert.deepEqual(copiedMemoryChanges({ name: 'old' }, 'new'), [])
+})
+
+test('带队人逐级继承，预加载候选合并 Agent 和岗位技能', () => {
+  const global = { superagent: { agent: 'lead' } }
+  assert.deepEqual(teamRoles({}, global), { defaultLead: 'lead', lead: 'lead' })
+  const local = { superagent: { agent: 'local' } }
+  assert.deepEqual(skillChoices({ skills: ['a', 'b'] }, { skills: ['b', 'c'] }), ['a', 'b', 'c'])
 })

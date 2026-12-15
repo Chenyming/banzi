@@ -1,7 +1,6 @@
 name = "zed"
 aliases = ["编辑器"]
 rules_file = "rules/zed.md"
-# dispatcher_agent = "orchestrator"  # 可指定全局 agent 定义；默认沿用本组 superagent。
 
 [repo]
 url = "git@github.com:me/zed-editor.git"
@@ -93,7 +92,6 @@ add_dirs = { server = "read", app = "read" }
 id = "curator"
 agent = "assistant"
 skills = ["memory-curation"]
-description = "整理记忆,只能写记忆提议"
 role = "memory_curator"
 
 # ---- 项目组能力目录(第 4.3 节)----
@@ -102,7 +100,6 @@ id = "build"                      # 使用 request_delegate 的 kind="build"
 description = "请求构建能力 worktree 中的服务端源码。可引用已完成的检出请求。返回请求 ID，结果由 banzi 回送"
 requesters = ["server-dev", "reviewer"]
 input_schema = { type = "object", required = ["target"], additionalProperties = false, properties = { target = { enum = ["acp_mux"] }, checkout_request = { type = "string" } } }
-history_match_fields = ["target"] # 代分派时比较构建目标，检出结果仍从当前请求取
 result_schema = { type = "object", required = ["workdir", "exit_code", "log_path", "summary"], properties = { workdir = { type = "string" }, revision = { type = "string" }, dirty = { type = "boolean" }, exit_code = { type = "integer" }, log_path = { type = "string" }, summary = { type = "string" } } }
 timeout_minutes = 20              # 从受理起算，包含排队
 max_calls_per_task = 20

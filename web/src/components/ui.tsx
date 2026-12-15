@@ -1,7 +1,7 @@
 import * as Dialog from '@radix-ui/react-dialog'
 import * as Select from '@radix-ui/react-select'
 import { Check, ChevronDown, PanelsTopLeft, X } from 'lucide-react'
-import type { ButtonHTMLAttributes, ReactNode } from 'react'
+import { useEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from 'react'
 import { toast } from 'sonner'
 
 export function Brand() {
@@ -19,16 +19,30 @@ export function IconButton({ label, ...props }: Omit<Parameters<typeof Button>[0
 }
 
 export function Picker({ label, value, options, change, disabled }: {
-  label: string; value: string; options: { value: string; label: string }[]
+  label: string; value: string; options: { value: string; label: string; disabled?: boolean }[]
   change: (value: string) => void; disabled?: boolean
 }) {
-  return <Select.Root value={value} onValueChange={change} disabled={disabled}>
-    <Select.Trigger className="button button-outline select-trigger" aria-label={label}>
+  const trigger = useRef<HTMLButtonElement>(null)
+  const popup = useRef<HTMLDivElement>(null)
+  const [open, setOpen] = useState(false)
+  useEffect(() => {
+    if (!open) return
+    // 弹窗中的选择器也需要识别传送到当前浮层以外的点击。
+    function dismiss(event: PointerEvent) {
+      if (event.target instanceof Node && !trigger.current?.contains(event.target) && !popup.current?.contains(event.target)) {
+        setOpen(false)
+      }
+    }
+    document.addEventListener('pointerdown', dismiss, true)
+    return () => document.removeEventListener('pointerdown', dismiss, true)
+  }, [open])
+  return <Select.Root value={value} onValueChange={change} disabled={disabled} open={open} onOpenChange={setOpen}>
+    <Select.Trigger ref={trigger} className="button button-outline select-trigger" aria-label={label}>
       <Select.Value placeholder={label} /><Select.Icon asChild><ChevronDown size={15} /></Select.Icon>
     </Select.Trigger>
-    <Select.Portal><Select.Content position="popper" sideOffset={5} className="select-content">
+    <Select.Portal><Select.Content ref={popup} position="popper" sideOffset={5} className="select-content">
       <Select.Viewport>
-        {options.map(option => <Select.Item key={option.value} value={option.value} className="select-item">
+        {options.map(option => <Select.Item key={option.value} value={option.value} disabled={option.disabled} className="select-item">
           <Select.ItemText>{option.label}</Select.ItemText>
           <Select.ItemIndicator><Check size={15} /></Select.ItemIndicator>
         </Select.Item>)}
@@ -37,13 +51,13 @@ export function Picker({ label, value, options, change, disabled }: {
   </Select.Root>
 }
 
-export function Modal({ title, description, close, children, sheet = false }: {
-  title: string; description?: string; close: () => void; children: ReactNode; sheet?: boolean
+export function Modal({ title, description, close, children, sheet = false, wide = false }: {
+  title: string; description?: string; close: () => void; children: ReactNode; sheet?: boolean; wide?: boolean
 }) {
   return <Dialog.Root open onOpenChange={open => { if (!open) close() }}>
     <Dialog.Portal>
       <Dialog.Overlay className="overlay" />
-      <Dialog.Content className={sheet ? 'dialog sheet' : 'dialog'} {...(!description && { 'aria-describedby': undefined })}>
+      <Dialog.Content className={sheet ? 'dialog sheet' : wide ? 'dialog wide' : 'dialog'} {...(!description && { 'aria-describedby': undefined })}>
         <div className="dialog-head"><Dialog.Title>{title}</Dialog.Title>
           <Dialog.Close asChild><IconButton label="关闭"><X size={17} /></IconButton></Dialog.Close>
         </div>
@@ -65,6 +79,7 @@ const statuses: Record<string, [string, string, string]> = {
   done: ['✓', '已完成', 'success'], completed: ['✓', '已完成', 'success'],
   failed: ['✕', '失败', 'danger'], error: ['✕', '异常', 'danger'],
   cancelled: ['✕', '已取消', 'danger'], interrupted: ['✕', '已中断', 'danger'],
+  unconfirmed: ['?', '结果未确认', 'muted'],
   declined: ['✕', '已拒绝', 'muted'], timeout: ['✕', '已超时', 'danger'], timed_out: ['✕', '已超时', 'danger'],
   permission: ['⚠', '等待授权', 'danger'], breaker_opened: ['⛔', '熔断中', 'danger'],
   connected: ['●', '已连接', 'success'], disconnected: ['○', '已断开', 'muted'],

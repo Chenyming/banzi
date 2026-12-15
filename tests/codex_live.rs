@@ -175,8 +175,11 @@ async fn luna_real_adapter_tools_settings_resume_and_cancel() {
     std::fs::create_dir(&cwd).unwrap();
     let auth = PathBuf::from(std::env::var_os("HOME").unwrap()).join(".codex");
     let home = dir.path().join("home");
-    let config: EngineConfig =
-        toml::from_str("adapter='codex-app-server'\nversion='0.156.0'\n").unwrap();
+    let version = std::env::var("BANZI_CODEX_LIVE_VERSION").unwrap_or_else(|_| "0.156.0".into());
+    let config: EngineConfig = toml::from_str(&format!(
+        "adapter='codex-app-server'\nversion={version:?}\n"
+    ))
+    .unwrap();
     let adapter = engine::build_adapter(&config);
     let spec = SessionSpec {
         cwd,
