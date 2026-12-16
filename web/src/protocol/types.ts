@@ -19,7 +19,7 @@ export interface Member {
   add_dirs: Record<string, 'read' | 'write'>
   role: 'memory_curator' | null
   tools: string[]
-  capabilities: string[]
+  allow_delegate: boolean
 }
 
 export interface EngineHealth {
@@ -42,6 +42,10 @@ export interface Team {
 export type Driver = 'me' | 'collab' | 'superagent'
 
 export interface Task {
+  max_turns: number
+  max_cards: number
+  card_count: number
+  hint_dispatch: boolean
   id: string
   team: string
   title: string
@@ -78,6 +82,7 @@ export interface Report {
 }
 
 export interface Assignment {
+  unreported: boolean
   id: string
   member: string
   cwd: string | null
@@ -93,6 +98,8 @@ export interface Assignment {
   activity: string | null
   report: Report | null
   merged: boolean
+  commit_sha?: string | null
+  dispatch_method?: 'explicit' | 'target_hint'
   created_by?: string
   created_at: string
   started_at: string | null
@@ -100,13 +107,12 @@ export interface Assignment {
   tool_requests: ToolRequest[]
 }
 
-export interface CapabilityRequest {
-  envelope:{ summary:string; brief:string; done_criteria:string; result_format?:string; refs:string[]; target_hint?:string; kind?:string; source_snapshot?:string }
+export interface Delegation {
+  envelope: { summary: string; brief: string; done_criteria?: string | null; refs: string[]; target_hint?: string; mode: 'assist' | 'handoff' }
   id: string
   requester: string
+  created_at: string
   assignment: string | null
-  capability: string
-  args: unknown
   state: string
   report: Report | null
   reason: string | null
@@ -142,11 +148,8 @@ export interface Delivery {
 }
 
 export interface BoardCard {
-  source_snapshot?: string | null
-  result_format?: string | null
   continue_of?: string | null
   max_turns?: number | null
-  max_minutes?: number | null
   key: string
   brief: string
   done_criteria: string
@@ -162,13 +165,12 @@ export interface TaskTree {
     hold?: string
     reason?: string
     edit_blocked?: string | null
-    session_policy?: "reuse" | "new"
   }
   deliveries: Delivery[]
   task: Task
   assignments: Assignment[]
   sessions: Session[]
-  capability_requests: CapabilityRequest[]
+  delegations: Delegation[]
   attention: Attention[]
   cursor: number
 }
@@ -240,7 +242,7 @@ export type EventData =
   | { type: 'usage_updated'; turn?: Usage; total?: Usage }
   | { type: 'plan_updated'; entries: { id: string; title: string; status: string }[] }
   | { type: 'attention_ref'; attention_id: string; kind: string; summary: string; status: string; resolution?: { by: string; at: string; choice: string } }
-  | { type: 'assignment_brief'; assignment_id: string; brief: string; criteria?: string; result_format?: string; workdir: string; continue_of?: string }
+  | { type: 'assignment_brief'; assignment_id: string; brief: string; criteria?: string; workdir: string; continue_of?: string }
   | ({ type: 'member_report'; assignment_id: string } & Report)
   | { type: 'delegate_envelope_updated'; request_id: string; kind?: string; from_member:string; from_assignment:string; refs:string[]; artifacts:string[]; status: string; executor_member?: string; executor_assignment?: string; summary?: string; log_path?: string }
   | ({ type: 'delivery_state_changed' } & Delivery)
@@ -268,13 +270,4 @@ export interface Trace {
   turns: number
   tool_calls: number
   cost_usd: number | null
-}
-
-export interface SourceSnapshot {
-  id: string
-  source: string
-  head: string
-  tree: string
-  paths: string[]
-  verified_by: string[]
 }

@@ -50,13 +50,32 @@ pub fn save_from_task(
     }
     let conn = _store.conn();
     let seq = super::db::id(_task.as_str(), "t_")?;
-    let (title, prompt, driver): (String, String, String) = conn.query_row(
-        "SELECT title,prompt,driver FROM tasks WHERE id=?",
+    let (title, prompt, driver, max_turns, max_cards, hint_dispatch): (
+        String,
+        String,
+        String,
+        u32,
+        u32,
+        bool,
+    ) = conn.query_row(
+        "SELECT title,prompt,driver,max_turns,max_cards,hint_dispatch FROM tasks WHERE id=?",
         [seq],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+            ))
+        },
     )?;
     let mut template = TemplateConfig {
         id: _id.into(),
+        max_turns: Some(max_turns),
+        max_cards: Some(max_cards),
+        hint_dispatch: Some(hint_dispatch),
         title,
         prompt,
         driver: Some(driver),
@@ -77,9 +96,6 @@ pub fn save_from_task(
         let mut brief = p.brief;
         if let Some(done) = p.done_criteria {
             brief.push_str(&format!("\n完成标准:{done}"));
-        }
-        if let Some(format) = p.result_format {
-            brief.push_str(&format!("\n结果格式:{format}"));
         }
         template
             .reference_flow
@@ -105,6 +121,9 @@ mod tests {
     fn renders_and_reports_missing_arguments() {
         let template = TemplateConfig {
             id: "release-check".into(),
+            max_turns: None,
+            max_cards: None,
+            hint_dispatch: None,
             title: "发版前检查".into(),
             driver: None,
             members: vec![],

@@ -24,6 +24,7 @@ macro_rules! event_kinds {
 
 event_kinds! {
     // 任务
+    TaskSettingsChanged => "task_settings_changed",
     TaskCreated => "task_created",
     TaskStateChanged => "task_state_changed",
     PlanSubmitted => "plan_submitted",
@@ -39,7 +40,7 @@ event_kinds! {
     DeliveryStateChanged => "delivery_state_changed",
     AssignmentReported => "assignment_reported",
     MessageSent => "message_sent",
-    SourceSnapshotCreated => "source_snapshot_created",
+    MetaCommitted => "meta_committed",
     WorktreeCommitted => "worktree_committed",
     AutoCommitted => "auto_committed",
     // 合并
@@ -52,8 +53,8 @@ event_kinds! {
     ToolRequested => "tool_requested",
     ToolStateChanged => "tool_state_changed",
     WorktreeSetupFinished => "worktree_setup_finished",
-    CapabilityRequested => "capability_requested",
-    CapabilityStateChanged => "capability_state_changed",
+    DelegationRequested => "delegation_requested",
+    DelegationStateChanged => "delegation_state_changed",
     AssignmentReplayChanged => "assignment_replay_changed",
     // 授权与问题
     PermissionDecided => "permission_decided",

@@ -95,7 +95,7 @@ repo.url='./fixture'",
         report["teams"][0]["errors"][0]
             .as_str()
             .unwrap()
-            .contains("missing.md")
+            .contains("rules_file")
     );
     assert!(
         report["teams"][1]["errors"][0]
@@ -270,11 +270,16 @@ async fn saved_prompts_rules_and_memory_mounts_wait_for_explicit_reload() {
     )
     .unwrap();
     std::fs::write(dirs.config.join("role.md"), "角色一").unwrap();
-    std::fs::write(dirs.config.join("team.md"), "规则一").unwrap();
     let team_path = dirs.teams_config_dir().join("demo.toml");
     let team_text = "name='demo'
-repo.url='./fixture'\nrules_file='team.md'\n[memory]\nblocks=['knowledge']";
+repo.url='./fixture'\n[memory]\nblocks=['knowledge']";
     std::fs::write(&team_path, team_text).unwrap();
+    banzi::workspace::managed::load(&dirs).unwrap();
+    std::fs::write(
+        dirs.team_meta(&TeamId::from("demo")).join("rules.md"),
+        "规则一",
+    )
+    .unwrap();
     let config = ConfigHandle::fixed(
         dirs.clone(),
         banzi::workspace::managed::load(&dirs).unwrap(),

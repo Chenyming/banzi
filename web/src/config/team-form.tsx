@@ -81,7 +81,6 @@ export function TeamForm({
   const roots = asRecord(data.roots)
   const members = Array.isArray(data.members) ? data.members : []
   const tools = Array.isArray(data.tools) ? data.tools : []
-  const capabilities = Array.isArray(data.capabilities) ? data.capabilities : []
   const templates = Array.isArray(data.templates) ? data.templates : []
 
   const agents = asRecord(global.agents)
@@ -102,9 +101,6 @@ export function TeamForm({
   const toolNames = tools
     .map((t) => (isRecord(t) && typeof t.name === 'string' ? t.name : ''))
     .filter(Boolean)
-  const capabilityIds = capabilities
-    .map((c) => (isRecord(c) && typeof c.id === 'string' ? c.id : ''))
-    .filter(Boolean)
   const commandKeys = Object.keys(asRecord(repo.commands))
 
   const toggleCollapse = (key: string) =>
@@ -119,7 +115,7 @@ export function TeamForm({
     const memoryBlockSuggestions = [...defaults, ...globalMemoryBlocks]
     const blocks = customMemoryBlocks ? asStringArray(memory.blocks) : defaults
     const branch = asString(repo.branch) || 'main'
-    const metaBranch = asString(repo.meta_branch) || 'banzi/meta'
+
     const ordinary = members.filter(member => !asRecord(member).role).length
     const setBlocks = (next: string[]) => onChange(['memory', 'blocks'], next, tomlLiteral(next))
     function moveBlock(index: number, offset: number) {
@@ -161,14 +157,6 @@ export function TeamForm({
               placeholder="字母、数字、短横线或下划线"
               onChange={(v) => onChange(['name'], v ?? '', tomlLiteral(v ?? ''))}
             />
-            <TextField
-              label="通用规则文件 · rules_file"
-              value={typeof data.rules_file === 'string' ? data.rules_file : undefined}
-              monospace
-              placeholder="相对全局配置目录，如 rules/demo.md"
-              help={`优先使用资料分支 ${metaBranch} 的 rules.md，缺少时读取此文件。`}
-              onChange={(v) => onChange(['rules_file'], v, v === undefined ? null : tomlLiteral(v))}
-            />
           </div>
           <div className="form-grid">
             <StringListField
@@ -208,24 +196,6 @@ export function TeamForm({
               onChange={(v) =>
                 onChange(['superagent', 'agent'], v, v === undefined ? null : tomlLiteral(v))
               }
-            />
-            <NumberField
-              label="并发任务上限 · max_concurrent_tasks"
-              value={
-                typeof superagent.max_concurrent_tasks === 'number'
-                  ? superagent.max_concurrent_tasks
-                  : undefined
-              }
-              min={1}
-              placeholder="默认 3"
-              onChange={(v, raw) => onChange(['superagent', 'max_concurrent_tasks'], v, raw)}
-            />
-            <NumberField
-              label="单任务并发成员上限 · max_workers"
-              value={typeof superagent.max_workers === 'number' ? superagent.max_workers : undefined}
-              min={1}
-              placeholder="默认 4"
-              onChange={(v, raw) => onChange(['superagent', 'max_workers'], v, raw)}
             />
           </div>
           <TextareaField
@@ -495,7 +465,7 @@ export function TeamForm({
                     label={`删除成员 ${id || idx + 1}`}
                     variant="danger"
                     onClick={() => {
-                      if (id && !window.confirm(`从当前草稿移除成员「${id}」？请同步核对模板与能力引用。`)) return
+                      if (id && !window.confirm(`从当前草稿移除成员「${id}」？请同步核对模板引用。`)) return
                       onChange(['members', idx], undefined, null)
                       setCollapsed({})
                     }}
@@ -621,18 +591,12 @@ export function TeamForm({
                               )
                             }
                           />
-                          <StringListField
-                            label="可承接能力 · capabilities"
-                            values={asStringArray(member.capabilities)}
-                            suggestions={capabilityIds}
-                            onChange={(next, remove) =>
-                              onChange(
-                                ['members', idx, 'capabilities'],
-                                remove ? undefined : next,
-                                remove ? null : tomlLiteral(next),
-                              )
-                            }
-                          />
+                          <label className="row">
+                            <input type="checkbox" checked={member.allow_delegate !== false}
+                              onChange={e => onChange(['members', idx, 'allow_delegate'], e.target.checked, tomlLiteral(e.target.checked))} />
+                            允许投递任务 · allow_delegate
+                          </label>
+                          <small className="muted">关闭后，成员仍可接单、使用工具和上报结果。</small>
                         </div>
                       </>
                     )}
@@ -849,131 +813,6 @@ export function TeamForm({
           })}
         </SectionCard>
 
-        <SectionCard
-          title="能力请求 · [[capabilities]]"
-          subtitle="定义成员可发起的跨成员能力请求（通过 request_delegate 选择能力），由驱动方分派给具备该能力的成员。"
-          badge={<span className="badge muted mono">{capabilities.length} 项能力</span>}
-          actions={
-            <Button
-              variant="primary"
-              onClick={() => {
-                const emptySchema = { type: 'object', properties: {} }
-                const init = {
-                  id: '',
-                  description: '',
-                  requesters: [],
-                  input_schema: emptySchema,
-                  result_schema: emptySchema,
-                }
-                onChange(['capabilities', capabilities.length], init, tomlLiteral(init))
-                setCollapsed((prev) => ({ ...prev, [`cap:${capabilities.length}`]: false }))
-              }}
-            >
-              <Plus size={15} /> 添加能力
-            </Button>
-          }
-        >
-          {!capabilities.length && <Blank>暂未配置能力请求。</Blank>}
-          {capabilities.map((rawCap, idx) => {
-            const cap = asRecord(rawCap)
-            const id = asString(cap.id)
-            const key = `cap:${idx}`
-            const isCollapsed = !!collapsed[key]
-            return (
-              <div key={idx} className={`config-item-card ${isCollapsed ? 'collapsed' : ''}`}>
-                <div className="row spread config-item-head">
-                  <button
-                    type="button"
-                    className="config-item-summary"
-                    aria-expanded={!isCollapsed}
-                    onClick={() => toggleCollapse(key)}
-                  >
-                    {isCollapsed ? <ChevronRight size={16} /> : <ChevronDown size={16} />}
-                    <strong className="mono">{id || `能力 #${idx + 1}`}</strong>
-                    {id && <span className="badge brand mono">request_{id}</span>}
-                  </button>
-                  <IconButton
-                    label={`删除能力 ${id || idx + 1}`}
-                    variant="danger"
-                    onClick={() => onChange(['capabilities', idx], undefined, null)}
-                  >
-                    <Trash2 size={15} />
-                  </IconButton>
-                </div>
-                {!isCollapsed && (
-                  <div className="stack config-item-body">
-                    <div className="form-grid-3">
-                      <TextField
-                        label="能力 ID · id"
-                        value={id}
-                        required
-                        optional={false}
-                        monospace
-                        placeholder="如 build、inspect（不可为 access）"
-                        onChange={(v) => onChange(['capabilities', idx, 'id'], v ?? '', tomlLiteral(v ?? ''))}
-                      />
-                      <NumberField
-                        label="超时（分钟）· timeout_minutes"
-                        value={typeof cap.timeout_minutes === 'number' ? cap.timeout_minutes : undefined}
-                        min={1}
-                        placeholder="省略不设截止时间"
-                        onChange={(v, raw) => onChange(['capabilities', idx, 'timeout_minutes'], v, raw)}
-                      />
-                      <NumberField
-                        label="每任务请求上限 · max_calls_per_task"
-                        value={
-                          typeof cap.max_calls_per_task === 'number' ? cap.max_calls_per_task : undefined
-                        }
-                        min={1}
-                        placeholder="默认 20"
-                        onChange={(v, raw) => onChange(['capabilities', idx, 'max_calls_per_task'], v, raw)}
-                      />
-                    </div>
-                    <TextareaField
-                      label="用途说明 · description"
-                      value={asString(cap.description)}
-                      required
-                      optional={false}
-                      rows={2}
-                      onChange={(v) =>
-                        onChange(['capabilities', idx, 'description'], v ?? '', tomlLiteral(v ?? ''))
-                      }
-                    />
-                    <div className="form-grid">
-                      <StringListField
-                        label="允许发起请求的成员 · requesters"
-                        values={asStringArray(cap.requesters)}
-                        suggestions={memberIds}
-                        keepEmpty
-                        onChange={(next) =>
-                          onChange(['capabilities', idx, 'requesters'], next, tomlLiteral(next))
-                        }
-                      />
-                    </div>
-                    <div className="form-grid">
-                      <JsonField
-                        label="请求参数 Schema · input_schema"
-                        value={cap.input_schema}
-                        required
-                        onChange={(parsed, raw) =>
-                          onChange(['capabilities', idx, 'input_schema'], parsed, raw)
-                        }
-                      />
-                      <JsonField
-                        label="返回结果 Schema · result_schema"
-                        value={cap.result_schema}
-                        required
-                        onChange={(parsed, raw) =>
-                          onChange(['capabilities', idx, 'result_schema'], parsed, raw)
-                        }
-                      />
-                    </div>
-                  </div>
-                )}
-              </div>
-            )
-          })}
-        </SectionCard>
       </div>
     )
   }

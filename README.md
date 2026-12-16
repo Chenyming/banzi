@@ -4,7 +4,7 @@ banzi 是自托管的智能体管理系统。服务端、CLI、Web 界面和 Pi 
 
 - **编译安装**　[arm64 macOS](#arm64-macos) · [x86_64 Linux 静态版](#x86_64-linux-静态版)
 - **运行**　[写配置](#写配置) → [启动和验证](#启动和验证)
-- **任务协作**　[任务看板与分派规则](docs/design/banzi-06-任务看板.md) · [从修改 .bb 到收到编译报告](docs/agent-data-exchange.md)
+- **任务协作**　[任务看板与分派规则](docs/design/banzi-06-任务看板.md) · [成员投卡、附件交接与回送示例](docs/agent-data-exchange.md)
 - **配置参考**　[全部 TOML 字段、可选值和配置示例](docs/configuration.md)
 - **使用**　[打开 Web 界面](#打开-web-界面) · [参数与环境变量](#命令行参数和环境变量)
 - **开发**　[源码目录和文件说明](docs/source-guide.md)
@@ -157,16 +157,16 @@ codex_home = "~/.codex"       # 已登录账号的凭据来源
 | 配置项 | 写法和生效范围 |
 | --- | --- |
 | agent 和 superagent | 在 `[agents.<名称>]` 指定 `engine`，可加 `model`、`thinking`、`prompt_file`、`skills`。项目组的 `[superagent].agent` 可覆盖全局默认。 |
-| 项目路径和规则 | `[roots.<名称>].path` 使用绝对路径或 `~/`，目录须存在。项目组顶层可写 `rules_file = "rules/demo.md"`。它和 agent 的 `prompt_file` 都相对**全局配置目录**解析。 |
+| 项目路径和规则 | `[roots.<名称>].path` 使用存在的绝对路径或 `~/`。项目规则只读取资料分支的 `rules.md`，在项目组页面编辑。Agent 的 `prompt_file` 相对全局配置目录解析。 |
 | 成员工作目录与外部目录 | 普通成员始终在 banzi 分配的独立 Git worktree 中工作。可在 `banzi config` 的成员页勾选已登记的外部目录，并逐项选只读或读写。TOML 用 `add_dirs = { source = "read" }`。 |
-| 命令工具和能力 | 在 `[repo.commands]` 登记 worktree 中执行的命令，由 `[[tools]]` 引用，成员用 `tools = ["check"]` 等声明可用工具。`[[capabilities]]` 定义可请求的能力及参数，执行成员通过 `capabilities` 声明可承接的能力。 |
+| 命令工具和委派 | 在 `[repo.commands]` 登记命令，由 `[[tools]]` 引用。成员用 `tools = ["check"]` 声明工具。设置 `allow_delegate = false` 可禁止该成员投卡，仍可接单和上报。 |
 | 技能、记忆和运行策略 | 项目技能按名称优先从 `meta/skills/` 读取，缺少时从 skit 获取，成员通过引擎原生目录加载已同步的技能，`[memory.blocks.<名称>]` 登记记忆块，项目组 `[memory].blocks` 选择挂载项。并发与运行上限在 `[limits]`，授权在 `[policies.*]`，中断恢复在 `[recovery]`。 |
 
 项目任务记录自动按组可查。任务结束后可用 `banzi memory extract <任务ID>` 手动发布整理卡，专用成员提议，用户审核归档。派发历史独立保留。[记忆系统设计](docs/memory-system.md)
 
-普通成员的引擎权限由 Agent 定义和附加目录权限共同约束。superagent 和记忆管理员使用各自的工具限制。新会话使用 agent 定义的 `model` 和 `thinking`。在 Web 会话页可以修改当前会话的模型和思考强度，也可以运行 `banzi sessions set-model s_1 <模型ID>` 和 `banzi sessions set-thinking s_1 high`。修改在空闲时保存，下一轮生效。
+普通成员按 Agent 定义的权限运行。附加目录的只读标记不会自动降低全权限，原生命令能否受到限制取决于引擎。superagent 和记忆管理员使用各自的工具限制。新会话使用 agent 定义的 `model` 和 `thinking`。在 Web 会话页可以修改当前会话的模型和思考强度，也可以运行 `banzi sessions set-model s_1 <模型ID>` 和 `banzi sessions set-thinking s_1 high`。修改在空闲时保存，下一轮生效。
 
-多成员配置可参考[全局示例](config.example/config.toml)和[项目组示例](config.example/teams/zed.toml)。照用这组示例时，须替换 `/home/me/…`，并创建示例引用的 `prompts/reviewer.md`、`rules/zed.md`，或删去相应的可选字段。Antigravity 使用 `agy-headless`，Pi 使用 `adapter = "pi"`，daemon 自动启动同一可执行文件的 `banzi pi` 子命令。从旧版升级时先用新二进制重启 daemon。首次探测或启动 Pi 时，程序将内置运行包解压至 `<数据目录>/runtime/pi/<SHA-256>/`。后续实例共用运行环境，各自使用独立的会话目录。[Pi 构建和配置](docs/pi-adapter.md)
+多成员配置可参考[全局示例](config.example/config.toml)和[项目组示例](config.example/teams/zed.toml)。照用这组示例时，须替换 `/home/me/…`，并创建示例引用的 `prompts/reviewer.md`，或删去相应的可选字段。Antigravity 使用 `agy-headless`，Pi 使用 `adapter = "pi"`，daemon 自动启动同一可执行文件的 `banzi pi` 子命令。首次探测或启动 Pi 时，程序将内置运行包解压至 `<数据目录>/runtime/pi/<SHA-256>/`。后续实例共用运行环境，各自使用独立的会话目录。[Pi 构建和配置](docs/pi-adapter.md)
 
 ## 启动和验证
 
@@ -230,7 +230,11 @@ banzi devices add web --url ws://127.0.0.1:8765/ws
 | --- | --- |
 | `banzi status --watch` | 持续查看运行中的任务和待处理项 |
 | `banzi tasks create --team demo --driver collab "任务说明"` | 选择驱动方，可用 `me`、`collab`、`superagent` |
-| `banzi tasks assign t_1 developer --brief "修改配方并交接源码"` | 派发单张任务卡。成员可按进展投递协助，见[任务看板设计](docs/design/banzi-06-任务看板.md) |
+| `banzi tasks assign t_1 developer --brief "整理改动并交接材料"` | 派发单张任务卡。成员可按进展投递协助，见[任务看板设计](docs/design/banzi-06-任务看板.md) |
+| `banzi tasks create --team demo --max-cards 30 --hint-dispatch "任务说明"` | 启用来源建议自动派发，手动驱动也生效 |
+| `banzi tasks settings t_1 --max-turns 60 --hint-dispatch false` | 修改当前任务设置，保留已派发卡 |
+| `banzi tasks commit-preview-all t_1`、`banzi tasks commit-all t_1 --items '<JSON 数组>'` | 预览成员工作树，从结果选取分派、路径、说明和预览令牌后分别提交 |
+| `banzi teams meta-changes demo`、`banzi teams commit-meta demo --path rules.md --message "Update rules" --preview <令牌>` | 单独提交项目资料。选取部分文件时先用相同的 `--path` 预览 |
 | `banzi tasks hand-over t_1 --driver collab`、`banzi tasks take-over t_1` | 将任务交给 superagent 或收回驱动权 |
 | `banzi attention list`、`banzi attention answer <ID> --option <选项>` | 查看和应答审批或提问，自由文本用 `--text` |
 | `banzi sessions log <会话 ID>`、`banzi tasks trace t_1` | 查看会话记录或任务时间线 |
@@ -242,7 +246,9 @@ banzi devices add web --url ws://127.0.0.1:8765/ws
 | `banzi tasks merge <任务> [成员…]` | 顺序合并成员分支，包括失败时留下的提交 |
 | `banzi tasks cleanup-worktrees <任务>` | 终态后手动清理干净工作树，目录内 Git 忽略文件也会永久删除 |
 
-例如 developer 修改 .bb 后投递编译验证请求 `c_1`，可用 `banzi tasks assign t_1 builder --request-id c_1 --brief "验证交接的源码快照并交付日志"` 派发。执行方忙时卡片排队，结果由系统逐卡送回 developer 的会话。用 `banzi tasks result c_1` 查看报告。示例中的成员名须换成项目组里的实际成员。
+每个任务按需启动一组独立实例。同任务内成员逐卡串行处理，其他任务和直接对话可同时运行。全权限成员须遵守目录和 Git 操作约定，外部目录和设备仍由项目自行协调。任务默认最多 20 张卡，每次分派最多 50 轮。详见[任务设置](docs/configuration.md)。
+
+例如 developer 按项目约定投递编译验证请求 `c_1`，可用 `banzi tasks assign t_1 builder --request-id c_1 --brief "按说明编译并交付日志"` 派发。执行方忙时卡片排队，结果由系统逐卡送回 developer 的会话。用 `banzi tasks result c_1` 查看报告。示例中的成员名须换成项目组里的实际成员。
 
 `banzi tasks save-template <任务> --id <模板>` 将任务保存为模板。详见[配置手册](docs/configuration.md#任务模板)和[协议](docs/api/README.md#运行时委派)。
 
@@ -256,6 +262,6 @@ cargo clippy --locked --all-targets -- -D warnings
 python3 script/check-layers.py
 ```
 
-远程客户端使用 banzi 协议 v25。外置适配器可用 `banzi adapter-check -- <程序> [参数…]` 自检。[客户端协议](docs/api/README.md) · [适配器协议](docs/adapter-protocol.md) · [交接与验证记录](docs/HANDOFF.md) · [设计文档](docs/design/banzi-03-方案设计与实现.md)
+远程客户端使用 banzi 协议 v27。外置适配器可用 `banzi adapter-check -- <程序> [参数…]` 自检。[客户端协议](docs/api/README.md) · [适配器协议](docs/adapter-protocol.md) · [交接与验证记录](docs/HANDOFF.md) · [设计文档](docs/design/banzi-03-方案设计与实现.md)
 
 许可证为 [GPL-3.0-or-later](LICENSE)。

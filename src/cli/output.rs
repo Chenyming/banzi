@@ -55,7 +55,7 @@ fn task_tree(tree: &Value) -> String {
     let mut lines = vec![task_line(&tree["task"])];
     let board = &tree["board"];
     let assignments = &tree["assignments"];
-    let requests = &tree["capability_requests"];
+    let requests = &tree["delegations"];
     let origin = |request: &Value| {
         rows(assignments)
             .find(|a| a["id"] == request["requester"])
@@ -66,6 +66,19 @@ fn task_tree(tree: &Value) -> String {
         "  任务看板 · 待分派 {pending} 张 · 已分派 {} 张",
         rows(&board["published"]).count()
     ));
+    let task = &tree["task"];
+    if let Some(max) = task["max_cards"].as_u64() {
+        lines.push(format!(
+            "  任务卡 {} / {max} · 每次分派最多 {} 轮 · 按建议自动派发{}",
+            task["card_count"],
+            task["max_turns"],
+            if task["hint_dispatch"] == true {
+                "开启"
+            } else {
+                "关闭"
+            }
+        ));
+    }
     if !board["reason"].is_null() {
         lines.push(format!("  暂停 · {}", field(board, "reason")));
     }
@@ -82,6 +95,9 @@ fn task_tree(tree: &Value) -> String {
             },
             field(&request["envelope"], "summary")
         ));
+        if let Some(reason) = request["reason"].as_str() {
+            lines.push(format!("    {}", text(&Value::String(reason.into()))));
+        }
     }
     for a in rows(assignments) {
         let (label, source, summary) = match rows(requests).find(|r| r["assignment"] == a["id"]) {
@@ -106,9 +122,19 @@ fn task_tree(tree: &Value) -> String {
         }
         lines.push(format!(
             "  {label}  [{}] {source} → {}  {short}",
-            field(a, "state"),
+            if a["unreported"] == true {
+                "未上报".to_string()
+            } else {
+                field(a, "state")
+            },
             field(a, "member")
         ));
+        if a["dispatch_method"] == "target_hint" {
+            lines.push("    按来源建议自动派发".into());
+        }
+        if let Some(sha) = a["commit_sha"].as_str() {
+            lines.push(format!("    关联提交 {sha}"));
+        }
         if let Some(reason) = a["wait_reason"].as_str() {
             lines.push(format!("    等待:{}", text(&Value::String(reason.into()))));
         }
@@ -258,7 +284,7 @@ mod tests {
                 {"id":"a_2","created_by":"superagent","member":"builder","brief":"执行说明","state":"running"}
             ],
             "board":{"published":[{},{}]},
-            "capability_requests":[
+            "delegations":[
                 {"id":"c_1","requester":"a_1","assignment":"a_2","state":"assigned","envelope":{"summary":"编译验证"}},
                 {"id":"c_2","requester":"a_2","assignment":null,"state":"pending","envelope":{"summary":"检查日志"}}
             ]

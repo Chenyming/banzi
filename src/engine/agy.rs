@@ -176,7 +176,6 @@ pub(super) fn build_args(
     }
     let full = matches!(spec.permission_mode.as_deref(), None | Some("full-access"));
     if full
-        && spec.add_dirs.iter().all(|dir| dir.writable)
         && spec.deny_actions.is_empty()
         && spec.deny_tools.is_empty()
         && !spec.options.contains_key("permissions")
@@ -685,6 +684,10 @@ mod tests {
         let bypass = String::from("--dangerously-skip-permissions");
         assert!(args(&spec).contains(&bypass));
         spec.permission_mode = Some("full-access".into());
+        spec.add_dirs.push(crate::engine::AddDir {
+            path: "/readonly".into(),
+            writable: false,
+        });
         assert!(args(&spec).contains(&bypass));
         spec.deny_actions.push(ActionKind::Edit);
         assert!(!args(&spec).contains(&bypass));

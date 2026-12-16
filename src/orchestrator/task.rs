@@ -30,11 +30,11 @@ impl Driver {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskState {
-    /// 新建。项目组并发任务数已满时停在这里排队(R-TASK-9),`wait_reason = "queued"`。
+    /// 新建，等待启动带队会话，`wait_reason = "queued"`。
     New,
     /// 执行中。
     Running,
-    /// 等待我:限额超出、ask_me、合并待确认、中断。原因记在 `wait_reason`。
+    /// 等待我处理 ask_me、合并待确认、中断。原因记在 `wait_reason`。
     WaitingForMe,
     Done,
     Failed,
@@ -57,10 +57,10 @@ impl TaskState {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaskEvent {
-    /// superagent 会话就绪(驱动方为 superagent / collab,且已拿到并发名额)。
+    /// superagent 会话就绪(驱动方为 superagent / collab,带队会话已启动)。
     SuperagentReady,
     StartupFailed,
-    /// 驱动方为我,且已拿到并发名额。
+    /// 驱动方为我,带队会话已启动。
     StartedByMe,
     /// 需要我处理才能继续。
     Suspended,

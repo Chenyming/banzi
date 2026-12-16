@@ -2,6 +2,7 @@
 
 use super::git;
 use crate::error::{Error, Result};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 /// 一个成员实例在一个任务里的 worktree。路径和分支名由 `paths` 生成后传进来。
@@ -166,6 +167,99 @@ pub async fn capture_tree(
         .await?
         .trim()
         .to_owned())
+}
+
+/// 从同一份独立索引筛选成员工作树的提交内容，保留未选路径在 HEAD 中的版本。
+pub(crate) async fn capture_text_tree(
+    cwd: &Path,
+    scratch: &Path,
+    head: &str,
+    paths: &[String],
+) -> Result<(String, HashSet<String>)> {
+    let (index, _) = super::direct::IndexFile::create(scratch)?;
+    let env = index.env();
+    git::run_env(cwd, &["read-tree", head], &env).await?;
+    git::run_env(cwd, &["add", "-A", "--", "."], &env).await?;
+
+    let args = [
+        "diff-index",
+        "--cached",
+        "--raw",
+        "--no-abbrev",
+        "--no-renames",
+        "--ignore-submodules=none",
+        "-z",
+        head,
+        "--",
+    ];
+    let raw = git::run_env(cwd, &args, &env).await?;
+    let changes = staged_changes(&raw)?;
+    let objects = changes
+        .iter()
+        .filter_map(|c| c.regular_file().then_some(c.oid))
+        .collect();
+    let binary = git::non_text_blobs(cwd, objects).await?;
+    let excluded: HashSet<String> = changes
+        .iter()
+        .filter(|c| c.regular_file() && binary.contains(c.oid))
+        .map(|c| c.path.to_owned())
+        .collect();
+    let paths: HashSet<&str> = paths.iter().map(String::as_str).collect();
+    let selected: Vec<_> = changes
+        .iter()
+        .filter(|c| paths.contains(c.path) && !excluded.contains(c.path))
+        .cloned()
+        .collect();
+
+    if selected.len() != changes.len() {
+        git::run_env(cwd, &["read-tree", head], &env).await?;
+        let mut entries = String::new();
+        // 文件和目录互换时先移除旧条目，再应用新增和修改。
+        for remove in [true, false] {
+            for change in selected.iter().filter(|c| (c.mode == "000000") == remove) {
+                use std::fmt::Write;
+                let _ = write!(entries, "{} {}\t{}\0", change.mode, change.oid, change.path);
+            }
+        }
+        if !entries.is_empty() {
+            git::update_index(cwd, &env, entries.as_bytes()).await?;
+            let actual = git::run_env(cwd, &args, &env).await?;
+            if staged_changes(&actual)? != selected {
+                return Err(Error::InvalidParams(
+                    "所选路径与原文件或目录冲突，请重新选择".into(),
+                ));
+            }
+        }
+    }
+    let tree = git::run_env(cwd, &["write-tree"], &env).await?;
+    Ok((tree.trim().to_owned(), excluded))
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct StagedChange<'a> {
+    mode: &'a str,
+    oid: &'a str,
+    path: &'a str,
+}
+
+impl StagedChange<'_> {
+    fn regular_file(&self) -> bool {
+        matches!(self.mode, "100644" | "100755")
+    }
+}
+
+fn staged_changes(raw: &str) -> Result<Vec<StagedChange<'_>>> {
+    let mut records = raw.split_terminator('\0');
+    let mut changes = Vec::new();
+    let invalid = || Error::InvalidState("无法读取临时 Git 索引的改动".into());
+    while let Some(metadata) = records.next() {
+        let mut fields = metadata.split_ascii_whitespace();
+        let mode = fields.nth(1).ok_or_else(invalid)?;
+        let oid = fields.nth(1).ok_or_else(invalid)?;
+        let path = records.next().ok_or_else(invalid)?;
+        changes.push(StagedChange { mode, oid, path });
+    }
+    Ok(changes)
 }
 
 /// 从预检树创建 Git 对象，再按预期旧分支头更新引用。

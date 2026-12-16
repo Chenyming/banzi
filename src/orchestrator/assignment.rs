@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum AssignmentState {
-    /// 排队:等空闲实例、任务内并发名额,或成员熔断中。原因记在 `wait_reason`。
+    /// 排队:等待任务内成员空闲或熔断解除。原因记在 `wait_reason`。
     Queued,
     Running,
     /// 等待工具结果(调用命令工具后结束了本轮)或等待写入权(直接写入的租约)。
@@ -22,7 +22,7 @@ pub enum AssignmentState {
     Blocked,
     /// `report done` → 保存上报结果。
     Done,
-    /// `report failed`;轮次或墙钟超限。
+    /// `report failed`;轮次超限。
     Failed,
     Cancelled,
     /// daemon 或 agent 进程退出。
@@ -62,7 +62,7 @@ pub enum AssignmentEvent {
     Answered,
     ReportedDone,
     ReportedFailed,
-    /// 轮次或墙钟超限(R-LIM-3)。
+    /// 轮次超限(R-LIM-3)。
     LimitExceeded,
     Cancelled,
     /// daemon 或进程退出。
@@ -70,7 +70,7 @@ pub enum AssignmentEvent {
 }
 
 /// 与方案 4.4 的图相比的放宽(图只画了从“运行中”出发的边):取消、超限、中断可以从
-/// 任何非终态发起,否则排队中或等工具结果的分派无法被取消,等待期间也无法触发墙钟上限。
+/// 任何非终态发起,否则排队中或等工具结果的分派无法被取消,中断时也无法结算。
 pub fn transition(state: AssignmentState, event: AssignmentEvent) -> Result<AssignmentState> {
     use AssignmentEvent as E;
     use AssignmentState as S;

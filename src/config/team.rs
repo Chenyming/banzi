@@ -13,8 +13,6 @@ pub struct TeamConfig {
     #[serde(default)]
     pub aliases: Vec<String>,
     pub repo: RepoConfig,
-    /// 项目组规则,相对配置目录;写进系统提示词和 worktree 的 AGENTS.md(方案 6.1)。
-    pub rules_file: Option<String>,
     #[serde(skip)]
     pub rules_text: String,
     #[serde(default)]
@@ -31,8 +29,6 @@ pub struct TeamConfig {
     pub members: Vec<MemberConfig>,
     #[serde(default)]
     pub tools: Vec<CommandToolConfig>,
-    #[serde(default)]
-    pub capabilities: Vec<CapabilityConfig>,
     #[serde(default)]
     pub templates: Vec<TemplateConfig>,
 }
@@ -103,12 +99,6 @@ impl TeamConfig {
     pub fn tool(&self, name: &str) -> Option<&CommandToolConfig> {
         self.tools.iter().find(|tool| tool.name == name)
     }
-    pub fn capability(&self, name: &str) -> Option<&CapabilityConfig> {
-        self.capabilities
-            .iter()
-            .find(|capability| capability.id == name)
-    }
-
     pub fn template(&self, id: &str) -> Option<&TemplateConfig> {
         self.templates.iter().find(|template| template.id == id)
     }
@@ -156,33 +146,17 @@ pub struct WorkspaceConfig {
     pub cache_disk_limit_gb: Option<u64>,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct TeamSuperagentConfig {
     /// 放在 superagent 位置上的 agent 定义;不写用全局 `[superagent] agent`(R-TEAM-6)。
     /// 两处都没有时这个项目组的配置无效。
     pub agent: Option<String>,
-    pub max_concurrent_tasks: u32,
-    /// 任务内并发成员数。
-    pub max_workers: u32,
     pub extra_rules: Option<String>,
     /// 在 agent 定义的技能之外追加的。
     pub skills: Vec<String>,
     #[serde(default)]
     pub preload: Vec<String>,
-}
-
-impl Default for TeamSuperagentConfig {
-    fn default() -> Self {
-        Self {
-            agent: None,
-            max_concurrent_tasks: 3,
-            max_workers: 4,
-            extra_rules: None,
-            skills: Vec::new(),
-            preload: Vec::new(),
-        }
-    }
 }
 
 /// 历史分派的工作区类型；新分派固定为 Worktree。
@@ -231,8 +205,9 @@ pub struct MemberConfig {
     /// 可用的命令工具名。
     #[serde(default)]
     pub tools: Vec<String>,
-    #[serde(default)]
-    pub capabilities: Vec<String>,
+    /// 成员能否向看板投递协助或独立移交。
+    #[serde(default = "default_allow_delegate")]
+    pub allow_delegate: bool,
     /// 在 agent 定义的技能之外追加预加载的(项目专属的技能)。只能加,不能减。
     #[serde(default)]
     pub skills: Vec<String>,
@@ -309,29 +284,17 @@ fn default_max_calls() -> u32 {
     20
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct CapabilityConfig {
-    pub id: String,
-    pub description: String,
-    pub requesters: Vec<String>,
-    pub input_schema: serde_json::Value,
-    pub result_schema: serde_json::Value,
-    pub timeout_minutes: Option<u32>,
-    #[serde(default = "default_max_calls")]
-    pub max_calls_per_task: u32,
-}
-
-impl CapabilityConfig {
-    pub fn allows(&self, member: &MemberConfig) -> bool {
-        self.requesters.contains(&member.id)
-    }
+fn default_allow_delegate() -> bool {
+    true
 }
 
 /// 任务模板。reference_flow 仅保存分工示例，供用户编辑时参考。
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TemplateConfig {
+    pub max_turns: Option<u32>,
+    pub max_cards: Option<u32>,
+    pub hint_dispatch: Option<bool>,
     pub id: String,
     pub title: String,
     /// 用这个模板创建任务时的驱动方:`me`(默认)、`collab`、`superagent`。

@@ -15,9 +15,7 @@
 //! 之前由入口层保证为 `Some`。
 
 use crate::config::WriteMode;
-use crate::ids::{
-    AssignmentId, CapabilityRequestId, MemberId, SessionId, TaskId, TeamId, ToolRequestId,
-};
+use crate::ids::{AssignmentId, DelegationId, MemberId, SessionId, TaskId, TeamId, ToolRequestId};
 use crate::orchestrator::assignment::{AssignmentState, ToolRequestState};
 use crate::orchestrator::task::{Driver, TaskState};
 use crate::router::attention::AttentionItem;
@@ -58,6 +56,9 @@ pub struct HandOverParams {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct CreateTaskParams {
+    pub max_turns: Option<u32>,
+    pub max_cards: Option<u32>,
+    pub hint_dispatch: Option<bool>,
     pub team: TeamId,
     /// 任务说明;用模板时可省略,由模板的 prompt 渲染。
     pub prompt: Option<String>,
@@ -68,6 +69,14 @@ pub struct CreateTaskParams {
     #[serde(default)]
     pub args: std::collections::BTreeMap<String, String>,
     pub title: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct TaskSettings {
+    pub task: TaskId,
+    pub max_turns: Option<u32>,
+    pub max_cards: Option<u32>,
+    pub hint_dispatch: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -106,16 +115,13 @@ pub struct CreateSessionParams {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DirectCard {
-    pub source_snapshot: Option<String>,
     pub task: TaskId,
     pub member: MemberId,
     pub brief: String,
     pub done_criteria: Option<String>,
-    pub result_format: Option<String>,
     pub max_turns: Option<u32>,
-    pub max_minutes: Option<u32>,
     pub idempotency_key: Option<String>,
-    pub request_id: Option<CapabilityRequestId>,
+    pub request_id: Option<DelegationId>,
     pub continue_of: Option<String>,
     #[serde(default)]
     pub review_of: Vec<String>,
@@ -127,7 +133,7 @@ pub struct DispatchCardParams {
     pub task: TaskId,
     pub member: MemberId,
     /// 待分派的成员委派。填写后可沿用来源方的说明和完成标准。
-    pub request_id: Option<CapabilityRequestId>,
+    pub request_id: Option<DelegationId>,
     pub brief: Option<String>,
     pub done_criteria: Option<String>,
 }
@@ -144,20 +150,17 @@ pub struct UpdateCardBrief {
 /// 执行记录引用实际分派 ID。
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct AssignParams {
-    pub source_snapshot: Option<String>,
     pub task: Option<TaskId>,
     /// 成员 ID,只能从项目组名单中选。
     pub member: MemberId,
     pub idempotency_key: Option<String>,
     /// 关联待分派的委派信封。
     #[serde(rename = "request_id")]
-    pub request: Option<CapabilityRequestId>,
+    pub request: Option<DelegationId>,
     /// 任务说明:要做什么、背景、相关文件。成员看不到你的对话,说明要自足。
     pub brief: String,
     /// 完成标准。
     pub done_criteria: Option<String>,
-    /// 希望 report 里的结构化结果包含哪些字段。
-    pub result_format: Option<String>,
     /// 内部记录中的工作目录标识。新分派由系统分配独立 worktree。
     #[schemars(skip)]
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -166,10 +169,8 @@ pub struct AssignParams {
     pub continue_of: Option<AssignmentId>,
     /// 审查类分派:要读哪些分派的 worktree(只读加入目录列表,R-WS-4)。
     pub review_of: Option<Vec<AssignmentId>>,
-    /// 轮次上限,只能小于全局默认值。
+    /// 轮次上限,不得超过任务设置。
     pub max_turns: Option<u32>,
-    /// 墙钟上限(分钟),只能小于全局默认值。
-    pub max_minutes: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -191,38 +192,35 @@ pub struct ToolRequestRef {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ResultRef {
-    pub request: Option<CapabilityRequestId>,
+    pub request: Option<DelegationId>,
     pub assignment: Option<AssignmentId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum CapabilityRequestState {
+pub enum DelegationState {
     Pending,
     Assigned,
     Done,
     Failed,
     Cancelled,
-    TimedOut,
     Interrupted,
 }
 
-impl CapabilityRequestState {
+impl DelegationState {
     pub fn is_terminal(self) -> bool {
         !matches!(self, Self::Pending | Self::Assigned)
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CapabilityRequestInfo {
+pub struct DelegationInfo {
     pub envelope: DelegateParams,
-    pub id: CapabilityRequestId,
+    pub id: DelegationId,
     pub task: TaskId,
     pub requester: AssignmentId,
     pub assignment: Option<AssignmentId>,
-    pub capability: String,
-    pub args: serde_json::Value,
-    pub state: CapabilityRequestState,
+    pub state: DelegationState,
     pub report: Option<ReportParams>,
     pub reason: Option<String>,
     pub created_at: String,
@@ -231,14 +229,14 @@ pub struct CapabilityRequestInfo {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum RequestResult {
-    Capability(Box<CapabilityRequestInfo>),
+    Delegation(Box<DelegationInfo>),
     Command(ToolRequestInfo),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum LookupResult {
-    Capability(Box<CapabilityRequestInfo>),
+    Delegation(Box<DelegationInfo>),
     Assignment(Box<AssignmentInfo>),
 }
 
@@ -323,41 +321,54 @@ pub struct RequestAccessParams {
 
 pub use crate::event::ReportStatus;
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DelegateMode {
+    /// 报告回到来源会话，来源成员继续处理。
+    #[default]
+    Assist,
+    /// 独立移交，来源卡可先完成，结果只作为通知保留。
+    Handoff,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DelegateParams {
-    /// 当前分派创建的不可变源码快照，用于交给验证成员。
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub source_snapshot: Option<String>,
+    #[serde(default)]
+    pub mode: DelegateMode,
     pub summary: String,
     pub brief: String,
-    pub done_criteria: String,
-    pub result_format: Option<String>,
+    pub done_criteria: Option<String>,
     #[serde(default)]
     pub refs: Vec<String>,
     pub target_hint: Option<String>,
-    pub kind: Option<String>,
-    pub args: Option<serde_json::Value>,
 }
 
 /// 唯一的上报途径;系统不解析回复文本(R-TASK-7)。
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ReportParams {
-    pub request_id: Option<CapabilityRequestId>,
+    pub request_id: Option<DelegationId>,
     pub status: ReportStatus,
     /// 一句话总结，供看板和来源成员查看。
     pub summary: String,
-    /// 结构化结果,按分派说明里的结果格式填写。
+    /// 可选的结构化结果，由来源方解释。
     #[serde(default)]
     pub result: serde_json::Value,
-    /// 产出文件:相对于任务交付目录的文件或子目录。
+    /// 本次分派 outbox 中的相对文件或子目录名。
     #[serde(default)]
+    pub artifacts: Vec<String>,
+}
+
+/// 已归档的路径相对于任务的 artifacts 目录。
+#[derive(Debug, Clone, Serialize)]
+pub struct ReportReceipt {
     pub artifacts: Vec<String>,
 }
 
 /// `team_info` 的返回:供上下文压缩后重新读取(方案 4.2)。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TeamInfo {
+    pub outbox: String,
     pub overview: String,
     pub team: TeamId,
     pub rules: String,
@@ -366,32 +377,27 @@ pub struct TeamInfo {
     pub assignment: AssignmentId,
     pub brief: String,
     pub done_criteria: Option<String>,
-    pub result_format: Option<String>,
-    pub capability_requests: Vec<String>,
+    pub allow_delegate: bool,
     pub handoff: Option<Handoff>,
 }
 
 /// 交接材料与当前执行说明分开，避免将原始信封中被修改的指令再次投递。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Handoff {
-    pub request_id: CapabilityRequestId,
+    pub request_id: DelegationId,
     pub requester: AssignmentId,
-    pub kind: Option<String>,
-    pub args: Option<serde_json::Value>,
+    pub mode: DelegateMode,
     pub refs: Vec<String>,
-    pub source_snapshot: Option<String>,
 }
 
-impl From<&CapabilityRequestInfo> for Handoff {
-    fn from(request: &CapabilityRequestInfo) -> Self {
+impl From<&DelegationInfo> for Handoff {
+    fn from(request: &DelegationInfo) -> Self {
         let envelope = &request.envelope;
         Self {
             request_id: request.id.clone(),
             requester: request.requester.clone(),
-            kind: envelope.kind.clone(),
-            args: envelope.args.clone(),
+            mode: envelope.mode,
             refs: envelope.refs.clone(),
-            source_snapshot: envelope.source_snapshot.clone(),
         }
     }
 }
@@ -411,8 +417,12 @@ pub struct ToolAccepted {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TaskInfo {
+    pub max_turns: u32,
+    pub max_cards: u32,
+    pub hint_dispatch: bool,
+    pub card_count: u32,
     pub recovery_pending: bool,
-    /// 存在可由用户显式恢复的中断或挂起。恢复时仍须检查限额和会话。
+    /// 存在可由用户显式恢复的中断或挂起。恢复时仍须检查会话。
     pub recovery_available: bool,
     pub task_dir: String,
     pub id: TaskId,
@@ -432,6 +442,9 @@ pub struct TaskInfo {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AssignmentInfo {
+    /// 以本次分派为入口完成的最近一次用户提交。
+    pub commit_sha: Option<String>,
+    pub dispatch_method: String,
     pub id: AssignmentId,
     pub task: TaskId,
     pub member: MemberId,
@@ -439,10 +452,10 @@ pub struct AssignmentInfo {
     pub cwd: Option<String>,
     pub session: Option<SessionId>,
     pub continue_of: Option<AssignmentId>,
-    /// `me`、`superagent` 。
+    /// 明确派发为 `me` 或 `superagent`，按建议派发为 `member`。
     pub created_by: String,
     pub created_at: String,
-    pub request: Option<CapabilityRequestId>,
+    pub request: Option<DelegationId>,
     pub done_criteria: Option<String>,
     pub state: AssignmentState,
     pub wait_reason: Option<String>,
@@ -451,6 +464,8 @@ pub struct AssignmentInfo {
     pub mode: Option<WriteMode>,
     pub branch: Option<String>,
     pub turns: u32,
+    /// 轮次已结束，没有报告终态或待办。
+    pub unreported: bool,
     /// 最后一次 report。
     pub report: Option<ReportParams>,
     pub merged: bool,
@@ -482,7 +497,7 @@ pub struct TaskTree {
     pub sessions: Vec<crate::router::SessionInfo>,
     pub task: TaskInfo,
     pub assignments: Vec<AssignmentInfo>,
-    pub capability_requests: Vec<CapabilityRequestInfo>,
+    pub delegations: Vec<DelegationInfo>,
     /// 本任务未处理的待处理项。给 superagent 的 `status` 里为空(权限请求不经过它,R-AUTH-1)。
     pub attention: Vec<AttentionItem>,
     /// 业务事件表的当前 seq,即 `task:<id>` 资源的游标。
@@ -508,36 +523,17 @@ pub struct Board {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct BoardCard {
-    pub source_snapshot: Option<String>,
     #[serde(default)]
     pub key: String,
     #[serde(default)]
     pub brief: String,
     #[serde(default)]
     pub done_criteria: String,
-    pub result_format: Option<String>,
     pub max_turns: Option<u32>,
-    pub max_minutes: Option<u32>,
     /// 续接同一任务内的已结束分派。
     pub continue_of: Option<String>,
     pub member: Option<MemberId>,
-    pub request_id: Option<CapabilityRequestId>,
-}
-
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum ExecutionSessionPolicy {
-    #[default]
-    Reuse,
-    New,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct SetSessionPolicy {
-    pub task: TaskId,
-    pub revision: i64,
-    pub policy: ExecutionSessionPolicy,
+    pub request_id: Option<DelegationId>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -560,7 +556,6 @@ pub struct BoardPlan {
     pub hold: Option<String>,
     pub reason: Option<String>,
     pub edit_blocked: Option<String>,
-    pub session_policy: ExecutionSessionPolicy,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -578,15 +573,28 @@ pub struct CommitWorktree {
     pub paths: Vec<String>,
     pub message: String,
     pub preview: String,
-    pub verification: Option<AssignmentId>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SourceSnapshot {
-    pub id: String,
-    pub source: AssignmentId,
-    pub head: String,
-    pub tree: String,
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CommitBatch {
+    pub task: TaskId,
+    pub items: Vec<CommitWorktree>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MetaSelection {
+    pub team: TeamId,
+    #[serde(default)]
     pub paths: Vec<String>,
-    pub verified_by: Vec<AssignmentId>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CommitMeta {
+    pub team: TeamId,
+    pub paths: Vec<String>,
+    pub message: String,
+    pub preview: String,
 }

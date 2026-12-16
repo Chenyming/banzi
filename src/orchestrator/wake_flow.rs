@@ -1,7 +1,7 @@
 //! 驱动方唤醒、限额与轮次结算。
 use super::assignment::{AssignmentEvent as AE, AssignmentState as AS};
-use super::capabilities::WAITING_FOR_CAPABILITY;
 use super::db::id;
+use super::delegation::WAITING_FOR_ASSISTANCE;
 use super::task::{Driver, TaskEvent as TE, TaskState as TS};
 use super::*;
 use crate::Error;
@@ -181,27 +181,6 @@ impl Orchestrator {
             {
                 return Ok(());
             }
-            if info.role == SessionRole::Superagent {
-                let limit = self.config.current().global.limits.default_task_max_wakeups;
-                if task.wakeups >= limit {
-                    if task.state == TS::Running {
-                        self.change_task(
-                            &Caller::System,
-                            &task,
-                            TE::Suspended,
-                            Some("唤醒次数已达上限"),
-                        )?;
-                    }
-                    self.task_attention(
-                        &task,
-                        AK::TaskWaiting,
-                        "唤醒次数已达上限",
-                        json!({"undelivered":wake::merge(&wakes)}),
-                        &[("recover", "恢复"), ("cancel", "取消")],
-                    )?;
-                    return Ok(());
-                }
-            }
             let text = wake::merge(&wakes);
             let payload = serde_json::to_string(&prompt(text.clone(), Source::System))?;
             self.mutate(self.event(&Caller::System,&task,info.assignment,EK::WakeDelivered,
@@ -257,27 +236,8 @@ impl Orchestrator {
             )?;
             let a = self.assignment_info(&aid)?;
             if !a.state.is_terminal() {
-                if a.state == AS::Running && a.tool_requests.iter().any(|r| !r.state.is_terminal())
-                {
-                    self.change_assignment(&Caller::System, &a, AE::WaitingBegan, None)?;
-                    return Ok(());
-                }
-                if a.state == AS::Running && error.is_none() && self.has_open_capability(&aid)? {
-                    self.change_assignment(
-                        &Caller::System,
-                        &a,
-                        AE::WaitingBegan,
-                        Some(WAITING_FOR_CAPABILITY),
-                    )?;
-                    return Ok(());
-                }
                 let p = self.assignment_params(&aid)?;
-                let max = limits::effective_assignment_limits(
-                    &self.config.current().global.limits,
-                    p.max_turns,
-                    p.max_minutes,
-                )
-                .0;
+                let max = limits::effective_turn_limit(task.max_turns, p.max_turns);
                 if a.turns >= max || error.is_some() {
                     let reason = error.unwrap_or_else(|| format!("轮次达到上限 {max}"));
                     self.change_assignment(&Caller::System, &a, AE::LimitExceeded, Some(&reason))?;
@@ -291,8 +251,32 @@ impl Orchestrator {
                         },
                     )
                     .await?;
-                } else if a.state == AS::Running && a.turns == 1 {
-                    self.wake_driver(&task,wake::Wake::Notice{text:format!("分派 {aid} 本轮结束但未通过 report_task 上报 done，仍为运行中,需要时用 send_message 补充说明。")}).await?;
+                } else if a.state == AS::Running
+                    && a.tool_requests.iter().any(|r| !r.state.is_terminal())
+                {
+                    self.change_assignment(&Caller::System, &a, AE::WaitingBegan, None)?;
+                    return Ok(());
+                } else if a.state == AS::Running
+                    && error.is_none()
+                    && self.has_open_assistance(&aid)?
+                {
+                    self.change_assignment(
+                        &Caller::System,
+                        &a,
+                        AE::WaitingBegan,
+                        Some(WAITING_FOR_ASSISTANCE),
+                    )?;
+                    return Ok(());
+                } else if a.state == AS::Running {
+                    self.wake_driver(
+                        &task,
+                        wake::Wake::Notice {
+                            text: format!(
+                                "分派 {aid} 本轮已结束，未上报终态。请在工作台核对或补充说明。"
+                            ),
+                        },
+                    )
+                    .await?;
                 }
             }
         }

@@ -1,5 +1,5 @@
 //! 崩溃恢复:不重发提示、不重跑命令,保留未知副作用供我核对。
-use super::assignment::{AssignmentEvent as AE, AssignmentState as AS};
+use super::assignment::AssignmentState as AS;
 use super::db::{id, name};
 use super::task::{TaskEvent as TE, TaskState as TS};
 use super::*;
@@ -60,15 +60,15 @@ pub async fn recover_on_start(orch: &Orchestrator) -> Result<usize> {
                 }
             }
             let task_seq = id(task.id.as_str(), "t_")?;
-            tx.execute("UPDATE capability_requests SET state='interrupted',reason='daemon 重启',delivered=1 WHERE task_id=? AND state='pending' AND NOT EXISTS(SELECT 1 FROM current_interruptions WHERE assignment_id=capability_requests.requester_id)", [task_seq])?;
+            tx.execute("UPDATE delegations SET state='interrupted',reason='daemon 重启',delivered=1 WHERE task_id=? AND state='pending' AND mode='assist' AND NOT EXISTS(SELECT 1 FROM current_interruptions WHERE assignment_id=delegations.requester_id)", [task_seq])?;
             tx.execute("UPDATE tool_requests SET state='interrupted',ended_at=? WHERE task_id=? AND state IN ('queued','running')",params![chrono::Utc::now().to_rfc3339(),id(task.id.as_str(),"t_")?])?;
             tx.execute("UPDATE tasks SET recovery_pending=1,state='waiting_for_me',wait_reason='daemon 重启,等待恢复',updated_at=? WHERE id=?",params![chrono::Utc::now().to_rfc3339(),id(task.id.as_str(),"t_")?])?;
             tx.execute("UPDATE task_boards SET hold='interrupted',reason='等待确认中断执行',revision=revision+1 WHERE task_id=?1 AND hold IS NULL AND EXISTS(SELECT 1 FROM current_interruptions WHERE task_id=?1)",[task_seq])?;
             tx.execute("DELETE FROM leases WHERE assignment_id IN (SELECT id FROM assignments WHERE task_id=?)",[id(task.id.as_str(),"t_")?])?;Ok(())
         })?;
-        for request in orch.capability_requests(&task.id)? {
+        for request in orch.delegations(&task.id)? {
             if request.state.is_terminal() {
-                orch.close_capability_notice(&Caller::System, &request.id, "interrupted")?;
+                orch.close_delegation_notice(&Caller::System, &request.id, "interrupted")?;
             }
         }
         if !orch.router.attention.open_items()?.iter().any(|i| {
@@ -326,9 +326,6 @@ impl Orchestrator {
         // 无法确认是否送达的 prompt 由使用者核对;保留意图作为审计证据,不据此自动补发。
         let seq = id(task.id.as_str(), "t_")?;
         let assignments = self.task_assignments(&task.id)?;
-        if let Some(reason) = self.task_limit_reason(&task, &assignments) {
-            return Err(Error::LimitExceeded(format!("{reason}，请调整限额后恢复")));
-        }
         let interrupted_ids: Vec<_> = assignments
             .iter()
             .filter(|a| {
@@ -357,7 +354,7 @@ impl Orchestrator {
                 }
             }
         }
-        // 未启动的需求仍走通常的并发名额检查。
+        // 未启动的任务仍由调度器启动带队会话。
         let target = if task.superagent_session.is_none() {
             TS::New
         } else {
@@ -407,83 +404,9 @@ impl Orchestrator {
         self.resolve_notices(&caller, &pending, "recover")?;
         self.task_info(&task.id)
     }
-    fn task_limit_reason(&self, task: &TaskInfo, assignments: &[AssignmentInfo]) -> Option<String> {
-        let counters = limits::TaskCounters {
-            assignments_total: assignments.len() as u32,
-            assignments_failed: assignments.iter().filter(|a| a.state == AS::Failed).count() as u32,
-            assignments_active: assignments
-                .iter()
-                .filter(|a| super::capabilities::uses_worker(a))
-                .count() as u32,
-            wakeups: task.wakeups,
-            cost_usd: task.cost_usd,
-        };
-        limits::task_exceeded(&self.config.current().global.limits, &counters)
-    }
-
-    /// daemon 每秒调用:墙钟/费用/失败上限和空闲实例回收。等待输入也计入墙钟。
+    /// 回收空闲实例并执行项目维护。
     pub async fn maintain(&self) -> Result<()> {
         let config = self.config.current();
-        for task in self.list_task_rows(None, false)? {
-            let assignments = self.task_assignments(&task.id)?;
-            if task.state == TS::Running
-                && let Some(reason) = self.task_limit_reason(&task, &assignments)
-            {
-                self.change_task(&Caller::System, &task, TE::Suspended, Some(&reason))?;
-                self.task_attention(
-                    &task,
-                    AK::TaskWaiting,
-                    &reason,
-                    json!({}),
-                    &[("recover", "调整配置后恢复"), ("cancel", "取消")],
-                )?;
-            }
-            for a in assignments {
-                if a.state.is_terminal() || a.state == AS::Queued {
-                    continue;
-                }
-                let params = self.assignment_params(&a.id)?;
-                let minutes = limits::effective_assignment_limits(
-                    &config.global.limits,
-                    params.max_turns,
-                    params.max_minutes,
-                )
-                .1;
-                if let Some(start) = a
-                    .started_at
-                    .as_ref()
-                    .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-                    && chrono::Utc::now()
-                        .signed_duration_since(start)
-                        .num_seconds()
-                        >= minutes as i64 * 60
-                {
-                    self.change_assignment(
-                        &Caller::System,
-                        &a,
-                        AE::LimitExceeded,
-                        Some("墙钟时间达到上限"),
-                    )?;
-                    if let Some(session) = &a.session {
-                        self.cancel_commands(session).await?;
-                        if self.host.is_running(session) {
-                            self.router.cancel(session).await?;
-                        }
-                    }
-                    self.release_lease(&a)?;
-                    self.wake_driver(
-                        &task,
-                        wake::Wake::AssignmentEnded {
-                            assignment: a.id,
-                            member: a.member.0,
-                            state: name(&AS::Failed)?,
-                            summary: "墙钟时间达到上限".into(),
-                        },
-                    )
-                    .await?;
-                }
-            }
-        }
         for instance in self.host.instances() {
             let session = self.router.get_session(&instance.session)?;
             if session.turn != crate::router::TurnState::Idle {
@@ -509,7 +432,6 @@ impl Orchestrator {
             }
         }
         self.schedule().await?;
-        self.expire_curators().await?;
         self.cleanup_storage().await
     }
 }
@@ -539,7 +461,7 @@ impl Orchestrator {
                 let busy = instances
                     .iter()
                     .filter(|i| &i.team == team_id)
-                    .map(|i| i.instance.to_string())
+                    .map(|i| i.instance.member.to_string())
                     .collect::<Vec<_>>();
                 crate::workspace::cleanup::evict_caches(
                     &self.dirs.team(team_id).join("cache"),

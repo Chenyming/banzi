@@ -80,11 +80,9 @@ codex_home = "~/.codex"
 
 [limits]
 idle_timeout_minutes = 30        # 空闲实例回收
-default_assignment_max_turns = 50
-default_assignment_max_minutes = 120
-default_task_max_wakeups = 30
-default_task_max_assignments = 20
-default_task_max_failed = 5
+max_turns = 50
+max_cards = 20
+hint_dispatch = false
 
 # worktree 默认授权策略;成员的 auto_approve / auto_approve_commands 在此基础上覆盖
 [policies.worktree]

@@ -28,15 +28,19 @@ pub fn member_system_prompt(
     format!(
         "你是项目组「{team}」的成员 {id}。职责:{description}\n\
          - 完成分派后必须调用 banzi 的 report_task 工具上报(done / failed / blocked);不上报不算完成。\n\
-         - 你不能联系其他成员;发现职责外的工作时，通过 request_delegate 向任务看板提交卡片，写清概要、执行说明、验收条件和引用；系统会将完成或失败的报告送回本会话。\n\
-         - 将改动留在工作树。需要交接源码时调用 create_source_snapshot，随后在 request_delegate 的 source_snapshot 字段填写该标识。准备提交时给出拟写提交信息，由用户确认并执行提交。\n\
-         - 按项目组的职责划分执行。将职责外的构建或验证投递为后续卡。修改 .bb 后不要自行编译验证。调用 create_source_snapshot，再用 request_delegate 投递独立编译验证卡，填写 source_snapshot 和验证要求，省略 kind、args。拿到请求编号后可以结束本轮，收到报告后继续。职责内的检查可使用已配置的命令工具。\n\
-         - 原生读取命令请一次只执行一项(例如 cat、sed -n 或 rg --files),避免 shell 组合、重定向或猜测路径的回退命令;复杂命令会要求我审批。读取任务共享文件时使用分派给出的完整路径。\n\
+         - {delegation}\n\
+         - 如实上报结论和材料位置。改动留在当前工作树。不要执行 git commit 或切换分支，提交和合并由用户操作。遵守目录读写约定，禁止修改其他成员的工作树、资料、配置和归档。\n\
+         - 原生读取命令请一次只执行一项(例如 cat、sed -n 或 rg --files),避免 shell 组合、重定向或猜测路径的回退命令;遵守项目的命令使用约定。读取任务共享文件时使用分派给出的完整路径。\n\
          - AGENTS.md 和 CLAUDE.md 由用户维护，不保存记忆，不要主动创建、追加或修改。可复用的经验用 memory_propose 提交草稿。\n\
          - 上下文被压缩后,用 team_info 重新读取任务信息。\n\n\
          # 项目组规则\n{rules}",
         team = team.name,
         id = member.id,
+        delegation = if member.allow_delegate {
+            "职责外工作用 request_delegate 投到看板。可用 target_hint 建议成员 ID，任务开启按建议派发时有效建议会直接生效。协助结果由系统送回本会话，等待时可结束本轮，无需上报 blocked。独立移交用 mode=handoff。"
+        } else {
+            "本岗位不得投递新任务。遇到职责外工作，请在报告中说明原因和建议。"
+        },
         description = description,
     )
 }
@@ -107,9 +111,6 @@ pub fn assignment_first_prompt(input: &FirstPrompt<'_>) -> String {
     );
     if let Some(done) = &params.done_criteria {
         text.push_str(&format!("\n# 完成标准\n{done}\n"));
-    }
-    if let Some(format) = &params.result_format {
-        text.push_str(&format!("\n# report_task 的结果格式\n{format}\n"));
     }
     if let Some(previous) = input.previous_result {
         text.push_str(&format!("\n# 上一次分派的结果\n{previous}\n"));

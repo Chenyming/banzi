@@ -79,6 +79,7 @@ const statuses: Record<string, [string, string, string]> = {
   done: ['✓', '已完成', 'success'], completed: ['✓', '已完成', 'success'],
   failed: ['✕', '失败', 'danger'], error: ['✕', '异常', 'danger'],
   cancelled: ['✕', '已取消', 'danger'], interrupted: ['✕', '已中断', 'danger'],
+  unreported: ['?', '未上报', 'warning'],
   unconfirmed: ['?', '结果未确认', 'muted'],
   declined: ['✕', '已拒绝', 'muted'], timeout: ['✕', '已超时', 'danger'], timed_out: ['✕', '已超时', 'danger'],
   permission: ['⚠', '等待授权', 'danger'], breaker_opened: ['⛔', '熔断中', 'danger'],

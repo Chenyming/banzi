@@ -315,7 +315,7 @@ function toPiToolDefinition(spec: BanziToolSpec, bridge: BanziBridge): ToolDefin
 }
 ```
 
-> **Schema 兼容性验证项**：banzi 的 `tools/catalog.rs` 由 `schemars` 生成 JSON Schema（可能包含 `$schema`、`$defs`/`definitions`、`$ref`、`anyOf`/`oneOf`）。`pi-ai` 使用 `typebox/compile` + 自研 fallback 校验器，必须在实测阶段覆盖 `assign`、`report`、`memory_propose`、能力请求工具等全部真实 schema，必要时在 `normalizeJsonSchema` 中内联 `$ref` 并移除多余 `$schema` 元字段。
+> **Schema 兼容性验证项**：banzi 的 `tools/catalog.rs` 由 `schemars` 生成 JSON Schema（可能包含 `$schema`、`$defs`/`definitions`、`$ref`、`anyOf`/`oneOf`）。`pi-ai` 使用 `typebox/compile` + 自研 fallback 校验器，必须在实测阶段覆盖 `assign`、`report`、`memory_propose`、委派工具等全部真实 schema，必要时在 `normalizeJsonSchema` 中内联 `$ref` 并移除多余 `$schema` 元字段。
 
 ### 5.2 工具执行前权限拦截扩展（对接 banzi 统一授权流）
 
@@ -356,7 +356,7 @@ function toPiToolDefinition(spec: BanziToolSpec, bridge: BanziBridge): ToolDefin
    - 而 `edit`、`write`、`bash` 与未知工具**一律**经过 `session/permission`，因此：
      - `AGENTS.md` / `CLAUDE.md` 规则文件编辑（含相对路径、嵌套路径、符号链接）会进入 `Orchestrator::session_permission` 并被 `policy::edits_rule_file` 强制拒绝；
      - `worktree` 成员的工作区内编辑、登记命令、只读 shell 子集自动放行，`git push`/网络写/越界编辑/未登记命令推送给用户审批；
-     - 具能力请求权限的成员由 `src/host/spec.rs:49-58` 自动追加 `deny_actions: ["execute"]` 直接在工具层禁用 `bash`（第一道硬防线），`Orchestrator::session_permission` 中的 `request_<capability>` 拦截作为第二道保险；
+     - 成员投卡权限由项目组的 `allow_delegate` 控制。禁投时工具表移除 `request_delegate`，服务端也拒绝调用。原生命令授权单独处理。
      - `superagent` 与 `memory_curator` 既由 `deny_actions` 关闭 `edit`/`write`/`bash`，又有权限层硬拒绝作为双保险。
 2. **路径归一防绕过（`resolvePiPath`）**：
    - `src/orchestrator/policy.rs` 的 `edits_rule_file` 通过文件名匹配 `AGENTS.md`/`CLAUDE.md`，`path_inside` 拒绝任何 `..` 分段。而 Pi 内置 `read`/`edit`/`write` 会剥离路径前导 `@` 并展开 `~`。

@@ -180,9 +180,13 @@ workdir = "spec"
   await notes.check()
   assert.equal(await notesAccess.innerText(), '只读')
   await pickOption('notes 权限', '读写')
+  const allowDelegate = page.getByRole('checkbox', { name: /allow_delegate/ })
+  assert.ok(await allowDelegate.isChecked())
+  await allowDelegate.uncheck()
   await spec.uncheck()
   await save()
   const updated = await readFile(teamFile, 'utf8')
+  assert.match(updated, /allow_delegate = false/)
   assert.match(updated, /\[members\.add_dirs\]\n"?notes"? = "write"/)
   assert.doesNotMatch(updated, /^(mode|workdir) =/m)
   await page.getByRole('button', { name: '从磁盘重读' }).click()
@@ -286,7 +290,7 @@ workdir = "spec"
   assert.equal(await menu.getAttribute('aria-expanded'), 'false')
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
 
-  for (const name of [/基本与角色/, /仓库与外部目录/, /^成员/, /^工具与能力/, /^内嵌模板/]) {
+  for (const name of [/基本与角色/, /仓库与外部目录/, /^成员/, /^命令工具/, /^内嵌模板/]) {
     await page.getByRole('tab', { name }).click()
     assert.ok(await page.locator('.page-body').evaluate(el => el.scrollWidth <= el.clientWidth), String(name))
   }

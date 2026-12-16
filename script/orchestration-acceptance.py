@@ -1,4 +1,4 @@
-"""生成隔离的编排验收项目，默认只建仓和检查配置。"""
+"""生成隔离的任务看板验收项目，默认只建仓和检查配置。"""
 import argparse
 import json
 import os
@@ -10,8 +10,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 ROLES = {
-    "lead": "拆解需求并发布任务板，跟踪执行情况",
-    "selection": "依据任务卡和候选职责逐卡选择成员",
+    "lead": "依据任务目标和成员职责逐卡派发，跟踪交接与报告",
     "backend": "Python 服务与 SQLite 迁移",
     "frontend": "网页交互和无障碍",
     "review": "审查改动并报告风险",
@@ -100,11 +99,12 @@ def initialize(engine, model, binary):
         if model:
             content += f'model={json.dumps(model)}\n'
     (config / "config.toml").write_text(content + '[superagent]\nagent="lead"\n')
-    team = ('name="acceptance"\ndispatcher_agent="selection"\n'
+    team = ('name="acceptance"\n'
             f'[repo]\nurl={json.dumps(str(repo))}\nbranch="main"\n'
-            '[repo.commands]\ncheck="python3 -B -m unittest"\n'
-            '[superagent]\nmax_workers=3\nmax_concurrent_tasks=2\n')
-    for member in list(ROLES)[2:]:
+            '[repo.commands]\ncheck="python3 -B -m unittest"\n')
+    for member in ROLES:
+        if member == "lead":
+            continue
         team += f'[[members]]\nid="{member}"\nagent="{member}"\n'
         team += 'role="memory_curator"\n' if member == "curator" else 'tools=["check"]\n'
     team += '[[tools]]\nname="check"\ndescription="运行自动化回归"\ncommand="check"\n'

@@ -40,12 +40,12 @@ mod assign_flow;
 pub mod assignment;
 mod board;
 pub mod breaker;
-mod capabilities;
 mod commands;
 mod commit;
 mod curation;
 mod db;
 mod decision;
+mod delegation;
 mod devices;
 pub mod limits;
 mod merge_flow;
@@ -100,7 +100,6 @@ pub struct Runtime {
         tokio::sync::oneshot::Sender<tokio::sync::oneshot::Sender<()>>,
     >,
     // tool_queues:         HashMap<(TeamId, InstanceId), VecDeque<ToolRequestId>>,
-    // timers:              HashMap<AssignmentId, AbortHandle>,       // 墙钟上限
 }
 
 pub struct Orchestrator {
@@ -274,7 +273,7 @@ impl Orchestrator {
     /// R-TASK-1、9、11。步骤:校验项目组和模板 → 定驱动方(参数里写了用参数的;否则用模板的
     /// `driver`;都没有就是我)→ 写 `tasks` 行(New)和 `TaskCreated` →
     /// 记录各路径的基准分支 → 建任务目录(`workspace::shared::create_task_dir`)→
-    /// 名额不足时停在 New。superagent 就绪后，手动任务进入 Running。
+    /// 等待启动时停在 New。superagent 就绪后，手动任务进入 Running。
     pub async fn create_task(
         &self,
         _caller: Caller,
@@ -363,21 +362,20 @@ impl Orchestrator {
     ///
     /// `assign`(R-TASK-2、3、5;R-LIM-1、2):
     /// 1. 任务状态必须 `accepts_assignments`;成员在名单内;工具和技能由配置决定;
-    ///    工作树由系统分配;`max_turns` / `max_minutes` 不能超过全局默认值;
-    /// 2. 检查任务的分派总数上限;`continue_of` 必须指向本任务同一成员的、可续接状态的分派;
+    ///    工作树由系统分配;`max_turns` 不能超过任务设置;
+    /// 2. 检查任务的卡片总数上限;`continue_of` 必须指向本任务同一成员的、可续接状态的分派;
     /// 3. 写 `assignments` 行(Queued)和 `AssignmentCreated`(data 里存 params 原文),立即返回;
-    /// 4. 调度([`Self::schedule`]):有名额就启动,否则留在 Queued 并写明 `wait_reason`。
+    /// 4. 调度([`Self::schedule`]):本任务成员可用时启动,否则留在 Queued 并写明 `wait_reason`。
     pub async fn assign(&self, _caller: Caller, _params: AssignParams) -> Result<AssignResult> {
         self.assign_flow(_caller, _params).await
     }
 
-    /// 调度排队中的分派和任务。在名额可能释放时调用:分派进入终态、实例退出、任务结束、
-    /// 熔断重置、配置热加载。名额:任务的 `max_workers`、成员的
-    /// 单成员串行、项目组的 `max_concurrent_tasks`;共享已检出工作区的能力分派还要获取租约。
+    /// 调度排队中的分派和任务。在成员可能空闲时调用:分派进入终态、实例退出、任务结束、
+    /// 熔断重置、配置热加载。同任务同成员串行。
     ///
     /// 启动一个 worktree 分派:写意图 → `workspace::worktree::ensure` →
     /// `router.create_session` → `host.launch`(或续接时复用 / resume 原会话)→
-    /// `router.prompt(首条 prompt)` → 迁移到 Running → 起墙钟定时器。
+    /// `router.prompt(首条 prompt)` → 迁移到 Running。
     pub async fn schedule(&self) -> Result<()> {
         self.schedule_flow().await
     }
@@ -498,10 +496,10 @@ impl Orchestrator {
     /// 成员唯一的上报途径(R-TASK-7)。
     /// - progress:只写事件、更新任务树;
     /// - blocked:分派 → Blocked;有 superagent 可唤醒时排唤醒,否则新建 `Question` 待处理项;
-    /// - done / failed:校验产出文件(`workspace::shared::validate_artifact`)→ 迁移 →
-    ///   自动提交(R-WS-3)→ 唤醒驱动方(或 `AssignmentEnded` 待处理项)→ 调度。
+    /// - done / failed:校验产出文件(`workspace::shared::archive_artifacts`)→ 迁移 →
+    ///   保留工作树，向来源回送报告和已归档的附件路径。
     ///   实例不立即回收,留给 `continue_of`。
-    pub async fn report(&self, _caller: Caller, _params: ReportParams) -> Result<()> {
+    pub async fn report(&self, _caller: Caller, _params: ReportParams) -> Result<ReportReceipt> {
         let Caller::Member { session, .. } = &_caller else {
             return Err(crate::Error::Denied("只有成员可以上报".into()));
         };
@@ -514,7 +512,7 @@ impl Orchestrator {
         caller: Caller,
         generation: i64,
         report: ReportParams,
-    ) -> Result<()> {
+    ) -> Result<ReportReceipt> {
         let result = self
             .report_flow(caller.clone(), generation, report.clone())
             .await;

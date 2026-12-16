@@ -7,10 +7,10 @@
 //! | 进程级 | 成员运行目录、环境变量 | `home`、[`instance_env`] |
 
 use super::{LaunchRequest, SessionRole};
-use crate::config::{Config, MemberConfig, TeamConfig};
+use crate::config::{Config, MemberConfig};
 use crate::engine::{ActionKind, McpServerSpec, SessionSpec};
 use crate::error::Result;
-use crate::ids::{InstanceId, TeamId};
+use crate::ids::{InstanceId, TaskId, TeamId};
 use crate::paths::Dirs;
 use std::collections::BTreeMap;
 
@@ -59,13 +59,11 @@ pub(super) fn build(
     };
 
     let mut mcp_servers = request.mcp_servers.clone();
-    for name in agent.mcp.iter().filter(|_| {
-        !curator
-            && !matches!(
-                request.role,
-                SessionRole::Superagent
-            )
-    }) {
+    for name in agent
+        .mcp
+        .iter()
+        .filter(|_| !curator && !matches!(request.role, SessionRole::Superagent))
+    {
         if let Some(server) = config.global.mcp.get(name) {
             // 密钥只写环境变量名:这里把 daemon 环境里的值取出来传给 MCP 进程。
             let env = server
@@ -138,15 +136,22 @@ pub(super) fn build(
         thinking: agent.thinking.clone(),
         options: agent.options.clone(),
         max_turns: request.max_turns,
-        home: if request.role == SessionRole::Superagent {
-            dirs.member_home(&request.team, member_id)
-                .join(request.instance.to_string())
-        } else {
-            dirs.member_home(&request.team, member_id)
-        },
-        env: instance_env(dirs, &request.team, team, member, &request.instance, 0),
+        home: dirs
+            .member_home(&request.team, member_id)
+            .join(request.task.as_ref().map_or("direct", |t| t.as_str())),
+        env: instance_env(
+            dirs,
+            &request.team,
+            request.task.as_ref(),
+            member,
+            &request.instance,
+            0,
+        ),
         resume: request.resume.clone(),
-        stderr_log: Some(dirs.agent_log(&request.team, &request.instance)),
+        stderr_log: Some(
+            dirs.agent_log(&request.team, &request.instance)
+                .with_file_name(format!("{}-{}.log", member_id, request.session)),
+        ),
     };
     Ok((agent.engine.clone(), spec))
 }
@@ -158,7 +163,7 @@ pub(super) fn build(
 pub fn instance_env(
     dirs: &Dirs,
     team_id: &TeamId,
-    _team: &TeamConfig,
+    task: Option<&TaskId>,
     member: Option<&MemberConfig>,
     instance: &InstanceId,
     slot: u32,
@@ -168,7 +173,7 @@ pub fn instance_env(
     env.insert("BANZI_MEMBER".into(), instance.member.to_string());
     env.insert("BANZI_PORT_BASE".into(), port_base(slot).to_string());
     if let Some(member) = member {
-        let cache = dirs.instance_cache(team_id, instance);
+        let cache = dirs.instance_cache(team_id, instance, task);
         for (key, value) in &member.cache_env {
             env.insert(
                 key.clone(),
@@ -194,7 +199,7 @@ mod tests {
             config: "/c".into(),
             data: "/d".into(),
         };
-        let team: TeamConfig = toml::from_str(
+        let team: crate::config::TeamConfig = toml::from_str(
             r#"
             name = "zed"
             repo.url = "./fixture"
@@ -213,14 +218,14 @@ mod tests {
         let env = instance_env(
             &dirs,
             &TeamId::from("zed"),
-            &team,
+            Some(&TaskId::from("t_9")),
             team.member("server-dev"),
             &instance,
             3,
         );
         assert_eq!(
             env["CARGO_TARGET_DIR"],
-            "/d/teams/zed/cache/server-dev/target"
+            "/d/teams/zed/cache/server-dev/t_9/target"
         );
         assert_eq!(env["BANZI_PORT_BASE"], "20300");
     }

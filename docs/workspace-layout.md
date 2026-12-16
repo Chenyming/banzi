@@ -13,7 +13,7 @@
    - **项目受管仓库**（`teams/<项目组>/repo/` + `meta/`）：项目组唯独配置一个 Git 仓库地址拉取到数据目录下，业务分支承载任务 `worktree`，独立全局数据分支 `banzi/meta` 检出到 `meta/` 存放项目规则、项目记忆与项目级技能。
    - **外部可访问目录**（`roots.<名称>.path`）：用 `add_dirs` 按成员授权访问。
 3. **跨平台固定路径**：在 Linux 与 macOS 上默认均使用 `~/.config/banzi` 与 `~/.local/share/banzi`（不跟随 macOS `~/Library`）。解析优先级为：**命令行参数 → 环境变量（`BANZI_CONFIG_DIR` / `BANZI_DATA_DIR`）→ 默认值**。
-4. **按角色与实例强隔离**：不同任务通过任务目录和独立 worktree 隔离；同一成员同一时间最多运行一个会话。
+4. **按任务分配实例**。每个任务内同一成员一次执行一张卡，不同任务独立分配会话、工作树、运行目录、缓存和端口。全权限执行时，目录只读要求依靠成员遵守。
 
 ---
 
@@ -29,7 +29,6 @@
 ├─ teams/<项目组>.toml                            项目组配置（roots、members、capabilities 等）
 ├─ teams/<项目组>.templates.d/<模板>.toml          由 tasks save-template 生成的任务模板
 ├─ prompts/                                      agent prompt_file 的相对根目录
-└─ rules/                                        项目组 rules_file 的相对根目录
 
 <数据目录>  ~/.local/share/banzi/                banzi 托管运行态数据
 ├─ state.sqlite                                  SQLite (WAL)：任务、分派、会话、事件、租约、意图
@@ -40,18 +39,18 @@
 │  └─ _inbox/                                    待审核草稿（Git 忽略）
 ├─ sessions/<会话>/                              不属于任何任务的直连会话记录
 ├─ logs/
-│  ├─ banzi.log                                  daemon 主日志
-│  └─ agents/<成员>.log                    agent 进程 stderr 输出（按大小轮转）
+│  └─ banzi.log                                  daemon 主日志
 ├─ tmp/
 │  └─ checkpoints/<时间戳>-<pid>-<随机>.index     历史直接写入检查点临时 Git 索引
 └─ teams/<项目组>/
    ├─ repo/                                      项目组唯一受管 Git 仓库（业务代码主干克隆）
-   ├─ meta/                                      同仓库 `banzi/meta` 分支独立 worktree（rules.md、memory/、skills/）
-   ├─ homes/<成员>/                 子 agent 实例私有运行目录（CLAUDE_CONFIG_DIR / CODEX_HOME）
-   ├─ cache/<成员>/                        子 agent 实例构建缓存（跨任务复用）
+   ├─ logs/agents/<成员>-<会话 ID>.log             进程标准错误
+   ├─ repo/                                      项目组唯一受管 Git 仓库（业务代码主干克隆）
+   ├─ homes/<成员>/<任务 ID>/                 子 agent 实例私有运行目录（CLAUDE_CONFIG_DIR / CODEX_HOME）
+   ├─ cache/<成员>/<任务 ID>/                        子 agent 实例构建缓存（同任务内复用）
    ├─ direct-worktrees/session-<随机>/repo/       直接对话的 detached worktree
    └─ tasks/<任务>/                              单个任务的完整目录树
-      ├─ artifacts/              任务共享交付目录
+      ├─ artifacts/              任务附件归档目录，成员只读
       ├─ worktrees/
       │  ├─ <成员>/                        普通分派私有 worktree（分支 banzi/<项目组>/<任务>/<成员>）
       │  └─ <请求>/                              能力委派临时 worktree（detached，不参与普通合并）
@@ -68,6 +67,8 @@
 ---
 
 ## 3. 分区详细设计
+
+项目资料始终在项目组页面单独预览提交，`memory/` 的提议和审核独立处理。任务的「提交全部」只处理该任务的成员分支。
 
 ### 3.1 受管项目仓库（`repo/` + `meta/`）与外部可访问目录（`roots.<名称>`）
 
@@ -107,16 +108,16 @@
 
 ```text
 tasks/<任务>/
-├─ artifacts/ # 任务共享交付目录
+├─ artifacts/ # 任务附件归档目录，成员只读
 ├─ worktrees/               # 本任务的 worktree 根目录
 ├─ scratch/                 # 本任务的草稿根目录
 └─ records/                 # 本任务的不可变审计与运行记录
 ```
 
 **共享协作区设计**：
-- **共享范围** 带队会话位于任务目录。执行成员可写各自的工作树、任务交付目录和本成员的草稿目录。外部目录按成员配置授权。
+- **共享范围** 带队会话位于任务目录。执行成员可写各自的工作树和草稿目录。外部目录按成员配置授权。
 - **任务上下文** 目标、当前执行说明与验收标准随分派投递。成员通过 `request_delegate` 提交后续工作。
-- **任务交付目录** 所有执行成员共享 `artifacts/`。上报时填交付目录内的相对路径，后续委派的 `refs` 填相对于任务目录的文件路径。源码另用 `source_snapshot` 交接。见[数据交换设计](agent-data-exchange.md)。
+- **任务交付目录** `team_info.outbox` 指向 `scratch/<成员>/<分派 ID>/`。成员上报相对路径，系统复制到 `artifacts/<分派 ID>/report-…/`。后续委派的 `refs` 填相对于任务目录的文件路径。见[交接示例](agent-data-exchange.md)。
 - **运行记录（`records/`）**：
   - `sessions/<会话>.ndjson[.zst]`：每个会话一条原始引擎消息流，每轮结束落盘，会话结束后压缩为 `.zst`。
   - `tools/<请求>.log` 与 `tools/setup-<分派>.log`：命令工具及 worktree `setup_hook` 的完整输出，调用方按需查阅。
@@ -125,11 +126,11 @@ tasks/<任务>/
 
 ---
 
-### 3.4 子 Agent 私有目录（单成员单实例隔离体系）
+### 3.4 子 Agent 的任务私有目录
 
-banzi 采用**单成员单实例**模型（移除 `max_instances` 多实例与 `<成员>-<实例>` 编号命名）：每个子 agent 成员按需拉起，同一成员不可同时启动多个进程，直接以 `<成员>` 对应四类私有目录。**关闭/重开子 agent 仅关闭并重建对应的 session（目的是清空对话上下文），对以下四类工作区目录、Git 分支与未提交改动均保持完全不变**：
+运行目录按任务分配，直接对话使用 `direct`。已发布的技能副本仍由成员共享，存在活动会话时跳过同步。
 
-1. **私有运行目录（Engine Home）**：`teams/<项目组>/homes/<成员>/`
+1. **私有运行目录（Engine Home）**：`teams/<项目组>/homes/<成员>/<任务 ID>/`
    - 由 `src/host/spec.rs` 注入为引擎隔离配置根（`CLAUDE_CONFIG_DIR` / `CODEX_HOME`）。
    - 存放引擎设置、hooks、沙箱与权限规则、`[auth]` 凭据符号链接、`native` 模式下的本地技能符号链接。
    - 关键作用是**彻底隔离引擎自带的原生记忆与会话状态**，避免污染用户本机 `~/.claude` / `~/.codex`，也避免不同成员互相串味。
@@ -139,13 +140,12 @@ banzi 采用**单成员单实例**模型（移除 `max_instances` 多实例与 `
    - 审查类分派（`review_of`）会把被审查分派的 worktree 以**只读**方式加入审查成员的 `add_dirs`。
 3. **私有草稿目录（Scratch）**：`tasks/<任务>/scratch/<成员>/`
    - 供单个成员在当前任务内放置中间产物、调试脚本或临时数据，不进入任何 Git 仓库。
-   - 任务结束时随 `tasks/<任务>/scratch/` 一并清理。
-4. **私有构建缓存（Build Cache）**：`teams/<项目组>/cache/<成员>/`
-   - 按成员跨任务长期复用，通过成员配置中的 `cache_env` 模板展开 `{cache}` 注入环境变量（如 `CARGO_TARGET_DIR="{cache}/target"`、`GRADLE_USER_HOME="{cache}/gradle"`）。
-   - 同一成员同一时间只服务一个分派，既实现跨任务增量编译，又避免多进程争抢构建锁。
+   - 随任务保留，归档附件与草稿独立。
+4. **私有构建缓存（Build Cache）**：`teams/<项目组>/cache/<成员>/<任务 ID>/`
+   - 同任务内复用，通过成员配置中的 `cache_env` 模板展开 `{cache}` 注入环境变量（如 `CARGO_TARGET_DIR="{cache}/target"`、`GRADLE_USER_HOME="{cache}/gradle"`）。
 5. **配套成员级运行时隔离**：
-   - 标准错误日志独立写入 `<数据目录>/teams/<项目组>/logs/agents/<成员>.log`。
-   - 进程级环境变量注入 `BANZI_TEAM`、`BANZI_MEMBER` 及 `BANZI_PORT_BASE`（按成员分配 `20000 + slot * 100`，每个成员独享 100 个端口，供测试脚本隔离端口、临时库名与临时目录；移除 `BANZI_INSTANCE`）。
+   - 标准错误日志独立写入 `<数据目录>/teams/<项目组>/logs/agents/<成员>-<会话 ID>.log`。
+   - 注入 `BANZI_TEAM`、`BANZI_MEMBER` 及 `BANZI_PORT_BASE`。每个运行实例分配 100 个端口，起点为 `20000 + slot * 100`。任务重新启动实例后须重新读取端口。
 
 ---
 
@@ -158,7 +158,7 @@ banzi 采用**单成员单实例**模型（移除 `max_instances` 多实例与 `
 | `tasks/<任务>/scratch/<成员>/` | 任务内子 agent 临时草稿 | 子 agent | 任务结束后保留 |
 | `tasks/<任务>/worktrees/<请求>/` | 能力委派的临时 detached worktree | banzi（`assign_flow`） | 依赖请求与命令结束后清理；异常中断时按恢复流程核对 |
 | `<数据目录>/tmp/checkpoints/*.index` | 旧分派记录工作区快照用的临时 `GIT_INDEX_FILE` | banzi（`workspace::direct`） | `IndexFile::drop` 在函数返回时立即删除索引文件；对应 Git ref `refs/banzi/checkpoints/*` 保留 **7 天** 后由 `purge` 清理 |
-| `teams/<项目组>/cache/<成员>/` | 跨任务构建缓存 | 构建工具（经 `cache_env`） | 长期保留；超过 `cache_disk_limit_gb` 时按 mtime 从最久未用开始淘汰**非活跃实例**缓存 |
+| `teams/<项目组>/cache/<成员>/<任务 ID>/` | 任务构建缓存 | 构建工具（经 `cache_env`） | 长期保留；超过 `cache_disk_limit_gb` 时按 mtime 从最久未用开始淘汰**非活跃实例**缓存 |
 | `~/.cache/skit/` | 项目组 skit 来源的缓存 | `skit` | 由 skit 管理，banzi 在同步时从缓存复制到成员私有目录 |
 | `<cwd>/tmp/adapter-check-*` | `banzi adapter-check` 适配器自检临时沙箱与报告 | CLI 自检命令 | 仅用于离线自检排查，不进入 daemon 数据目录 |
 
@@ -168,10 +168,12 @@ banzi 采用**单成员单实例**模型（移除 `max_instances` 多实例与 `
 
 ### 4.1 Agent 会话挂载矩阵（`cwd` 与 `add_dirs`）
 
-| 角色 / 分派类型 | `cwd` | 可写 `add_dirs` | 只读 `add_dirs` | 显式禁止访问 |
+下表列出会话的工作目录、挂载范围和岗位约定。全权限成员的原生命令可能访问表外路径。banzi 的文件接口与系统工具独立校验权限。
+
+| 角色 / 分派类型 | `cwd` | 可写 `add_dirs` | 只读 `add_dirs` | 岗位禁止访问 |
 | :--- | :--- | :--- | :--- | :--- |
 | `superagent` | `tasks/<任务>/` | 无（自身已在任务目录） | 预加载技能目录、技能缓存 | 源码目录（不可直接改代码）、配置目录、记忆目录 |
-| 普通任务分派 | `tasks/<任务>/worktrees/<成员>/` 或指定提交的检出目录 | 任务的 `artifacts/`、自己的 `scratch/<成员>/`、授权读写的外部目录 | 授权只读的外部目录、预加载技能、`review_of` 目标工作树 | 配置目录、记忆目录 |
+| 普通任务分派 | `tasks/<任务>/worktrees/<成员>/` | 自己的 `scratch/<成员>/`、授权读写的外部目录 | `artifacts/`、授权只读的外部目录、预加载技能、`review_of` 目标工作树 | 配置目录、记忆目录 |
 | 直接对话 | `direct-worktrees/session-<随机>/repo/` | 授权读写的外部目录 | 授权只读的外部目录、预加载技能 | 配置目录、记忆目录 |
 | `memory_curator` | `records/curation/` | 无 | 编排器提供分段材料与已挂载记忆工具 | 源码、外部目录、原生读写与执行、委派、直接写记忆 |
 
@@ -192,10 +194,9 @@ banzi 采用**单成员单实例**模型（移除 `max_instances` 多实例与 `
 | :--- | :--- | :--- |
 | `~/.config/banzi/` | 永久（用户维护） | banzi 不修改（除 `tasks save-template` 写入 `teams/<项目组>.templates.d/`） |
 | `memory/`、`teams/<项目组>/meta/memory/` | 长期（Git 版本化） | 仅通过审阅提交演进；`_inbox/` 中相应草稿审阅完即移除 |
-| `teams/<项目组>/homes/` | 长期（按成员实例复用） | 成员配置变更后在空闲重启时刷新链接与设置 |
+| `teams/<项目组>/homes/` | 长期（任务内复用） | 成员配置变更后在空闲重启时刷新链接与设置 |
 | `teams/<项目组>/cache/` | 长期复用 | 超过 `cache_disk_limit_gb` 时自动 LRU 淘汰空闲实例缓存，**永不清理正在使用的缓存** |
 | `tasks/<任务>/worktrees/<成员>/` | 终态后手动清理 | `tasks/cleanup_worktrees` 仅删除工作区干净的 worktree；**存在未提交改动时保留现场并报错，不强制删除** |
-| `tasks/<任务>/worktrees/<请求>/` | 随能力请求结束清理 | 依赖请求与命令全部退出后删除 |
 | `tasks/<任务>/scratch/` | 随任务保留 | 清理工作树时保留 |
 | `tasks/<任务>/artifacts/`、`records/transcript.md`、`records/tools/` | 长期保留 | CLI 手动归档（`archive_task` 打包为 `<任务>.tar.gz`）或手动删除 |
 | `records/sessions/*.ndjson.zst` | 按 `raw_retention_days`（默认 90 天） | 定期按保留天数清理 |

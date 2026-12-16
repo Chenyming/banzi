@@ -399,7 +399,7 @@ async fn audit_confirm_after_two_restarts() {
     assert_eq!(t.board.hold, None);
 }
 #[tokio::test]
-async fn audit_limit_recovery() {
+async fn wakeups_do_not_suspend_tasks() {
     let h = setup(json!([{"steps":[{"type":"wait"}]}]), "worktree").await;
     let task = create(&h, Driver::Me).await;
     let o = &h.s.orchestrator;
@@ -408,16 +408,7 @@ async fn audit_limit_recovery() {
         .execute("UPDATE tasks SET wakeups=100000", [])
         .unwrap();
     o.maintain().await.unwrap();
-    assert!(o.recover_task_flow(me(), task.clone(), true).await.is_err());
-    assert_eq!(tree(&h, &task).await.task.state, TaskState::WaitingForMe);
-    h.s.store
-        .conn()
-        .execute("UPDATE tasks SET wakeups=0", [])
-        .unwrap();
-    assert_eq!(
-        o.recover_task_flow(me(), task, true).await.unwrap().state,
-        TaskState::Running
-    );
+    assert_eq!(tree(&h, &task).await.task.state, TaskState::Running);
 }
 #[tokio::test]
 async fn audit_exit_while_question_open() {

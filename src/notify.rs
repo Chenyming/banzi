@@ -8,7 +8,7 @@ use crate::ids::{AttentionId, SessionId, TaskId};
 
 #[derive(Debug, Clone)]
 pub enum Notice {
-    /// 新的待处理项:权限请求、升级给我的问题、计划待批、合并待确认、记忆提议。
+    /// 新的待处理项:权限请求、升级给我的问题、卡片待派发、合并待确认、记忆提议。
     Attention {
         id: AttentionId,
         title: String,

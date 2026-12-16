@@ -37,7 +37,7 @@ use crate::event::{ToolCallRequest, ToolCallResult};
 use crate::host::ToolProvider;
 use crate::ids::SessionId;
 use crate::orchestrator::Orchestrator;
-use crate::orchestrator::ops::{Caller, WorktreeSelection};
+use crate::orchestrator::ops::Caller;
 use crate::router::Router;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -85,7 +85,7 @@ impl ToolService {
                     .orchestrator
                     .report_at(caller, generation, params)
                     .await
-                    .map(|_| Value::Null),
+                    .and_then(json_of),
                 Err(error) => Err(error),
             },
             (catalog::REQUEST_DELEGATE, Ok(caller)) => match parse(request.arguments) {
@@ -321,10 +321,6 @@ impl ToolService {
             c::GET_TEAM => orch.get_team(caller).await,
             c::LIST_MEMBERS => Ok(orch.get_team(caller).await?["members"].clone()),
             // ---- 成员 ----
-            c::SOURCE_SNAPSHOT => json_of(
-                orch.create_source_snapshot(caller, parse::<WorktreeSelection>(arguments)?)
-                    .await?,
-            ),
             c::REPORT => json_of(orch.report(caller, parse(arguments)?).await?),
             c::TEAM_INFO => json_of(orch.team_info(caller).await?),
             // ---- 其余:成员的命令工具(名字来自项目组配置)----

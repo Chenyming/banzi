@@ -100,6 +100,9 @@ impl Config {
     ) -> Result<Self> {
         let global_path = dirs.global_config();
         let mut global: GlobalConfig = read_toml(&global_path)?;
+        if global.limits.max_turns == 0 || global.limits.max_cards == 0 {
+            return Err(Error::Config("max_turns 和 max_cards 必须大于零".into()));
+        }
         // 脚本相对配置目录解析,不随 daemon 的工作目录或成员 cwd 改变。
         for engine in global.engines.values_mut() {
             if let Some(script) = &mut engine.script {
@@ -250,9 +253,9 @@ impl Config {
                 prepare(dirs, team)?;
                 if check_fs {
                     let rules = team.rule_path(dirs, id)?;
-                    if rules.exists() || team.rules_file.is_some() {
+                    if rules.exists() {
                         Arc::make_mut(team).rules_text = read_rule_text(&rules).map_err(|e| {
-                            Error::Config(format!("rules_file {}: {e}", rules.display()))
+                            Error::Config(format!("项目规则 {}: {e}", rules.display()))
                         })?;
                     }
                 }
@@ -284,11 +287,6 @@ impl TeamConfig {
         let rules = dirs.team_meta(id).join("rules.md");
         if rules.is_symlink() {
             return Err(Error::Config("项目规则文件不能是符号链接".into()));
-        }
-        if !rules.exists()
-            && let Some(file) = &self.rules_file
-        {
-            return Ok(dirs.config.join(crate::paths::expand_tilde(file)));
         }
         Ok(rules)
     }
@@ -462,11 +460,8 @@ mod tests {
     fn example_config_parses_and_validates() {
         let config = Config::load(&example_dirs(), false).unwrap();
         let team = config.team(&TeamId::from("zed")).unwrap();
-        assert_eq!(team.members.len(), 8);
-        assert_eq!(team.member("server-build").unwrap().capabilities, ["build"]);
-        assert_eq!(
-            team.capability("checkout").unwrap().requesters,
-            ["server-dev"]
-        );
+        assert_eq!(team.members.len(), 7);
+        assert!(!team.member("server-build").unwrap().allow_delegate);
+        assert!(team.member("server-dev").unwrap().allow_delegate);
     }
 }

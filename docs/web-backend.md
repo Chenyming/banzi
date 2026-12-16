@@ -1,6 +1,6 @@
 # banzi Web 端后端与接入架构设计
 
-> 2026-12-15 修订，采用[客户端协议 v25](api/README.md)。会话事件见[会话事件模型](design/banzi-05-会话事件模型.md)，任务交接见[任务看板](design/banzi-06-任务看板.md)。
+> 2026-12-16 修订，采用[客户端协议 v27](api/README.md)。会话事件见[会话事件模型](design/banzi-05-会话事件模型.md)，任务交接见[任务看板](design/banzi-06-任务看板.md)。
 > Web 前端位于同仓的 `web/`，构建产物随 banzi 二进制分发，由 daemon 提供。远程 HTTPS 可使用反向代理。
 > 配套文档：面向 UI/UX 设计师的独立需求与原语规范见 [banzi GUI 产品需求与设计原语规范（三端合一）](gui-spec.md)。
 
@@ -8,7 +8,7 @@
 
 ## 1. 架构总览与边界原则
 
-banzi 后端已通过 `src/gateway/remote.rs` 与 `src/api/dispatch.rs` 提供完整的 **banzi 协议 over WebSocket**（当前 v25，含 JSON-RPC 2.0 文本帧、设备令牌认证、四条独立游标订阅流、16MiB 帧上限、心跳与吊销检查）。
+banzi 后端已通过 `src/gateway/remote.rs` 与 `src/api/dispatch.rs` 提供完整的 **banzi 协议 over WebSocket**（当前 v27，含 JSON-RPC 2.0 文本帧、设备令牌认证、四条独立游标订阅流、16MiB 帧上限、心跳与吊销检查）。
 
 本机浏览器直接访问 daemon，远程浏览器可通过反向代理访问同一个端口。
 
@@ -121,7 +121,7 @@ stateDiagram-v2
     [*] --> Disconnected
     Disconnected --> Connecting: connect()
     Connecting --> Handshaking: ws.onopen
-    Handshaking --> Ready: hello 成功 (protocol=25)
+    Handshaking --> Ready: hello 成功 (protocol=26)
     Handshaking --> AuthError: -32002 / 未认证 / 设备吊销
     Handshaking --> VersionMismatch: -32001 (含 client/server 版本)
     Ready --> Reconnecting: 网络断开 / 心跳超时 / 异常关闭
@@ -167,21 +167,29 @@ stateDiagram-v2
 
 ## 5. Web 页面与接口映射
 
-| 模块 | 页面能力 | 对应协议方法（v25） | 备注 |
+| 模块 | 页面能力 | 对应协议方法（v27） | 备注 |
 |---|---|---|---|
-| 连接 | 握手 / 版本与能力校验 | `hello` | `protocol: 25`，`client.name: "banzi-web"` |
+| 连接 | 握手 / 版本与能力校验 | `hello` | `protocol: 26`，`client.name: "banzi-web"` |
 | 总览（W1） | 全局看板（进程数/排队/运行中/最近/项目组） | `board/get` + `subscribe("board")` | — |
 | 总览（W1） | 项目组详情与成员列表 | `teams/list`、`teams/get`、`teams/check` | `teams/check` 同时提供引擎健康状态；`TeamSummary.roots` 提供工作区根目录 |
 | 待处理（W1） | 全局待处理列表与实时增删 | `attention/list` + `subscribe("attention")` | 覆盖 11 类 `AttentionKind` |
 | 待处理（W1） | 审批/回答/确认 | `attention/answer` | 注意参数**平铺** `{ id, option?, text?, updated_input? }`；先答生效，后到遇 `-32004` 提示“已由其他端处理” |
+| 任务设置 | 任务操作菜单 | `tasks/settings` | 更改上限、切换建议派发 |
+| Git 提交 | 批量预览、逐项提交、项目资料 | `tasks/commit_preview_all`、`tasks/commit_all`、`teams/meta_changes`、`teams/commit_meta` | 文件选择变化后刷新预览 |
 | 会话（W1） | 直接对话创建/列表/重命名 | `sessions/list`、`sessions/create`、`sessions/rename` | 仅直接对话走 `sessions/create` |
+| 任务设置 | 任务操作菜单 | `tasks/settings` | 更改上限、切换建议派发 |
+| Git 提交 | 批量预览、逐项提交、项目资料 | `tasks/commit_preview_all`、`tasks/commit_all`、`teams/meta_changes`、`teams/commit_meta` | 文件选择变化后刷新预览 |
 | 会话（W1） | 会话流、历史、发消息、取消、关闭/重开 | `sessions/get`、`sessions/history`、`sessions/prompt`、`sessions/cancel`、`sessions/close`、`sessions/reopen` | 首版 `content` 发送 `PromptBlock::Text`。成员在项目组内有未终态分派时，「新开会话」置灰，服务端拒绝 `sessions/reopen`。可重开时在原工作区创建空上下文的会话 |
+| 任务设置 | 任务操作菜单 | `tasks/settings` | 更改上限、切换建议派发 |
+| Git 提交 | 批量预览、逐项提交、项目资料 | `tasks/commit_preview_all`、`tasks/commit_all`、`teams/meta_changes`、`teams/commit_meta` | 文件选择变化后刷新预览 |
 | 会话（W1） | 切换模型/模式/思考深度 | `sessions/set_model`、`sessions/set_mode`、`sessions/set_thinking` | 依 `SessionInfo.capabilities` 展示操作，空闲时可输入模型 ID 或思考强度，保存后对当前会话生效 |
+| 任务设置 | 任务操作菜单 | `tasks/settings` | 更改上限、切换建议派发 |
+| Git 提交 | 批量预览、逐项提交、项目资料 | `tasks/commit_preview_all`、`tasks/commit_all`、`teams/meta_changes`、`teams/commit_meta` | 文件选择变化后刷新预览 |
 | 会话（W1） | 会话级接管/交回 | `sessions/take_over`、`sessions/hand_back` | — |
 | 任务（W2） | 新建/列表/详情/取消/恢复/结束/失败 | `tasks/create`、`tasks/list`、`tasks/get`、`tasks/cancel`、`tasks/recover`、`tasks/finish`、`tasks/fail` | — |
-| 任务（W2） | 驱动方与成员会话策略 | `tasks/take_over`、`tasks/hand_over`、`tasks/set_session_policy` | 切换后保留待派卡 |
+| 任务（W2） | 切换驱动方 | `tasks/take_over`、`tasks/hand_over` | 切换后保留待派卡 |
 | 任务看板（W2） | 单卡派发、排队编辑、取消、查结果 | `tasks/assign`、`tasks/update_card_brief`、`tasks/cancel_assignment`、`tasks/cancel_tool`、`tasks/get_result` | 关联委派使用 `request_id`。编辑使用 `board.revision` |
-| 改动与文件（W2） | 分支、源码快照、手动提交与按序合并 | `tasks/diff`、`tasks/worktree_changes`、`tasks/create_snapshot`、`tasks/snapshots`、`tasks/commit_worktree`、`tasks/merge` | 提交前预览并校验范围 |
+| 改动与文件（W2） | 分支、手动提交与按序合并 | `tasks/diff`、`tasks/worktree_changes`、`tasks/commit_worktree`、`tasks/merge` | 提交前预览并校验范围 |
 | 改动与文件（W2） | 工作区浏览、文件读取 | `workspace/browse`、`files/read` | `files/read` 默认 64KiB 分段续读（已移除 `PLAN.md` 与 `tasks/shared_write`） |
 | 时间线（W2） | 任务业务事件轨迹 | `tasks/trace` | 来源、派发人、执行成员、委派与报告 |
 

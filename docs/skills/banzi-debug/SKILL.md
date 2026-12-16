@@ -94,9 +94,9 @@ sqlite3 -readonly "$BANZI_DATA_DIR/state.sqlite" \
 
 | 现象 | 先查什么 |
 | --- | --- |
-| 卡片待分派 | 用 `banzi tasks status t_7 --json` 查看 `capability_requests`。请求为 `pending` 时核对驱动方式、来源与待办，手动模式需用户指定或直接要求带队人派发。 |
+| 卡片待分派 | 用 `banzi tasks status t_7 --json` 查看 `delegations`。请求为 `pending` 时核对驱动方式、来源与待办，手动模式需用户指定或直接要求带队人派发。 |
 | 结果尚未回送 | 用请求 ID 找到 `requester` 和执行分派。核对来源会话是否结束本轮并进入等待、任务是否待恢复、任务容量与投递记录。其他协助未完成不会拦住这张卡的回送。 |
-| 分派没有开始 | `team_capacity`、`task_capacity` 查名额，`member_busy`、`turn_active` 查占用，`lease_busy` 查检出目录，`worktree_setup` 查初始化日志。`scheduler.cleared` 仅表示扫描时旧等待已消失，结合 `assignment.state` 验证是否启动。 |
+| 分派没有开始 | `member_busy`、`turn_active` 查占用，`lease_busy` 查检出目录，`worktree_setup` 查初始化日志。`scheduler.cleared` 仅表示扫描时旧等待已消失，结合 `assignment.state` 验证是否启动。 |
 | 投递停在队列 | 由 `delivery.state` 对照任务树的 `deliveries`，检查当前轮次、代次与暂停点。`uncertain` 先核实外部效果，再由用户决定如何处理。 |
 | 引擎尚无输出 | 看 `engine.launch_result.ok`、`prompt.submitted.ok`、`turn.first_update` 和 `turn.first_text`。提交成功只说明适配器已接受调用。首个更新可以是思考、工具或用量。 |
 | 工具或审批等待 | `tool.completed.start_seq` 对应同轮 `tool.started.seq`。查 `attention.pending` 是否已有相同 `attention_id` 的 `attention.resolved`，并对照待办。 |
@@ -104,7 +104,7 @@ sqlite3 -readonly "$BANZI_DATA_DIR/state.sqlite" \
 
 ## 按现象决定下一步
 
-- **任务一直等待。** 在 `tasks trace` 中找最后一个有进展的分派，再看 `banzi attention list` 和 `banzi breakers list`。前者可识别待审批或待回答的问题，后者可定位已熔断的成员或工具。若分派仍在队列，检查成员实例占用和任务并发上限。
+- **任务一直等待。** 在 `tasks trace` 中找最后一个有进展的分派，再看 `banzi attention list` 和 `banzi breakers list`。前者可识别待审批或待回答的问题，后者可定位已熔断的成员或工具。若分派仍在队列，检查本任务中同一成员的活动分派、初始化和待回送记录。
 - **成员无回复或突然退出。** 先从会话和实例 stderr 找到同一轮最后一条记录。raw 中有出站 prompt 但迟迟没有入站结果时，查引擎进程、凭据或上游错误。已有入站结果而 UI 空白时，对比 CLI 会话记录。CLI 也缺失则查适配器翻译与 daemon 记录错误，CLI 已有则查 Web 订阅或重连。进程内 fake 引擎没有子进程 stderr，raw 也只在适配器实际产生协议帧时创建。
 - **配置、模型或技能看起来没生效。** 区分磁盘配置、运行时加载的配置和当前会话的设置。`teams check` 可校验磁盘内容，Web 会话设置或 `sessions list` 的 `settings` 可核对实际已知的模型和思考强度。项目组手动重载配置和发布成员技能是两个步骤。已发布的清单位于 `teams/<项目组>/homes/<成员>/synced-skills/current/.manifest.json`。直接读清单即可判断成员拿到哪一版。
 - **历史 raw 找不到。** 检查任务归属、明文及压缩后缀。已归档任务还可查看同级的 `<任务>.tar.gz`。压缩 raw 按 `[records].raw_retention_days` 清理，默认 90 天。仍可从 SQLite 和任务时间线追溯已记录的业务事件。

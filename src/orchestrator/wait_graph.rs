@@ -1,10 +1,9 @@
-//! 等待边只来自已提交的协助、独占成员和工作树租约。
+//! 只检查真实的协助等待和成员占用。独立移交不阻塞来源。
 use super::db::id;
 use super::*;
 use crate::Error;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 use std::collections::BTreeMap;
-use std::path::Path;
 
 type Edges = BTreeMap<i64, Vec<i64>>;
 
@@ -34,56 +33,31 @@ fn path_to(graph: &Edges, mut stack: Vec<i64>, target: i64) -> Option<Vec<i64>> 
     None
 }
 
-fn lease_holders(conn: &Connection, checkout: &str) -> Result<Vec<i64>> {
-    let cwd:Option<String>=conn.query_row("SELECT s.cwd FROM capability_requests c JOIN assignments a ON a.id=c.assignment_id JOIN sessions s ON s.id=a.session_id WHERE c.id=?",[id(checkout,"c_")?],|r|r.get(0)).optional()?;
-    let mut owners = Vec::new();
-    if let Some(cwd) = cwd {
-        let want = Path::new(&cwd);
-        let mut stmt = conn.prepare("SELECT root_path,assignment_id FROM leases")?;
-        let mut rows = stmt.query([])?;
-        while let Some(r) = rows.next()? {
-            let path: String = r.get(0)?;
-            if want.starts_with(&path) || Path::new(&path).starts_with(want) {
-                owners.push(r.get(1)?);
-            }
-        }
-    }
-    Ok(owners)
-}
-
-pub(super) fn check(
-    conn: &Connection,
-    team: &TeamId,
-    req: &CapabilityRequestInfo,
-    member: &MemberId,
-) -> Result<()> {
+pub(super) fn check(conn: &Connection, req: &DelegationInfo, member: &MemberId) -> Result<()> {
     let owner = id(req.requester.as_str(), "a_")?;
+    if conn.query_row(
+        "SELECT member FROM assignments WHERE id=?",
+        [owner],
+        |row| row.get::<_, String>(0),
+    )? == member.as_str()
+    {
+        return Err(Error::InvalidState("不能把委派卡派回给来源成员".into()));
+    }
+    if req.envelope.mode == DelegateMode::Handoff {
+        return Ok(());
+    }
     let mut graph = Edges::new();
-    let mut stmt=conn.prepare("SELECT requester_id,assignment_id FROM capability_status WHERE status='assigned'
-        UNION SELECT q.id,h.id FROM assignments q JOIN tasks t ON t.id=q.task_id JOIN tasks u ON u.team=t.team JOIN assignments h ON h.task_id=u.id AND h.member=q.member
-          WHERE q.state='queued' AND h.state IN ('running','waiting','blocked')")?;
-    for pair in stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))? {
+    let mut stmt=conn.prepare("SELECT requester_id,assignment_id FROM delegation_status WHERE task_id=?1 AND status='assigned' AND mode='assist'
+        UNION SELECT q.id,h.id FROM assignments q JOIN assignments h ON h.task_id=q.task_id AND h.member=q.member
+          WHERE q.task_id=?1 AND q.state='queued' AND h.state IN ('running','waiting','blocked')")?;
+    for pair in stmt.query_map([id(req.task.as_str(), "t_")?], |r| {
+        Ok((r.get(0)?, r.get(1)?))
+    })? {
         let (a, b) = pair?;
         graph.entry(a).or_default().push(b);
     }
-    let mut stmt=conn.prepare("SELECT a.id,json_extract(c.args,'$.checkout_request') FROM assignments a JOIN capability_requests c ON c.assignment_id=a.id WHERE a.state='queued' AND json_extract(c.args,'$.checkout_request') IS NOT NULL")?;
-    for row in stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))? {
-        let (assignment, checkout) = row?;
-        graph.entry(assignment).or_default().extend(
-            lease_holders(conn, &checkout)?
-                .into_iter()
-                .filter(|a| *a != assignment),
-        );
-    }
-    let mut needs=conn.prepare("SELECT a.id FROM assignments a JOIN tasks t ON t.id=a.task_id WHERE t.team=? AND a.member=? AND a.state IN ('running','waiting','blocked')")?
-        .query_map(params![team.as_str(),member.as_str()],|r|r.get::<_,i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
-    if let Some(checkout) = req.args["checkout_request"].as_str() {
-        needs.extend(
-            lease_holders(conn, checkout)?
-                .into_iter()
-                .filter(|a| req.assignment.as_ref() != Some(&AssignmentId::from_seq(*a))),
-        );
-    }
+    let needs=conn.prepare("SELECT a.id FROM assignments a WHERE a.task_id=? AND a.member=? AND a.state IN ('running','waiting','blocked')")?
+        .query_map(params![id(req.task.as_str(),"t_")?,member.as_str()],|r|r.get::<_,i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
     if let Some(chain) = path_to(&graph, needs, owner) {
         let path = chain
             .into_iter()

@@ -114,7 +114,6 @@ const EventRow = memo(function EventRow({ row, identity, thinking, current, cwd,
       return <div className="event-card stack">
         <strong>分派说明 <code>{event.assignment_id}</code></strong><RichText text={event.brief} cwd={event.workdir} open={actions.openFile} />
         {event.criteria && <><strong>验收标准</strong><RichText text={event.criteria} cwd={event.workdir} open={actions.openFile} /></>}
-        {event.result_format && <p>结果格式：{event.result_format}</p>}
         <code className="muted">工作目录 {event.workdir}</code>
         {event.continue_of && <small className="muted">续接 {event.continue_of}</small>}
       </div>
@@ -129,7 +128,7 @@ const EventRow = memo(function EventRow({ row, identity, thinking, current, cwd,
       return <details className="detail"><summary>投递 {event.delivery_id} <Status state={event.state} /></summary><p>{event.preview}</p><small>代次 {event.generation} · {event.turn_id} {event.reason}</small></details>
     case 'delegate_envelope_updated':
       return <div className="event-card stack">
-        <span className="row"><strong>委派请求</strong><code>{event.kind ?? "协助"}</code><Status state={event.status} /></span>
+        <span className="row"><strong>委派请求</strong><code>{event.kind === "handoff" ? "独立移交" : "请求协助"}</code><Status state={event.status} /></span>
         {event.executor_member && <span className="muted">{event.executor_member} · {event.executor_assignment}</span>}
         {event.summary && <p>{event.summary}</p>}{filePaths([event.log_path], taskDir, actions.openFile)}
       </div>
@@ -146,31 +145,23 @@ const EventRow = memo(function EventRow({ row, identity, thinking, current, cwd,
 
 const settingsLabels: Record<keyof Settings, string> = { model: '模型', mode: '权限模式', thinking: '思考强度' }
 
-export function MemberSessionActions({ session, onReopen, taskEnded = false, policy }: {
-  session: Session; onReopen: (id: string) => void; taskEnded?: boolean; policy?: "reuse" | "new"
+export function MemberSessionActions({ session, onReopen }: {
+  session: Session; onReopen: (id: string) => void
 }) {
   const ready = useData(s => s.connection.phase === 'ready')
-  const activeAssignment = useData(s => s.board?.running.some(tree =>
-    tree.task.team === session.team && tree.assignments.some(item => item.member === session.member &&
-      (!terminalAssignment(item.state) && (item.state !== 'queued' || item.session != null)))) ?? false)
-  const currentEligibility = useData(s => session.task ? s.tasks[session.task]?.sessions.find(item => item.id === session.id)?.reopen_blocked : undefined)
-  const busyMember = (currentEligibility ?? session.reopen_blocked) || session.turn !== 'idle' || policy === 'new' || activeAssignment
-  const currentAssignment = useData(s => s.board?.running.some(tree => tree.assignments.some(
-    item => item.session === session.id && !terminalAssignment(item.state))) ?? false)
+  const busyMember = session.reopen_blocked || session.turn !== 'idle'
   const [request, setRequest] = useState<'close' | 'reopen'>()
   const [busy, setBusy] = useState(false)
-  if (session.role === 'superagent' || (session.role === 'direct' && session.task !== null) || taskEnded) return null
+  if (session.role !== 'direct' || session.task !== null) return null
 
   async function change(action: 'close' | 'reopen') {
     setBusy(true)
     try {
       const next = await rpc<Session>(`sessions/${action}`, { session: session.id })
-      if (session.task) reloadResource(`task:${session.task}`)
       if (action === 'reopen') onReopen(next.id)
       else await refreshSession(session.id)
     } catch (error) {
       toast.error(explain(error))
-      if (session.task) reloadResource(`task:${session.task}`)
       reloadResource('board')
     } finally {
       setBusy(false)
@@ -182,17 +173,17 @@ export function MemberSessionActions({ session, onReopen, taskEnded = false, pol
     else void change(action)
   }
   return <>
-    {session.status === 'active' && <Button disabled={!ready || busy || currentAssignment}
-      title={currentAssignment ? '请先结束当前分派' : '关闭会话，保留只读历史'}
+    {session.status === 'active' && <Button disabled={!ready || busy}
+      title="关闭会话，保留只读历史"
       onClick={() => choose('close')}>关闭会话</Button>}
-    <Button disabled={!ready || busy || busyMember} title={policy === 'new' ? '任务已设置默认新开' : busyMember ? '该成员尚未空闲' : '在原工作区开启空上下文的会话'}
-      onClick={() => choose('reopen')}>新开会话</Button>
+    {session.role === 'direct' && <Button disabled={!ready || busy || busyMember} title={busyMember ? '该成员尚未空闲' : '在原工作区开启空上下文的会话'}
+      onClick={() => choose('reopen')}>新开会话</Button>}
     {request && <Modal title={request === 'close' ? '关闭会话' : '新开会话'} close={() => setRequest(undefined)}>
       <div className="stack">
         <p>当前轮次将中断，旧会话会归档供只读回看。工作区和未提交改动会保留。</p>
         <div className="row actions">
           <Button onClick={() => setRequest(undefined)}>取消</Button>
-          <Button variant="primary" disabled={busy || (request === 'reopen' ? busyMember : currentAssignment)}
+          <Button variant="primary" disabled={busy || (request === 'reopen' && busyMember)}
             onClick={() => void change(request)}>确认</Button>
         </div>
       </div>
@@ -200,9 +191,9 @@ export function MemberSessionActions({ session, onReopen, taskEnded = false, pol
   </>
 }
 
-export const SessionPanel = memo(function SessionPanel({ id, title, assignment, task, actions, expanded, focus, metadata, onReopen, collapsed, toggle, policy }:  {
+export const SessionPanel = memo(function SessionPanel({ id, title, assignment, task, actions, expanded, focus, metadata, onReopen, collapsed, toggle }:  {
   id: string; title?: string; assignment?: Assignment; task?: Task; actions: AttentionActions
-  collapsed?: boolean; toggle?: () => void; policy?: "reuse" | "new"
+  collapsed?: boolean; toggle?: () => void
   expanded?: boolean; focus?: () => void; metadata?: Session; onReopen?: (id: string) => void
 }) {
   const view = useData(state => state.sessions[id])
@@ -400,7 +391,7 @@ export const SessionPanel = memo(function SessionPanel({ id, title, assignment, 
             aria-label={percent === undefined ? '暂无上下文统计' : `上下文窗口占用 ${percent}%`}>
             <span role="tooltip">{percent === undefined ? '暂无上下文统计' : `上下文 ${usageFormat.format(used!)} / ${usageFormat.format(windowSize!)} · ${percent}%`}</span>
           </span>
-          {info && onReopen && <MemberSessionActions session={info} onReopen={onReopen} taskEnded={!!task?.ended_at} policy={policy} />}
+          {info && onReopen && <MemberSessionActions session={info} onReopen={onReopen} />}
           {info?.role === 'direct' && info.status !== 'closed' && <IconButton label="重命名对话" disabled={!connected} onClick={() => { setValue(info.title); setRenaming(true) }}><Pencil size={15} /></IconButton>}
           {focus && <IconButton label={expanded ? '返回总览' : '放大会话'} onClick={focus}>{expanded ? <Minimize2 size={16} /> : <Maximize2 size={16} />}</IconButton>}
         </div>
@@ -538,7 +529,7 @@ export function Agents({ tree, selected, select, actions, sidebar, divider, tool
               <SessionPanel key={info.id} id={info.id} title={name} assignment={assignments.find(a => a.id === info.assignment)}
                 task={task} metadata={info} actions={actions} expanded={!!selected} collapsed={collapsed}
                 toggle={selected ? undefined : () => setFold(old => ({ ...old, [name]: !collapsed }))}
-                focus={() => select(selected ? undefined : info.id)} policy={tree.board.session_policy}
+                focus={() => select(selected ? undefined : info.id)}
                 onReopen={info.id === active?.id ? select : undefined} />
               {!!selected && <Mailbox task={task.id} deliveries={tree.deliveries.filter(d => d.session_id === info.id)} />}
             </> : <div className="card padded row spread"><strong>{name}</strong><small>等待会话启动</small></div>}

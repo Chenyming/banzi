@@ -79,11 +79,28 @@ impl Orchestrator {
             },
             task: info,
             assignments: self.task_assignments(&task)?,
-            capability_requests: self.capability_requests(&task)?,
+            delegations: self.delegations(&task)?,
             attention,
             cursor: self.store.last_event_seq()?,
         })
     }
+    pub fn set_task_settings(&self, caller: Caller, p: TaskSettings) -> Result<TaskInfo> {
+        Self::require_me(&caller)?;
+        let task = self.task_info(&p.task)?;
+        limits::validate(
+            p.max_turns.unwrap_or(task.max_turns),
+            p.max_cards.unwrap_or(task.max_cards),
+        )?;
+        self.mutate(self.event(&caller,&task,None,EK::TaskSettingsChanged,json!(p)), |tx|{
+            if tx.execute("UPDATE tasks SET max_turns=coalesce(?,max_turns),max_cards=coalesce(?,max_cards),hint_dispatch=coalesce(?,hint_dispatch) WHERE id=? AND ended_at IS NULL",
+                params![p.max_turns,p.max_cards,p.hint_dispatch,id(p.task.as_str(),"t_")?])?!=1{
+                return Err(Error::InvalidState("任务已结束".into()));
+            }
+            Ok(())
+        })?;
+        self.task_info(&task.id)
+    }
+
     pub(super) async fn create_task_flow(
         &self,
         caller: Caller,
@@ -100,6 +117,20 @@ impl Orchestrator {
                     .ok_or_else(|| Error::NotFound(format!("模板 {n}")))
             })
             .transpose()?;
+        let defaults = &config.global.limits;
+        let max_turns = params
+            .max_turns
+            .or_else(|| template.and_then(|t| t.max_turns))
+            .unwrap_or(defaults.max_turns);
+        let max_cards = params
+            .max_cards
+            .or_else(|| template.and_then(|t| t.max_cards))
+            .unwrap_or(defaults.max_cards);
+        let hint_dispatch = params
+            .hint_dispatch
+            .or_else(|| template.and_then(|t| t.hint_dispatch))
+            .unwrap_or(defaults.hint_dispatch);
+        limits::validate(max_turns, max_cards)?;
         let text = match params.prompt {
             Some(s) if !s.trim().is_empty() => s,
             Some(_) => return Err(Error::InvalidParams("任务说明不能为空".into())),
@@ -133,7 +164,7 @@ impl Orchestrator {
         let task = {
             let conn = self.store.conn();
             let tx = conn.unchecked_transaction()?;
-            tx.execute("INSERT INTO tasks(team,title,prompt,template,driver,state,wait_reason,base_branches,created_at,updated_at) VALUES(?,?,?,?,?,'new','queued',?,?,?)",params![params.team.as_str(),title,text,params.template,name(&driver)?,serde_json::to_string(&bases)?,now,now])?;
+            tx.execute("INSERT INTO tasks(team,title,prompt,template,driver,state,wait_reason,base_branches,created_at,updated_at,max_turns,max_cards,hint_dispatch) VALUES(?,?,?,?,?,'new','queued',?,?,?,?,?,?)",params![params.team.as_str(),title,text,params.template,name(&driver)?,serde_json::to_string(&bases)?,now,now,max_turns,max_cards,hint_dispatch])?;
             let task = TaskId::from_seq(tx.last_insert_rowid());
             tx.execute(
                 "INSERT INTO task_boards(task_id) VALUES(?)",
@@ -142,7 +173,7 @@ impl Orchestrator {
             let mut event = BusinessEvent::new(EK::TaskCreated, db::actor(&caller));
             event.task = Some(task.clone());
             event.team = Some(params.team.clone());
-            event.data = json!({"title":title,"prompt":text,"driver":driver});
+            event.data = json!({"title":title,"prompt":text,"driver":driver,"max_turns":max_turns,"max_cards":max_cards,"hint_dispatch":hint_dispatch});
             Store::append_event_on(&tx, &event)?;
             tx.execute(
                 "INSERT INTO intents(kind,data,created_at) VALUES('task_dir',?,?)",
@@ -298,9 +329,9 @@ impl Orchestrator {
             })
         }).collect::<Vec<_>>();
         let pending = self
-            .capability_requests(&task.id)?
+            .delegations(&task.id)?
             .into_iter()
-            .filter(|request| request.state == CapabilityRequestState::Pending)
+            .filter(|request| request.state == DelegationState::Pending)
             .collect::<Vec<_>>();
         text.push_str(&format!(
             "\n分派轨迹：{}\n待分派请求：{}",
@@ -344,9 +375,9 @@ impl Orchestrator {
             })
             .collect();
         let pending: Vec<_> = self
-            .capability_requests(&task.id)?
+            .delegations(&task.id)?
             .into_iter()
-            .filter(|r| r.state == CapabilityRequestState::Pending)
+            .filter(|r| r.state == DelegationState::Pending)
             .collect();
         self.router.prompt(session, prompt(format!(
             "已开启自动派发。请核对看板，为待分派卡选择执行成员。\n手动期间的分派与合并轨迹：{}\n待分派请求：{}",
@@ -574,7 +605,7 @@ impl Orchestrator {
             }
             let active=tx.prepare("SELECT id FROM assignments WHERE task_id=? AND state IN ('queued','running','waiting','blocked')")?
                 .query_map([seq],|r|r.get::<_,i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
-            let requests=tx.query_row("SELECT EXISTS(SELECT 1 FROM capability_status WHERE task_id=? AND status IN ('pending','assigned'))",[seq],|r|r.get(0))?;
+            let requests=tx.query_row("SELECT EXISTS(SELECT 1 FROM delegation_status WHERE task_id=? AND status IN ('pending','assigned'))",[seq],|r|r.get(0))?;
             let merging=tx.query_row("SELECT EXISTS(SELECT 1 FROM task_boards WHERE task_id=? AND merging=1)",[seq],|r|r.get(0))?;
             if let Some(reason)=decision::end_blocker(action==TE::Cancelled,!active.is_empty(),requests,merging){
                 return Err(Error::InvalidState(reason.into()));
@@ -586,13 +617,13 @@ impl Orchestrator {
                 Store::append_event_on(tx,&self.event(&caller,&task,Some(format!("a_{aid}").into()),EK::AssignmentStateChanged,json!({"state":"cancelled"})))?;
             }
             if action == TE::Cancelled {
-                tx.execute("UPDATE capability_requests SET state='cancelled',reason='任务已取消' WHERE task_id=? AND state='pending'",[id(task.id.as_str(),"t_")?])?;
+                tx.execute("UPDATE delegations SET state='cancelled',reason='任务已取消' WHERE task_id=? AND state='pending'",[id(task.id.as_str(),"t_")?])?;
             }
             Ok(())
         })?;
         self.cancel_worktree_setups(Some(&task.id), None).await;
-        for request in self.capability_requests(&task.id)? {
-            self.close_capability_notice(&caller, &request.id, "task_closed")?;
+        for request in self.delegations(&task.id)? {
+            self.close_delegation_notice(&caller, &request.id, "task_closed")?;
         }
         for session in self.router.list_sessions(None, Some(&task.id))? {
             self.clear_pending(&session.id)?;
@@ -929,8 +960,8 @@ impl Orchestrator {
         answer: Answer,
     ) -> Result<AttentionItem> {
         Self::require_me(&caller)?;
-        if item.kind == AK::CapabilityRequest {
-            return Err(Error::InvalidParams("请通过分派或取消处理能力请求".into()));
+        if item.kind == AK::Delegation {
+            return Err(Error::InvalidParams("请通过分派或取消处理委派请求".into()));
         }
         let external = matches!(
             item.kind,
@@ -1347,7 +1378,7 @@ impl Orchestrator {
                 )
             })
             .collect();
-        let members:Vec<Value>=team.members.iter().map(|m|json!({"member":m.id,"description":config.global.description_of(m),"add_dirs":m.external_access(team),"role":m.role,"tools":m.tools,"capabilities":m.capabilities,"skills":config.global.agents.get(&m.agent).map(|a|crate::skills::member_selection(a,m))})).collect();
+        let members:Vec<Value>=team.members.iter().map(|m|json!({"member":m.id,"description":config.global.description_of(m),"add_dirs":m.external_access(team),"role":m.role,"tools":m.tools,"allow_delegate":m.role.is_none() && m.allow_delegate,"skills":config.global.agents.get(&m.agent).map(|a|crate::skills::member_selection(a,m))})).collect();
         Ok(
             json!({"team":task.team,"task":task.id,"driver":task.driver,"rules":team.rules_text.clone(),"task_dir":self.dirs.task(&task.team,&task.id),"roots":roots,"members":members}),
         )

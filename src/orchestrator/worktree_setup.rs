@@ -1,8 +1,8 @@
-//! 新建 worktree 的初始化进程。排队分派保留成员名额，命令在调度锁外运行。
+//! 新建 worktree 的初始化进程。初始化时占用任务内的成员工作树，命令在调度锁外运行。
 use super::db::id;
 use super::*;
 use crate::error::Error;
-use crate::ids::{InstanceId, MemberId};
+use crate::ids::MemberId;
 use crate::store::events::EventKind;
 use crate::workspace::command::{self, CommandResult, CommandSpec};
 use rusqlite::params;
@@ -13,8 +13,7 @@ use tokio::sync::watch;
 
 pub(super) struct WorktreeSetup {
     task: TaskId,
-    team: TeamId,
-    instance: InstanceId,
+    member: MemberId,
     cancel: watch::Sender<bool>,
     finished: watch::Receiver<()>,
 }
@@ -28,28 +27,13 @@ impl Orchestrator {
             .contains_key(assignment)
     }
 
-    pub(super) fn worktree_setup_slots(
-        &self,
-        task: Option<&TaskId>,
-        team: &TeamId,
-        member: &MemberId,
-    ) -> (usize, Vec<u32>) {
-        let runtime = self
-            .runtime
+    pub(super) fn member_in_setup(&self, task: &TaskId, member: &MemberId) -> bool {
+        self.runtime
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let task_slots = runtime
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .worktree_setups
             .values()
-            .filter(|setup| task == Some(&setup.task))
-            .count();
-        let reserved = runtime
-            .worktree_setups
-            .values()
-            .filter(|setup| &setup.team == team && &setup.instance.member == member)
-            .map(|setup| setup.instance.index)
-            .collect();
-        (task_slots, reserved)
+            .any(|setup| &setup.task == task && &setup.member == member)
     }
 
     pub(super) fn check_worktree_setup(&self, path: &Path) -> Result<bool> {
@@ -79,7 +63,6 @@ impl Orchestrator {
         &self,
         task: &TaskInfo,
         assignment: &AssignmentInfo,
-        instance: InstanceId,
         path: PathBuf,
         command_line: &str,
         add_intent: i64,
@@ -126,8 +109,7 @@ impl Orchestrator {
             assignment.id.clone(),
             WorktreeSetup {
                 task: task.id.clone(),
-                team: task.team.clone(),
-                instance,
+                member: assignment.member.clone(),
                 cancel,
                 finished,
             },

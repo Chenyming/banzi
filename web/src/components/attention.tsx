@@ -13,7 +13,7 @@ export const attentionKinds: Record<string, [string, typeof ShieldAlert, string]
   merge_confirm: ['合并确认', GitMerge, 'danger'],
   memory_proposal: ['记忆提议', FileDiff, 'warning'],
   task_waiting: ['任务等待', AlertTriangle, 'danger'],
-  capability_request: ['能力请求', ListTodo, 'warning'],
+  delegation: ['委派请求', ListTodo, 'warning'],
   access_request: ['目录访问', FileText, 'muted'],
   assignment_ended: ['分派结束', Check, 'muted'],
   breaker_opened: ['熔断', AlertTriangle, 'danger'],
@@ -166,7 +166,7 @@ export function AttentionCard({ item, actions, inline = false }: { item: Attenti
             <textarea value={input} onChange={e => setInput(e.target.value)} className="mono" aria-label="工具输入 JSON" rows={4} />
           </details>}
           <div className="row wrap actions">
-            {item.kind === 'capability_request' && item.task && request
+            {item.kind === 'delegation' && item.task && request
               ? <><Button disabled={busy || !connected} onClick={() => void resolve(undefined, true)}>取消请求</Button>
                 <Button variant="primary" disabled={!connected} onClick={() => actions.assignRequest(item.task!, request)}>分派请求</Button></>
               : options.map(option => <Button key={option.id} variant={critical(option.id) ? 'danger' : ['allow', 'approve', 'accept'].includes(option.id) ? 'primary' : 'outline'}

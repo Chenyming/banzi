@@ -3,6 +3,8 @@ import { ChevronDown, ChevronRight, Plus, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { Blank, Button, IconButton } from '../components/ui'
 import {
+  NumberField,
+  ToggleField,
   SectionCard,
   SelectField,
   StringListField,
@@ -74,6 +76,14 @@ export function TemplateForm({
             placeholder="展示用名称"
             onChange={(v) => setField('title', v ?? '')}
           />
+          {(['max_turns', 'max_cards'] as const).map(key => <NumberField key={key}
+            label={`${key === 'max_turns' ? '每次分派轮数上限' : '任务卡上限'} · ${key}`}
+            value={typeof data[key] === 'number' ? data[key] : undefined}
+            min={1} placeholder="沿用全局设置" onChange={v => setField(key, v)} />)}
+          <ToggleField label="按来源建议自动派发 · hint_dispatch"
+            checked={data.hint_dispatch === true} explicit={Object.hasOwn(data, 'hint_dispatch')}
+            help="未设置时沿用全局设置。开启后也适用于手动驱动的任务。"
+            onChange={v => setField('hint_dispatch', v)} onReset={() => setField('hint_dispatch', undefined)} />
           <SelectField
             label="默认驱动方 · driver"
             value={typeof data.driver === 'string' ? data.driver : undefined}
@@ -102,7 +112,7 @@ export function TemplateForm({
 
       <SectionCard
         title="分工示例 · reference_flow"
-        subtitle="保存供编辑模板时参考的成员与说明。创建任务时仅使用上方的提示词、成员范围和驱动方式。"
+        subtitle="保存供编辑模板时参考的成员与说明。创建任务时仅使用上方的提示词、成员范围、驱动方式和任务设置。"
         badge={<span className="badge muted mono">{steps.length} 项</span>}
         actions={
           <Button variant="primary" onClick={addStep}>

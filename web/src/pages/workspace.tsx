@@ -1,12 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react'
 import { PanelLeft, Maximize2, Minimize2 } from 'lucide-react'
-import { toast } from 'sonner'
 import { Agents } from '../components/session'
 import { WorkspaceFiles, type WorkspaceRoot } from '../components/files'
-import { Button, explain, IconButton } from '../components/ui'
+import { Button, IconButton } from '../components/ui'
 import type { AttentionActions } from '../components/attention'
 import type { TaskTree } from '../protocol/types'
-import { reloadResource, rpc, useData } from '../store'
 
 const sizes = new Map<string, { top: number; files: number; agents: number }>()
 export function Workspace({ tree, roots, session, select, changes, actions }: {
@@ -17,12 +15,7 @@ export function Workspace({ tree, roots, session, select, changes, actions }: {
   const conversations = useRef<HTMLDivElement>(null)
   const [max, setMax] = useState<'files' | 'agents'>()
   const [side, setSide] = useState(true)
-  const [saving, setSaving] = useState(false)
   const [layout, setLayout] = useState(() => sizes.get(tree.task.id) ?? { top: 50, files: 22, agents: 22 })
-  const ready = useData(s => s.connection.phase === 'ready')
-  const policy = tree.board.session_policy ?? 'reuse'
-  const blocked = tree.board.edit_blocked
-  const canChange = ready && !saving && !blocked && !tree.task.ended_at
   const set = (field: keyof typeof layout, value: number) => {
     const [min, limit] = field === 'top' ? [20, 80] : [13, 48]
     setLayout(old => {
@@ -65,13 +58,6 @@ export function Workspace({ tree, roots, session, select, changes, actions }: {
       onPointerDown={e => e.currentTarget.setPointerCapture(e.pointerId)} onPointerMove={move}
       onDoubleClick={() => set(field, vertical ? 22 : 50)} onKeyDown={key} />
   }
-  async function change(policy: string) {
-    setSaving(true)
-    try { await rpc('tasks/set_session_policy', { task: tree.task.id, revision: tree.board.revision, policy }) }
-    catch (error) { toast.error(explain(error)) }
-    finally { reloadResource(`task:${tree.task.id}`); setSaving(false) }
-  }
-
   return <div ref={root} className="task-workspace" style={{
     '--file-weight': layout.top, '--chat-weight': 100 - layout.top,
     '--file-width': `${layout.files}%`, '--agent-width': `${layout.agents}%`,
@@ -92,12 +78,6 @@ export function Workspace({ tree, roots, session, select, changes, actions }: {
         remember={top => { if (!session) reading.current = top }}
         tools={<>
           <IconButton label={side ? '折叠 Agent 侧栏' : '展开 Agent 侧栏'} aria-pressed={side} onClick={() => setSide(!side)}><PanelLeft size={16} /></IconButton>
-          <label className="row" title={blocked ?? undefined}>执行会话
-            <select aria-label="执行会话" disabled={!canChange} value={policy} onChange={e => void change(e.target.value)}>
-              <option value="reuse">使用同一会话</option>
-              <option value="new">默认新开</option>
-            </select>
-          </label>
           <Button className="right" onClick={() => setMax(max === 'agents' ? undefined : 'agents')}>{max === 'agents' ? '还原工作区' : '会话区全屏'}</Button>
         </>} />
     </section>

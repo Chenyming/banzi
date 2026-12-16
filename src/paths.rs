@@ -6,7 +6,7 @@
 //! ├─ config.toml
 //! ├─ teams/<项目组>.toml
 //! ├─ teams/<项目组>.templates.d/<模板>.toml   tasks save-template 生成(方案 4.9)
-//! ├─ prompts/、rules/                    配置里 prompt_file / rules_file 的相对根
+//! ├─ prompts/                    配置里 prompt_file 的相对根
 //! └─ skills/                             native 模式的本地技能库
 //!
 //! <数据目录>  ~/.local/share/banzi/
@@ -15,10 +15,10 @@
 //! ├─ sessions/<会话>/                    不属于任何任务的会话记录
 //! ├─ logs/banzi.log
 //! └─ teams/<项目组>/
-//!    ├─ memory/                          项目组记忆(Git 仓库)
-//!    ├─ homes/<成员>/                    成员运行目录(CLAUDE_CONFIG_DIR / CODEX_HOME)
-//!    ├─ logs/agents/<成员>.log           成员进程日志
-//!    ├─ cache/<成员>/             构建缓存,跨任务复用
+//!    ├─ meta/memory/                     项目组记忆
+//!    ├─ homes/<成员>/<任务>/             成员运行目录(CLAUDE_CONFIG_DIR / CODEX_HOME)
+//!    ├─ logs/agents/<成员>-<会话>.log           成员进程日志
+//!    ├─ cache/<成员>/<任务>/     构建缓存,同一任务内复用
 //!    └─ tasks/<任务>/
 //!       ├─ artifacts/            任务交付物
 //!       ├─ worktrees/<成员>/
@@ -113,8 +113,17 @@ impl Dirs {
     pub fn member_skills(&self, team: &TeamId, member: &MemberId) -> PathBuf {
         self.member_home(team, member).join("synced-skills")
     }
-    pub fn instance_cache(&self, team: &TeamId, instance: &InstanceId) -> PathBuf {
-        self.team(team).join("cache").join(instance.to_string())
+    pub fn instance_cache(
+        &self,
+        team: &TeamId,
+        instance: &InstanceId,
+        task: Option<&TaskId>,
+    ) -> PathBuf {
+        let base = self.team(team).join("cache").join(instance.member.as_str());
+        match task {
+            Some(id) => base.join(id.as_str()),
+            None => base.join("direct"),
+        }
     }
 
     // ---- 数据目录:任务 ----
@@ -153,7 +162,7 @@ pub fn branch_name(team: &TeamId, task: &TaskId, instance: &InstanceId) -> Strin
     format!("banzi/{team}/{task}/{instance}")
 }
 
-/// 展开配置里的 `~/`。配置中的相对路径(prompt_file、rules_file)相对配置目录,由调用方拼接。
+/// 展开配置里的 `~/`。配置中的相对路径(prompt_file)相对配置目录,由调用方拼接。
 pub fn expand_tilde(path: &str) -> PathBuf {
     match path.strip_prefix("~/") {
         Some(rest) => home_dir().join(rest),

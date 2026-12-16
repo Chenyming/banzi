@@ -16,6 +16,7 @@ pub const TEAMS_GET: &str = "teams/get";
 pub const TEAMS_CHECK: &str = "teams/check";
 
 // ---- 任务 ----
+pub const TASKS_SETTINGS: &str = "tasks/settings";
 pub const TASKS_CREATE: &str = "tasks/create";
 pub const TASKS_LIST: &str = "tasks/list";
 pub const TASKS_GET: &str = "tasks/get";
@@ -32,7 +33,6 @@ pub const TASKS_ARCHIVE: &str = "tasks/archive";
 
 // ---- 编排(与 superagent 的 MCP 工具同名同参;MCP 工具名是去掉 `tasks/` 前缀的部分)----
 pub const TASKS_REVIEW_DELIVERY: &str = "tasks/review_delivery";
-pub const TASKS_SET_SESSION_POLICY: &str = "tasks/set_session_policy";
 pub const TASKS_UPDATE_CARD_BRIEF: &str = "tasks/update_card_brief";
 pub const TASKS_ASSIGN: &str = "tasks/assign";
 pub const TASKS_SEND_MESSAGE: &str = "tasks/send_message";
@@ -42,9 +42,11 @@ pub const TASKS_STATUS: &str = "tasks/status";
 pub const TASKS_GET_RESULT: &str = "tasks/get_result";
 pub const TASKS_READ_TRANSCRIPT: &str = "tasks/read_transcript";
 pub const TASKS_WORKTREE_CHANGES: &str = "tasks/worktree_changes";
+pub const TEAMS_META_CHANGES: &str = "teams/meta_changes";
+pub const TEAMS_COMMIT_META: &str = "teams/commit_meta";
+pub const TASKS_PREVIEW_ALL: &str = "tasks/commit_preview_all";
+pub const TASKS_COMMIT_ALL: &str = "tasks/commit_all";
 pub const TASKS_COMMIT_WORKTREE: &str = "tasks/commit_worktree";
-pub const TASKS_CREATE_SNAPSHOT: &str = "tasks/create_snapshot";
-pub const TASKS_SNAPSHOTS: &str = "tasks/snapshots";
 pub const TASKS_DIFF: &str = "tasks/diff";
 pub const TASKS_CLEANUP_WORKTREES: &str = "tasks/cleanup_worktrees";
 pub const TASKS_MERGE: &str = "tasks/merge";

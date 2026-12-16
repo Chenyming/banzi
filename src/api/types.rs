@@ -139,7 +139,7 @@ pub struct MemberSummary {
     pub add_dirs: std::collections::BTreeMap<String, crate::config::Access>,
     pub role: Option<crate::config::MemberRole>,
     pub tools: Vec<String>,
-    pub capabilities: Vec<String>,
+    pub allow_delegate: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

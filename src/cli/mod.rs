@@ -141,6 +141,22 @@ pub enum ConfigCommand {
 
 #[derive(Subcommand, Debug)]
 pub enum TeamsCommand {
+    /// 预览项目资料，排除记忆。
+    MetaChanges {
+        team: String,
+        #[arg(long = "path")]
+        paths: Vec<String>,
+    },
+    /// 根据预览提交选中的项目资料。
+    CommitMeta {
+        team: String,
+        #[arg(long = "path", required = true)]
+        paths: Vec<String>,
+        #[arg(long)]
+        preview: String,
+        #[arg(long)]
+        message: String,
+    },
     /// 校验配置;daemon 在运行时同时显示引擎自检结果。
     Check,
     /// 列出项目组和成员。
@@ -149,12 +165,13 @@ pub enum TeamsCommand {
 
 #[derive(Subcommand, Debug)]
 pub enum TasksCommand {
-    /// 切换任务级执行会话策略。
-    SessionPolicy {
+    /// 预览任务的各个工作树。
+    CommitPreviewAll { task: String },
+    /// 逐项提交预览过的工作树。--items 为 JSON 数组。
+    CommitAll {
         task: String,
-        revision: i64,
-        #[arg(value_parser=["reuse","new"])]
-        policy: String,
+        #[arg(long)]
+        items: String,
     },
     /// 查看成员工作树状态与所选文件 diff。
     WorktreeChanges {
@@ -162,14 +179,6 @@ pub enum TasksCommand {
         #[arg(long = "path")]
         paths: Vec<String>,
     },
-    /// 从成员工作树登记只读源码快照。
-    CreateSnapshot {
-        assignment: String,
-        #[arg(long = "path")]
-        paths: Vec<String>,
-    },
-    /// 列出任务源码快照和验证记录。
-    Snapshots { task: String },
     /// 提交经预览确认的成员工作树文件。
     CommitWorktree {
         assignment: String,
@@ -179,12 +188,16 @@ pub enum TasksCommand {
         message: String,
         #[arg(long)]
         preview: String,
-        #[arg(long)]
-        verification: Option<String>,
     },
     // ---- 任务管理 ----
     /// 发起任务。
     Create {
+        #[arg(long)]
+        max_turns: Option<u32>,
+        #[arg(long)]
+        max_cards: Option<u32>,
+        #[arg(long,num_args=0..=1,default_missing_value="true",require_equals=true)]
+        hint_dispatch: Option<bool>,
         #[arg(long)]
         team: String,
         /// me | collab | superagent。不写:用模板时按模板的,否则由我驱动。
@@ -197,6 +210,16 @@ pub enum TasksCommand {
         args: Vec<(String, String)>,
         /// 任务说明;用模板时可省略。
         prompt: Option<String>,
+    },
+    /// 修改任务的轮次、卡片上限和自动派发开关。
+    Settings {
+        task: String,
+        #[arg(long)]
+        max_turns: Option<u32>,
+        #[arg(long)]
+        max_cards: Option<u32>,
+        #[arg(long)]
+        hint_dispatch: Option<bool>,
     },
     /// 列出任务。
     List {
@@ -246,9 +269,7 @@ pub enum TasksCommand {
         brief: String,
         #[arg(long)]
         done: Option<String>,
-        #[arg(long)]
-        result_format: Option<String>,
-        /// 要承接的能力请求。
+        /// 要承接的委派请求。
         #[arg(long)]
         request_id: Option<String>,
         #[arg(long)]
@@ -261,10 +282,6 @@ pub enum TasksCommand {
         review_of: Vec<String>,
         #[arg(long)]
         max_turns: Option<u32>,
-        #[arg(long)]
-        max_minutes: Option<u32>,
-        #[arg(long)]
-        source_snapshot: Option<String>,
     },
     /// 核查未确认的投递；确认未送达后可显式重发。
     ReviewDelivery {
@@ -550,6 +567,18 @@ fn request_for(command: Command) -> Result<(&'static str, Value)> {
             DevicesCommand::Revoke { name } => (m::DEVICES_REVOKE, json!({ "name": name })),
         },
         Command::Teams(command) => match command {
+            TeamsCommand::MetaChanges { team, paths } => {
+                (m::TEAMS_META_CHANGES, json!({ "team":team,"paths":paths }))
+            }
+            TeamsCommand::CommitMeta {
+                team,
+                paths,
+                message,
+                preview,
+            } => (
+                m::TEAMS_COMMIT_META,
+                json!({"team":team,"paths":paths,"message":message,"preview":preview}),
+            ),
             TeamsCommand::Check => (m::TEAMS_CHECK, json!({})),
             TeamsCommand::List => (m::TEAMS_LIST, json!({})),
         },
@@ -627,7 +656,19 @@ fn tasks_request(command: TasksCommand) -> Result<(&'static str, Value)> {
     let task_ref = |task: String| json!({ "task": task });
     let assignment_ref = |assignment: String| json!({ "assignment": assignment });
     Ok(match command {
+        TasksCommand::Settings {
+            task,
+            max_turns,
+            max_cards,
+            hint_dispatch,
+        } => (
+            m::TASKS_SETTINGS,
+            json!({"task":task,"max_turns":max_turns,"max_cards":max_cards,"hint_dispatch":hint_dispatch}),
+        ),
         TasksCommand::Create {
+            max_turns,
+            max_cards,
+            hint_dispatch,
             team,
             driver,
             template,
@@ -638,6 +679,9 @@ fn tasks_request(command: TasksCommand) -> Result<(&'static str, Value)> {
             (
                 m::TASKS_CREATE,
                 to_value(&CreateTaskParams {
+                    max_turns,
+                    max_cards,
+                    hint_dispatch,
                     team: team.as_str().into(),
                     prompt,
                     driver,
@@ -660,32 +704,23 @@ fn tasks_request(command: TasksCommand) -> Result<(&'static str, Value)> {
                 all,
             })?,
         ),
-        TasksCommand::SessionPolicy {
-            task,
-            revision,
-            policy,
-        } => (
-            m::TASKS_SET_SESSION_POLICY,
-            json!({"task":task,"revision":revision,"policy":policy}),
-        ),
         TasksCommand::WorktreeChanges { assignment, paths } => (
             m::TASKS_WORKTREE_CHANGES,
             json!({"assignment":assignment,"paths":paths}),
         ),
-        TasksCommand::CreateSnapshot { assignment, paths } => (
-            m::TASKS_CREATE_SNAPSHOT,
-            json!({"assignment":assignment,"paths":paths}),
-        ),
-        TasksCommand::Snapshots { task } => (m::TASKS_SNAPSHOTS, task_ref(task)),
         TasksCommand::CommitWorktree {
             assignment,
             paths,
             message,
             preview,
-            verification,
         } => (
             m::TASKS_COMMIT_WORKTREE,
-            json!({"assignment":assignment,"paths":paths,"message":message,"preview":preview,"verification":verification}),
+            json!({"assignment":assignment,"paths":paths,"message":message,"preview":preview}),
+        ),
+        TasksCommand::CommitPreviewAll { task } => (m::TASKS_PREVIEW_ALL, task_ref(task)),
+        TasksCommand::CommitAll { task, items } => (
+            m::TASKS_COMMIT_ALL,
+            json!({"task":task,"items":serde_json::from_str::<Value>(&items)?}),
         ),
         TasksCommand::Trace { task } => (m::TASKS_TRACE, task_ref(task)),
         TasksCommand::Cancel { task } => (m::TASKS_CANCEL, task_ref(task)),
@@ -711,25 +746,19 @@ fn tasks_request(command: TasksCommand) -> Result<(&'static str, Value)> {
             member,
             brief,
             done,
-            result_format,
             request_id,
             idempotency_key,
             continue_of,
             review_of,
             max_turns,
-            max_minutes,
-            source_snapshot,
         } => (
             m::TASKS_ASSIGN,
             to_value(&DirectCard {
-                source_snapshot,
                 task: task.into(),
                 member: member.into(),
                 brief,
                 done_criteria: done,
-                result_format,
                 max_turns,
-                max_minutes,
                 request_id: request_id.map(Into::into),
                 idempotency_key,
                 continue_of,

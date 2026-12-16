@@ -1,6 +1,6 @@
 # banzi 源码说明
 
-本文对应客户端协议 v25 的源码，按仓库目录逐项说明文件职责。表中的短文件名相对于最近一级目录标题。测试录制按场景合并列出。运行数据目录见 [工作区布局](workspace-layout.md)，实现与验收进度见 [开发交接](HANDOFF.md)。
+本文对应客户端协议 v27 的源码，按仓库目录逐项说明文件职责。表中的短文件名相对于最近一级目录标题。测试录制按场景合并列出。运行数据目录见 [工作区布局](workspace-layout.md)，实现与验收进度见 [开发交接](HANDOFF.md)。
 
 ## 仓库入口
 
@@ -29,7 +29,7 @@
 | 启动服务 | `main.rs` → `cli/mod.rs` → `daemon.rs`。daemon 装配配置、数据库、引擎、Host、Router 和 Orchestrator，再启动 `gateway/` 的监听。 |
 | 发送消息并收到流式回复 | Web 的 `protocol/connection.ts` 或 CLI 的 `api/client.rs` → `gateway/` → `api/dispatch.rs` → `Orchestrator::user_prompt` → `Router::prompt` → `Host::prompt` → 适配器。引擎事件经 Host 和 `daemon::EventWiring` 回到 Router 编序、持久化和推送。 |
 | 处理权限请求或提问 | 适配器将请求转成 `EngineEvent` → `orchestrator/sessions.rs` 和 `orchestrator/policy.rs` → 需要人工处理时由 `router/attention.rs` 登记。应答回到编排层，再经适配器写回引擎。 |
-| 分派和回送 | `api/dispatch.rs` 或 `tools/mod.rs` → `orchestrator/assign_flow.rs` 登记卡片并排队。成员投递委派后，`capabilities.rs` 跟踪执行并向来源会话回送结果 |
+| 分派和回送 | `api/dispatch.rs` 或 `tools/mod.rs` → `orchestrator/assign_flow.rs` 登记卡片并排队。成员投递委派后，`delegation.rs` 跟踪执行并向来源会话回送结果 |
 | 读差异并合并成员分支 | `orchestrator/decision/` 判断恢复、合并与结束条件，`orchestrator/merge_flow.rs` 检查分支和工作区 |
 | 离线编辑配置 | `banzi config` → `src/cli/config_editor/` 启动本机 HTTP 服务 → `web/src/config/` 编辑并提交 TOML 改动。运行中的服务通过 `daemon/reload` 重新读取磁盘配置。 |
 
@@ -84,6 +84,8 @@
 | `deliveries-v11.sql` | 增加会话代次、投递状态、历史、核查与重发关联，保存委派信封和幂等键，扩展卡片快照索引。 |
 | `orchestration-v16.sql` | 保存显式恢复许可、任务合并状态和中断时的会话暂停规则。 |
 | `board-review-v19.sql` | 任务级会话策略、执行会话占用、工作树快照和验证记录。下列迁移按历史版本说明建表用途，现行派发逻辑见 `orchestrator/` |
+| `tasks-v21.sql` | 任务设置、派发方式和按任务计卡的视图 |
+| `delegations-v20.sql` | 统一委派和回送状态，移除业务能力字段、源码快照表、验证记录和会话策略 |
 | `decisions-v18.sql` | 独立保存人工暂停，记录待办关闭原因和成员分支最近通过检查的源提交，汇总待回答或确认的请求。 |
 | `recovery-v17.sql` | 独立保存重启待确认标记和暂缓投递的回答，按当前发布卡片确定中断执行。 |
 | `memory-board-v15.sql` | 将整理队列迁入任务板，保存整理状态和会话。 |
@@ -141,9 +143,9 @@
 | `mod.rs` | 声明工作区操作模块，说明文件系统与 Git 操作的职责边界。 |
 | `managed.rs` | 准备和核验项目组业务仓库 `repo/` 与资料分支工作树 `meta/`，刷新生成的项目规则。 |
 | `git.rs` | 封装对命令行 Git 的调用和错误转换。 |
-| `worktree.rs` | 创建分支或 detached 工作树、验证恢复目录、操作源码快照与手动提交、读取差异和清理工作树 |
+| `worktree.rs` | 创建分支或 detached 工作树、验证恢复目录、手动提交、读取差异和清理工作树 |
 | `direct.rs` | 给原地写入的 Git 目录建立检查点，使用独立索引，并清理过期检查点引用。 |
-| `shared.rs` | 初始化任务目录，校验任务共享的 `artifacts/` 及交付物相对路径。旧任务保留分派子目录。 |
+| `shared.rs` | 初始化任务目录，校验交付相对路径并按分派和报告归档附件 |
 | `command.rs` | 执行登记的命令，准备参数和工作目录，收集有限输出，并提供命令进程回收。 |
 | `merge.rs` | 按给定顺序执行 `git merge --no-ff`，每步运行配置的检查命令，出现冲突或检查失败时停在当前步骤。 |
 | `cleanup.rs` | 淘汰缓存、手动清理终态任务的干净工作树、归档任务，保留有未提交改动的工作树现场。 |
@@ -174,15 +176,15 @@
 | `task.rs` | 定义任务状态、驱动方和合法状态转换。 |
 | `task_flow.rs` | 创建和结束任务，管理与 superagent 的对话、驱动方切换、总览、技能同步和记忆审阅等流程。 |
 | `assignment.rs` | 定义分派和工具请求的状态与终态规则，以及分派状态转换。 |
-| `board.rs` | 读取任务看板，登记卡片，校验结果格式、修订号、排队编辑与启动条件 |
+| `board.rs` | 读取任务看板，登记卡片，校验修订号、排队编辑与启动条件 |
 | `schedule_log.rs` | 记录调度等待原因及其解除 |
 | `wait_graph.rs` | 按在途协助、成员占用和检出目录租约检查循环等待 |
-| `assign_flow.rs` | 校验并派发卡片、排队和启动成员，准备执行目录，处理上报和快照核验 |
-| `capabilities.rs` | 登记成员委派，校验能力与交接引用，处理待办、超时及逐卡回送 |
+| `assign_flow.rs` | 校验并派发卡片、排队和启动成员，准备执行目录，处理上报和附件归档 |
+| `delegation.rs` | 登记成员委派，校验投卡权限与材料引用，处理待办、独立移交和协助回送 |
 | `commands.rs` | 受理和串行调度命令工具，管理单请求取消、进程回收、结果唤醒和命令失败统计。 |
-| `commit.rs` | 创建源码快照，预览改动，验证版本并执行用户确认的提交 |
+| `commit.rs` | 预览改动，复核内容并执行用户确认的提交 |
 | `merge_flow.rs` | 校验分派执行结果、读取差异、处理合并确认并调用工作区合并，记录各步结果。 |
-| `worktree_setup.rs` | 启动和追踪新工作树的初始化命令，管理占用名额、完成状态和取消。 |
+| `worktree_setup.rs` | 启动和追踪新工作树的初始化命令，管理任务内成员占用、完成状态和取消。 |
 | `sessions.rs` | 创建和恢复直接会话，处理成员会话的关闭和重开、会话级控制权、权限请求及提问。 |
 | `policy.rs` | 将统一工具动作归类，并按角色、路径、登记命令和配置判定放行、拒绝或询问。 |
 | `prompts.rs` | 组装成员和 superagent 的系统提示词、分派首条消息以及恢复时的上下文。 |
@@ -192,7 +194,7 @@
 | `breaker.rs` | 判断故障窗口是否达到熔断阈值，读取或记录成员熔断状态。 |
 | `template.rs` | 渲染模板参数，从分派记录生成分工示例 |
 | `recovery.rs` | 启动时核对中断状态和未完成意图，处理显式任务恢复、周期维护和记录清理。 |
-| `curation.rs` | 用户手动发布专用整理卡，按段收集材料，维护整理状态、会话和超时清理。 |
+| `curation.rs` | 用户手动发布专用整理卡，按段收集材料，维护整理状态、会话和清理。 |
 | `devices.rs` | 校验外部连接地址，注册设备并返回设备令牌及包含该令牌的连接链接。 |
 
 ### `src/tools/` 提供给 agent 的工具
@@ -474,7 +476,7 @@
 | [`gui-spec.md`](gui-spec.md) | GUI 的使用场景、信息架构、交互和视觉规范。 |
 | [`workspace-layout.md`](workspace-layout.md) | 运行时目录结构、挂载权限和生命周期。 |
 | [`workspace-write-allowlist.md`](workspace-write-allowlist.md) | 分派目录写入白名单的备选方案与启用前验收。 |
-| [`agent-data-exchange.md`](agent-data-exchange.md) | 运行时委派、源码快照、交付物引用和报告回送 |
+| [`agent-data-exchange.md`](agent-data-exchange.md) | 运行时委派、交付物引用和报告回送 |
 | [任务看板](design/banzi-06-任务看板.md) | 逐卡派发、排队与回送的完整示例 |
 | [`memory-system.md`](memory-system.md) | 记忆仓库、记忆块、检索和审阅流程。 |
 | [`skills-integration.md`](skills-integration.md) | 技能来源、选择、同步和引擎原生加载。 |

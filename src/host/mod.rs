@@ -93,6 +93,7 @@ pub struct LaunchRequest {
 /// 给总览用的实例状态(“进程 5/8”)。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InstanceInfo {
+    pub task: Option<TaskId>,
     pub team: TeamId,
     pub instance: InstanceId,
     pub session: SessionId,
@@ -100,6 +101,7 @@ pub struct InstanceInfo {
 }
 
 struct Running {
+    task: Option<TaskId>,
     launch_dirs: Vec<crate::engine::AddDir>,
     generation: i64,
     team: TeamId,
@@ -209,6 +211,7 @@ impl Host {
             .iter()
             .map(|(session, entry)| InstanceInfo {
                 team: entry.team.clone(),
+                task: entry.task.clone(),
                 instance: entry.instance.clone(),
                 session: session.clone(),
                 pid: entry.pid,
@@ -229,7 +232,7 @@ impl Host {
         let conn = store.conn();
         let member = request.instance.member.as_str();
         let team = request.team.as_str();
-        let permanent = request.role != SessionRole::Superagent;
+        let permanent = request.task.is_none();
         if permanent
             && let Some(slot) = conn
                 .query_row(
@@ -271,9 +274,8 @@ impl Host {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if running.values().any(|i| {
                 i.team == request.team
+                    && i.task == request.task
                     && i.instance.member == request.instance.member
-                    && (request.role != SessionRole::Superagent
-                        || i.instance.index == request.instance.index)
             }) {
                 return Err(Error::InvalidState("成员实例已占用".into()));
             }
@@ -338,7 +340,9 @@ impl Host {
             return Err(Error::Config("此引擎不支持恢复会话".into()));
         }
         engine::prepare_runtime_home(adapter.as_ref(), &config.global, &spec)?;
-        let cache = self.dirs.instance_cache(&request.team, &request.instance);
+        let cache =
+            self.dirs
+                .instance_cache(&request.team, &request.instance, request.task.as_ref());
         std::fs::create_dir_all(&cache)?;
         std::fs::File::open(&cache)?
             .set_times(std::fs::FileTimes::new().set_modified(std::time::SystemTime::now()))?;
@@ -362,7 +366,7 @@ impl Host {
             None
         };
         if let Some(store) = self.store.get() {
-            let result = store.conn().execute("INSERT OR REPLACE INTO instances(team,member,idx,pid,started_at,port_base,session_id) VALUES(?,?,?,?,?,?,?)", rusqlite::params![request.team.as_str(),request.instance.member.as_str(),request.instance.index,pid,started,port_base(slot),crate::store::seq_of(request.session.as_str())]);
+            let result = store.conn().execute("INSERT OR REPLACE INTO instances(team,member,idx,pid,started_at,port_base,session_id) VALUES(?,?,?,?,?,?,?)", rusqlite::params![request.team.as_str(),request.instance.member.as_str(),crate::store::seq_of(request.session.as_str()),pid,started,port_base(slot),crate::store::seq_of(request.session.as_str())]);
             if let Err(error) = result {
                 let _ = session.shutdown().await;
                 return Err(error.into());
@@ -392,6 +396,7 @@ impl Host {
                     launch_dirs: request.add_dirs.clone(),
                     generation,
                     team: request.team.clone(),
+                    task: request.task.clone(),
                     instance: request.instance.clone(),
                     session: Arc::new(tokio::sync::Mutex::new(session)),
                     pid,
@@ -792,7 +797,7 @@ fn definition(
             let root = team.roots.get(&name).map(|r| (&r.path, r.max_access));
             (name, (access, root))
         }).collect::<BTreeMap<_, _>>();
-        serde_json::json!({"add_dirs":paths,"role":m.role,"env":m.cache_env,"worker":team.capabilities.iter().any(|c|c.allows(m))})
+        serde_json::json!({"add_dirs":paths,"role":m.role,"env":m.cache_env,"allow_delegate":m.allow_delegate})
     });
     let servers = agent
         .mcp

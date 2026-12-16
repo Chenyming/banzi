@@ -1,4 +1,3 @@
-import type { SourceSnapshot } from '../protocol/types'
 import { ArrowDown, ArrowUp, FileDiff, GitBranch, GitMerge, MessageSquare, RefreshCw } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { toast } from 'sonner'
@@ -103,74 +102,66 @@ interface WorktreeView {
   paths: string[]
   diff: string
 }
+
+function FileChoices({ view, paths, disabled, change }: {
+  view: WorktreeView; paths: string[]; disabled: boolean; change: (paths: string[]) => void
+}) {
+  const selected = new Set(paths)
+  return view.files.map(file => <label className="check-line" key={file.path}>
+    <input type="checkbox" checked={selected.has(file.path)} disabled={disabled}
+      onChange={e => change(e.target.checked ? [...paths, file.path] : paths.filter(path => path !== file.path))} />
+    <code>{file.path}</code><small className="muted">{file.index === '?' ? '未跟踪' : [
+      file.index.trim() && `暂存 ${file.index}`, file.worktree.trim() && `工作区 ${file.worktree}`,
+    ].filter(Boolean).join(' · ')}</small>
+  </label>)
+}
+
 function WorktreeCommit({ tree, selected, close, saved }: { tree: TaskTree; selected: Assignment; close: () => void; saved: () => void }) {
   const [view, setView] = useState<WorktreeView>()
   const [preview, setPreview] = useState<WorktreeView>()
   const [paths, setPaths] = useState<string[]>([])
   const [message, setMessage] = useState('')
-  const [snapshots, setSnapshots] = useState<SourceSnapshot[]>([])
-  const [verification, setVerification] = useState('')
   const [error, setError] = useState<string>()
   const [busy, setBusy] = useState(false)
   const ready = useData(s => s.connection.phase === 'ready')
   async function read() {
     setView(await rpc<WorktreeView>('tasks/worktree_changes', { assignment: selected.id }))
-    setSnapshots(await rpc<SourceSnapshot[]>('tasks/snapshots', { task: tree.task.id }))
   }
   useEffect(() => { void read().catch(e => setError(explain(e))) }, [selected.id])
   const busyMember = tree.assignments.some(a => a.member === selected.member &&
     ['running', 'waiting', 'blocked', 'interrupted'].includes(a.state)) ||
     tree.sessions.some(s => s.member === selected.member && s.status === 'active' && s.turn !== 'idle')
-  async function run(action: 'preview' | 'snapshot' | 'commit') {
+  async function run(action: 'preview' | 'commit') {
     setBusy(true)
     setError(undefined)
     try {
       const selection = { assignment: selected.id, paths }
       if (action === 'preview') setPreview(await rpc<WorktreeView>('tasks/worktree_changes', selection))
-      if (action === 'snapshot') {
-        const snap = await rpc<SourceSnapshot>('tasks/create_snapshot', selection)
-        setSnapshots(old => [snap, ...old])
-        toast.success(`已保存快照 ${snap.id}`)
-      }
       if (action === 'commit' && preview) {
         const result = await rpc<{ commit: string }>('tasks/commit_worktree', {
-          ...selection, message, preview: preview.preview, verification: verification || undefined,
+          ...selection, message, preview: preview.preview,
         })
         toast.success(`已提交 ${result.commit.slice(0, 12)}`)
         saved()
       }
     } catch (error) { setError(explain(error)) } finally { setBusy(false) }
   }
-  const verified = snapshots.filter(s => tree.assignments.some(a => a.id === s.source && a.branch === selected.branch))
   return <Modal sheet title="查看改动并提交" close={() => { if (!busy) close() }}>
     <div className="stack">
       <p>{selected.member} · <code>{selected.branch}</code></p>
       {busyMember && <p role="status">成员工作树仍在使用。</p>}
       <Problem message={error} />
-      {view?.files.map(file => <label className="check-line" key={file.path}>
-        <input type="checkbox" checked={paths.includes(file.path)} disabled={busy} onChange={event => {
-          setPaths(old => event.target.checked ? [...old, file.path] : old.filter(p => p !== file.path))
-          setPreview(undefined)
-        }} />
-        <code>{file.path}</code><small>{file.index === '?' ? '未跟踪' : [
-          file.index.trim() && `暂存 ${file.index}`, file.worktree.trim() && `工作区 ${file.worktree}`,
-        ].filter(Boolean).join(' · ')}</small>
-      </label>)}
-      {view && !view.files.length && <Blank>工作树没有未提交改动。</Blank>}
+      {view && <FileChoices view={view} paths={paths} disabled={busy} change={next => {
+        setPaths(next)
+        setPreview(undefined)
+      }} />}
+      {view && !view.files.length && <Blank>工作树没有可提交的改动。</Blank>}
       <div className="row wrap">
         <Button disabled={!ready || busy || !paths.length} onClick={() => void run('preview')}>预览所选文件</Button>
-        <Button disabled={!ready || busy || busyMember || !paths.length} onClick={() => void run('snapshot')}>保存所选为源码快照</Button>
       </div>
-      {verified.length > 0 && <details><summary>源码快照</summary>{verified.map(s => <p key={s.id}>
-        <code>{s.id} · {s.tree.slice(0, 10)}</code> · {s.verified_by.length ? `已验证 ${s.verified_by.join('、')}` : '待验证'}
-      </p>)}</details>}
       {preview && <>
         <small>基准 <code>{preview.head.slice(0, 12)}</code> · 源码树 <code>{preview.tree.slice(0, 12)}</code></small>
         {parseDiff(preview.diff).map((file, i) => <DiffView key={i} file={file} />)}
-        <label>核对验证结果<select value={verification} onChange={event => setVerification(event.target.value)}>
-          <option value="">不引用验证</option>
-          {verified.flatMap(s => s.verified_by.map(a => <option key={a} value={a}>{a} · {s.id} · {s.tree === preview.tree && s.head === preview.head ? '与所选一致' : '版本不同'}</option>))}
-        </select></label>
         <label>提交信息<textarea value={message} onChange={e => setMessage(e.target.value)} /></label>
         <Button variant="primary" disabled={!ready || busy || busyMember || !message.trim() || !preview.diff}
           onClick={() => void run('commit')}>确认提交</Button>
@@ -187,6 +178,7 @@ export function Changes({ tree, initialAssignment }: { tree: TaskTree; initialAs
   const [split, setSplit] = useState(false)
   const [order, setOrder] = useState<string[]>([])
   const [confirm, setConfirm] = useState(false)
+  const [batch, setBatch] = useState(false)
   const [commit, setCommit] = useState(false)
   const [busy, setBusy] = useState(false)
   const [mergeError, setMergeError] = useState<string>()
@@ -265,6 +257,7 @@ export function Changes({ tree, initialAssignment }: { tree: TaskTree; initialAs
     <div className="card change-layout">
       <div className="branch-list stack">
         <strong>成员分支</strong>
+        <Button disabled={!ready} onClick={() => setBatch(true)}>提交全部</Button>
         {eligible.map(item => {
           const stats = item.id === selectedId ? files : undefined
           return <div className="branch-entry" key={item.id}>
@@ -304,6 +297,8 @@ export function Changes({ tree, initialAssignment }: { tree: TaskTree; initialAs
         </div>
       </div></li>)}</ol>
     </section>}
+    {batch && <BatchCommit task={tree.task.id} close={() => setBatch(false)}
+      saved={() => { setVersion(value => value + 1); reloadResource(`task:${tree.task.id}`) }} />}
     {commit && selected && <WorktreeCommit key={selected.id} tree={tree} selected={selected} close={() => setCommit(false)}
       saved={() => { setCommit(false); setVersion(value => value + 1); reloadResource(`task:${tree.task.id}`) }} />}
     {confirm && <Modal title="确认按序合并" description="合并遇到冲突或检查失败时会停在当前分支，已完成的合并会保留。" close={() => { if (!busy) setConfirm(false) }}>
@@ -313,4 +308,111 @@ export function Changes({ tree, initialAssignment }: { tree: TaskTree; initialAs
         <Button variant="danger" disabled={busy || !ready || !ordered.length} onClick={() => void merge()}>{busy ? '合并中…' : '确认合并'}</Button></div>
     </Modal>}
   </div>
+}
+
+interface PreviewRow {
+  assignment: string
+  member: string
+  branch: string
+  error?: string
+  message?: string
+  external?: boolean
+  view?: WorktreeView
+}
+interface CommitResult { assignment: string; error?: string; commit?: string }
+type Selection = PreviewRow & { selected: boolean; paths: string[]; preview?: WorktreeView }
+
+export function BatchCommit({ task, team, close, saved }: {
+  task?: string; team?: string; close: () => void; saved?: () => void
+}) {
+  const [rows, setRows] = useState<Selection[]>([])
+  const [error, setError] = useState<string>()
+  const [results, setResults] = useState<CommitResult[]>()
+  const [busy, setBusy] = useState(true)
+  const ready = useData(s => s.connection.phase === 'ready')
+  useEffect(() => {
+    let current = true
+    async function load(): Promise<PreviewRow[]> {
+      if (!team) return rpc('tasks/commit_preview_all', { task })
+      const view = await rpc<WorktreeView & { branch: string; message: string }>('teams/meta_changes', { team })
+      return view.paths.length ? [{ assignment: 'meta', member: team, branch: view.branch, view, message: view.message }] : []
+    }
+    load().then(data => {
+      if (current) setRows(data.map(row => ({ ...row, selected: !!row.view, paths: row.view?.paths ?? [], preview: row.view })))
+    }).catch(e => { if (current) setError(explain(e)) }).finally(() => { if (current) setBusy(false) })
+    return () => { current = false }
+  }, [team, task])
+  function patch(row: Selection, changes: Partial<Selection>) {
+    setRows(old => old.map(item => item.assignment === row.assignment ? { ...item, ...changes } : item))
+  }
+  async function choose(row: Selection, paths: string[]) {
+    patch(row, { paths, preview: undefined })
+    if (!paths.length) return
+    setBusy(true)
+    setError(undefined)
+    try {
+      const preview = team
+        ? await rpc<WorktreeView>('teams/meta_changes', { team, paths })
+        : await rpc<WorktreeView>('tasks/worktree_changes', { assignment: row.assignment, paths })
+      patch(row, { preview })
+    } catch (e) { setError(explain(e)) } finally { setBusy(false) }
+  }
+  const selected = rows.filter(row => row.selected)
+  const valid = selected.length > 0 && selected.every(row => row.preview?.diff && row.message?.trim())
+  async function commit() {
+    if (!valid || busy || results) return
+    setBusy(true)
+    setError(undefined)
+    try {
+      const items = selected.map(row => ({ assignment: row.assignment, paths: row.paths, preview: row.preview?.preview, message: row.message?.trim() }))
+      if (team) {
+        const { paths, preview, message } = items[0]
+        const result = await rpc<{ commit: string }>('teams/commit_meta', { team, paths, preview, message })
+        setResults([{ assignment: 'meta', ...result }])
+      } else {
+        setResults(await rpc<CommitResult[]>('tasks/commit_all', { task, items }))
+      }
+      saved?.()
+    } catch (e) { setError(explain(e)) } finally { setBusy(false) }
+  }
+  return <Modal wide title={team ? '提交项目资料' : '提交全部'} close={() => { if (!busy) close() }}
+    description={team ? '仅提交资料分支的所选文件。记忆使用独立审核流程。' : '每个选中的成员分支各产生一次本地提交。提交不会合并或推送。'}>
+    <div className="stack form">
+      <Problem message={error} />
+      {!rows.length && !error && <Blank>{busy ? '正在读取改动…' : '没有可提交的改动'}</Blank>}
+      {rows.map(row => {
+        const result = results?.find(r => r.assignment === row.assignment)
+        const files = parseDiff(row.preview?.diff ?? '')
+        return <section key={row.assignment} className="card stack padded">
+          <div className="row wrap">
+            {!team && row.view && !results && <input type="checkbox" aria-label={`提交 ${row.member}`} disabled={busy}
+              checked={row.selected} onChange={e => patch(row, { selected: e.target.checked })} />}
+            <strong>{row.member}</strong><code>{row.branch}</code>
+            {row.preview && <small>{row.paths.length} 文件 · +{files.reduce((n, f) => n + f.added, 0)} −{files.reduce((n, f) => n + f.removed, 0)}</small>}
+            {result?.commit && <code>已提交 {result.commit.slice(0, 12)}</code>}
+          </div>
+          <Problem message={row.error ?? result?.error} />
+          {row.external && <p className="warning">分支含看板外提交，请核对历史和提交说明。</p>}
+          {row.view && row.selected && !results && <>
+            <label>提交说明<textarea rows={3} value={row.message ?? ''} disabled={busy} onChange={e => patch(row, { message: e.target.value })} /></label>
+            <details open={rows.length === 1}>
+              <summary>选择文件（{row.paths.length} / {row.view.files.length}）</summary>
+              <div className="stack">
+                <FileChoices view={row.view} paths={row.paths} disabled={busy} change={paths => void choose(row, paths)} />
+              </div>
+            </details>
+            {!!files.length && <details><summary>查看所选改动</summary>
+              {files.map((file, i) => <DiffView key={i} file={file} />)}
+            </details>}
+          </>}
+        </section>
+      })}
+      <div className="row wrap">
+        <Button disabled={busy} onClick={close}>{results ? '完成' : '关闭'}</Button>
+        {!results && !!rows.length && <Button variant="primary" disabled={!valid || busy || !ready} onClick={() => void commit()}>
+          {team ? '确认提交资料' : `确认提交 ${selected.length} 个分支`}
+        </Button>}
+      </div>
+    </div>
+  </Modal>
 }

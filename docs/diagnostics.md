@@ -9,7 +9,7 @@
 | 记录 | 用途 | 保留方式 |
 | --- | --- | --- |
 | `logs/banzi.log` | 启动、请求、调度、进程、投递和轮次的时间关系 | 当前文件和 `.1` 到 `.4` 共五份，单份 20 MiB，按整行轮转，权限 `0600` |
-| `teams/<组>/logs/agents/<实例>.log` | 成员进程实际写到 stderr 的错误 | 单份 10 MiB，另保留三份备份，权限 `0600` |
+| `teams/<组>/logs/agents/<成员>-<会话 ID>.log` | 成员进程实际写到 stderr 的错误 | 单份 10 MiB，另保留三份备份，权限 `0600` |
 | `state.sqlite` | 业务事件、会话历史、投递状态与恢复依据 | 用 `tasks trace`、`tasks status` 和 `sessions log` 查询 |
 | 会话 raw 和命令输出 | 核对引擎原始帧和已登记命令的完整输出 | 归档后的 raw 默认保留 90 天，详见[配置手册](configuration.md) |
 
@@ -45,12 +45,14 @@
 
 | `reason_code` | 应核对的内容 |
 | --- | --- |
-| `team_unavailable`、`team_capacity`、`task_capacity` | 项目组配置、活动任务上限、任务内并发名额 |
+| `team_unavailable` | 项目组配置。成员占用按任务检查，成员熔断按项目组检查 |
 | `breaker_open`、`waiting_for_user`、`interrupted`、`recovery_pending` | 熔断、待处理、任务及恢复事件。限额导致的分派状态变更可查 `operation=LimitExceeded` |
 | `board_paused`、`merging` | 任务暂停或正在合并 |
 | `member_busy`、`turn_active` | 同成员其他分派、原会话尚未结束的轮次 |
 | `lease_busy`、`worktree_setup` | 检出目录的使用者、工作树初始化命令和日志 |
 
-若卡片仍待分派，先查看 `tasks/get.capability_requests` 的 `requester`、`state` 和 `assignment`。尚未选人时没有执行分派。已有执行记录但报告尚未送达时，检查来源分派是否已让出轮次、并发名额、重启恢复状态和投递账本。业务请求 ID 如 `c_1`，与传输层日志的请求序号分开核对。
+检查是否达到任务卡上限时，查看 `tasks/get.task` 的 `card_count` 和 `max_cards`。这只限制新卡。按建议派发无效的原因见 `delegations[].reason`，派发方式见 `assignments[].dispatch_method`。
+
+若卡片仍待分派，先查看 `tasks/get.delegations` 的 `requester`、`state` 和 `assignment`。尚未选人时没有执行分派。已有执行记录但报告尚未送达时，检查来源分派是否已结束本轮、是否在等待用户答复、重启恢复状态和投递账本。业务请求 ID 如 `c_1`，与传输层日志的请求序号分开核对。
 
 文件日志只选取诊断字段，省略请求参数、模型正文、思考内容、工具输入输出和错误详情。项目组名、成员名和卡片标识本身也可能含内部信息。导出排障材料时只截取相关时间段并人工检查，尤其不要直接分享 raw、完整 stderr、配置文件、设备链接或数据库。

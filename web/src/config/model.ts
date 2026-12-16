@@ -109,11 +109,9 @@ export const DEFAULT_BREAKERS = {
 
 export const DEFAULT_LIMITS = {
   idle_timeout_minutes: 30,
-  default_assignment_max_turns: 50,
-  default_assignment_max_minutes: 120,
-  default_task_max_wakeups: 30,
-  default_task_max_assignments: 20,
-  default_task_max_failed: 5,
+  max_turns: 50,
+  max_cards: 20,
+  hint_dispatch: false,
 }
 
 export function typeOfFile(file: string): FileKind {

@@ -1,3 +1,4 @@
+import { BatchCommit } from '../components/changes'
 import { ReloadConfig, PromptFiles, SkillPicker, MemoryInbox } from '../components/team-settings'
 import { Activity, ArrowLeft, ChevronRight, FolderCode, LayoutGrid, Radio, Wrench } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
@@ -130,6 +131,7 @@ export function TeamPage({ team, nav, back, actions, taskPage, create, files }: 
     } catch (error) { setCheckError(explain(error)) }
     finally { setChecking(false) }
   }
+  const [metaCommit, setMetaCommit] = useState(false)
   const [syncing, setSyncing] = useState(false)
   const [syncResult, setSyncResult] = useState('')
   async function syncSkills() {
@@ -212,6 +214,8 @@ export function TeamPage({ team, nav, back, actions, taskPage, create, files }: 
       <section className="stack" tabIndex={-1} ref={settings} aria-label="项目组配置">
         <div className="row spread wrap">
           <h2 className="section-title"><Wrench size={17} />项目组配置</h2>
+          {team.ok && <Button disabled={!ready} onClick={() => setMetaCommit(true)}>提交项目资料</Button>}
+          {metaCommit && <BatchCommit key={team.name} team={team.name} close={() => setMetaCommit(false)} />}
           <ReloadConfig onReload={() => {
             setRevision(value => value + 1)
             setHealth(undefined)
@@ -259,7 +263,7 @@ export function TeamPage({ team, nav, back, actions, taskPage, create, files }: 
                 {Object.entries(member.add_dirs).map(([name, access]) =>
                   <span key={name} className="badge muted">{name} · {access === 'write' ? '读写' : '只读'}</span>)}
                 {!!member.tools.length && <small className="muted">命令工具 {member.tools.join('、')}</small>}
-                {!!member.capabilities.length && <small className="muted">能力 {member.capabilities.join('、')}</small>}</div>
+                {!member.role && <small className="muted">{member.allow_delegate ? "可投递任务" : "仅接单上报"}</small>}</div>
               </div>)}
             </div>
           </div>

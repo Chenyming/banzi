@@ -60,7 +60,7 @@ async fn setup_in_with_hook(
         json!({"version":2,"turns":turns}).to_string(),
     )
     .unwrap();
-    std::fs::write(dirs.teams_config_dir().join("demo.toml"),format!("name='demo'\n[repo]\nurl={0:?}\n[roots.src]\npath={0:?}\nmax_access='write'\n[superagent]\nmax_workers=1\n[[members]]\nid='dev'\nagent='dev'\nworkdir='src'\nmode='{mode}'\n",repo)).unwrap();
+    std::fs::write(dirs.teams_config_dir().join("demo.toml"),format!("name='demo'\n[repo]\nurl={0:?}\n[roots.src]\npath={0:?}\nmax_access='write'\n[superagent]\n[[members]]\nid='dev'\nagent='dev'\nworkdir='src'\nmode='{mode}'\n",repo)).unwrap();
     if mode != "read" {
         let path = dirs.teams_config_dir().join("demo.toml");
         let mut text = std::fs::read_to_string(&path).unwrap();
@@ -200,7 +200,14 @@ async fn automatic_task_can_assign_without_waiting_for_a_plan() {
     let h = setup(json!([{"steps":[{"type":"wait"}]}]), "read").await;
     let task = create(&h, Driver::Superagent).await;
     assert_eq!(tree(&h, &task).await.task.state, TaskState::Running);
-    assert_eq!(h.s.orchestrator.assign(me(), assign(&task)).await.unwrap().state, AssignmentState::Running);
+    assert_eq!(
+        h.s.orchestrator
+            .assign(me(), assign(&task))
+            .await
+            .unwrap()
+            .state,
+        AssignmentState::Running
+    );
     h.s.orchestrator.cancel_task(me(), task).await.unwrap();
 }
 #[tokio::test]
@@ -1220,7 +1227,7 @@ async fn maintenance_keeps_busy_cache_and_never_purges_worktree_artifacts() {
             .into_iter()
             .find(|i| i.instance.member.as_str() == "dev")
             .unwrap();
-    let busy = dirs.instance_cache(&"demo".into(), &instance.instance);
+    let busy = dirs.instance_cache(&"demo".into(), &instance.instance, instance.task.as_ref());
     std::fs::write(busy.join("keep"), "缓存").unwrap();
     let stale = dirs.team(&"demo".into()).join("cache/stale-1");
     std::fs::create_dir_all(&stale).unwrap();
@@ -1488,7 +1495,6 @@ async fn wait_for_luna_edit(h: &Harness, task: &TaskId) {
     }
 }
 
-
 async fn luna_parallel_harness() -> Harness {
     let h = setup(json!([]), "worktree").await;
     let dirs = &h.s.orchestrator.dirs;
@@ -1496,7 +1502,6 @@ async fn luna_parallel_harness() -> Harness {
     let team_path = dirs.teams_config_dir().join("demo.toml");
     let mut config: toml::Value =
         toml::from_str(&std::fs::read_to_string(&team_path).unwrap()).unwrap();
-    config["superagent"]["max_workers"] = toml::Value::Integer(2);
     config["members"].as_array_mut().unwrap()[0]["tools"] =
         toml::Value::Array(vec![toml::Value::String("check".into())]);
     let mut second = config["members"].as_array().unwrap()[0].clone();
@@ -1972,7 +1977,7 @@ async fn command_log_open_failure_is_failed_not_cancelled_and_does_not_run_shell
     h.s.orchestrator.cancel_task(me(), task).await.unwrap();
 }
 
-async fn capability_harness(requester_turns: Value) -> Harness {
+async fn delegation_harness(requester_turns: Value) -> Harness {
     let mut harness = setup(requester_turns, "read").await;
     let dirs = harness.s.orchestrator.dirs.clone();
     let global = dirs.global_config();
@@ -2009,26 +2014,20 @@ description = "superagent"
     .unwrap();
     let team = dirs.teams_config_dir().join("demo.toml");
     let mut config = std::fs::read_to_string(&team).unwrap();
-    config.push_str(r#"
+    config.push_str(
+        r#"
 [[members]]
 id = "builder"
 agent = "builder"
 workdir = "src"
 mode = "read"
-capabilities = ["build"]
 [[members]]
 id = "backup"
 agent = "builder"
 workdir = "src"
 mode = "read"
-capabilities = ["build"]
-[[capabilities]]
-id = "build"
-description = "请求构建"
-requesters = ["dev"]
-input_schema = {type = "object", required = ["target"], properties = {target = {type = "string"}, note = {type = "string"}}}
-result_schema = {type = "object", required = ["ok"]}
-"#);
+"#,
+    );
     std::fs::write(team, config).unwrap();
     let config = Config::load(&dirs, false).unwrap();
     let store = Store::open(&dirs.sqlite()).unwrap();
@@ -2037,13 +2036,13 @@ result_schema = {type = "object", required = ["ok"]}
 }
 
 fn build_request(note: &str) -> Value {
-    json!({"type":"tool","name":"request_delegate","arguments":{"summary":"构建","brief":"执行构建","done_criteria":"返回 ok","kind":"build","args":{"target":"app","note":note}}})
+    json!({"type":"tool","name":"request_delegate","arguments":{"summary":"构建","brief":note,"done_criteria":"返回 ok"}})
 }
 
 #[tokio::test]
-#[ignore = "真实 Luna 能力请求验收，需要登录 Codex，显式运行"]
+#[ignore = "真实 Luna 委派请求验收，需要登录 Codex，显式运行"]
 async fn luna_request_build_releases_the_worker_and_receives_result() {
-    let h = capability_harness(json!([])).await;
+    let h = delegation_harness(json!([])).await;
     let config = h.s.orchestrator.dirs.global_config();
     let mut global: toml::Value =
         toml::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
@@ -2063,16 +2062,15 @@ async fn luna_request_build_releases_the_worker_and_receives_result() {
     let orch = &h.s.orchestrator;
     let task = create(&h, Driver::Me).await;
     let mut requester = assign(&task);
-    requester.brief = "调用一次 request_delegate，kind=build，args.target 必须是 app。结束本轮，等待 banzi 发回结果。收到的结果中 ok=true 后调用 report_task，status=done，result.ok=true。无需使用其它工具。".into();
+    requester.brief = "调用一次 request_delegate，填写 summary 和 brief，请求编译 app。结束本轮，等待 banzi 发回结果。收到的结果中 ok=true 后调用 report_task，status=done，result.ok=true。无需使用其它工具。".into();
     let requester = orch.assign(me(), requester).await.unwrap().assignment;
     let request = tokio::time::timeout(Duration::from_secs(90), async {
         loop {
             let current = tree(&h, &task).await;
-            if let [request] = current.capability_requests.as_slice()
+            if let [request] = current.delegations.as_slice()
                 && current.assignments[0].state == AssignmentState::Waiting
             {
                 assert_eq!(request.requester, requester);
-                assert_eq!(request.args["target"], "app");
                 return request.id.clone();
             }
             assert!(!current.assignments[0].state.is_terminal(), "{current:?}");
@@ -2086,14 +2084,11 @@ async fn luna_request_build_releases_the_worker_and_receives_result() {
         loop {
             let current = tree(&h, &task).await;
             let caller = &current.assignments[0];
-            assert_eq!(current.capability_requests.len(), 1);
+            assert_eq!(current.delegations.len(), 1);
             if caller.state.is_terminal() {
                 assert_eq!(caller.state, AssignmentState::Done, "{current:?}");
                 assert_eq!(caller.report.as_ref().unwrap().result["ok"], true);
-                assert_eq!(
-                    current.capability_requests[0].state,
-                    CapabilityRequestState::Done
-                );
+                assert_eq!(current.delegations[0].state, DelegationState::Done);
                 break;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -2104,17 +2099,20 @@ async fn luna_request_build_releases_the_worker_and_receives_result() {
 }
 
 #[tokio::test]
-async fn explicit_assignment_rejects_out_of_scope_member_and_invalid_request_arguments() {
-    let h = capability_harness(json!([{"steps":[build_request("校验")]}])).await;
+async fn delegation_rejects_self_dispatch_and_obsolete_business_fields() {
+    let h = delegation_harness(json!([{"steps":[build_request("校验")]}])).await;
     let orch = &h.s.orchestrator;
     let task = create(&h, Driver::Me).await;
     orch.assign(me(), assign(&task)).await.unwrap();
-    wait(&h, &task, |t| t.capability_requests.len() == 1).await;
+    wait(&h, &task, |t| t.delegations.len() == 1).await;
     let t = tree(&h, &task).await;
     let mut execute = assign(&task);
-    execute.request = Some(t.capability_requests[0].id.clone());
+    execute.request = Some(t.delegations[0].id.clone());
     let error = orch.assign(me(), execute).await.unwrap_err();
-    assert!(matches!(error, banzi::Error::Denied(_)));
+    assert!(matches!(
+        error,
+        banzi::Error::InvalidState(_) | banzi::Error::Denied(_)
+    ));
     assert!(
         h.s.tools
             .call(
@@ -2125,155 +2123,7 @@ async fn explicit_assignment_rejects_out_of_scope_member_and_invalid_request_arg
             .await
             .is_err()
     );
-    assert_eq!(tree(&h, &task).await.capability_requests.len(), 1);
-}
-
-#[tokio::test]
-async fn independent_checkout_is_verified_before_starting_build_in_shared_worktree() {
-    let mut h = capability_harness(json!([])).await;
-    let revision = banzi::workspace::git::run_ok(&h.repo, &["rev-parse", "HEAD"])
-        .await
-        .unwrap()
-        .trim()
-        .to_owned();
-    let dirs = h.s.orchestrator.dirs.clone();
-    std::fs::write(dirs.config.join("scenario.json"), json!({"version":2,"turns":[
-        {"steps":[{"type":"tool","name":"request_delegate","arguments":{"kind":"checkout","brief":"检出","summary":"检出","done_criteria":"版本正确","args":{"revision":revision}}}]},
-        {"contains":"能力请求 c_1 的结果","steps":[{"type":"tool","name":"request_delegate","arguments":{"kind":"build","brief":"构建","summary":"构建","done_criteria":"返回结果","args":{"target":"app","checkout_request":"c_1"}}}]},
-        {"contains":"能力请求 c_2 的结果","steps":[]}
-    ]}).to_string()).unwrap();
-    std::fs::write(dirs.config.join("builder.json"), json!({"version":2,"turns":[
-        {"steps":[{"type":"tool","name":"checkout","arguments":{"revision":revision}}]},
-        {"steps":[{"type":"tool","name":"report_task","arguments":{"status":"done","summary":"检出完成","request_id":"c_1","result":{"workdir":"@repo","revision":revision}}}]}
-    ]}).to_string()).unwrap();
-    let path = dirs.teams_config_dir().join("demo.toml");
-    let mut config = std::fs::read_to_string(&path)
-        .unwrap()
-        .replace(
-            "max_access='write'",
-            "max_access='write'\ndirect_write='exclusive'",
-        )
-        .replace(
-            "mode = \"read\"\ncapabilities = [\"build\"]",
-            "mode = \"direct\"\ncapabilities = [\"build\"]",
-        )
-        .replace(
-            "note = {type = \"string\"}",
-            "note = {type = \"string\"}, checkout_request = {type = \"string\"}",
-        );
-    config.push_str(r#"
-[repo.commands]
-checkout = "git switch --detach"
-[[tools]]
-name = "checkout"
-description = "检出提交"
-command = "checkout"
-args_template = "{revision}"
-input_schema = {type = "object", required = ["revision"], properties = {revision = {type = "string"}}}
-[[members]]
-id = "checkout"
-agent = "builder"
-capabilities = ["checkout"]
-tools = ["checkout"]
-[[capabilities]]
-id = "checkout"
-description = "请求检出"
-requesters = ["dev"]
-input_schema = {type = "object", required = ["revision"], properties = {revision = {type = "string"}}}
-result_schema = {type = "object", required = ["revision", "workdir"]}
-"#);
-    std::fs::write(path, config).unwrap();
-    let config = Config::load(&dirs, false).unwrap();
-    h.s = banzi::daemon::build(
-        dirs.clone(),
-        ConfigHandle::fixed(dirs.clone(), config),
-        Store::open(&dirs.sqlite()).unwrap(),
-    );
-    let orch = &h.s.orchestrator;
-    let task = create(&h, Driver::Me).await;
-    orch.assign(me(), assign(&task)).await.unwrap();
-    wait(&h, &task, |t| t.capability_requests.len() == 1).await;
-    let mut checkout = assign(&task);
-    checkout.member = "checkout".into();
-    checkout.request = Some(tree(&h, &task).await.capability_requests[0].id.clone());
-    dispatch_requests(
-        &h,
-        &task,
-        &[(checkout.request.as_ref().unwrap(), "checkout")],
-    )
-    .await;
-    wait(&h, &task, |t| t.capability_requests.len() == 2).await;
-    let before = tree(&h, &task).await;
-    assert_eq!(
-        before.capability_requests[0].state,
-        CapabilityRequestState::Done
-    );
-    assert_eq!(
-        before.capability_requests[0]
-            .report
-            .as_ref()
-            .unwrap()
-            .result["revision"],
-        revision
-    );
-    let checkout_session = before.assignments[1].session.as_ref().unwrap();
-    let checkout_cwd = h.s.router.get_session(checkout_session).unwrap().cwd;
-    assert!(checkout_cwd.ends_with("worktrees/c_1"));
-    std::fs::write(checkout_cwd.join("changed.txt"), "外部改动").unwrap();
-    let mut build = assign(&task);
-    build.member = "builder".into();
-    build.request = Some(before.capability_requests[1].id.clone());
-    dispatch_requests(&h, &task, &[(build.request.as_ref().unwrap(), "builder")]).await;
-    let after = tree(&h, &task).await;
-    assert_eq!(
-        after.capability_requests[1].state,
-        CapabilityRequestState::Failed
-    );
-    assert!(
-        after.capability_requests[1]
-            .reason
-            .as_ref()
-            .unwrap()
-            .contains("工作区状态已变化")
-    );
-    assert!(after.assignments[2].session.is_none());
-}
-
-#[tokio::test]
-async fn an_expired_capability_request_returns_to_its_origin() {
-    let h = capability_harness(json!([
-        {"steps":[build_request("等待超时")]},
-        {"contains":"timed_out","steps":[]}
-    ]))
-    .await;
-    let orch = &h.s.orchestrator;
-    let task = create(&h, Driver::Me).await;
-    let assignment = orch.assign(me(), assign(&task)).await.unwrap().assignment;
-    wait(&h, &task, |t| {
-        t.capability_requests.len() == 1 && t.assignments[0].state == AssignmentState::Waiting
-    })
-    .await;
-    // 不等待真实墙钟，直接令已受理请求达到截止时间。
-    h.s.store
-        .conn()
-        .execute("UPDATE capability_requests SET deadline=unixepoch()-1", [])
-        .unwrap();
-    orch.maintain().await.unwrap();
-    wait(&h, &task, |t| t.assignments[0].turns == 2).await;
-    let status = tree(&h, &task).await;
-    assert_eq!(status.assignments[0].id, assignment);
-    assert_eq!(status.assignments.len(), 1);
-    assert_eq!(
-        status.capability_requests[0].state,
-        CapabilityRequestState::TimedOut
-    );
-    let mut execute = assign(&task);
-    execute.member = "builder".into();
-    execute.request = Some(status.capability_requests[0].id.clone());
-    assert!(matches!(
-        orch.assign(me(), execute).await,
-        Err(banzi::Error::InvalidState(_))
-    ));
+    assert_eq!(tree(&h, &task).await.delegations.len(), 1);
 }
 
 #[tokio::test]
@@ -2840,9 +2690,7 @@ async fn delegation_links_the_report_and_hands_off_the_declared_file() {
     )
     .unwrap();
     let team = h.s.orchestrator.dirs.teams_config_dir().join("demo.toml");
-    let conf = std::fs::read_to_string(&team)
-        .unwrap()
-        .replace("max_workers=1", "max_workers=3")
+    let conf = std::fs::read_to_string(&team).unwrap()
         + "
 [[members]]
 id='reviewer'
@@ -2857,11 +2705,11 @@ mode='read'
     let orch = &h.s.orchestrator;
     orch.assign(me(), assign(&task)).await.unwrap();
     wait(&h, &task, |t| {
-        t.capability_requests.len() == 1 && t.assignments[0].state == AssignmentState::Waiting
+        t.delegations.len() == 1 && t.assignments[0].state == AssignmentState::Waiting
     })
     .await;
     let initial = tree(&h, &task).await;
-    let request = initial.capability_requests[0].id.as_str();
+    let request = initial.delegations[0].id.as_str();
     let mut worker = assign(&task);
     worker.member = "reviewer".into();
     worker.request = Some(request.into());
@@ -2875,7 +2723,7 @@ mode='read'
     assert!(orch.assign(me(), worker).await.is_err());
     let mut downstream = assign(&task);
     downstream.member = "reviewer".into();
-    downstream.brief = "查阅任务产物 artifacts/result.md".into();
+    downstream.brief = "查阅上一份报告的产物".into();
     let child = orch.assign(me(), downstream).await.unwrap().assignment;
     assert_eq!(
         orch.get_result(
@@ -2923,13 +2771,27 @@ mode='read'
     let path = orch
         .dirs
         .task(&"demo".into(), &task)
-        .join("artifacts")
+        .join("scratch/reviewer")
+        .join(assigned.as_str())
         .join("result.md");
     std::fs::write(&path, "通过").unwrap();
     h.s.tools.call(&session,"report_task",json!({"status":"done","summary":"通过","request_id":request,"artifacts":["result.md"]})).await.unwrap();
+    let logged = tree(&h, &task).await.delegations[0].report.clone().unwrap();
+    assert!(logged.artifacts[0].starts_with(&format!("{assigned}/")));
+    std::fs::write(&path, "已覆盖").unwrap();
     assert_eq!(
-        tree(&h, &task).await.capability_requests[0].state,
-        CapabilityRequestState::Done
+        std::fs::read_to_string(
+            orch.dirs
+                .task(&"demo".into(), &task)
+                .join("artifacts")
+                .join(&logged.artifacts[0])
+        )
+        .unwrap(),
+        "通过"
+    );
+    assert_eq!(
+        tree(&h, &task).await.delegations[0].state,
+        DelegationState::Done
     );
     h.s.router.cancel(&session).await.unwrap();
     wait(&h, &task, |t| {
@@ -2943,7 +2805,7 @@ mode='read'
         .await
         .unwrap();
     let history = h.s.router.events_after(&info.session.unwrap(), 0).unwrap();
-    assert!(history.iter().any(|e|matches!(&e.event,banzi::event::EventPayload::UserMessage{text,..} if text.contains("artifacts/result.md"))));
+    assert!(history.iter().any(|e|matches!(&e.event,banzi::event::EventPayload::UserMessage{text,..} if text.contains("查阅上一份报告的产物"))));
 }
 
 #[tokio::test]
@@ -3074,9 +2936,7 @@ async fn manual_retry_preserves_the_original_delivery_and_records_the_reviewer()
 }
 
 #[tokio::test]
-async fn member_reopen_waits_for_all_assignments_and_keeps_the_worktree() {
-    use banzi::router::SessionStatus;
-
+async fn member_reuses_the_session_and_keeps_the_worktree() {
     let h = setup(json!([{"steps":[{"type":"wait"}]}]), "worktree").await;
     let orch = &h.s.orchestrator;
     let first = create(&h, Driver::Me).await;
@@ -3085,7 +2945,8 @@ async fn member_reopen_waits_for_all_assignments_and_keeps_the_worktree() {
     let queued = orch.assign(me(), assign(&second)).await.unwrap();
     assert_ne!(current.assignment, queued.assignment);
     assert_eq!(current.state, AssignmentState::Running);
-    assert_eq!(queued.state, AssignmentState::Queued);
+    assert_eq!(queued.state, AssignmentState::Running);
+    let other = tree(&h, &second).await.assignments[0].clone();
     let info = tree(&h, &first).await.assignments[0].clone();
     let session = info.session.clone().unwrap();
     let generation = || {
@@ -3100,13 +2961,37 @@ async fn member_reopen_waits_for_all_assignments_and_keeps_the_worktree() {
     };
     let original_generation = generation();
     let port = h.s.host.port_slot(&session).unwrap();
+    assert_ne!(other.session.as_ref(), Some(&session));
+    assert_ne!(
+        h.s.host.port_slot(other.session.as_ref().unwrap()).unwrap(),
+        port
+    );
+    assert_ne!(other.cwd, info.cwd);
+    assert_ne!(other.branch, info.branch);
+    let direct = orch
+        .create_session(
+            me(),
+            serde_json::from_value(json!({"team":"demo","member":"dev"})).unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(!direct.reopen_blocked);
+    assert_ne!(h.s.host.port_slot(&direct.id).unwrap(), port);
+    let next = orch
+        .change_member_session(me(), direct.id, true)
+        .await
+        .unwrap();
+    orch.change_member_session(me(), next.id, false)
+        .await
+        .unwrap();
+    assert!(h.s.host.is_running(other.session.as_ref().unwrap()));
     assert!(h.s.router.get_session(&session).unwrap().reopen_blocked);
     assert!(
         orch.change_member_session(me(), session.clone(), true)
             .await
             .unwrap_err()
             .to_string()
-            .contains("未结束的分派")
+            .contains("复用原会话")
     );
     assert_eq!(generation(), original_generation);
     assert!(h.s.host.is_running(&session));
@@ -3127,10 +3012,10 @@ async fn member_reopen_waits_for_all_assignments_and_keeps_the_worktree() {
     )
     .await
     .unwrap();
-    // Fake 仍在本轮，另一个任务的排队分派也必须阻止重开。
+    // 另一个任务的同名成员仍独立运行。
     assert_eq!(
         tree(&h, &second).await.assignments[0].state,
-        AssignmentState::Queued
+        AssignmentState::Running
     );
     assert!(
         orch.change_member_session(me(), session.clone(), true)
@@ -3167,21 +3052,16 @@ async fn member_reopen_waits_for_all_assignments_and_keeps_the_worktree() {
     let next = orch
         .change_member_session(me(), session.clone(), true)
         .await
-        .unwrap();
-    assert_ne!(next.id, session);
-    assert_eq!(h.s.host.port_slot(&next.id).unwrap(), port);
+        .unwrap_err();
+    assert!(next.to_string().contains("复用原会话"));
+    assert_eq!(h.s.host.port_slot(&session).unwrap(), port);
     assert_eq!(std::fs::read_to_string(scratch).unwrap(), "草稿");
-    assert_eq!(next.cwd, cwd);
     assert_eq!(
         banzi::workspace::git::current_branch(&cwd).await.unwrap(),
         branch
     );
     assert_eq!(std::fs::read_to_string(dirty).unwrap(), "尚未提交");
-    assert_eq!(generation(), original_generation + 1);
-    assert_eq!(
-        h.s.router.get_session(&session).unwrap().status,
-        SessionStatus::Closed
-    );
+    assert_eq!(generation(), original_generation);
     assert!(
         !h.s.router
             .history(&session, None, 50)
@@ -3189,21 +3069,16 @@ async fn member_reopen_waits_for_all_assignments_and_keeps_the_worktree() {
             .entries
             .is_empty()
     );
-    assert!(
-        h.s.router
-            .history(&next.id, None, 50)
-            .unwrap()
-            .entries
-            .is_empty()
-    );
-    assert_eq!(
-        h.s.host
-            .instances()
-            .iter()
-            .filter(|i| i.instance.member.as_str() == "dev")
-            .count(),
-        1
-    );
+    for key in [&first, &second] {
+        assert_eq!(
+            h.s.host
+                .instances()
+                .iter()
+                .filter(|i| i.task.as_ref() == Some(key) && i.instance.member.as_str() == "dev")
+                .count(),
+            1
+        );
+    }
 }
 
 async fn prepare_two(h: &Harness, task: &TaskId, second: &str) -> [AssignmentId; 2] {
@@ -3247,23 +3122,27 @@ async fn commit_all(h: &Harness, aid: &AssignmentId) {
             paths,
             message: "Commit test changes".into(),
             preview: selected["preview"].as_str().unwrap().into(),
-            verification: None,
         },
     )
     .await
     .unwrap();
 }
 
-async fn dispatch_requests(
-    h: &Harness,
-    task: &TaskId,
-    selected: &[(&CapabilityRequestId, &str)],
-) {
+async fn dispatch_requests(h: &Harness, task: &TaskId, selected: &[(&DelegationId, &str)]) {
     for (request, member) in selected {
-        h.s.orchestrator.dispatch_card(me(), DispatchCardParams {
-            task: task.clone(), member: (*member).into(), request_id: Some((*request).clone()),
-            brief: None, done_criteria: None,
-        }).await.unwrap();
+        h.s.orchestrator
+            .dispatch_card(
+                me(),
+                DispatchCardParams {
+                    task: task.clone(),
+                    member: (*member).into(),
+                    request_id: Some((*request).clone()),
+                    brief: None,
+                    done_criteria: None,
+                },
+            )
+            .await
+            .unwrap();
     }
 }
 
@@ -3272,9 +3151,9 @@ async fn dispatch_retry(h: &Harness, task: &TaskId) {
 }
 
 #[tokio::test]
-async fn member_waits_across_demands_reject_only_the_closing_edge() {
+async fn independent_tasks_do_not_form_a_wait_cycle() {
     let requesting = |brief: &str| json!([{"steps":[{"type":"tool","name":"request_delegate","arguments":{"summary":brief,"brief":brief,"done_criteria":"提交结果"}}]}]);
-    let h = capability_harness(requesting("甲需要乙协助")).await;
+    let h = delegation_harness(requesting("甲需要乙协助")).await;
     std::fs::write(
         h.s.orchestrator.dirs.config.join("builder.json"),
         json!({"version":2,"turns":requesting("乙需要甲协助")}).to_string(),
@@ -3286,33 +3165,24 @@ async fn member_waits_across_demands_reject_only_the_closing_edge() {
     pa.member = "dev".into();
     let mut pb = assign(&task_b);
     pb.member = "backup".into();
-    let a = h.s.orchestrator.assign(me(), pa).await.unwrap().assignment;
-    let b = h.s.orchestrator.assign(me(), pb).await.unwrap().assignment;
+    h.s.orchestrator.assign(me(), pa).await.unwrap();
+    h.s.orchestrator.assign(me(), pb).await.unwrap();
     for task in [&task_a, &task_b] {
         wait(&h, task, |t| {
-            t.assignments[0].state == AssignmentState::Waiting && t.capability_requests.len() == 1
+            t.assignments[0].state == AssignmentState::Waiting && t.delegations.len() == 1
         })
         .await;
     }
-    let req_a = tree(&h, &task_a).await.capability_requests[0].id.clone();
-    let req_b = tree(&h, &task_b).await.capability_requests[0].id.clone();
+    let req_a = tree(&h, &task_a).await.delegations[0].id.clone();
+    let req_b = tree(&h, &task_b).await.delegations[0].id.clone();
     let mut delegate = assign(&task_a);
     delegate.request = Some(req_a);
     delegate.member = "backup".into();
     h.s.orchestrator.assign(me(), delegate).await.unwrap();
     let mut delegate = assign(&task_b);
     delegate.request = Some(req_b);
-    let err =
-        h.s.orchestrator
-            .assign(me(), delegate)
-            .await
-            .unwrap_err()
-            .to_string();
-    assert!(
-        err.contains("等待闭环") && err.contains(a.as_str()) && err.contains(b.as_str()),
-        "{err}"
-    );
-    assert_eq!(tree(&h, &task_b).await.assignments.len(), 1);
+    h.s.orchestrator.assign(me(), delegate).await.unwrap();
+    assert_eq!(tree(&h, &task_b).await.assignments.len(), 2);
     h.s.orchestrator.cancel_task(me(), task_a).await.unwrap();
     h.s.orchestrator.cancel_task(me(), task_b).await.unwrap();
 }
@@ -3325,14 +3195,24 @@ async fn direct_review_then_continue_in_the_original_worktree() {
     let task = create(&h, Driver::Me).await;
     let mut first = assign(&task);
     first.brief = "实现".into();
-    first.result_format = Some(r#"{"type":"object","required":["ok"]}"#.into());
-    let first = h.s.orchestrator.assign(me(), first).await.unwrap().assignment;
-    wait(&h, &task, |t| t.assignments[0].state == AssignmentState::Done).await;
+    let first =
+        h.s.orchestrator
+            .assign(me(), first)
+            .await
+            .unwrap()
+            .assignment;
+    wait(&h, &task, |t| {
+        t.assignments[0].state == AssignmentState::Done
+    })
+    .await;
     let mut review = assign(&task);
     review.member = "reader".into();
     review.review_of = Some(vec![first.clone()]);
     h.s.orchestrator.assign(me(), review).await.unwrap();
-    wait(&h, &task, |t| t.assignments[1].state == AssignmentState::Done).await;
+    wait(&h, &task, |t| {
+        t.assignments[1].state == AssignmentState::Done
+    })
+    .await;
     let mut followup = assign(&task);
     followup.continue_of = Some(first);
     h.s.orchestrator.assign(me(), followup).await.unwrap();
@@ -3366,11 +3246,11 @@ async fn direct_review_then_continue_in_the_original_worktree() {
 }
 
 #[tokio::test]
-async fn invalid_result_keeps_the_assignment_open_for_correction() {
+async fn business_outcome_is_returned_without_judging_the_report() {
     let h = setup(json!([{"steps":[]}]), "worktree").await;
     let task = create(&h, Driver::Me).await;
-    let mut p = assign(&task);
-    p.result_format = Some(r#"{"type":"object","required":["answer"]}"#.into());
+    let p = assign(&task);
+    // 受托工作已经完成，业务结果可以是失败。
     let assignment = h.s.orchestrator.assign(me(), p).await.unwrap().assignment;
     let session = tree(&h, &task).await.assignments[0]
         .session
@@ -3384,20 +3264,18 @@ async fn invalid_result_keeps_the_assignment_open_for_correction() {
     let report = |value: Value| {
         serde_json::from_value(json!({"status":"done","summary":"交付","result":value})).unwrap()
     };
-    let error =
-        h.s.orchestrator
-            .report(caller.clone(), report(json!({})))
-            .await
-            .unwrap_err();
-    assert!(error.to_string().contains("answer"));
-    assert_eq!(
-        tree(&h, &task).await.assignments[0].state,
-        AssignmentState::Running
-    );
     h.s.orchestrator
-        .report(caller, report(json!({"answer":42})))
+        .report(caller, report(json!({"exit_code":1})))
         .await
         .unwrap();
+    assert_eq!(
+        tree(&h, &task).await.assignments[0]
+            .report
+            .as_ref()
+            .unwrap()
+            .result["exit_code"],
+        1
+    );
     assert_eq!(
         tree(&h, &task).await.assignments[0].state,
         AssignmentState::Done
@@ -3409,11 +3287,15 @@ async fn memory_card_revalidates_role_and_keeps_original_task_and_history() {
     let h = setup(json!([]), "read").await;
     let path = h.s.orchestrator.dirs.teams_config_dir().join("demo.toml");
     let original = std::fs::read_to_string(&path).unwrap();
-    let configured =
-        format!("{original}\n[[members]]\nid='curator'\nagent='dev'\nrole='memory_curator'\ndescription='错误的分派职责'\n");
+    let configured = format!(
+        "{original}\n[[members]]\nid='curator'\nagent='dev'\nrole='memory_curator'\ndescription='错误的分派职责'\n"
+    );
     std::fs::write(&path, &configured).unwrap();
     h.s.config.reload().unwrap();
-    let prompt = h.s.orchestrator.preview_prompt(&"demo".into(), &"curator".into()).unwrap();
+    let prompt =
+        h.s.orchestrator
+            .preview_prompt(&"demo".into(), &"curator".into())
+            .unwrap();
     assert!(prompt.contains("只读记忆管理员"));
     assert!(!prompt.contains("错误的分派职责"));
     let task = create(&h, Driver::Me).await;
@@ -3587,17 +3469,12 @@ async fn restart_holds_new_tasks_even_with_auto_resume() {
     let h = setup(json!([{"steps":[]}]), "worktree").await;
     let dirs = h.s.orchestrator.dirs.clone();
     let global = dirs.global_config();
-    let team = dirs.teams_config_dir().join("demo.toml");
     let config = std::fs::read_to_string(&global).unwrap();
     std::fs::write(global, format!("{config}\n[recovery]\nauto_resume=true\n")).unwrap();
-    let config = std::fs::read_to_string(&team)
-        .unwrap()
-        .replace("max_workers=1", "max_workers=1\nmax_concurrent_tasks=1");
-    std::fs::write(team, config).unwrap();
     h.s.config.reload().unwrap();
     let first = create(&h, Driver::Me).await;
     let second = create(&h, Driver::Me).await;
-    assert_eq!(tree(&h, &second).await.task.state, TaskState::New);
+    assert_eq!(tree(&h, &second).await.task.state, TaskState::Running);
     let s = banzi::daemon::build(
         dirs.clone(),
         h.s.config.clone(),
@@ -3625,7 +3502,10 @@ async fn restart_holds_new_tasks_even_with_auto_resume() {
     orch.cancel_task(me(), first).await.unwrap();
     assert_eq!(s.host.running_count(), 0);
     assert_eq!(
-        orch.recover_task(me(), second.clone()).await.unwrap().state,
+        orch.recover_task_flow(me(), second.clone(), true)
+            .await
+            .unwrap()
+            .state,
         TaskState::Running
     );
     orch.cancel_task(me(), second).await.unwrap();
@@ -3825,7 +3705,7 @@ async fn revision_question_after_restart() {
     );
 }
 async fn interrupted_with_running_helper() -> (Harness, TaskId) {
-    let h = capability_harness(json!([{"steps":[build_request("B")]}])).await;
+    let h = delegation_harness(json!([{"steps":[build_request("B")]}])).await;
     let task = create(&h, Driver::Me).await;
     let o = &h.s.orchestrator;
     o.assign(me(), assign(&task)).await.unwrap();
@@ -3835,7 +3715,7 @@ async fn interrupted_with_running_helper() -> (Harness, TaskId) {
     .await;
     let t = tree(&h, &task).await;
     let mut p = assign(&task);
-    p.request = Some(t.capability_requests[0].id.clone());
+    p.request = Some(t.delegations[0].id.clone());
     p.member = "builder".into();
     std::fs::write(
         o.dirs.config.join("builder.json"),
@@ -3857,16 +3737,13 @@ async fn revision_interrupted_requester() {
     let t = tree(&h, &task).await;
     assert_eq!(t.assignments[0].state, AssignmentState::Interrupted);
     assert_eq!(t.assignments[1].state, AssignmentState::Running);
-    assert_eq!(
-        t.capability_requests[0].state,
-        CapabilityRequestState::Assigned
-    );
-    o.report(Caller::Member{task:task.clone(),assignment:t.assignments[1].id.clone(),session:t.assignments[1].session.clone().unwrap()},serde_json::from_value(json!({"status":"done","summary":"构建结束","request_id":t.capability_requests[0].id,"result":{"ok":true}})).unwrap()).await.unwrap();
+    assert_eq!(t.delegations[0].state, DelegationState::Assigned);
+    o.report(Caller::Member{task:task.clone(),assignment:t.assignments[1].id.clone(),session:t.assignments[1].session.clone().unwrap()},serde_json::from_value(json!({"status":"done","summary":"构建结束","request_id":t.delegations[0].id,"result":{"ok":true}})).unwrap()).await.unwrap();
     o.schedule().await.unwrap();
     assert!(
         !h.s.store
             .conn()
-            .query_row("SELECT delivered FROM capability_requests", [], |r| r
+            .query_row("SELECT delivered FROM delegations", [], |r| r
                 .get::<_, bool>(0))
             .unwrap()
     );
@@ -3882,7 +3759,7 @@ async fn revision_interrupted_requester() {
     assert!(
         h.s.store
             .conn()
-            .query_row("SELECT delivered FROM capability_requests", [], |r| r
+            .query_row("SELECT delivered FROM delegations", [], |r| r
                 .get::<_, bool>(0))
             .unwrap()
     );

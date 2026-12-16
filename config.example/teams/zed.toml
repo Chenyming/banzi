@@ -1,12 +1,11 @@
 name = "zed"
 aliases = ["编辑器"]
-rules_file = "rules/zed.md"
 
 [repo]
 url = "git@github.com:me/zed-editor.git"
 branch = "main"
 meta_branch = "banzi/meta"
-commands = { check = "./script/clippy", test = "cargo test --workspace", checkpoint = "git add -A && git commit -m 'banzi: 工作提交' && git rev-parse HEAD", build = "cargo build -p acp_mux", checkout = "git switch --detach" }
+commands = { check = "./script/clippy", test = "cargo test --workspace", build = "cargo build -p acp_mux" }
 
 [roots.server]
 path = "/home/me/src/zed-editor"
@@ -34,8 +33,6 @@ cache_disk_limit_gb = 200
 # ---- superagent:每个项目组有且只有一个 ----
 [superagent]
 # agent = "orchestrator"         # 不写用全局 [superagent] agent
-max_concurrent_tasks = 3
-max_workers = 4
 extra_rules = "改动超过 3 个 crate 时拆成多个子任务"
 skills = ["zed-team-conventions"]   # 在 agent 定义的技能之外追加
 
@@ -45,23 +42,15 @@ id = "server-dev"
 agent = "coder"
 description = "acp-mux 服务端的 Rust 开发"   # 不写用 agent 定义的
 add_dirs = { acp-spec = "read" }
-tools = ["checkpoint"]
 cache_env = { CARGO_TARGET_DIR = "{cache}/target" }
 
 [[members]]
 id = "server-build"
 agent = "coder"
-description = "在能力 worktree 中编译源码并上报结果"
-capabilities = ["build"]
+description = "按项目约定编译源码并上报结果"
+allow_delegate = false
 tools = ["build"]
 cache_env = { CARGO_TARGET_DIR = "{cache}/target" }
-
-[[members]]
-id = "server-checkout"
-agent = "coder"
-description = "执行获准的检出并上报实际提交"
-capabilities = ["checkout"]
-tools = ["checkout"]
 
 [[members]]
 id = "android-dev"
@@ -94,25 +83,6 @@ agent = "assistant"
 skills = ["memory-curation"]
 role = "memory_curator"
 
-# ---- 项目组能力目录(第 4.3 节)----
-[[capabilities]]
-id = "build"                      # 使用 request_delegate 的 kind="build"
-description = "请求构建能力 worktree 中的服务端源码。可引用已完成的检出请求。返回请求 ID，结果由 banzi 回送"
-requesters = ["server-dev", "reviewer"]
-input_schema = { type = "object", required = ["target"], additionalProperties = false, properties = { target = { enum = ["acp_mux"] }, checkout_request = { type = "string" } } }
-result_schema = { type = "object", required = ["workdir", "exit_code", "log_path", "summary"], properties = { workdir = { type = "string" }, revision = { type = "string" }, dirty = { type = "boolean" }, exit_code = { type = "integer" }, log_path = { type = "string" }, summary = { type = "string" } } }
-timeout_minutes = 20              # 从受理起算，包含排队
-max_calls_per_task = 20
-
-[[capabilities]]
-id = "checkout"                   # 使用 request_delegate 的 kind="checkout"
-description = "请求在能力 worktree 检出授权的 Git 提交。返回请求 ID，成功后可交给编译请求引用"
-requesters = ["server-dev"]
-input_schema = { type = "object", required = ["revision"], additionalProperties = false, properties = { revision = { type = "string" } } }
-result_schema = { type = "object", required = ["workdir", "revision"], properties = { workdir = { type = "string" }, revision = { type = "string" } } }
-timeout_minutes = 10
-max_calls_per_task = 20
-
 # ---- 命令工具(第 4.3 节)----
 [[tools]]
 name = "build"
@@ -121,20 +91,6 @@ command = "build"
 input_schema = { type = "object", properties = {}, additionalProperties = false }
 tail_lines = 200
 max_calls_per_task = 20
-
-[[tools]]
-name = "checkout"
-description = "在当前 worktree 检出执行分派指定的提交"
-command = "checkout"
-input_schema = { type = "object", required = ["revision"], additionalProperties = false, properties = { revision = { type = "string" } } }
-args_template = "{revision}"
-max_calls_per_task = 20
-
-[[tools]]
-name = "checkpoint"
-description = "提交当前 worktree 的改动并返回完整 SHA"
-command = "checkpoint"
-
 
 [[tools]]
 name = "check"

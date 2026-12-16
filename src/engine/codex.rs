@@ -271,12 +271,10 @@ impl EngineAdapter for CodexAppServer {
         } else {
             &mode
         };
-        let has_readonly_dirs = spec.add_dirs.iter().any(|dir| !dir.writable);
         let sandbox = if forced_read {
             "read-only"
         } else {
             match mode {
-                "danger-full-access" if has_readonly_dirs => "workspace-write",
                 "read-only" | "workspace-write" | "danger-full-access" => mode,
                 _ => return Err(Error::Config(format!("不支持的 Codex 权限模式 {mode}"))),
             }
@@ -316,8 +314,6 @@ impl EngineAdapter for CodexAppServer {
             .unwrap_or(sandbox);
         let mode_reason = if forced_read {
             Some("当前岗位只读".to_owned())
-        } else if has_readonly_dirs && sandbox != mode {
-            Some("会话含只读附加目录".to_owned())
         } else if actual_sandbox != sandbox {
             Some("引擎返回了不同的实际权限模式".to_owned())
         } else {
@@ -346,7 +342,6 @@ impl EngineAdapter for CodexAppServer {
             mode: actual_sandbox.into(),
             mode_reason,
             forced_read,
-            has_readonly_dirs,
             roots,
             tools: spec.banzi_tools.tools,
         }))
@@ -407,7 +402,6 @@ struct Session {
     mode: String,
     mode_reason: Option<String>,
     forced_read: bool,
-    has_readonly_dirs: bool,
     roots: Vec<PathBuf>,
     tools: Vec<ToolSpec>,
 }
@@ -493,7 +487,6 @@ impl EngineSession for Session {
         };
         if !matches!(mode, "read-only" | "workspace-write" | "danger-full-access")
             || self.forced_read && mode != "read-only"
-            || self.has_readonly_dirs && mode == "danger-full-access"
         {
             return Err(Error::Denied("该会话不能切换到此权限模式".into()));
         }

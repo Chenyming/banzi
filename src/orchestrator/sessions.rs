@@ -18,16 +18,6 @@ impl Orchestrator {
             Err(Error::Denied("此操作只允许我或系统执行".into()))
         }
     }
-    pub(super) fn member_has_unfinished_assignments(
-        &self,
-        team: &TeamId,
-        member: &MemberId,
-    ) -> Result<bool> {
-        Ok(self.store.conn().query_row(
-            "SELECT EXISTS(SELECT 1 FROM members_with_unfinished_assignments WHERE team=? AND member=?)",
-            rusqlite::params![team.as_str(), member.as_str()], |row| row.get(0),
-        )?)
-    }
 
     pub(super) fn session_was_closed(&self, session: &SessionId) -> Result<bool> {
         Ok(self.store.conn().query_row(
@@ -47,55 +37,33 @@ impl Orchestrator {
         let schedule = self.scheduling.lock().await;
         let launch = self.launching.lock().await;
         let info = self.router.get_session(&session)?;
-        if info.role == SessionRole::Superagent
-            || info.role == SessionRole::Direct && info.task.is_some()
-        {
-            return Err(Error::Denied("只支持关闭或重开执行成员的会话".into()));
+        if info.role == SessionRole::Member {
+            return Err(Error::InvalidState(
+                "任务成员复用原会话，不能单独关闭或另开".into(),
+            ));
+        }
+        if info.role != SessionRole::Direct || info.task.is_some() {
+            return Err(Error::Denied("只支持关闭或重开直接对话".into()));
         }
         let config = self.config.current();
         let replacement = if reopen {
             if self.router.is_stopping() {
                 return Err(Error::InvalidState("daemon 正在退出".into()));
             }
-            if let Some(task) = &info.task
-                && self.board_plan(task)?.session_policy == ExecutionSessionPolicy::New
-            {
-                return Err(Error::InvalidState("任务已设置默认新开".into()));
-            }
-            if !self
-                .worktree_setup_slots(None, &info.team, &info.member)
-                .1
-                .is_empty()
-            {
-                return Err(Error::InvalidState("该成员正在准备工作树".into()));
-            }
             if info.reopen_blocked {
-                return Err(Error::InvalidState("该成员还有未结束的分派".into()));
+                return Err(Error::InvalidState("请等待直接对话空闲后再重开".into()));
             }
             if self.host.instances().iter().any(|i| {
-                i.team == info.team && i.instance.member == info.member && i.session != session
+                i.task.is_none()
+                    && i.team == info.team
+                    && i.instance.member == info.member
+                    && i.session != session
             }) {
                 return Err(Error::InvalidState("该成员已有其他活跃会话".into()));
             }
-            if info.role == SessionRole::Direct {
-                self.direct_worktree(&info.team, &info.cwd)?;
-            } else if let Some(assignment) = &info.assignment
-                && self.assignment_info(assignment)?.mode
-                    != Some(crate::config::WriteMode::Worktree)
-            {
-                return Err(Error::InvalidState("历史外部目录会话需重新分派".into()));
-            }
+            self.direct_worktree(&info.team, &info.cwd)?;
             if !info.cwd.is_dir() {
                 return Err(Error::InvalidState("该会话的工作目录已不存在".into()));
-            }
-            if let Some(task) = &info.task {
-                let current = self.task_info(task)?;
-                if current.state.is_terminal() {
-                    return Err(Error::InvalidState("任务已经结束".into()));
-                }
-                if current.recovery_pending || self.has_current_interruption(task)? {
-                    return Err(Error::InvalidState("请先处理任务恢复或中断执行".into()));
-                }
             }
             let team = config.team(&info.team)?;
             let engine = config
@@ -124,12 +92,11 @@ impl Orchestrator {
             let _operation = operation.lock().await;
             self.router.seal_session(&session, |tx| {
                 if reopen && tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM busy_member_sessions WHERE team=?1 AND member=?2) OR
-                     EXISTS(SELECT 1 FROM sessions WHERE id=?3 AND turn<>'idle') OR
-                     EXISTS(SELECT 1 FROM session_prompts WHERE session_id=?3 AND state='in_flight')",
-                    rusqlite::params![info.team.as_str(), info.member.as_str(), super::db::id(session.as_str(), "s_")?], |row| row.get::<_, bool>(0),
+                    "SELECT EXISTS(SELECT 1 FROM sessions WHERE id=?1 AND turn<>'idle') OR
+                     EXISTS(SELECT 1 FROM session_prompts WHERE session_id=?1 AND state='in_flight')",
+                    [super::db::id(session.as_str(), "s_")?], |row| row.get::<_, bool>(0),
                 )? {
-                    return Err(Error::InvalidState("该成员还有未结束的分派".into()));
+                    return Err(Error::InvalidState("请等待直接对话空闲后再重开".into()));
                 }
                 if tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM assignments WHERE session_id=? AND state IN ('queued','running','waiting','blocked'))",
@@ -155,7 +122,7 @@ impl Orchestrator {
         self.mutate(event, |_| Ok(()))?;
         let result = if let Some(replacement) = replacement {
             let next = self.router.create_session(replacement)?;
-            let result = self.launch_reopened_member(&next).await;
+            let result = self.launch_direct(&next, None, false).await;
             if let Err(error) = result {
                 self.router.close_session(&next.id)?;
                 Err(error)
@@ -179,67 +146,6 @@ impl Orchestrator {
         result
     }
 
-    async fn launch_reopened_member(&self, next: &crate::router::SessionInfo) -> Result<()> {
-        let config = self.config.current();
-        if next.role == SessionRole::Direct {
-            self.launch_direct(next, None, false).await
-        } else {
-            let team = config.team(&next.team)?;
-            let member = team
-                .member(next.member.as_str())
-                .ok_or_else(|| Error::Config("成员已删除".into()))?;
-            let task = next
-                .task
-                .as_ref()
-                .ok_or_else(|| Error::InvalidState("成员会话缺少任务".into()))?;
-            let instance = InstanceId {
-                member: next.member.clone(),
-                index: 1,
-            };
-            let task_dir = self.dirs.task(&next.team, task);
-            let scratch = self.dirs.scratch(&next.team, task, &instance);
-            std::fs::create_dir_all(&scratch)?;
-            let artifacts = crate::workspace::shared::artifact_dir(&task_dir)?;
-            self.router
-                .launch(LaunchRequest {
-                    session: next.id.clone(),
-                    team: next.team.clone(),
-                    instance,
-                    role: next.role,
-                    task: Some(task.clone()),
-                    cwd: next.cwd.clone(),
-                    add_dirs: vec![
-                        crate::engine::AddDir {
-                            path: artifacts,
-                            writable: true,
-                        },
-                        crate::engine::AddDir {
-                            path: scratch,
-                            writable: true,
-                        },
-                    ],
-                    system_prompt: format!(
-                        "{}\n# 任务全览\n{}",
-                        prompts::member_system_prompt(
-                            team,
-                            member,
-                            member.description.as_deref().unwrap_or_default(),
-                            &team.rules_text,
-                        ),
-                        self.task_overview(task)?
-                    ),
-                    extra_deny_tools: vec![],
-                    mcp_servers: Default::default(),
-                    skills: crate::skills::session_skills(
-                        &self.dirs.member_skills(&next.team, &next.member),
-                    )?,
-                    max_turns: None,
-                    resume: None,
-                })
-                .await
-        }
-    }
-
     pub(super) async fn create_direct_session(
         &self,
         caller: Caller,
@@ -254,13 +160,9 @@ impl Orchestrator {
                 .member(params.member.as_str())
                 .ok_or_else(|| Error::NotFound(format!("成员 {}", params.member)))?;
             let active = self.host.instances();
-            let (_, reserved) = self.worktree_setup_slots(None, &params.team, &params.member);
-            if !reserved.is_empty()
-                || active
-                    .iter()
-                    .any(|i| i.team == params.team && i.instance.member == params.member)
-                || self.member_has_unfinished_assignments(&params.team, &params.member)?
-            {
+            if active.iter().any(|i| {
+                i.task.is_none() && i.team == params.team && i.instance.member == params.member
+            }) {
                 return Err(Error::LimitExceeded(
                     "成员正在使用，请在当前会话继续或稍后再试".into(),
                 ));
@@ -450,12 +352,9 @@ impl Orchestrator {
         )
         .await?;
         let instances = self.host.instances();
-        let (_, reserved) = self.worktree_setup_slots(None, &info.team, &info.member);
-        if !reserved.is_empty()
-            || instances
-                .iter()
-                .any(|i| i.team == info.team && i.instance.member == info.member)
-            || self.member_has_unfinished_assignments(&info.team, &info.member)?
+        if instances
+            .iter()
+            .any(|i| i.task.is_none() && i.team == info.team && i.instance.member == info.member)
         {
             return Err(Error::LimitExceeded(
                 "历史会话的实例槽位已占用或被移除".into(),
@@ -639,16 +538,8 @@ impl Orchestrator {
             if a.mode == Some(crate::config::WriteMode::Read)
                 && command.is_some()
                 && category != policy::Category::Read
-                && let Some(member) = member
-                && let Some(capability) = team
-                    .capabilities
-                    .iter()
-                    .find(|capability| capability.allows(member))
             {
-                let reason = format!(
-                    "该成员通过登记工具执行，任务协作用 request_delegate（kind={}）",
-                    capability.id
-                );
+                let reason = "只读成员不能执行写入命令".to_string();
                 let mut event = BusinessEvent::new(EventKind::PermissionDecided, Actor::System);
                 event.task = info.task.clone();
                 event.assignment = Some(aid.clone());

@@ -552,10 +552,8 @@ export default function ConfigApp() {
     { id: 'members', label: '成员', count: Array.isArray(doc.data.members) ? doc.data.members.length : 0 },
     {
       id: 'tools',
-      label: '工具与能力',
-      count:
-        (Array.isArray(doc.data.tools) ? doc.data.tools.length : 0) +
-        (Array.isArray(doc.data.capabilities) ? doc.data.capabilities.length : 0),
+      label: '命令工具',
+      count: Array.isArray(doc.data.tools) ? doc.data.tools.length : 0,
     },
     {
       id: 'templates',

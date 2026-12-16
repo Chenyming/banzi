@@ -75,14 +75,11 @@ impl Orchestrator {
                 |r| r.get(0),
             )?;
             let card = BoardCard {
-                source_snapshot: None,
                 key,
                 brief: "整理任务记忆".into(),
                 done_criteria: "提炼有依据的经验并提交草稿，无新增经验可直接结束".into(),
                 member: Some(curator.id.clone().into()),
                 max_turns: Some(5),
-                max_minutes: None,
-                result_format: None,
                 continue_of: None,
                 request_id: None,
             };
@@ -177,13 +174,11 @@ impl Orchestrator {
                 )?;
                 continue;
             }
-            if self
-                .host
-                .instances()
-                .iter()
-                .any(|i| i.team == task.team && i.instance.member == run.member)
-                || self.member_has_unfinished_assignments(&task.team, &run.member)?
-            {
+            if self.host.instances().iter().any(|i| {
+                i.task.as_ref() == Some(&task.id)
+                    && i.team == task.team
+                    && i.instance.member == run.member
+            }) {
                 continue;
             }
             self.transition_curation(&run, "starting", None)?;
@@ -262,22 +257,6 @@ impl Orchestrator {
         for run in self.curations(&["running"], Some(session))? {
             self.transition_curation(&run, if error.is_some() { "failed" } else { "done" }, error)?;
             self.close_curator(session).await?;
-        }
-        Ok(())
-    }
-    pub(super) async fn expire_curators(&self) -> Result<()> {
-        let minutes = self
-            .config
-            .current()
-            .global
-            .limits
-            .default_assignment_max_minutes;
-        let cutoff = (chrono::Utc::now() - chrono::Duration::minutes(minutes.into())).to_rfc3339();
-        let sessions=self.store.conn().prepare("SELECT curation_session FROM board_cards WHERE current=1 AND curation_state='running' AND curation_started<=?")?
-            .query_map([cutoff], |r| r.get::<_,i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
-        for session in sessions {
-            self.finish_curation(&SessionId::from_seq(session), Some("记忆整理达到墙钟上限"))
-                .await?;
         }
         Ok(())
     }

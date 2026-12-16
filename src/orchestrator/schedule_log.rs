@@ -68,7 +68,7 @@ mod tests {
             for reason in [
                 Some("member_busy"),
                 Some("member_busy"),
-                Some("task_capacity"),
+                Some("turn_active"),
                 None,
                 None,
                 Some("member_busy"),
@@ -84,6 +84,6 @@ mod tests {
         assert_eq!(data.matches("scheduler.deferred").count(), 3);
         assert_eq!(data.matches("scheduler.cleared").count(), 1);
         assert_eq!(data.matches("member_busy").count(), 2);
-        assert_eq!(data.matches("task_capacity").count(), 1);
+        assert_eq!(data.matches("turn_active").count(), 1);
     }
 }

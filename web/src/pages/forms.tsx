@@ -3,9 +3,8 @@ import { useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import { Plus, Radio, Waypoints } from 'lucide-react'
 import { toast } from 'sonner'
-import type { CapabilityRequest, Driver, Session, Task, TaskTree, Team } from '../protocol/types'
+import type { Delegation, Driver, Session, Task, TaskTree, Team } from '../protocol/types'
 import { reloadResource, rpc, useData } from '../store'
-import { display } from '../components/content'
 import { Button, explain, Modal, Picker, Problem } from '../components/ui'
 
 export function FormDialog<T>({ title, description, close, submit, complete, children, label = '保存', danger = false, disabled = false, wide = false }: {
@@ -41,6 +40,35 @@ export function FormDialog<T>({ title, description, close, submit, complete, chi
   </Modal>
 }
 
+function useTaskSettings(task?: Task) {
+  const [turns, setTurns] = useState(String(task?.max_turns ?? ''))
+  const [cards, setCards] = useState(String(task?.max_cards ?? ''))
+  const [hint, setHint] = useState(String(task?.hint_dispatch ?? ''))
+  const values = { max_turns: turns ? Number(turns) : undefined, max_cards: cards ? Number(cards) : undefined,
+    hint_dispatch: hint === '' ? undefined : hint === 'true' }
+  const fields = <div className="stack">
+    <div className="form-grid">
+      <label>每次分派轮数上限<input type="number" min={1} required={!!task} placeholder="沿用模板或全局设置" value={turns} onChange={e => setTurns(e.target.value)} /></label>
+      <label>任务卡上限<input type="number" min={1} required={!!task} placeholder="沿用模板或全局设置" value={cards} onChange={e => setCards(e.target.value)} /></label>
+    </div>
+    <label>按来源建议自动派发<select value={hint} onChange={e => setHint(e.target.value)}>
+      {!task && <option value="">沿用模板或全局设置</option>}
+      <option value="false">关闭</option><option value="true">开启</option>
+    </select></label>
+    <small className="muted">开启后，手动驱动的任务也会按新请求中有效的成员建议自动派发。已有卡片保持原状。</small>
+  </div>
+  return { values, fields }
+}
+
+export function EditTaskSettings({ task, close }: { task: Task; close: () => void }) {
+  const { fields, values } = useTaskSettings(task)
+  return <FormDialog title="任务设置" close={close} submit={() => rpc('tasks/settings', { task: task.id, ...values })}
+    complete={() => { reloadResource(`task:${task.id}`); toast.success('任务设置已更新') }}>
+    <p>已使用 {task.card_count} 张任务卡。达到上限后，已受理的卡片仍可派发和完成。</p>
+    {fields}
+  </FormDialog>
+}
+
 export function CreateTask({ teams, preferred, close, complete }: {
   teams: Team[]; preferred?: string; close: () => void; complete: (task: Task) => void
 }) {
@@ -48,6 +76,7 @@ export function CreateTask({ teams, preferred, close, complete }: {
   const [name, setTeam] = useState(preferred ?? enabled[0]?.name ?? '')
   const [title, setTitle] = useState('')
   const [goal, setGoal] = useState('')
+  const settings = useTaskSettings()
   const [driver, setDriver] = useState<Driver | 'template'>('me')
   const [template, setTemplate] = useState('')
   const [args, setArgs] = useState('')
@@ -63,6 +92,7 @@ export function CreateTask({ teams, preferred, close, complete }: {
         throw new Error('模板参数须为字符串键值组成的 JSON 对象')
       }
       return rpc<Task>('tasks/create', {
+        ...settings.values,
         team: name, title: title.trim() || undefined, prompt: goal.trim() || undefined,
         driver: driver === 'template' ? undefined : driver, template: template || undefined, args: parsed,
       })
@@ -86,6 +116,7 @@ export function CreateTask({ teams, preferred, close, complete }: {
       </label>)}
       {template && <label><input type="radio" name="driver" checked={driver === 'template'} onChange={() => setDriver('template')} /><span>按模板配置</span></label>}
     </fieldset>
+    <details><summary>任务设置</summary>{settings.fields}</details>
   </FormDialog>
 }
 
@@ -106,11 +137,15 @@ export function CreateSession({ teams, close, complete }: { teams: Team[]; close
   </FormDialog>
 }
 
+export function eligibleMembers(team: Team | undefined, origin?: string) {
+  return (team?.members ?? []).filter(member => !member.role && member.id !== origin)
+}
+
 export function AssignDialog({ tree, team, request, continuation, close }: {
-  tree: TaskTree; team?: Team; request?: CapabilityRequest; continuation?: string; close: () => void
+  tree: TaskTree; team?: Team; request?: Delegation; continuation?: string; close: () => void
 }) {
   const origin = tree.assignments.find(item => item.id === request?.requester)?.member
-  const members = (team?.members ?? []).filter(item => !item.role && item.id !== origin && (!request?.capability || item.capabilities.includes(request.capability)))
+  const members = eligibleMembers(team, origin)
   const target = tree.assignments.find(item => item.id === continuation)
   const [member, setMember] = useState(target?.member ?? members.find(item => item.id === request?.envelope.target_hint)?.id ?? members[0]?.id ?? '')
   const [brief, setBrief] = useState(request?.envelope.brief ?? '')
@@ -124,11 +159,10 @@ export function AssignDialog({ tree, team, request, continuation, close }: {
     complete={() => { reloadResource(`task:${tree.task.id}`); toast.success('分派已提交') }}>
     {request && <div className="notice warning"><strong>{request.envelope.summary}</strong>
       <span>来源 {origin ?? request.requester}</span>
-      {request.envelope.source_snapshot && <span>源码快照 {request.envelope.source_snapshot}</span>}
-      {request.capability && <pre className="payload">{display(request.args)}</pre>}</div>}
+      <span>{request.envelope.mode === 'handoff' ? '独立移交' : '请求协助'}</span></div>}
     <div className="field"><span>成员</span><Picker label="选择成员" value={member} options={members.map(item => ({ value: item.id, label: item.id }))}
       change={value => { setMember(value); setContinue('') }} /></div>
-    {team && !members.length && <p className="notice warning">当前没有可承接此任务的成员。请检查项目组成员及能力配置。</p>}
+    {team && !members.length && <p className="notice warning">当前没有可承接此任务的成员。请检查项目组成员配置。</p>}
     <label>任务说明<textarea value={brief} onChange={e => setBrief(e.target.value)} rows={4} required /></label>
     <label>完成标准<input value={criteria} placeholder="可选" onChange={e => setCriteria(e.target.value)} /></label>
   </FormDialog>

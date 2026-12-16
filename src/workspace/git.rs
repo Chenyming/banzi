@@ -2,7 +2,10 @@
 //! (hooks、submodule、worktree 元数据)。
 
 use crate::error::{Error, Result};
+use std::collections::HashSet;
 use std::path::Path;
+use std::process::{Output, Stdio};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 
 #[derive(Debug)]
@@ -14,16 +17,7 @@ pub struct GitOutput {
 
 /// 运行 `git -C <dir> <args…>`,不把非零退出当错误(合并冲突这类情况要调用方自己判断)。
 pub async fn run(dir: &Path, args: &[&str]) -> Result<GitOutput> {
-    let output = Command::new("git")
-        .kill_on_drop(true)
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        // 不读我的交互式配置,不弹编辑器、不问凭据。
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_EDITOR", "true")
-        .output()
-        .await?;
+    let output = command(dir, args).output().await?;
     Ok(GitOutput {
         success: output.status.success(),
         stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -60,18 +54,48 @@ pub async fn is_clean(repo: &Path) -> Result<bool> {
         .is_empty())
 }
 
-/// 检查点专用环境覆盖,仍由本模块集中执行 Git。
-pub async fn run_env(dir: &Path, args: &[&str], env: &[(String, String)]) -> Result<String> {
-    let output = Command::new("git")
-        .arg("-C")
+fn command(dir: &Path, args: &[&str]) -> Command {
+    let mut cmd = Command::new("git");
+    cmd.arg("-C")
         .arg(dir)
         .args(args)
-        .envs(env.iter().cloned())
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_EDITOR", "true")
-        .kill_on_drop(true)
+        .kill_on_drop(true);
+    cmd
+}
+
+/// 用环境变量指定独立的 Git 索引。
+pub async fn run_env(dir: &Path, args: &[&str], env: &[(String, String)]) -> Result<String> {
+    let output = command(dir, args)
+        .envs(env.iter().cloned())
         .output()
         .await?;
+    env_output(output)
+}
+
+pub(super) async fn update_index(
+    dir: &Path,
+    env: &[(String, String)],
+    entries: &[u8],
+) -> Result<()> {
+    let mut child = command(dir, &["update-index", "-z", "--index-info"])
+        .envs(env.iter().cloned())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let mut stdin = child.stdin.take().ok_or_else(missing_pipe)?;
+    let (write, output) = tokio::join!(
+        async move { stdin.write_all(entries).await },
+        child.wait_with_output()
+    );
+    env_output(output?)?;
+    write?;
+    Ok(())
+}
+
+fn env_output(output: Output) -> Result<String> {
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     } else {
@@ -79,6 +103,91 @@ pub async fn run_env(dir: &Path, args: &[&str], env: &[(String, String)]) -> Res
             "Git 检查点失败:{}",
             String::from_utf8_lossy(&output.stderr)
         )))
+    }
+}
+
+fn missing_pipe() -> Error {
+    Error::InvalidState("缺少 Git 进程管道".into())
+}
+
+/// 读取 Git 实际暂存的内容。逐个请求对象，以固定大小的缓冲区检查整个 blob。
+pub(super) async fn non_text_blobs<'a>(
+    dir: &Path,
+    objects: HashSet<&'a str>,
+) -> Result<HashSet<&'a str>> {
+    let mut excluded = HashSet::new();
+    if objects.is_empty() {
+        return Ok(excluded);
+    }
+    let mut child = command(dir, &["--no-replace-objects", "cat-file", "--batch"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut stdin = child.stdin.take().ok_or_else(missing_pipe)?;
+    let mut stdout = BufReader::new(child.stdout.take().ok_or_else(missing_pipe)?);
+    let invalid = || Error::InvalidState("无法读取 Git blob 内容".into());
+    let mut header = String::new();
+    for oid in objects {
+        stdin.write_all(oid.as_bytes()).await?;
+        stdin.write_all(b"\n").await?;
+        header.clear();
+        stdout.read_line(&mut header).await?;
+        let size = header
+            .trim_end()
+            .strip_prefix(oid)
+            .and_then(|rest| rest.strip_prefix(" blob "))
+            .and_then(|size| size.parse::<u64>().ok())
+            .ok_or_else(invalid)?;
+        if !blob_is_text(&mut stdout, size).await? {
+            excluded.insert(oid);
+        }
+        if stdout.read_u8().await? != b'\n' {
+            return Err(invalid());
+        }
+    }
+    drop(stdin);
+    if !child.wait().await?.success() {
+        return Err(invalid());
+    }
+    Ok(excluded)
+}
+
+async fn blob_is_text(reader: &mut (impl AsyncRead + Unpin), mut size: u64) -> Result<bool> {
+    let mut buf = [0; 8192];
+    let mut tail = 0;
+    let mut text = true;
+    while size > 0 {
+        let len = size.min((buf.len() - tail) as u64) as usize;
+        reader.read_exact(&mut buf[tail..tail + len]).await?;
+        size -= len as u64;
+        if text {
+            match text_tail(&buf[..tail + len]) {
+                Some(valid) => {
+                    buf.copy_within(valid..tail + len, 0);
+                    tail = tail + len - valid;
+                }
+                None => {
+                    text = false;
+                    tail = 0;
+                }
+            }
+        }
+    }
+    Ok(text && tail == 0)
+}
+
+/// 返回完整文本的字节数。尾部不完整的 UTF-8 字符留到下一次读取。
+fn text_tail(bytes: &[u8]) -> Option<usize> {
+    if bytes
+        .iter()
+        .any(|b| b.is_ascii_control() && !matches!(b, b'\t' | b'\n' | b'\r' | b'\x0b' | b'\x0c'))
+    {
+        return None;
+    }
+    match std::str::from_utf8(bytes) {
+        Ok(s) => Some(s.len()),
+        Err(e) if e.error_len().is_none() => Some(e.valid_up_to()),
+        Err(_) => None,
     }
 }
 

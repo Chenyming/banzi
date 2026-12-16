@@ -39,8 +39,8 @@ pub enum AttentionKind {
     TaskWaiting,
     /// 驱动方为我时,分派进入终态(方案 4.5:没有 superagent 可唤醒)。应答即确认已读。
     AssignmentEnded,
-    /// 由我驱动时，等待分派的能力请求。
-    CapabilityRequest,
+    /// 由我驱动时，等待分派的委派请求。
+    Delegation,
     /// 熔断(R-BRK-1、2)。选项:重置。
     BreakerOpened,
 }
@@ -132,7 +132,7 @@ impl AttentionItem {
             A::PlanTampered => K::PlanModified,
             A::TaskWaiting => K::TaskWaiting,
             A::AssignmentEnded => K::AssignmentEnded,
-            A::CapabilityRequest => K::CapabilityDispatch,
+            A::Delegation => K::DelegationDispatch,
             A::BreakerOpened => K::BreakerOpened,
         };
         let resolution = self.resolution.as_ref().map(|r| CardResolution {
@@ -378,7 +378,7 @@ impl Attention {
                     resolution.by
                 )));
             }
-            if !expire && item.kind != AttentionKind::CapabilityRequest {
+            if !expire && item.kind != AttentionKind::Delegation {
                 if let Some(option) = &answer.option {
                     if !item.options.iter().any(|o| &o.id == option) {
                         return Err(Error::InvalidParams("无效的待处理项选项".into()));

@@ -14,13 +14,13 @@ import type { Root, TaskTree, Trace } from '../protocol/types'
 import { openResource, reloadResource, rpc, useData } from '../store'
 import { TaskKanban } from './task-kanban'
 import { Pulse } from './board'
-import { AssignDialog, FormDialog } from './forms'
+import { AssignDialog, FormDialog, EditTaskSettings } from './forms'
 
 export const taskTabs = [
   ['summary', '概览'], ['plan', '任务看板'], ['agents', '工作台'], ['changes', '改动'], ['timeline', '时间线'],
 ] as const
 export type TaskTab = typeof taskTabs[number][0]
-type TaskDialog = { kind: 'assign'; request?: string; continueOf?: string }
+type TaskDialog = { kind: 'settings' } | { kind: 'assign'; request?: string; continueOf?: string }
   | { kind: 'cancel-assignment' | 'cancel-request'; id: string }
   | { kind: 'recover' | 'cleanup_worktrees' | 'cancel' | 'finish' | 'fail' }
 
@@ -119,12 +119,12 @@ export function TaskPage({ id, tab, session, branch, pendingRequest, clearReques
   const taskPending = tree.attention.filter(item => !item.resolution && !attentionById[item.id]?.resolution)
   const mergedAttention = [...new Map([...taskPending, ...attention].map(item => [item.id, item])).values()]
   const changeCount = new Set(tree.assignments.filter(item => item.branch || item.mode === 'direct').map(a => a.branch || a.id)).size
-  const configuredRequest = current?.kind === 'assign' && current.request ? tree.capability_requests.find(item => item.id === current.request) : undefined
+  const configuredRequest = current?.kind === 'assign' && current.request ? tree.delegations.find(item => item.id === current.request) : undefined
   const titles = { cleanup_worktrees: '清理工作树', recover: '恢复任务', cancel: '取消任务', finish: '结束任务', fail: '标记任务失败',
     'cancel-request': '取消请求', 'cancel-assignment': '取消分派' }
   const bottlenecks=[...new Set(tree.assignments.filter(a=>a.state==='queued' && a.wait_reason).map(a=>a.wait_reason))]
   const uncertain=tree.deliveries.filter(d=>d.state==='uncertain').length
-  const awaiting=tree.capability_requests.filter(r=>r.state==='pending').length
+  const awaiting=tree.delegations.filter(r=>r.state==='pending').length
   const worktreeActions = <>
     {end && changeCount > 0 && <Button disabled={!ready || busy} onClick={() => show({ kind: 'cleanup_worktrees' })}>清理工作树</Button>}
     {end && <Button disabled={!ready || busy || tree.board?.published.some(c => ['queued', 'starting', 'running'].includes(c.curation_state ?? ''))} onClick={() => void mutate("memory/extract")}>提炼记忆草稿</Button>}
@@ -132,6 +132,7 @@ export function TaskPage({ id, tab, session, branch, pendingRequest, clearReques
       <button type="button" ref={trigger} className="button button-outline" aria-expanded={menuOpen}
         aria-controls="task-operations" onClick={() => setMenuOpen(open => !open)}>任务操作</button>
       {menuOpen && <div className="dropdown-menu stack" id="task-operations">
+        <Button disabled={!ready} onClick={() => show({ kind: 'settings' })}>任务设置</Button>
         {task.recovery_available && <Button disabled={!ready} onClick={() => show({ kind: 'recover' })}>恢复任务</Button>}
         <Button disabled={!ready} onClick={() => show({ kind: 'finish' })}>结束任务</Button>
         <Button disabled={!ready} onClick={() => show({ kind: 'fail' })}>标记失败</Button>
@@ -191,7 +192,12 @@ export function TaskPage({ id, tab, session, branch, pendingRequest, clearReques
         </div>
       </Tabs.Content>
       <Tabs.Content value="plan" className="page-body">
-        <TaskKanban tree={tree} chat={chat} openFile={actions.openFile}
+        <div className="row wrap muted">
+          <span className={task.card_count >= task.max_cards ? 'badge warning' : ''}>任务卡 {task.card_count} / {task.max_cards}</span>
+          <span>每次分派最多 {task.max_turns} 轮</span>
+          <span>按建议自动派发{task.hint_dispatch ? '已开启' : '已关闭'}</span>
+        </div>
+        <TaskKanban team={team} tree={tree} chat={chat} openFile={actions.openFile}
           assign={request => show({kind:'assign', request})} cancel={(kind, id) => show({kind,id})} />
       </Tabs.Content>
       <Tabs.Content forceMount value="agents" className="page-body task-workspace-page">
@@ -203,8 +209,9 @@ export function TaskPage({ id, tab, session, branch, pendingRequest, clearReques
     </Tabs.Root>
     {current?.kind === 'assign' && (!current.request || configuredRequest) && <AssignDialog key={current.request ?? current.continueOf ?? 'assign'}
       tree={tree} team={team} request={configuredRequest || undefined} continuation={current.continueOf} close={close} />}
-    {current?.kind === 'assign' && current.request && !configuredRequest && <FormDialog title="请求已失效" close={close} disabled submit={async () => {}}><p>该能力请求无法在当前任务中找到。</p></FormDialog>}
-    {current && current.kind !== 'assign' && <FormDialog title={titles[current.kind]} close={close} label={titles[current.kind]}
+    {current?.kind === 'assign' && current.request && !configuredRequest && <FormDialog title="请求已失效" close={close} disabled submit={async () => {}}><p>该委派请求无法在当前任务中找到。</p></FormDialog>}
+    {current?.kind === 'settings' && <EditTaskSettings task={task} close={close} />}
+    {current && current.kind !== 'assign' && current.kind !== 'settings' && <FormDialog title={titles[current.kind]} close={close} label={titles[current.kind]}
       description={current.kind === 'recover' ? task.wait_reason ?? undefined : undefined}
       danger={['cleanup_worktrees', 'cancel', 'fail', 'cancel-assignment', 'cancel-request'].includes(current.kind)}
       disabled={['finish', 'fail'].includes(current.kind) && !note.trim()}

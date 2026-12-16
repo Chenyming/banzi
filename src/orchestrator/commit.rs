@@ -6,7 +6,7 @@ use crate::Error;
 use crate::router::attention::AttentionKind as AK;
 use crate::store::events::EventKind as EK;
 use crate::workspace::git;
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
@@ -104,8 +104,8 @@ impl Orchestrator {
             }
             if let Some(req) = &a.request
                 && !matches!(
-                    super::capabilities::request_on(&self.store.conn(), req)?.state,
-                    CapabilityRequestState::Assigned | CapabilityRequestState::Interrupted
+                    super::delegation::request_on(&self.store.conn(), req)?.state,
+                    DelegationState::Assigned | DelegationState::Interrupted
                 )
             {
                 return Err(Error::InvalidState("协助请求已结束".into()));
@@ -188,63 +188,6 @@ impl Orchestrator {
         Ok((a, task, cwd))
     }
 
-    pub(super) fn snapshot_on(
-        &self,
-        conn: &rusqlite::Connection,
-        task: &TaskId,
-        snapshot: &str,
-    ) -> Result<SourceSnapshot> {
-        use rusqlite::OptionalExtension;
-        let seq = id(snapshot, "snap_")?;
-        let mut source = conn.query_row(
-            "SELECT assignment_id,head,tree,paths FROM worktree_snapshots WHERE id=? AND task_id=?",
-            params![seq,id(task.as_str(),"t_")?], |r| Ok(SourceSnapshot {
-                id: snapshot.into(), source: AssignmentId::from_seq(r.get(0)?),
-                head:r.get(1)?,tree:r.get(2)?,paths:db::decode(r.get(3)?)?,verified_by:vec![],
-            })
-        ).optional()?.ok_or_else(|| Error::NotFound(format!("本任务没有快照 {snapshot}")))?;
-        source.verified_by = conn.prepare("SELECT v.assignment_id FROM snapshot_verifications v
-            JOIN assignments a ON a.id=v.assignment_id WHERE v.snapshot_id=? AND a.state='done' ORDER BY a.id")?
-            .query_map([seq], |r| Ok(AssignmentId::from_seq(r.get(0)?)))?
-            .collect::<rusqlite::Result<_>>()?;
-        Ok(source)
-    }
-
-    pub fn worktree_snapshots(&self, caller: Caller, task: TaskId) -> Result<Vec<SourceSnapshot>> {
-        self.authorize_task_lookup(&caller, &self.task_info(&task)?)?;
-        let conn = self.store.conn();
-        let ids = conn
-            .prepare("SELECT id FROM worktree_snapshots WHERE task_id=? ORDER BY id DESC")?
-            .query_map([id(task.as_str(), "t_")?], |r| r.get::<_, i64>(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        ids.into_iter()
-            .map(|n| self.snapshot_on(&conn, &task, &format!("snap_{n}")))
-            .collect()
-    }
-
-    pub(super) async fn verify_source_snapshot(
-        &self,
-        cwd: &Path,
-        snapshot: &SourceSnapshot,
-    ) -> Result<()> {
-        let head = git::run_ok(cwd, &["rev-parse", "HEAD"]).await?;
-        if head.trim() != snapshot.head
-            || crate::workspace::worktree::capture_tree(
-                cwd,
-                &self.index_scratch(),
-                &snapshot.head,
-                &[],
-            )
-            .await?
-                != snapshot.tree
-        {
-            return Err(Error::InvalidState(
-                "检出源码与快照不一致，请核对工作树".into(),
-            ));
-        }
-        Ok(())
-    }
-
     pub(super) fn index_scratch(&self) -> PathBuf {
         self.dirs.data.join("tmp/worktree-index")
     }
@@ -255,8 +198,26 @@ impl Orchestrator {
         cwd: &Path,
         paths: &[String],
     ) -> Result<Value> {
+        self.preview_tree(
+            cwd,
+            a.branch
+                .as_deref()
+                .ok_or_else(|| Error::InvalidState("缺少分支".into()))?,
+            paths,
+            false,
+        )
+        .await
+    }
+
+    async fn preview_tree(
+        &self,
+        cwd: &Path,
+        branch: &str,
+        paths: &[String],
+        meta: bool,
+    ) -> Result<Value> {
         use sha2::{Digest, Sha256};
-        if a.branch.as_deref() != Some(git::current_branch(cwd).await?.as_str()) {
+        if branch != git::current_branch(cwd).await? {
             return Err(Error::InvalidState("工作树分支已变化".into()));
         }
         let head = git::run_ok(cwd, &["rev-parse", "HEAD"])
@@ -274,17 +235,67 @@ impl Orchestrator {
             ],
         )
         .await?;
-        let files = worktree_files(&raw)?;
-        for path in paths {
+        let mut files = worktree_files(&raw)?;
+        if meta {
+            files.retain(|f| {
+                f["path"].as_str().is_some_and(|path| {
+                    !path
+                        .split('/')
+                        .next()
+                        .is_some_and(|first| first.eq_ignore_ascii_case("memory"))
+                })
+            });
+        }
+        let all: Vec<String> = files
+            .iter()
+            .filter_map(|f| f["path"].as_str().map(String::from))
+            .collect();
+        let selected = if paths.is_empty() { &all[..] } else { paths };
+        if selected.is_empty() {
+            return Ok(empty_preview(&head));
+        }
+        if files.iter().any(|f| {
+            matches!(f["index"].as_str(), Some("U"))
+                || matches!(f["worktree"].as_str(), Some("U"))
+                || f["index"] == "A" && f["worktree"] == "A"
+                || f["index"] == "D" && f["worktree"] == "D"
+        }) {
+            return Err(Error::InvalidState("请先解决工作树中的 Git 冲突".into()));
+        }
+        for path in selected {
             if !files.iter().any(|file| file["path"] == path.as_str()) {
                 return Err(Error::InvalidParams(format!(
                     "该路径没有可提交的改动：{path}"
                 )));
             }
         }
-        let tree =
-            crate::workspace::worktree::capture_tree(cwd, &self.index_scratch(), &head, paths)
-                .await?;
+        use crate::workspace::worktree;
+        let (tree, selected) = if meta {
+            let tree = worktree::capture_tree(cwd, &self.index_scratch(), &head, selected).await?;
+            (tree, selected.to_vec())
+        } else {
+            let (tree, excluded) =
+                worktree::capture_text_tree(cwd, &self.index_scratch(), &head, selected).await?;
+            if let Some(path) = paths.iter().find(|path| excluded.contains(*path)) {
+                return Err(Error::InvalidParams(format!(
+                    "成员工作树提交已排除非文本文件：{path}"
+                )));
+            }
+            files.retain(|f| {
+                f["path"]
+                    .as_str()
+                    .is_some_and(|path| !excluded.contains(path))
+            });
+            let selected: Vec<_> = selected
+                .iter()
+                .filter(|path| !excluded.contains(*path))
+                .cloned()
+                .collect();
+            if selected.is_empty() {
+                return Ok(empty_preview(&head));
+            }
+            (tree, selected)
+        };
         let diff = git::run_ok(
             cwd,
             &[
@@ -301,15 +312,11 @@ impl Orchestrator {
         let preview = format!(
             "{:x}",
             Sha256::digest(serde_json::to_vec(&(
-                a.branch.as_ref(),
-                &head,
-                &tree,
-                paths,
-                &files
+                branch, &head, &tree, &selected, &files
             ))?)
         );
         Ok(
-            json!({"head":head,"tree":tree,"paths":paths,"files":files,"diff":diff,"preview":preview}),
+            json!({"head":head,"tree":tree,"paths":selected,"files":files,"diff":diff,"preview":preview}),
         )
     }
 
@@ -317,37 +324,6 @@ impl Orchestrator {
         Self::require_me(&caller)?;
         let (a, _, cwd) = self.worktree_target(&p.assignment)?;
         self.worktree_view(&a, &cwd, &p.paths).await
-    }
-
-    pub async fn create_source_snapshot(
-        &self,
-        caller: Caller,
-        p: WorktreeSelection,
-    ) -> Result<SourceSnapshot> {
-        let (a, task, cwd) = self.worktree_target(&p.assignment)?;
-        let member = matches!(&caller, Caller::Member { task: own, assignment, .. } if own == &a.task && assignment == &a.id);
-        if !member {
-            Self::require_me(&caller)?;
-        }
-        let view = self.worktree_view(&a, &cwd, &p.paths).await?;
-        let head = view["head"]
-            .as_str()
-            .ok_or_else(|| Error::InvalidState("缺少分支头".into()))?;
-        let tree = view["tree"]
-            .as_str()
-            .ok_or_else(|| Error::InvalidState("缺少源码树".into()))?;
-        git::run_ok(
-            &cwd,
-            &["update-ref", &format!("refs/banzi/snapshots/{tree}"), tree],
-        )
-        .await?;
-        self.mutate_event(self.event(&caller,&task,Some(a.id.clone()),EK::SourceSnapshotCreated,json!({"head":head,"tree":tree,"paths":p.paths})),|tx,event|{
-            tx.execute("INSERT INTO worktree_snapshots(task_id,assignment_id,head,tree,paths) VALUES(?,?,?,?,?)",
-                params![id(task.id.as_str(),"t_")?,id(a.id.as_str(),"a_")?,head,tree,serde_json::to_string(&p.paths)?])?;
-            let snap=format!("snap_{}",tx.last_insert_rowid());
-            event.data["snapshot"]=json!(&snap);
-            self.snapshot_on(tx,&task.id,&snap)
-        })
     }
 
     pub async fn commit_worktree(&self, caller: Caller, p: CommitWorktree) -> Result<Value> {
@@ -359,7 +335,6 @@ impl Orchestrator {
         let _launch = self.launching.lock().await;
         let (a, task, cwd) = self.worktree_target(&p.assignment)?;
         let existing: Option<String> = {
-            use rusqlite::OptionalExtension;
             self.store.conn().query_row("SELECT json_extract(data,'$.commit') FROM events WHERE task_id=? AND kind='worktree_committed'
                 AND json_extract(data,'$.preview')=? AND json_extract(data,'$.branch')=?",
                 params![id(task.id.as_str(),"t_")?,p.preview,a.branch], |r| r.get(0)).optional()?
@@ -411,24 +386,8 @@ impl Orchestrator {
         let tree = view["tree"]
             .as_str()
             .ok_or_else(|| Error::InvalidState("缺少源码树".into()))?;
-        let verified = {
-            let conn = self.store.conn();
-            conn.query_row("SELECT EXISTS(SELECT 1 FROM worktree_snapshots s
-                JOIN assignments source ON source.id=s.assignment_id
-                JOIN snapshot_verifications v ON v.snapshot_id=s.id
-                JOIN assignments verifier ON verifier.id=v.assignment_id
-                WHERE s.task_id=? AND source.branch=? AND s.head=? AND s.tree=? AND verifier.state='done'
-                    AND (? IS NULL OR 'a_'||verifier.id=?))",
-                params![id(task.id.as_str(),"t_")?,a.branch,head,tree,p.verification.as_ref().map(AssignmentId::as_str),p.verification.as_ref().map(AssignmentId::as_str)],
-                |r|r.get::<_,bool>(0))?
-        };
-        if p.verification.is_some() && !verified {
-            return Err(Error::InvalidState(
-                "所选改动与验证版本不一致，请重新验证".into(),
-            ));
-        }
         let mut data = json!({"assignment":a.id,"task":task.id,"branch":a.branch,"head":head,"tree":tree,"paths":p.paths,
-            "message":p.message,"preview":p.preview,"verification":p.verification});
+            "message":p.message,"preview":p.preview});
         let unresolved: bool = self.store.conn().query_row(
             "SELECT EXISTS(SELECT 1 FROM intents WHERE kind='worktree_commit'
             AND json_extract(data,'$.branch')=?)",
@@ -496,6 +455,10 @@ impl Orchestrator {
     }
 }
 
+fn empty_preview(head: &str) -> Value {
+    json!({"head":head,"paths":[],"files":[],"diff":"","preview":"","tree":""})
+}
+
 fn worktree_files(raw: &str) -> Result<Vec<Value>> {
     raw.split_terminator('\0')
         .map(|line| {
@@ -558,5 +521,202 @@ impl Orchestrator {
             &[("ack", "已读")],
         )?;
         Ok(false)
+    }
+}
+
+impl Orchestrator {
+    /// 以工作树为单位，同一成员的多张卡只产生一份预览。
+    pub async fn preview_all(&self, caller: Caller, p: TaskRef) -> Result<Value> {
+        Self::require_me(&caller)?;
+        let task = self.task_info(&p.task)?;
+        let assignments = self.task_assignments(&task.id)?;
+        let mut seen = std::collections::HashSet::new();
+        let mut rows = Vec::new();
+        for a in assignments.iter().rev().filter(|a| a.branch.is_some()) {
+            if !seen.insert(&a.member) {
+                continue;
+            }
+            let mut row = json!({"member":a.member,"assignment":a.id,"branch":a.branch});
+            let busy = assignments.iter().any(|item| {
+                item.member == a.member
+                    && (!item.state.is_terminal()
+                        && (item.state != AS::Queued
+                            || item.session.is_some()
+                            || self.worktree_setup_active(&item.id))
+                        || item.session.as_ref().is_some_and(|s| {
+                            self.router.turn_state(s) != crate::router::TurnState::Idle
+                        }))
+            });
+            if busy {
+                row["error"] = json!("工作树仍在使用，暂不提交");
+            } else {
+                match self
+                    .worktree_changes(
+                        caller.clone(),
+                        WorktreeSelection {
+                            assignment: a.id.clone(),
+                            paths: vec![],
+                        },
+                    )
+                    .await
+                {
+                    Ok(view) => {
+                        if view["diff"] == "" {
+                            continue;
+                        }
+                        let branch = a.branch.as_deref().unwrap_or_default();
+                        let (last,sha):(i64,Option<String>)=self.store.conn().query_row(
+                            "SELECT coalesce(max(seq),0),json_extract(data,'$.commit') FROM events WHERE task_id=? AND kind='worktree_committed' AND json_extract(data,'$.branch')=?",
+                            params![id(task.id.as_str(),"t_")?,branch],|r|Ok((r.get(0)?,r.get(1)?)))?;
+                        let expected = match sha {
+                            Some(s) => s,
+                            None => self.base(&task, crate::config::MANAGED_REPO)?.1,
+                        };
+                        row["external"] = json!(view["head"] != expected);
+                        let summaries = {
+                            let conn = self.store.conn();
+                            let mut stmt=conn.prepare("SELECT DISTINCT a.id,coalesce(json_extract(a.report,'$.summary'),json_extract(a.params,'$.brief')) FROM assignments a JOIN events e ON e.assignment_id=a.id WHERE a.task_id=? AND a.member=? AND e.kind='assignment_reported' AND e.seq>? AND a.state='done' ORDER BY a.id")?;
+                            stmt.query_map(
+                                params![id(task.id.as_str(), "t_")?, a.member.as_str(), last],
+                                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
+                            )?
+                            .collect::<rusqlite::Result<Vec<_>>>()?
+                        };
+                        let mut message = format!(
+                            "{}: {} 的工作\n",
+                            task.title.lines().next().unwrap_or_default(),
+                            a.member
+                        );
+                        for (_, text) in &summaries {
+                            message.push_str(&format!(
+                                "\n- {}",
+                                text.lines().next().unwrap_or_default()
+                            ));
+                        }
+                        message.push_str(&format!("\n\nTask: {}\nMember: {}", task.id, a.member));
+                        if !summaries.is_empty() {
+                            message.push_str(&format!(
+                                "\nAssignments: {}",
+                                summaries
+                                    .iter()
+                                    .map(|(n, _)| format!("a_{n}"))
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            ));
+                        }
+                        row["message"] = json!(message);
+                        row["view"] = view;
+                    }
+                    Err(e) => row["error"] = json!(e.to_string()),
+                }
+            }
+            rows.push(row);
+        }
+        Ok(json!(rows))
+    }
+
+    pub async fn commit_all(&self, caller: Caller, p: CommitBatch) -> Result<Value> {
+        Self::require_me(&caller)?;
+        if p.items.is_empty() {
+            return Err(Error::InvalidParams("请选择要提交的工作树".into()));
+        }
+        let mut members = std::collections::HashSet::new();
+        for item in &p.items {
+            let a = self.assignment_info(&item.assignment)?;
+            if a.task != p.task || !members.insert(a.member) {
+                return Err(Error::InvalidParams("工作树重复或不属于当前任务".into()));
+            }
+        }
+        let mut rows = Vec::new();
+        for item in p.items {
+            let aid = item.assignment.clone();
+            let mut row = self
+                .commit_worktree(caller.clone(), item)
+                .await
+                .unwrap_or_else(|e| json!({"error":e.to_string()}));
+            row["assignment"] = json!(aid);
+            rows.push(row);
+        }
+        Ok(json!(rows))
+    }
+
+    pub async fn meta_changes(&self, caller: Caller, p: MetaSelection) -> Result<Value> {
+        Self::require_me(&caller)?;
+        let branch = self
+            .config
+            .current()
+            .team(&p.team)?
+            .repo
+            .meta_branch
+            .clone();
+        crate::workspace::managed::verify_meta(&self.dirs, &p.team, &branch)?;
+        let mut view = self
+            .preview_tree(&self.dirs.team_meta(&p.team), &branch, &p.paths, true)
+            .await?;
+        let groups = view["paths"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|path| path.as_str()?.split('/').next())
+            .map(|key| match key {
+                "rules.md" => "rules",
+                "skills" => "skills",
+                _ => "resources",
+            })
+            .collect::<std::collections::BTreeSet<_>>();
+        view["message"] = json!(format!(
+            "Update project {}",
+            groups.into_iter().collect::<Vec<_>>().join(", ")
+        ));
+        view["branch"] = json!(branch);
+        Ok(view)
+    }
+
+    pub async fn commit_meta(&self, caller: Caller, p: CommitMeta) -> Result<Value> {
+        Self::require_me(&caller)?;
+        if p.paths.is_empty() || p.message.trim().is_empty() || p.preview.is_empty() {
+            return Err(Error::InvalidParams("请选择资料文件并填写提交信息".into()));
+        }
+        let _guard = self.memory_decisions.lock().await;
+        let existing:Option<String>=self.store.conn().query_row("SELECT json_extract(data,'$.commit') FROM events WHERE kind='meta_committed' AND team=? AND json_extract(data,'$.preview')=? LIMIT 1",params![p.team.as_str(),p.preview],|r|r.get(0)).optional()?;
+        if let Some(commit) = existing {
+            return Ok(json!({"commit":commit}));
+        }
+        let view = self
+            .meta_changes(
+                caller.clone(),
+                MetaSelection {
+                    team: p.team.clone(),
+                    paths: p.paths.clone(),
+                },
+            )
+            .await?;
+        if view["preview"] != p.preview || view["diff"] == "" {
+            return Err(Error::InvalidState("资料已变化或为空，请重新预览".into()));
+        }
+        let cwd = self.dirs.team_meta(&p.team);
+        let field = |key: &str| {
+            view[key]
+                .as_str()
+                .ok_or_else(|| Error::InvalidState("缺少预览信息".into()))
+        };
+        let commit = crate::workspace::worktree::commit_tree(
+            &cwd,
+            field("branch")?,
+            field("head")?,
+            field("tree")?,
+            p.message.trim(),
+        )
+        .await?;
+        let mut event =
+            crate::store::events::BusinessEvent::new(EK::MetaCommitted, db::actor(&caller));
+        event.team = Some(p.team);
+        event.data =
+            json!({"commit":commit,"paths":p.paths,"preview":p.preview,"branch":view["branch"]});
+        self.mutate(event, |_| Ok(()))?;
+        crate::workspace::worktree::reset_committed_paths(&cwd, &p.paths)
+            .await
+            .map_err(|e| Error::InvalidState(format!("已提交 {commit}，请核对索引：{e}")))?;
+        Ok(json!({"commit":commit}))
     }
 }

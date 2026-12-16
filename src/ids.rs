@@ -89,8 +89,8 @@ string_id!(
     "r_"
 );
 string_id!(
-    /// 成员发给驱动方的能力请求。
-    CapabilityRequestId,
+    /// 成员发给驱动方的委派请求。
+    DelegationId,
     "c_"
 );
 string_id!(

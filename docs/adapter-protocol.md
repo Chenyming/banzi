@@ -1,6 +1,6 @@
 # banzi 适配器协议
 
-> 协议版本号 `4`，2026-12-15 更新。banzi 一侧已经实现(`src/engine/external.rs`),参考程序是 `banzi fake-agent`(第 11 节)。
+> 协议版本号 `4`，2026-12-16 更新。banzi 一侧已经实现(`src/engine/external.rs`),参考程序是 `banzi fake-agent`(第 11 节)。
 > 对应需求 R-ENG-8、R-ENG-9、R-ENG-10、R-ENG-13;上层设计见方案设计与实现第 2.1 节。
 
 ## 1. 定位
@@ -40,10 +40,10 @@ banzi 通过引擎适配器接入 agent。适配器有两种写法:
 - **输入限制:** banzi 接收的单行最多 16MiB UTF-8 字节,不含 LF(CRLF 的 CR 计入)。即使没有换行也立即检测上限;超限或非法 UTF-8 结束适配器进程组,等待中的请求失败,不把后续片段当新帧。ACP/MCP 转接也采用同一上限。
 - **帧:** stdin 和 stdout 上一行一个 JSON 对象(UTF-8,对象内不含换行),格式是 JSON-RPC 2.0。stdout 只能出现协议帧;日志写 stderr,banzi 把它收进该实例的进程日志。
 - **双向:** 两边都会发请求,也都会收请求。请求可以并发,应答按 `id` 对应,不保证顺序。agent 程序在一轮进行中必须仍能收 `session/cancel`。
-- **进程环境**由 banzi 在启动时设好,不在协议里重复:工作目录是会话的 cwd;环境变量有 `BANZI_TEAM`、`BANZI_MEMBER`、`BANZI_PORT_BASE` 和成员配置的缓存变量（单成员单实例，已移除 `BANZI_INSTANCE`）。
+- **进程环境**由 banzi 在启动时设好,不在协议里重复:工作目录是会话的 cwd;环境变量有 `BANZI_TEAM`、`BANZI_MEMBER`、`BANZI_PORT_BASE` 和成员配置的缓存变量。同一任务同一成员共用一个会话，不同任务独立分配运行目录和端口段。
 - **字段命名:** 协议与事件载荷统一采用 snake_case,与 banzi 协议及[会话事件模型](design/banzi-05-会话事件模型.md)一致。
 - **记录:** banzi 把两个方向的每一行原样写进该会话的原始消息记录(R-REC-2),agent 程序不需要为此做任何事。
-- **banzi 一侧的等待时间:** `initialize` 10 秒;`session/start` 120 秒;取消、换模型等控制请求 30 秒;`shutdown` 之后 5 秒。`session/prompt` 没有时限(一轮多长由 banzi 的轮次和墙钟上限管)。超时的请求按失败处理,不会结束进程。
+- **banzi 一侧的等待时间:** `initialize` 10 秒;`session/start` 120 秒;取消、换模型等控制请求 30 秒;`shutdown` 之后 5 秒。`session/prompt` 没有时限，分派另有轮次上限。超时的请求按失败处理,不会结束进程。
 
 ## 3. 生命周期
 
@@ -165,7 +165,7 @@ agent 程序不支持 banzi 给的版本时,返回错误 `-32001`,`data` 里带�
 | 字段 | 含义 |
 |---|---|
 | `cwd` | 会话的工作目录(与进程的工作目录相同) |
-| `add_dirs` | 工作目录之外允许访问的目录;`writable` 为假表示只读 |
+| `add_dirs` | 工作目录之外的附加目录，`writable` 为假表示只读要求。全权限下原生工具能否强制执行由引擎决定 |
 | `system_prompt` | 追加的系统提示词:角色说明、项目组规则。可能为 null |
 | `allow_tools`、`deny_tools` | agent 自带工具的白名单和黑名单,名字是 agent 自己的工具名,原样来自 agent 定义 |
 | `deny_actions` | 按会话位置禁用的动作。`read` 禁用文件读取、搜索和网络检索工具，`edit` 禁用文件修改，`execute` 禁用命令执行，`delegate` 禁用原生子 agent。superagent 禁用以上四种动作，适配器按收到的列表关闭对应的原生工具。 |
@@ -303,7 +303,7 @@ daemon 根据应答发布一次 `settings_changed`，并在同一事务中保存
 
 ### 5.9 banzi 工具:`tools`、`session/tool_call`、`session/set_tools`
 
-banzi 按岗位提供工具。superagent 用 `status`、`list_members` 查阅看板与成员，用 `assign_card` 选人。执行成员使用 `team_info`、`request_delegate`、`create_source_snapshot`、`report_task` 和配置授权的命令工具。记忆整理会话只使用记忆工具。工具参数由会话的工具表提供，协议封装不随任务卡变化。
+banzi 按岗位提供工具。superagent 用 `status`、`list_members` 查阅看板与成员，用 `assign_card` 选人。执行成员使用 `team_info`、`report_task` 和配置授权的命令工具。仅允许投卡的成员可用 `request_delegate`。记忆整理会话只使用记忆工具。工具参数由会话的工具表提供，协议封装不随任务卡变化。
 
 ```json
 {"name":"report_task",
@@ -362,7 +362,7 @@ agent 程序把它们登记给模型(怎么命名、怎么呈现由 agent 决定
 | `native_skills` | bool,可省略(默认 false) | 能从 `skill_dirs` 加载技能 | 技能不经目录送达 |
 | `banzi_tools` | `"in_band"` / `"relay"` / `"none"` | 见 5.9 | 见 5.9 |
 | `live_tool_update` | bool | 支持 `session/set_tools` | 工具表变化时重启实例 |
-| `reports_cost` | bool | `session/prompt` 的应答带 `cost_usd` | 费用上限对这种 agent 不生效 |
+| `reports_cost` | bool | `session/prompt` 的应答带 `cost_usd` | 跳过费用统计 |
 
 ## 7. 错误
 

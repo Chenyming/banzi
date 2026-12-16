@@ -305,30 +305,23 @@ fn default_codex_home() -> String {
     "~/.codex".into()
 }
 
-/// 方案 4.6 的全局默认值。未决事项(方向 8):轮次 / 墙钟上限先按 50 轮、120 分钟。
+/// 分派轮次上限默认 50，等待和执行时长仅供用户查看。
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct LimitsConfig {
     pub idle_timeout_minutes: u32,
-    pub default_assignment_max_turns: u32,
-    pub default_assignment_max_minutes: u32,
-    pub default_task_max_wakeups: u32,
-    pub default_task_max_assignments: u32,
-    pub default_task_max_failed: u32,
-    /// 未决事项(方向 8):默认不设,2b 实测后定。
-    pub default_task_max_cost_usd: Option<f64>,
+    pub max_turns: u32,
+    pub max_cards: u32,
+    pub hint_dispatch: bool,
 }
 
 impl Default for LimitsConfig {
     fn default() -> Self {
         Self {
             idle_timeout_minutes: 30,
-            default_assignment_max_turns: 50,
-            default_assignment_max_minutes: 120,
-            default_task_max_wakeups: 30,
-            default_task_max_assignments: 20,
-            default_task_max_failed: 5,
-            default_task_max_cost_usd: None,
+            max_turns: 50,
+            max_cards: 20,
+            hint_dispatch: false,
         }
     }
 }

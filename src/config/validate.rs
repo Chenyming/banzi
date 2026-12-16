@@ -95,7 +95,6 @@ pub fn validate_team(global: &GlobalConfig, team: &TeamConfig, check_fs: bool) -
             errors.push(format!("工具 {} 的 JSON Schema 无效:{error}", tool.name));
         }
         if [
-            "create_source_snapshot",
             "report_task",
             "request_delegate",
             "team_info",
@@ -144,38 +143,9 @@ pub fn validate_team(global: &GlobalConfig, team: &TeamConfig, check_fs: bool) -
         }
     }
 
-    let mut capabilities = BTreeSet::new();
-    for capability in &team.capabilities {
-        let name = &capability.id;
-        if name.is_empty()
-            || !name
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-            || !capabilities.insert(name.as_str())
-        {
-            errors.push(format!("能力 {name} 的 ID 无效、重复或与命令工具冲突"));
-        }
-        if capability.input_schema["type"] != "object"
-            || jsonschema::validator_for(&capability.input_schema).is_err()
-            || jsonschema::validator_for(&capability.result_schema).is_err()
-        {
-            errors.push(format!("能力 {name} 的输入或结果 schema 无效"));
-        }
-        for requester in &capability.requesters {
-            if team.member(requester).is_none() {
-                errors.push(format!("能力 {name} 的请求方 {requester} 未登记"));
-            }
-        }
-    }
-
     let mut member_ids = BTreeSet::new();
     for member in &team.members {
         let who = format!("成员 {}", member.id);
-        for capability in &member.capabilities {
-            if !capabilities.contains(capability.as_str()) {
-                errors.push(format!("{who} 声明了未登记的能力 {capability}"));
-            }
-        }
         if !member_ids.insert(member.id.as_str()) {
             errors.push(format!("{who} 重复定义"));
         }
@@ -184,7 +154,11 @@ pub fn validate_team(global: &GlobalConfig, team: &TeamConfig, check_fs: bool) -
         }
         match global.agents.get(&member.agent) {
             None => errors.push(format!("{who} 引用了不存在的 agent 定义 {}", member.agent)),
-            Some(agent) if member.role.is_none() && member.description.is_none() && agent.description.is_none() => {
+            Some(agent)
+                if member.role.is_none()
+                    && member.description.is_none()
+                    && agent.description.is_none() =>
+            {
                 errors.push(format!(
                     "{who} 没有职责说明:在成员条目或 agent 定义 {} 里写 description",
                     member.agent
@@ -230,10 +204,13 @@ pub fn validate_team(global: &GlobalConfig, team: &TeamConfig, check_fs: bool) -
                 errors.push(format!("路径 {name} 不存在:{}", path.display()));
             }
         }
-        // prompt_file、rules_file 和配置目录隔离由 Config::load 使用目录上下文校验。
+        // prompt_file 和配置目录隔离由 Config::load 使用目录上下文校验。
     }
 
     for template in &team.templates {
+        if template.max_turns == Some(0) || template.max_cards == Some(0) {
+            errors.push(format!("模板 {} 的轮次和卡片限额必须大于零", template.id));
+        }
         for member in &template.members {
             if team.member(member).is_none() {
                 errors.push(format!("模板 {} 引用了不存在的成员 {member}", template.id));

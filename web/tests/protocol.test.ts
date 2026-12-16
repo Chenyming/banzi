@@ -137,7 +137,7 @@ test('历史中合并的工具卡继承 origin，同一工具 ID 在不同轮次
   assert.equal(older.indexes.get(live.rows[0].key), 1)
 })
 
-test('能力请求和权限事件就地更新，跨轮次保留累计用量', () => {
+test('委派请求和权限事件就地更新，跨轮次保留累计用量', () => {
   const history = applyFrames(emptyTranscript, [
     frame(1, { type: 'usage_updated', total: { input_tokens: 10, output_tokens: 2, cost_usd: 0.03 } }),
     frame(2, { type: 'attention_ref', attention_id: 'n_1', kind: 'permission', summary: '待审批', status: 'pending' }),

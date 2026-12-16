@@ -67,14 +67,13 @@ pub enum CardStatus {
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum CapabilityStatus {
+pub enum DelegationStatus {
     #[serde(rename = "open")]
     Accepted,
     AwaitingDispatch,
     Dispatched,
     Completed,
     Failed,
-    Timeout,
     Cancelled,
     Interrupted,
 }
@@ -85,7 +84,7 @@ pub enum CardKind {
     Question,
     PlanApproval,
     MergeProposal,
-    CapabilityDispatch,
+    DelegationDispatch,
     AccessRequest,
     MemoryProposal,
     PlanModified,
@@ -272,8 +271,6 @@ pub enum EventPayload {
         brief: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         criteria: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        result_format: Option<String>,
         workdir: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         continue_of: Option<String>,
@@ -297,7 +294,7 @@ pub enum EventPayload {
         from_assignment: String,
         refs: Vec<String>,
         artifacts: Vec<String>,
-        status: CapabilityStatus,
+        status: DelegationStatus,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         executor_member: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]

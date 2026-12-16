@@ -214,7 +214,7 @@ impl Orchestrator {
         let env = crate::host::instance_env(
             &self.dirs,
             &task.team,
-            team,
+            Some(&task.id),
             Some(member),
             &instance,
             self.host.port_slot(session)?,
@@ -336,13 +336,7 @@ impl Orchestrator {
                     if let Ok(ack) = cancelled { let _ = ack.send(()); }
                     continue;
                 }
-                result = async {
-                    if let Some(request) = &a.request {
-                        let request = super::capabilities::request_on(&self.store.conn(), request)?;
-                        self.verify_checkout_dependency(&request, &spec.cwd).await?;
-                    }
-                    command::run(spec).await
-                } => result,
+                result = command::run(spec) => result,
             };
             let (state, code, tail, log) = match result {
                 Ok(r) => (

@@ -78,10 +78,10 @@ try {
     await mkdir(join(library, name), { recursive: true })
     await writeFile(join(library, name, 'SKILL.md'), `---\nname: ${name}\ndescription: 测试技能\n---\n内容`)
   }
-  git('add', 'skills')
+  await writeFile(join(root, 'rules.md'), '规则一')
+  git('add', 'skills','rules.md')
   git('commit', '-m', 'Add project skills')
   git('switch', 'main')
-  await writeFile(join(config, 'rules.md'), '规则一')
   await writeFile(join(config, 'config.toml'), `
 [engines.manager]
 adapter = "fake"
@@ -150,7 +150,6 @@ public_url = ${JSON.stringify(endpoint)}
   ] }))
   await writeFile(join(config, 'teams', 'banzi.toml'), `
 name = "banzi"
-rules_file = "rules.md"
 repo.url = ${JSON.stringify(root)}
 repo.commands.check = "true"
 
@@ -168,6 +167,7 @@ mode = "read"
 [[members]]
 id = "builder"
 agent = "builder"
+allow_delegate = false
 mode = "worktree"
 
 [[members]]
@@ -230,7 +230,13 @@ role = "memory_curator"
   await page.getByRole('textbox', { name: 'banzi' }).fill('规则二')
   await page.getByRole('button', { name: '保存规则' }).click()
   await page.getByRole('status').filter({ hasText: '已保存' }).waitFor()
-  assert.equal(await readFile(join(config, 'rules.md'), 'utf8'), '规则二')
+  assert.equal(await readFile(join(data,'teams','banzi','meta','rules.md'), 'utf8'), '规则二')
+  await page.getByRole('button', { name: '提交项目资料' }).click()
+  const metaCommit = page.getByRole('dialog', { name: '提交项目资料' })
+  await metaCommit.getByRole('checkbox', { name: 'rules.md' }).waitFor()
+  await metaCommit.getByRole('button', { name: '确认提交资料' }).click()
+  await metaCommit.getByText(/已提交 [0-9a-f]+/).waitFor()
+  await metaCommit.getByRole('button', { name: '完成' }).click()
   await page.getByText('选配成员技能').click()
   await page.getByRole('button', { name: '读取技能清单' }).click()
   const demoSkill = page.getByRole('checkbox', { name: 'demo-skill' })
@@ -311,6 +317,14 @@ role = "memory_curator"
   await page.getByRole('button', { name: '展开侧边栏' }).click()
 
   await page.getByRole('tab', { name: '任务看板' }).click()
+  await page.getByRole('button', { name: '任务操作' }).click()
+  await page.getByRole('button', { name: '任务设置' }).click()
+  const limits = page.getByRole('dialog', { name: '任务设置' })
+  await limits.getByLabel('任务卡上限').fill('25')
+  await limits.getByLabel('按来源建议自动派发').selectOption('true')
+  await limits.getByRole('button', { name: '保存' }).click()
+  await page.getByText('按建议自动派发已开启').waitFor()
+  await page.getByText(/任务卡 \d+ \/ 25/).waitFor()
   const dispatch = async (brief, criteria) => {
     await page.getByRole('button', { name: '分派任务', exact: true }).click()
     const memberPicker = page.getByRole('combobox', { name: '选择成员' })
@@ -350,17 +364,11 @@ role = "memory_curator"
   const member = task.assignments.find(item => item.member === 'builder')
   await page.getByRole('tab', {name:'工作台'}).click()
   await page.getByRole('navigation',{name:'Agent 列表'}).getByRole('button',{name:/builder/}).click()
-  await until(() => page.getByRole('button', { name: '新开会话', exact: true }).isDisabled(), '分派中禁用重开')
+  assert.equal(await page.getByRole('button', {name:'新开会话',exact:true}).count(),0)
   await writeFile(join(member.cwd, 'README.md'), '# Banzi Web\n\n通过真实 daemon 验证工作区。\n')
   await page.getByLabel('发消息给 builder').fill('请完成并上报')
   await page.getByRole('button', { name: '发送', exact: true }).click()
   await page.getByText('测试改动完成', { exact: true }).waitFor()
-  const reopen = page.getByRole('region', { name: 'builder 会话' }).getByRole('button', { name: '新开会话', exact: true })
-  await until(() => reopen.isEnabled(), '分派结束后允许重开')
-  await reopen.click()
-  const confirm = page.getByRole('dialog', { name: '新开会话' })
-  if (await confirm.isVisible()) await confirm.getByRole('button', { name: '确认' }).click()
-  await page.getByRole('combobox', { name: 'builder 会话历史' }).waitFor()
   assert.match(await readFile(join(member.cwd, 'README.md'), 'utf8'), /^# Banzi Web/)
   await page.getByRole('navigation',{name:'Agent 列表'}).getByRole('button',{name:'总览',exact:true}).click()
   const splitter = page.getByRole('separator',{name:'调整文件与会话区高度'})
@@ -386,12 +394,22 @@ role = "memory_curator"
   await page.getByRole('button',{name:'最大化文件区'}).click()
   assert.equal(await page.getByLabel('执行会话').isVisible(),false)
   await page.keyboard.press('Escape')
-  await page.getByLabel('执行会话').selectOption('new')
-  await until(() => cli('tasks','status','t_1').board.session_policy==='new', '保存会话策略')
-  await until(() => reopen.isDisabled(), '默认新开禁用手动重开')
-  await page.getByLabel('执行会话').selectOption('reuse')
-  await until(() => cli('tasks','status','t_1').board.session_policy==='reuse', '还原复用策略')
   await page.getByRole('tab', { name: '改动' }).click()
+  await writeFile(join(member.cwd, 'extra.txt'), '批量提交验证')
+  const previewRows = cli('tasks','commit-preview-all','t_1')
+  assert.ok(previewRows.some(row => row.view?.paths.includes('extra.txt')))
+  await page.getByRole('button',{name:'提交全部',exact:true}).click()
+  const batchPreview=page.getByRole('dialog',{name:'提交全部'})
+  const readme=batchPreview.getByRole('checkbox',{name:/README/}).first()
+  await readme.uncheck()
+  await batchPreview.getByLabel('提交说明').fill('Add extra file')
+  await shot(page, 'batch-commit.png')
+  await batchPreview.getByRole('button', {name:'确认提交 1 个分支'}).click()
+  await batchPreview.getByText(/已提交 [0-9a-f]+/).waitFor()
+  await batchPreview.getByRole('button', {name:'完成'}).click()
+  const sha = execFileSync('git',['rev-parse','HEAD'],{ cwd:member.cwd,encoding:'utf8' }).trim()
+  assert.equal(execFileSync('git',['show','--format=','--name-only',sha],{cwd:member.cwd,encoding:'utf8'}).trim(),'extra.txt')
+  assert.ok(cli('tasks','status','t_1').assignments.some(a=>a.commit_sha===sha))
   await page.getByRole('button',{name:'查看改动并提交',exact:true}).click()
   const committing=page.getByRole('dialog',{name:'查看改动并提交'})
   await committing.getByRole('checkbox',{name:/README/}).check()
@@ -425,12 +443,16 @@ role = "memory_curator"
     { steps: [{ type: 'tool', name: 'request_delegate', arguments: {
       summary: '验证配方修改', brief: '编译并记录构建结果', done_criteria: '说明构建是否通过',
     } }] },
-    { contains: '构建已通过', steps: [{ type: 'tool', name: 'report_task', arguments: { status: 'done', summary: '已核对编译结果' } }] },
+    { contains: '构建已通过', steps: [
+      ...['整理日志', '补充说明'].map(summary => ({ type: 'tool', name: 'request_delegate', arguments: { summary, brief: summary, mode: 'handoff' } })),
+      { type: 'tool', name: 'report_task', arguments: { status: 'done', summary: '已核对编译结果' } },
+    ] },
   ] }))
   await writeFile(join(config, 'builder.json'), JSON.stringify({ version: 2, turns: [
     { contains: '核对配方并交付日志', steps: [{ type: 'tool', name: 'report_task', arguments: {
       status: 'done', request_id: 'c_1', summary: '构建已通过',
     } }] },
+    ...['c_2', 'c_3'].map(request_id => ({ steps: [{ type:'tool', name:'report_task', arguments: { status:'done', request_id, summary:'已移交' } }] })),
   ] }))
   await page.goto(origin)
   await page.getByRole('button', { name: '新建任务' }).click()
@@ -457,12 +479,24 @@ role = "memory_curator"
   await assignDialog.getByRole('button', { name: '确认分派' }).click()
   await until(() => cli('tasks', 'status', handoff.id).assignments.filter(a => a.state === 'done').length === 2, '构建报告回到来源成员')
   await delegated.getByText('已完成').waitFor()
-  assert.equal(await work.locator('button.kanban-row').count(), 2)
+  for (const summary of ['整理日志', '补充说明']) {
+    await work.getByRole('button', { name: new RegExp(summary) }).getByText('待分派').waitFor()
+  }
+  assert.equal(await work.locator('button.kanban-row').count(), 4)
   await delegated.click()
   await detail.getByText('构建已通过').waitFor()
   await detail.getByText('核对配方并交付日志').waitFor()
   await shot(page, 'handoff-detail.png')
   await detail.getByRole('button', { name: '关闭', exact: true }).click()
+  await page.getByRole('button', { name:'批量分派' }).click()
+  const batch = page.getByRole('dialog', { name: '批量分派' })
+  for (const summary of ['整理日志', '补充说明']) {
+    await batch.getByLabel(`为「${summary}」选择成员`).selectOption('builder')
+  }
+  await batch.getByRole('button', { name: '确认分派 2 张' }).click()
+  await until(() => cli('tasks', 'status', handoff.id).assignments.filter(a => a.state === 'done').length === 4, '批量分派独立移交卡')
+  const batchResult = cli('tasks', 'status', handoff.id)
+  assert.equal(new Set(batchResult.assignments.filter(a => a.member === 'builder').map(a => a.session)).size, 1)
   cli('tasks', 'finish', handoff.id, '--summary', '验证结果已核对')
   await writeFile(join(config, 'worker.json'), JSON.stringify(worker))
 

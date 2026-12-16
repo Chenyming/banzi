@@ -1,4 +1,4 @@
-//! 任务卡、会话策略和排队边界。
+//! 任务卡、成员占用和排队边界。
 use super::db::{decode, id};
 use super::*;
 use crate::error::Error;
@@ -7,34 +7,16 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::json;
 
 /// 自然语言只作提示。以对象开头的格式声明按 JSON Schema 校验。
-pub(super) fn result_validator(format: Option<&str>) -> Result<Option<jsonschema::Validator>> {
-    let Some(format) = format.map(str::trim) else {
-        return Ok(None);
-    };
-    if format.is_empty() {
-        return Err(Error::InvalidParams("结果格式不能为空".into()));
-    }
-    if !format.starts_with('{') {
-        return Ok(None);
-    }
-    let schema = serde_json::from_str(format)
-        .map_err(|e| Error::InvalidParams(format!("结果格式需要合法 JSON Schema：{e}")))?;
-    jsonschema::validator_for(&schema)
-        .map(Some)
-        .map_err(|e| Error::InvalidParams(format!("结果格式需要合法 JSON Schema：{e}")))
-}
-
 pub(super) fn read_plan(conn: &Connection, task: i64) -> Result<BoardPlan> {
     let mut plan = conn
         .query_row(
-            "SELECT revision,hold,reason,session_policy FROM task_boards WHERE task_id=?",
+            "SELECT revision,hold,reason FROM task_boards WHERE task_id=?",
             [task],
             |r| {
                 Ok(BoardPlan {
                     revision: r.get(0)?,
                     hold: r.get(1)?,
                     reason: r.get(2)?,
-                    session_policy: super::db::decode_name(r.get(3)?)?,
                     ..Default::default()
                 })
             },
@@ -109,34 +91,6 @@ impl Orchestrator {
         read_plan(&self.store.conn(), id(task.as_str(), "t_")?)
     }
 
-    pub async fn set_session_policy(
-        &self,
-        caller: Caller,
-        p: SetSessionPolicy,
-    ) -> Result<BoardPlan> {
-        Self::require_me(&caller)?;
-        let task = self.task_info(&p.task)?;
-        let seq = id(p.task.as_str(), "t_")?;
-        {
-            let _schedule = self.scheduling.lock().await;
-            let _launch = self.launching.lock().await;
-            self.mutate(self.event(&caller, &task, None, EventKind::BoardChanged,
-                json!({"action":"session_policy","session_policy":p.policy})), |tx| {
-                let plan = read_plan(tx, seq)?;
-                if plan.revision != p.revision {
-                    return Err(Error::InvalidState("任务板已更新，请重新读取".into()));
-                }
-                if let Some(reason) = plan.edit_blocked {
-                    return Err(Error::InvalidState(reason));
-                }
-                tx.execute("UPDATE task_boards SET session_policy=?,revision=revision+1 WHERE task_id=?",
-                    params![db::name(&p.policy)?,seq])?;
-                Ok(())
-            })?;
-        }
-        self.board_plan(&p.task)
-    }
-
     pub async fn update_card_brief(&self, caller: Caller, p: UpdateCardBrief) -> Result<()> {
         Self::require_me(&caller)?;
         if p.brief.trim().is_empty() {
@@ -194,10 +148,7 @@ pub(super) fn record_assignment_card(
         key: key.clone(),
         brief: p.brief.clone(),
         done_criteria: p.done_criteria.clone().unwrap_or_default(),
-        result_format: p.result_format.clone(),
-        source_snapshot: p.source_snapshot.clone(),
         max_turns: p.max_turns,
-        max_minutes: p.max_minutes,
         continue_of: p.continue_of.as_ref().map(ToString::to_string),
         member: Some(p.member.clone()),
         request_id: p.request.clone(),

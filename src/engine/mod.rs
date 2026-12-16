@@ -206,7 +206,7 @@ pub struct Capabilities {
     pub banzi_tools: ToolDelivery,
     /// [`EngineSession::set_tools`] 在会话中途生效;为假时工具表变化要重启实例(resume)。
     pub live_tool_update: bool,
-    /// 轮次结束时报告费用(R-LIM-5);为假时费用上限对这种引擎不生效。
+    /// 轮次结束时报告费用(R-LIM-5);为假时不统计该引擎的费用。
     pub reports_cost: bool,
     /// 能枚举当前可用模型([`EngineAdapter::list_models`] / 外置协议 `models/list`)。
     #[serde(default)]

@@ -241,8 +241,8 @@ impl Router {
             "SELECT s.id,s.team,s.member,CASE WHEN s.role='direct' AND s.task_id IS NULL THEN s.user_closed ELSE s.closed_at IS NOT NULL END,s.task_id,s.role,s.taken_over,s.title,
                     s.created_at,s.updated_at,s.activity,s.turn,s.last_seq,t.driver,
                     (SELECT id FROM assignments WHERE session_id=s.id ORDER BY id DESC LIMIT 1),
-                    s.cwd,s.settings,(s.turn<>'idle' OR EXISTS(SELECT 1 FROM busy_member_sessions b WHERE b.team=s.team AND b.member=s.member)
-                        OR COALESCE((SELECT session_policy='new' FROM task_boards WHERE task_id=s.task_id),0)),s.mode_reason
+                    s.cwd,s.settings,(s.turn<>'idle'
+                        OR s.role='member'),s.mode_reason
              FROM sessions s LEFT JOIN tasks t ON t.id=s.task_id
              WHERE (?1 IS NULL OR s.team=?1) AND (?2 IS NULL OR s.task_id=?2)
                AND s.id BETWEEN ?3 AND ?4 ORDER BY s.id DESC LIMIT ?5",
@@ -377,7 +377,7 @@ impl Router {
             EventPayload::ToolCallStarted { title, .. } => Some(title.clone()),
             EventPayload::DelegateEnvelopeUpdated {
                 kind,
-                status: crate::event::CapabilityStatus::AwaitingDispatch,
+                status: crate::event::DelegationStatus::AwaitingDispatch,
                 ..
             } => Some(format!("等待委派 {}", kind.as_deref().unwrap_or("协助"))),
             _ => None,

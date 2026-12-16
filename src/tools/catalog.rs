@@ -57,7 +57,6 @@ pub const ASK_ME: &str = "ask_me";
 pub const REQUEST_ACCESS: &str = "request_access";
 pub const DIFF: &str = "diff";
 // 成员的工具名。
-pub const SOURCE_SNAPSHOT: &str = "create_source_snapshot";
 pub const REPORT: &str = "report_task";
 pub const REQUEST_DELEGATE: &str = "request_delegate";
 pub const TEAM_INFO: &str = "team_info";
@@ -75,7 +74,7 @@ pub fn superagent_tools() -> Vec<ToolSpec> {
         no_args(GET_TEAM, "本项目组的路径、规则和任务目录。"),
         no_args(
             LIST_MEMBERS,
-            "成员名单:职责、外部目录权限、可用的命令工具、显式技能清单、可承接的能力。用于核对任务所需能力。",
+            "成员名单:职责、外部目录权限、可用的命令工具、显式技能清单、是否允许继续投卡。用于核对任务所需能力。",
         ),
         no_args(
             STATUS,
@@ -102,18 +101,14 @@ pub fn superagent_tools() -> Vec<ToolSpec> {
 /// 成员的工具:上报、项目组信息、它自己的命令工具、审查类分派的 diff。
 pub fn member_tools(team: &TeamConfig, member: &MemberConfig) -> Vec<ToolSpec> {
     let mut tools = vec![
-        tool::<WorktreeSelection>(
-            SOURCE_SNAPSHOT,
-            "为当前分派的成员工作树创建不可变源码快照，填写当前 assignment 和可选的文件 paths。用于和验证成员交接。",
-        ),
         tool::<ReportParams>(
             REPORT,
             "上报进展或结果。这是唯一的上报途径:完成后必须用 status=done 上报,否则分派不算完成。\
-             需要别人回答问题才能继续时用 status=blocked。",
+             需要别人回答问题才能继续时用 status=blocked。返回 artifacts 归档路径，转交时在路径前补 artifacts/。",
         ),
         no_args(
             TEAM_INFO,
-            "项目组规则、当前 assignment、任务目录、执行说明、完成标准、可请求能力及委派交接信息 handoff（含上报用的 request_id）。上下文被压缩后用它重新读取。",
+            "项目组规则、当前 assignment、任务目录、交付目录 outbox、执行说明、完成标准、投卡权限及委派交接信息 handoff（含上报用的 request_id）。上下文被压缩后用它重新读取。",
         ),
     ];
     for name in &member.tools {
@@ -129,19 +124,10 @@ pub fn member_tools(team: &TeamConfig, member: &MemberConfig) -> Vec<ToolSpec> {
             });
         }
     }
-    {
-        let kinds = team
-            .capabilities
-            .iter()
-            .filter(|c| c.allows(member))
-            .map(|c| format!("{}：{}；args {}", c.id, c.description, c.input_schema))
-            .collect::<Vec<_>>();
+    if member.role.is_none() && member.allow_delegate {
         tools.push(tool::<DelegateParams>(
             REQUEST_DELEGATE,
-            &format!(
-                "向任务看板投递后续工作。结果会回到当前会话。可省略 kind 申请一般协助，或用 source_snapshot 交接源码。配置的能力：{}。",
-                kinds.join("；")
-            ),
+            "投递给看板，由用户或带队人选人。默认请求协助，报告会回到本会话。独立移交用 mode=handoff，来源工作可先结束。",
         ));
     }
     tools.push(tool::<AssignmentRef>(
@@ -215,7 +201,6 @@ mod tests {
         assert_eq!(
             names,
             [
-                "create_source_snapshot",
                 "report_task",
                 "team_info",
                 "check",

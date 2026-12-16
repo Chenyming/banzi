@@ -1041,7 +1041,7 @@ export function GlobalForm({
     <div className="stack">
       <SectionCard
         title="全局限额 · [limits]"
-        subtitle="留空将沿用加载器默认值。单次分派只能设置更低的轮次或时间上限。"
+        subtitle="新任务优先使用创建时的设置，其次使用模板值，留空时使用全局默认值。"
       >
         <div className="form-grid">
           <NumberField
@@ -1051,73 +1051,17 @@ export function GlobalForm({
             placeholder={`默认 ${DEFAULT_LIMITS.idle_timeout_minutes}`}
             onChange={(v, raw) => onChange(['limits', 'idle_timeout_minutes'], v, raw)}
           />
-          <NumberField
-            label="分派轮数上限 · default_assignment_max_turns"
-            value={
-              typeof limits.default_assignment_max_turns === 'number'
-                ? limits.default_assignment_max_turns
-                : undefined
-            }
-            min={1}
-            placeholder={`默认 ${DEFAULT_LIMITS.default_assignment_max_turns}`}
-            onChange={(v, raw) => onChange(['limits', 'default_assignment_max_turns'], v, raw)}
-          />
-          <NumberField
-            label="分派时长上限（分钟）· default_assignment_max_minutes"
-            value={
-              typeof limits.default_assignment_max_minutes === 'number'
-                ? limits.default_assignment_max_minutes
-                : undefined
-            }
-            min={1}
-            placeholder={`默认 ${DEFAULT_LIMITS.default_assignment_max_minutes}`}
-            onChange={(v, raw) => onChange(['limits', 'default_assignment_max_minutes'], v, raw)}
-          />
-          <NumberField
-            label="任务唤醒上限 · default_task_max_wakeups"
-            value={
-              typeof limits.default_task_max_wakeups === 'number'
-                ? limits.default_task_max_wakeups
-                : undefined
-            }
-            min={1}
-            placeholder={`默认 ${DEFAULT_LIMITS.default_task_max_wakeups}`}
-            onChange={(v, raw) => onChange(['limits', 'default_task_max_wakeups'], v, raw)}
-          />
-          <NumberField
-            label="任务分派上限 · default_task_max_assignments"
-            value={
-              typeof limits.default_task_max_assignments === 'number'
-                ? limits.default_task_max_assignments
-                : undefined
-            }
-            min={1}
-            placeholder={`默认 ${DEFAULT_LIMITS.default_task_max_assignments}`}
-            onChange={(v, raw) => onChange(['limits', 'default_task_max_assignments'], v, raw)}
-          />
-          <NumberField
-            label="失败分派上限 · default_task_max_failed"
-            value={
-              typeof limits.default_task_max_failed === 'number'
-                ? limits.default_task_max_failed
-                : undefined
-            }
-            min={1}
-            placeholder={`默认 ${DEFAULT_LIMITS.default_task_max_failed}`}
-            onChange={(v, raw) => onChange(['limits', 'default_task_max_failed'], v, raw)}
-          />
-          <NumberField
-            label="任务费用上限（美元）· default_task_max_cost_usd"
-            value={
-              typeof limits.default_task_max_cost_usd === 'number'
-                ? limits.default_task_max_cost_usd
-                : undefined
-            }
-            integer={false}
-            min={0}
-            placeholder="省略不设上限，如 5.0"
-            onChange={(v, raw) => onChange(['limits', 'default_task_max_cost_usd'], v, raw)}
-          />
+          {(['max_turns', 'max_cards'] as const).map(key => <NumberField key={key}
+            label={`${key === 'max_turns' ? '每次分派轮数上限' : '任务卡上限'} · ${key}`}
+            value={typeof limits[key] === 'number' ? limits[key] : undefined}
+            min={1} placeholder={`默认 ${DEFAULT_LIMITS[key]}`}
+            onChange={(v, raw) => onChange(['limits', key], v, raw)} />)}
+          <ToggleField label="按来源建议自动派发 · hint_dispatch"
+            checked={typeof limits.hint_dispatch === 'boolean' ? limits.hint_dispatch : DEFAULT_LIMITS.hint_dispatch}
+            explicit={Object.hasOwn(limits, 'hint_dispatch')}
+            help="开启后，手动驱动的任务也会自动派发有明确有效建议的委派请求。"
+            onChange={v => onChange(['limits', 'hint_dispatch'], v, tomlLiteral(v))}
+            onReset={() => onChange(['limits', 'hint_dispatch'], undefined, null)} />
         </div>
       </SectionCard>
 
