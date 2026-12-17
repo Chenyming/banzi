@@ -75,6 +75,7 @@ impl Error {
 
     pub fn to_rpc(&self) -> RpcError {
         let data = match self {
+            Error::FreshSessionRequired(_) => Some(serde_json::json!({"fresh_required":true})),
             Error::VersionMismatch { client, server } => {
                 Some(serde_json::json!({ "client": client, "server": server }))
             }

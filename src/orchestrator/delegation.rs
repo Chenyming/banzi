@@ -22,7 +22,7 @@ pub(super) fn has_open_assistance_on(conn: &Connection, assignment: &AssignmentI
 }
 
 /// 用户开启自动派发后，只按精确的成员 ID 处理。校验失败仍保留待派卡。
-fn suggested_assignment(
+pub(super) fn suggested_assignment(
     conn: &Connection,
     team: &crate::config::TeamConfig,
     req: &DelegationInfo,
@@ -61,6 +61,7 @@ fn suggested_assignment(
 
 fn read_request(row: &Row<'_>) -> rusqlite::Result<DelegationInfo> {
     Ok(DelegationInfo {
+        delivered: row.get("delivered")?,
         envelope: decode(row.get("envelope")?)?,
         id: DelegationId::from_seq(row.get("id")?),
         task: TaskId::from_seq(row.get("task_id")?),

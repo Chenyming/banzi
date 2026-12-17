@@ -354,6 +354,8 @@ impl Host {
             mode: spec.permission_mode.clone(),
             thinking: spec.thinking.clone(),
         };
+        // 新上下文的适配器可能不返回原生标识，不能回退到上一代。
+        let fresh = spec.resume.is_none();
         let mut session = adapter.start(spec, sender).await?;
         let mode_reason = session.effective_mode().and_then(|(mode, reason)| {
             settings.mode = Some(mode);
@@ -374,12 +376,13 @@ impl Host {
         }
         let generation = if let Some(store) = self.store.get() {
             store.conn().query_row(
-                "UPDATE sessions SET launch_signature=?,tool_schema=?,settings=?,mode_reason=?,generation=generation+1,closed_at=NULL WHERE id=? AND user_closed=0 RETURNING generation",
+                "UPDATE sessions SET launch_signature=?,tool_schema=?,settings=?,mode_reason=?,engine_session_id=CASE WHEN ? THEN NULL ELSE engine_session_id END,generation=generation+1,closed_at=NULL WHERE id=? AND user_closed=0 RETURNING generation",
                 rusqlite::params![
                     definition,
                     serde_json::to_string(&tools)?,
                     serde_json::to_string(&settings)?,
                     mode_reason,
+                    fresh,
                     crate::store::seq_of(request.session.as_str())
                 ],
                 |row| row.get::<_,i64>(0),

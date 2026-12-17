@@ -69,7 +69,34 @@ impl Orchestrator {
                 .filter(|i| i.task.as_ref() == Some(&task))
                 .collect()
         };
+        let template: Option<String> = self.store.conn().query_row(
+            "SELECT template FROM tasks WHERE id=?",
+            [id(task.as_str(), "t_")?],
+            |r| r.get(0),
+        )?;
+        let config = self.config.current();
+        let eligible_members = config
+            .team(&info.team)
+            .map(|team| {
+                let scope = template.as_deref().and_then(|n| team.template(n));
+                team.members
+                    .iter()
+                    .filter(|m| {
+                        m.role.is_none()
+                            && scope
+                                .is_none_or(|t| t.members.is_empty() || t.members.contains(&m.id))
+                    })
+                    .map(|m| m.id.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
         Ok(TaskTree {
+            eligible_members,
+            approvals: if matches!(caller, Caller::Superagent { .. }) {
+                vec![]
+            } else {
+                self.router.attention.task_approvals(&task)?
+            },
             board: self.board_plan(&task)?,
             deliveries: self.router.deliveries(&task)?,
             sessions: if matches!(caller, Caller::Superagent { .. }) {

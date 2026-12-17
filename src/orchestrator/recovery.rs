@@ -408,12 +408,19 @@ impl Orchestrator {
     pub async fn maintain(&self) -> Result<()> {
         let config = self.config.current();
         for instance in self.host.instances() {
+            let _launch = self.launching.lock().await;
+            if !self.host.is_running(&instance.session)
+                || self.has_pending_input(&instance.session)?
+            {
+                continue;
+            }
             let session = self.router.get_session(&instance.session)?;
             if session.turn != crate::router::TurnState::Idle {
                 continue;
             }
             let active = match (&session.task, &session.assignment) {
                 (Some(_), None) if session.role == crate::host::SessionRole::Direct => true,
+                (Some(_), None) if session.role == crate::host::SessionRole::Member => false,
                 (Some(t), None) => !self.task_info(t)?.state.is_terminal(),
                 (_, Some(a)) => !self.assignment_info(a)?.state.is_terminal(),
                 _ => false,

@@ -108,6 +108,7 @@ export interface Assignment {
 }
 
 export interface Delegation {
+  delivered: boolean
   envelope: { summary: string; brief: string; done_criteria?: string | null; refs: string[]; target_hint?: string; mode: 'assist' | 'handoff' }
   id: string
   requester: string
@@ -158,7 +159,13 @@ export interface BoardCard {
 }
 
 export interface TaskTree {
+  eligible_members: string[]
+  approvals: Attention[]
   board: {
+    paused: boolean
+    preparing: string[]
+    controls: {card:string; paused:boolean; released:boolean; brief:string|null; done_criteria:string|null; changed_at:string}[]
+    phases: {card:string; state:string; at:string}[]
     revision: number
     published: {card: BoardCard; version: number; curation_state?: string | null; curation_session?: string | null; assignment?: string; issue?: string; basis?: string}[]
     history: {card: BoardCard; version: number; curation_state?: string | null; curation_session?: string | null; assignment?: string}[]
@@ -194,7 +201,8 @@ export interface Session {
   task: string | null
   assignment: string | null
   role: 'direct' | 'superagent' | 'member'
-  status: 'active' | 'closed'
+  input_blocked?: string | null
+  status: 'active' | 'dormant' | 'closed'
   reopen_blocked: boolean
   mode_reason?: string | null
   driver: Driver | null

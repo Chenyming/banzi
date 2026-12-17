@@ -143,6 +143,7 @@ pub async fn dispatch(
                 | m::TASKS_SETTINGS
                 | m::TASKS_COMMIT_WORKTREE
                 | m::TASKS_UPDATE_CARD_BRIEF
+                | m::TASKS_CONTROL_CARD
                 | m::TASKS_ASSIGN
                 | m::TASKS_HAND_OVER
                 | m::TASKS_RECOVER
@@ -244,6 +245,7 @@ pub async fn dispatch(
 
         // ---- 编排(与 MCP 工具同名同参)----
         m::TASKS_UPDATE_CARD_BRIEF => json(orch.update_card_brief(me(), parse(params)?).await?),
+        m::TASKS_CONTROL_CARD => json(orch.control_card(me(), parse(params)?).await?),
         m::TASKS_ASSIGN => {
             if ["skills", "tools", "add_dirs", "workdir"]
                 .iter()
@@ -296,6 +298,10 @@ pub async fn dispatch(
             json(router.session_page(params.team.as_ref(), params.task.as_ref(), before, limit)?)
         }
         m::SESSIONS_CREATE => json(orch.create_session(me(), parse(params)?).await?),
+        m::SESSIONS_MODELS => {
+            let p: SessionRef = parse(params)?;
+            json(orch.session_models(&p.session).await?)
+        }
         m::SESSIONS_GET => {
             let params: SessionRef = parse(params)?;
             json(router.get_session(&params.session)?)
@@ -315,8 +321,14 @@ pub async fn dispatch(
         m::SESSIONS_PROMPT => {
             let params: SessionsPromptParams = parse(params)?;
             json(
-                orch.user_prompt(me(), params.session, params.content)
-                    .await?,
+                orch.prompt_with_context(
+                    me(),
+                    params.session,
+                    params.content,
+                    params.allow_fresh,
+                    params.expected_assignment,
+                )
+                .await?,
             )
         }
         m::SESSIONS_CANCEL => {

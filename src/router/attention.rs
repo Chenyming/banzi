@@ -463,6 +463,18 @@ impl Attention {
             .map(|(seq, kind, item)| Ok((seq, kind, serde_json::from_str(&item)?)))
             .collect()
     }
+    pub(crate) fn task_approvals(&self, task: &TaskId) -> Result<Vec<AttentionItem>> {
+        let conn = self.store.conn();
+        let mut stmt = conn.prepare(
+            "SELECT id FROM attention WHERE task_id=? AND kind='permission' ORDER BY id",
+        )?;
+        let ids = stmt
+            .query_map([seq_of(task.as_str())], |r| r.get::<_, i64>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        ids.into_iter()
+            .map(|id| Self::read(&conn, &AttentionId::from_seq(id)))
+            .collect()
+    }
     pub fn open_items(&self) -> Result<Vec<AttentionItem>> {
         let conn = self.store.conn();
         let mut stmt =

@@ -1,3 +1,4 @@
+import { RpcError } from '../protocol/connection'
 import { Command, ProcessBlock, ProcessText, TurnActivity } from './activity'
 import { turnActivity } from '../protocol/transcript'
 import { Mailbox } from './delivery'
@@ -125,7 +126,7 @@ const EventRow = memo(function EventRow({ row, identity, thinking, current, cwd,
         {event.result != null && <details className="detail"><summary>结构化结果</summary><pre className="payload">{display(event.result)}</pre></details>}
       </div>
     case 'delivery_state_changed':
-      return <details className="detail"><summary>投递 {event.delivery_id} <Status state={event.state} /></summary><p>{event.preview}</p><small>代次 {event.generation} · {event.turn_id} {event.reason}</small></details>
+      return <details className="detail"><summary>消息送达 <Status state={event.state} /></summary><p>{event.preview}</p><small>{event.reason}</small></details>
     case 'delegate_envelope_updated':
       return <div className="event-card stack">
         <span className="row"><strong>委派请求</strong><code>{event.kind === "handoff" ? "独立移交" : "请求协助"}</code><Status state={event.status} /></span>
@@ -217,6 +218,37 @@ export const SessionPanel = memo(function SessionPanel({ id, title, assignment, 
   const pinned = useRef(true)
   const restored = useRef(false)
   const anchor = useRef<{ key: string; offset: number } | undefined>(undefined)
+  const [fresh, setFresh] = useState<string>()
+  const [sending, setSending] = useState(false)
+  type Catalog = { supported: boolean; models: {id:string; label?:string; thinking_levels?:string[]}[]; set_model:boolean; set_thinking:boolean }
+  const [catalog, setCatalog] = useState<Catalog>()
+  // 工作区会保留折叠和隐藏的会话，首次可见时才请求适配器。
+  const panel = useRef<HTMLElement>(null)
+  const [seen, setSeen] = useState(false)
+  useEffect(() => {
+    if (collapsed || seen || !panel.current) return
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) setSeen(true)
+    })
+    observer.observe(panel.current)
+    return () => observer.disconnect()
+  }, [collapsed, seen])
+  const [catalogError, setCatalogError] = useState('')
+  const currentModel = info?.settings.model
+  const levels = catalog?.models.find(m => m.id === currentModel)?.thinking_levels ?? []
+  const invalidLevel = !!info?.capabilities?.set_thinking && !!info?.settings.thinking && !!levels.length && !levels.includes(info.settings.thinking)
+  useEffect(() => {
+    setCatalog(undefined)
+    setCatalogError('')
+    if (!seen || !connected || !info || info.status === 'closed') return
+    let current = true
+    void rpc<Catalog>('sessions/models', { session: id }).then(data => {
+      if (!current) return
+      setCatalog(data)
+      if (!data.supported || !data.models.length) setCatalogError(data.supported ? '没有可用模型' : '适配器不支持枚举模型')
+    }, error => { if (current) setCatalogError(explain(error)) })
+    return () => { current = false }
+  }, [connected, id, info?.status, serverId, seen])
   const modelChoices = useRef<Record<string, Set<string>>>({})
 
   useEffect(() => openResource(`session:${id}`), [id])
@@ -308,13 +340,16 @@ export const SessionPanel = memo(function SessionPanel({ id, title, assignment, 
     } catch (error) { anchor.current = undefined; toast.error(explain(error)) } finally { setPaging(false) }
   }
 
-  const available = !!info && info.status !== 'closed' && (info.role === 'direct' || (task && !task.ended_at && (!!info.capabilities || !!assignment && !terminalAssignment(assignment.state))))
-  async function send() {
-    if (!draft.trim() || busy || !connected || !available) return
+  const available = !!info && !info.input_blocked && info.status !== 'closed' && (info.role === 'direct' || (task && !task.ended_at && (info.status === 'dormant' || !!info.capabilities || !!assignment && !terminalAssignment(assignment.state))))
+  async function send(allowFresh = false) {
+    if (!draft.trim() || busy || !connected || !available || invalidLevel) return
     const text = draft
     setBusy(true)
+    setSending(true)
+    setFresh(undefined)
     try {
-      await rpc('sessions/prompt', { session: id, content: [{ type: 'text', text }] })
+      const expected = info?.role === 'member' ? (assignment && !terminalAssignment(assignment.state) ? assignment.id : '') : undefined
+      await rpc('sessions/prompt', { session: id, content: [{ type: 'text', text }], allow_fresh: allowFresh, expected_assignment: expected })
       setDraft(current => {
         if (current !== text) return current
         saveDraft(draftKey, '')
@@ -323,7 +358,10 @@ export const SessionPanel = memo(function SessionPanel({ id, title, assignment, 
       if (turn !== 'idle') toast.success('消息已提交，等待下一轮')
       pinned.current = true
       end()
-    } catch (error) { toast.error(explain(error)) } finally { setBusy(false) }
+    } catch (error) {
+      if (error instanceof RpcError && (error.data as {fresh_required?:boolean})?.fresh_required) setFresh(error.message)
+      else toast.error(explain(error))
+    } finally { setBusy(false); setSending(false) }
   }
 
   async function control(method: string, params: object = {}, update = true) {
@@ -347,15 +385,18 @@ export const SessionPanel = memo(function SessionPanel({ id, title, assignment, 
 
   function setting(k: keyof Settings) {
     const current = info?.settings[k]
-    if (info?.capabilities?.[`set_${k}`]) {
+    if (k !== 'mode') {
+      const options = k === 'model' ? (catalog?.models ?? []).map(m => ({value:m.id, label:m.label || m.id})) : levels.map(value => ({value, label:value}))
+      const unsupported = !options.length
+      if (current && !options.some(o => o.value === current) && !(k === 'thinking' && invalidLevel)) options.unshift({value:current, label:current})
+      const disabled = !connected || busy || info?.turn !== 'idle' || !info?.capabilities?.[`set_${k}`] || unsupported || !catalog?.[`set_${k}`]
+      return <span key={k} title={catalogError || (unsupported ? '暂无可选项' : settingsLabels[k])}>
+        <Picker label={settingsLabels[k]} value={k === 'thinking' && invalidLevel ? '' : current ?? ''} options={options}
+          disabled={disabled} change={value => void persistSetting(k, value)} />
+      </span>
+    }
+    if (info?.capabilities?.set_mode) {
       const disabled = !connected || busy
-      if (k === 'model' || k === 'thinking') {
-        return <Button key={k} disabled={disabled || info.turn !== 'idle'} aria-label={`修改${settingsLabels[k]}`}
-          title={info.turn === 'idle' ? '对本会话的下一轮生效' : '等待当前轮次结束后修改'}
-          onClick={() => { setEditSetting(k); setValue(current ?? '') }}>
-          {settingsLabels[k]} · {current || '引擎默认'}
-        </Button>
-      }
       const choices = [...new Set([...(current ? [current] : []), ...(modelChoices.current[k] ?? [])])]
       return <Picker key={k} label={settingsLabels[k]} value={current ?? ''} disabled={disabled}
         options={[...choices.map(value => ({ value, label: value })), { value: '__custom__', label: `输入${settingsLabels[k]}…` }]}
@@ -369,7 +410,7 @@ export const SessionPanel = memo(function SessionPanel({ id, title, assignment, 
 
   const turn = info?.turn ?? 'idle'
   const pendingInput = attention.find(item => !item.resolution && (item.kind === 'permission' || item.kind === 'question'))
-  const waiting = pendingInput && (pendingInput.kind === 'permission' ? '等待授权' : '等待回答')
+  const waiting = pendingInput && (pendingInput.kind === 'permission' ? '等待审批' : '等待回答')
   const activity = useMemo(() => view?.stream && info?.status !== 'closed' ? turnActivity(view.stream, turn, waiting) : undefined,
     [view?.stream, turn, waiting, info?.status])
   const used = view?.stream.turnUsage?.context_used ?? view?.stream.totalUsage?.context_used
@@ -381,11 +422,11 @@ export const SessionPanel = memo(function SessionPanel({ id, title, assignment, 
   const name = title ?? info?.title ?? id
   const superagent = info?.role === 'superagent' || title === 'superagent'
 
-  return <section className={`card session-panel ${collapsed ? 'collapsed-session' : ''}`} aria-label={`${name} 会话`}>
+  return <section ref={panel} className={`card session-panel ${collapsed ? 'collapsed-session' : ''}`} aria-label={`${name} 会话`}>
     <div className="session-head stack">
       <div className="row spread min-zero">
         <div className="row min-zero">{toggle ? <IconButton label={collapsed ? "展开会话" : "折叠会话"} aria-expanded={!collapsed} onClick={toggle}><ChevronDown size={15} className={collapsed ? "collapsed-chevron" : undefined} /></IconButton> : <Bot size={18} />}<h2 className="ellipsis" title={name}>{name}</h2>
-          {info && <Status state={info.status === 'closed' ? 'closed' : superagent && turn === 'idle' && info.capabilities ? 'online' : turn} />}</div>
+          {info && <Status state={info.status !== 'active' ? info.status : superagent && turn === 'idle' && info.capabilities ? 'online' : turn} />}</div>
         <div className="row">
           <span tabIndex={0} className="usage-ring" style={{ '--usage-share': `${Math.min(percent ?? 0, 100)}%` } as React.CSSProperties}
             aria-label={percent === undefined ? '暂无上下文统计' : `上下文窗口占用 ${percent}%`}>
@@ -435,24 +476,32 @@ export const SessionPanel = memo(function SessionPanel({ id, title, assignment, 
       </div> : activity || busy ? null : <Blank>{view?.loaded ? (info?.status === 'closed' ? '这段会话已关闭。' : '发送消息即可开始对话。') : error ? '会话暂不可用。' : '正在加载会话…'}</Blank>}
     </div>
     {jump && <Button className="jump-bottom" onClick={() => { pinned.current = true; end() }}><ChevronDown size={14} />最新消息</Button>}
-    <TurnActivity activity={activity} connected={connected} sending={busy} />
+    <TurnActivity activity={activity} connected={connected} sending={sending} waking={sending && info?.status === 'dormant'} />
     <Problem message={view?.turnNotice?.error} />
+    {fresh && <Modal title="无法恢复原上下文" close={() => setFresh(undefined)}>
+      <p>{fresh}</p><p>原有历史和工作树保留。新上下文不会继承此前的对话。</p>
+      <div className="row actions"><Button onClick={() => setFresh(undefined)}>取消</Button>
+      <Button variant="primary" onClick={() => void send(true)}>使用新上下文发送</Button></div>
+    </Modal>}
     <form className="composer" onSubmit={event => { event.preventDefault(); void send() }}>
-      <textarea value={draft} rows={2} disabled={!available && !!info} aria-label={`发消息给 ${name}`} placeholder={available || !info ? '输入消息…' : '会话当前为只读'}
+      {info?.role === 'member' && available && (!assignment || terminalAssignment(assignment.state)) && <small className="muted">{info.status === 'dormant' ? '发送后自动唤醒 · ' : ''}可修改当前工作树，不会自动建卡</small>}
+      {invalidLevel && <small className="warning">请选择当前模型支持的思考强度</small>}
+      {catalogError && <small className="muted">{catalogError}</small>}
+      <textarea value={draft} rows={2} disabled={!available && !!info} aria-label={`发消息给 ${name}`} placeholder={available || !info ? '输入消息…' : info?.input_blocked || '会话当前为只读'}
         onChange={event => { setDraft(event.target.value); saveDraft(draftKey, event.target.value) }}
         onKeyDown={event => {
-          if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.nativeEvent.isComposing) {
+          if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
             event.preventDefault()
             void send()
           }
         }} />
       <div className="composer-footer row spread wrap">
-        <div className="row wrap settings">{info?.mode_reason && <small className="muted" title={info.mode_reason}>{info.mode_reason}</small>}{(['model', 'mode', 'thinking'] as const).map(setting)}</div>
+        <div className="row wrap settings">{info?.mode_reason && <small className="muted" title={info.mode_reason}>{info.mode_reason}</small>}{(['model', 'thinking', 'mode'] as const).map(setting)}</div>
         <div className="row wrap composer-actions">
           {(cost != null || total != null) && <span className="mono small muted" title="本轮 / 累计费用">{cost != null && dollars(cost)}{cost != null && total != null && ' / '}{total != null && dollars(total)}</span>}
           {turn !== 'idle' && (info?.capabilities?.cancel || info?.capabilities?.resume) &&
             <IconButton label="停止当前轮次" variant="outline" disabled={!connected} onClick={() => void control('sessions/cancel', {}, false)}><Square size={14} /></IconButton>}
-          <Button variant="primary" type="submit" disabled={!connected || !available || !draft.trim() || busy} title="⌘/Ctrl + Enter">
+          <Button variant="primary" type="submit" disabled={!connected || !available || !draft.trim() || busy || invalidLevel} title="Enter 发送，Shift + Enter 换行">
             <Send size={15} />{busy ? '发送中…' : turn === 'idle' ? '发送' : '排队发送'}
           </Button>
         </div>
@@ -494,6 +543,7 @@ export function Agents({ tree, selected, select, actions, sidebar, divider, tool
   const names = [...new Set([
     'superagent',
     ...latest.keys(),
+    ...tree.eligible_members,
     ...assignments.map(a => a.member),
   ])]
   return <div className="workspace-agents" data-sidebar={sidebar}>
@@ -507,7 +557,7 @@ export function Agents({ tree, selected, select, actions, sidebar, divider, tool
         return <Button key={name} variant="ghost" aria-current={chosen?.member === name || selected === name} onClick={() => select(info?.id ?? name)}>
           <span className={`agent-dot ${info?.turn === 'running' ? 'live' : ''}`} />
           <span className="ellipsis">{name}</span>
-          <small className="right">{attention ? `${attention} 待处理` : info ? info.turn === 'idle' ? '空闲' : info.turn === 'running' ? '执行中' : '等待应答' : '待启动'}</small>
+          <small className="right">{attention ? `${attention} 待处理` : info?.status === 'dormant' ? '休眠' : info?.status === 'closed' ? '已关闭' : info ? info.turn === 'idle' ? '空闲' : info.turn === 'running' ? '执行中' : '等待应答' : '待启动'}</small>
         </Button>
       })}
     </nav>}
@@ -531,8 +581,8 @@ export function Agents({ tree, selected, select, actions, sidebar, divider, tool
                 toggle={selected ? undefined : () => setFold(old => ({ ...old, [name]: !collapsed }))}
                 focus={() => select(selected ? undefined : info.id)}
                 onReopen={info.id === active?.id ? select : undefined} />
-              {!!selected && <Mailbox task={task.id} deliveries={tree.deliveries.filter(d => d.session_id === info.id)} />}
-            </> : <div className="card padded row spread"><strong>{name}</strong><small>等待会话启动</small></div>}
+              {!!selected && <Mailbox recipient={name} task={task.id} deliveries={tree.deliveries.filter(d => d.session_id === info.id)} />}
+            </> : <div className="card padded row spread"><strong>{name}</strong><small>首次派发任务后可对话</small></div>}
           </div>
         })}
       </div>

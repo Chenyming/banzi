@@ -513,12 +513,18 @@ impl Orchestrator {
             });
             return Ok(());
         }
-        if info.role == SessionRole::Member
-            && let Some(aid) = &info.assignment
-        {
-            let a = self.assignment_info(aid)?;
-            let cwd = self.assignment_cwd(&a)?;
-            let policy = match a.mode.unwrap_or(crate::config::WriteMode::Read) {
+        if info.role == SessionRole::Member {
+            let a = info
+                .assignment
+                .as_ref()
+                .map(|aid| self.assignment_info(aid))
+                .transpose()?;
+            let mode = a
+                .as_ref()
+                .and_then(|a| a.mode)
+                .unwrap_or(crate::config::WriteMode::Worktree);
+            let cwd = &info.cwd;
+            let policy = match mode {
                 crate::config::WriteMode::Read => &config.global.policies.read,
                 crate::config::WriteMode::Worktree => &config.global.policies.worktree,
                 crate::config::WriteMode::Direct => &config.global.policies.direct,
@@ -526,23 +532,23 @@ impl Orchestrator {
             let context = policy::PolicyContext {
                 policy,
                 member,
-                workdir: &cwd,
+                workdir: cwd,
                 writable_dirs: &writable_dirs,
-                commands: a.workdir.as_ref().and_then(|n| team.commands_for(n)),
+                commands: team.commands_for(crate::config::MANAGED_REPO),
             };
             let category = policy::classify(&request.action, &context);
             let command = match &request.action {
                 ToolAction::Execute { command } => Some(command.as_str()),
                 _ => None,
             };
-            if a.mode == Some(crate::config::WriteMode::Read)
+            if mode == crate::config::WriteMode::Read
                 && command.is_some()
                 && category != policy::Category::Read
             {
                 let reason = "只读成员不能执行写入命令".to_string();
                 let mut event = BusinessEvent::new(EventKind::PermissionDecided, Actor::System);
                 event.task = info.task.clone();
-                event.assignment = Some(aid.clone());
+                event.assignment = info.assignment.clone();
                 event.session = Some(session.clone());
                 event.team = Some(info.team.clone());
                 event.data =
@@ -556,7 +562,7 @@ impl Orchestrator {
             if policy::decide(&category, command, &context) == policy::Decision::Allow {
                 let mut event = BusinessEvent::new(EventKind::PermissionDecided, Actor::System);
                 event.task = info.task.clone();
-                event.assignment = Some(aid.clone());
+                event.assignment = info.assignment.clone();
                 event.session = Some(session.clone());
                 event.team = Some(info.team.clone());
                 event.data =

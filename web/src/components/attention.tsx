@@ -44,6 +44,7 @@ export function AttentionCard({ item, actions, inline = false }: { item: Attenti
   const connected = useData(s => s.connection.phase === 'ready')
   const [kind, Icon, tone] = attentionKinds[item.kind] ?? [item.kind, AlertTriangle, 'warning']
   const payload = item.payload ?? {}
+  const taskTitle=useData(s=>item.task && (s.tasks[item.task] ?? s.board?.running.find(t=>t.task.id===item.task))?.task.title)
   const member = useData(s => {
     const tree = item.task && (s.tasks[item.task] ?? s.board?.running.find(t => t.task.id === item.task))
     const assignment = item.assignment ?? payload.assignment
@@ -121,7 +122,7 @@ export function AttentionCard({ item, actions, inline = false }: { item: Attenti
     <button type="button" className="attention-header" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
       <span className="attention-icon"><Icon size={17} /></span>
       <span className="attention-main">
-        <span className="attention-context mono">{item.team ?? '全局'}{item.task && ` / ${item.task}`}{item.assignment && ` / ${item.assignment}`}{member && ` / ${member}`}</span>
+        <span className="attention-context mono">{item.team ?? '全局'}{taskTitle && ' / '+taskTitle}{member && ` / ${member}`}</span>
         <strong>{item.title}</strong>
         {typeof command === 'string' && !expanded && <code className="ellipsis">{command}</code>}
       </span>

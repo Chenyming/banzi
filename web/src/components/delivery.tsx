@@ -4,7 +4,7 @@ import type { Delivery } from '../protocol/types'
 import { reloadResource, rpc, useData } from '../store'
 import { Button, explain, Status } from './ui'
 
-export function Mailbox({ task, deliveries }: { task: string; deliveries: Delivery[] }) {
+export function Mailbox({ task, deliveries, recipient }: { task: string; deliveries: Delivery[]; recipient?:string }) {
   const ready = useData(s => s.connection.phase === 'ready')
   const [selected, select] = useState('')
   const [reason, setReason] = useState('')
@@ -21,11 +21,10 @@ export function Mailbox({ task, deliveries }: { task: string; deliveries: Delive
       setReason('')
     } catch (error) { toast.error(explain(error)) } finally { setBusy(false) }
   }
-  return <details className="detail"><summary>信箱 · {deliveries.length} 条 <Status state={latest.state} />
+  return <details className="detail"><summary>消息送达 {recipient && '· '+recipient} · {deliveries.length} 条 <Status state={latest.state} />
     {uncertain.length > 0 && <small> {uncertain.length} 条待核查</small>}</summary>
     {[...deliveries].reverse().map(item => <div className="stack mailbox-entry" key={item.delivery_id}>
-      <div className="row wrap"><code>{item.delivery_id}</code><Status state={item.state} />
-        <small>代次 {item.generation} · {item.turn_id ?? '尚未发送'}</small></div>
+      <div className="row wrap"><Status state={item.state} /></div>
       {item.preview && <p>{item.preview}</p>}
       {item.reason && <small>{item.reason}</small>}
       {(item.state === 'uncertain' || item.retry_allowed) && (selected !== item.delivery_id

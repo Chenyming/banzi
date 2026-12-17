@@ -35,7 +35,7 @@ export function TaskRow({ task, tree, open, openAgent }: {
 }) {
   return <div className="task-list-item">
     <button type="button" className="task-list-button" onClick={open}>
-      <div className="min-zero"><span className="mono muted small">{task.id}</span><strong>{task.title}</strong></div>
+      <div className="min-zero"><strong>{task.title}</strong></div>
       <div className="row wrap right"><Status state={task.state === 'new' && task.wait_reason === 'queued' ? 'queued' : task.state} />
         <code className="muted small">{elapsed(task.created_at, task.ended_at)} · {dollars(task.cost_usd)}</code><ChevronRight size={15} /></div>
     </button>

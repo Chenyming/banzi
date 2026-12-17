@@ -398,15 +398,19 @@ pub fn prepare_runtime_home(
     global: &GlobalConfig,
     spec: &SessionSpec,
 ) -> Result<()> {
-    let auth = match adapter.kind() {
-        AdapterKind::CodexAppServer => crate::paths::expand_tilde(&global.auth.codex_home),
-        AdapterKind::ClaudeHeadless => crate::paths::expand_tilde(&global.auth.claude_home),
-        _ => PathBuf::new(),
-    };
+    let auth = auth_home(adapter, global);
     adapter.prepare_home(&HomeSpec {
         home: spec.home.clone(),
         auth_home: auth,
         isolate_native_memory: global.memory.isolate_native,
         skill_dirs: spec.skills.dirs.clone(),
     })
+}
+
+pub fn auth_home(adapter: &dyn EngineAdapter, global: &GlobalConfig) -> PathBuf {
+    match adapter.kind() {
+        AdapterKind::CodexAppServer => crate::paths::expand_tilde(&global.auth.codex_home),
+        AdapterKind::ClaudeHeadless => crate::paths::expand_tilde(&global.auth.claude_home),
+        _ => PathBuf::new(),
+    }
 }

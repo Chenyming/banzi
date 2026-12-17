@@ -350,6 +350,9 @@ impl Orchestrator {
             } else {
                 Vec::new()
             };
+            if let Some(task) = &event.task {
+                super::board::record_phases(&tx, id(task.as_str(), "t_")?)?;
+            }
             let mut seq = Store::append_event_on(&tx, &event)?;
             for extra in following {
                 seq = Store::append_event_on(&tx, &extra)?;

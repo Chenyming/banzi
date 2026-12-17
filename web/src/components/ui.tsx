@@ -69,12 +69,14 @@ export function Modal({ title, description, close, children, sheet = false, wide
 }
 
 const statuses: Record<string, [string, string, string]> = {
-  running: ['●', '运行中', 'brand'], closed: ['○', '已关闭', 'muted'],
+  paused: ['Ⅱ','已暂停','warning'], preparing: ['◌','启动中','brand'], dormant: ['◯','休眠','muted'],
+  unstarted: ['○','未启动','muted'], approval: ['◷','待审批','warning'],
+  running: ['●', '执行中', 'brand'], closed: ['○', '已关闭', 'muted'],
   waiting: ['◐', '等待中', 'muted'], waiting_for_input: ['⚠', '等待应答', 'warning'],
   blocked: ['?', '受阻', 'warning'], waiting_for_me: ['⏸', '等待处理', 'warning'],
   awaiting_dispatch: ['◐', '待分派', 'warning'],
   new: ['○', '新建', 'muted'], queued: ['○', '排队中', 'muted'], pending: ['○', '待处理', 'warning'],
-  idle: ['◐', '待命', 'muted'], accepted: ['◐', '已受理', 'muted'], assigned: ['●', '已分派', 'brand'],
+  idle: ['◐', '空闲', 'muted'], accepted: ['◐', '已受理', 'muted'], assigned: ['●', '已分派', 'brand'],
   dispatched: ['●', '已分派', 'brand'], in_progress: ['●', '进行中', 'brand'], progress: ['●', '进展', 'brand'],
   done: ['✓', '已完成', 'success'], completed: ['✓', '已完成', 'success'],
   failed: ['✕', '失败', 'danger'], error: ['✕', '异常', 'danger'],
@@ -88,6 +90,8 @@ const statuses: Record<string, [string, string, string]> = {
   uncertain: ['?', '待核查','warning'], fenced: ['×','已失效','muted'],
   online: ['●', '在线待命', 'success'], ok: ['✓', '配置正常', 'success'],
 }
+
+export function statusLabel(state: string) { return statuses[state]?.[1] ?? state }
 
 export function Status({ state, compact = false }: { state: string; compact?: boolean }) {
   const [symbol, label, tone] = statuses[state] ?? ['◦', state, 'muted']

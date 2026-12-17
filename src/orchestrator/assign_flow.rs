@@ -145,6 +145,15 @@ impl Orchestrator {
                 ));
             }
         }
+        if let Some(req) = &request
+            && (!matches!(caller, Caller::Me { .. }) || p.brief == req.envelope.brief)
+        {
+            let override_input=self.store.conn().query_row("SELECT brief,criteria FROM card_controls WHERE task_id=? AND card=? AND brief IS NOT NULL",params![id(task.id.as_str(),"t_")?,req.id.as_str()],|r|Ok((r.get::<_,String>(0)?,r.get::<_,Option<String>>(1)?))).optional()?;
+            if let Some((brief, criteria)) = override_input {
+                p.brief = brief;
+                p.done_criteria = Some(criteria.unwrap_or_default());
+            }
+        }
         let user_queue = matches!(caller, Caller::Me { .. });
         if !(task.state.accepts_assignments() || user_queue && task.recovery_pending) {
             return Err(Error::InvalidState("任务当前不接受分派".into()));
@@ -458,6 +467,15 @@ impl Orchestrator {
         let member = team
             .member(a.member.as_str())
             .ok_or_else(|| Error::Config("成员已从配置删除".into()))?;
+        if member.role.is_some() {
+            return Err(Error::Denied("整理岗位不能执行普通任务卡".into()));
+        }
+        check_template(
+            &self.store.conn(),
+            id(task.id.as_str(), "t_")?,
+            team,
+            &a.member,
+        )?;
         let p = self.assignment_params(&a.id)?;
         let task_dir = self.dirs.task(&task.team, &task.id);
         if let Some(request) = &p.request {
@@ -530,10 +548,37 @@ impl Orchestrator {
             return self.queue_reason(a, "等待该成员结束当前分派");
         }
         if let Some(session) = &reuse
-            && self.router.turn_state(session) != TurnState::Idle
+            && (self.router.turn_state(session) != TurnState::Idle
+                || self.has_pending_input(session)?)
         {
             waits.assignment(a, "turn_active");
             return self.queue_reason(a, "等待原会话本轮结束");
+        }
+        // 工作树准备也占用成员。异步准备返回后再次调度时沿用同一阶段。
+        let aid = id(a.id.as_str(), "a_")?;
+        let tid = id(task.id.as_str(), "t_")?;
+        let preparing: bool = self.store.conn().query_row(
+            "SELECT preparing FROM assignments WHERE id=?",
+            [aid],
+            |r| r.get(0),
+        )?;
+        if !preparing {
+            let event = self.event(
+                &Caller::System,
+                task,
+                Some(a.id.clone()),
+                EK::BoardChanged,
+                json!({"action":"preparing"}),
+            );
+            self.mutate(event, |tx| {
+                if !board::may_start(tx, tid, aid)? || tx.execute(
+                    "UPDATE assignments SET preparing=1 WHERE id=? AND state='queued' AND NOT preparing",
+                    [aid],
+                )? != 1 {
+                    return Err(Error::InvalidState("任务卡启动条件已变化".into()));
+                }
+                Ok(())
+            })?;
         }
         let instance = InstanceId {
             member: a.member.clone(),
@@ -810,6 +855,10 @@ impl Orchestrator {
             }
         }
         if let Some(request) = &request {
+            let mut effective = request.clone();
+            effective.envelope.brief = p.brief.clone();
+            effective.envelope.done_criteria = p.done_criteria.clone();
+            let request = &effective;
             text.push_str(&format!(
                 "\n委派交接 {}：{}。用 report_task 上报并填写 request_id={}。",
                 request.id,

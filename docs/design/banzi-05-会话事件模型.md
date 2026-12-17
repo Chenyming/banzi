@@ -42,6 +42,8 @@
 | `assignment` | string | 否 | 关联的分派 ID；非任务直接对话省略 |
 | `event` | object | 是 | 带 `type` 判别标签的事件载荷（见第 3 节） |
 
+**任务内用户对话（R-TASK-25，客户端 v28）。** 有活动分派时，用户插话沿用该分派的 `assignment`。没有活动分派时，消息、工具、审批和用量事件保留任务与会话归属，省略 `assignment`。以接收消息时确定的归属贯穿整个轮次，包括迟到事件和历史回放。不得根据会话最近的卡片补全，也不生成分派说明或成员报告。恢复原生上下文或经用户确认切换上下文后，原 banzi 会话的 `session` 不变，`seq` 继续递增。
+
 ## 3. 事件类型全集
 
 按语义分为 5 组，使用 `type` 字段作为判别标签（tagged union）。
@@ -89,14 +91,14 @@
 
 ### 3.5 任务看板与投递事件
 
-下表对应客户端协议 v27。按请求 ID 更新委派状态，按分派 ID 关联执行说明和报告。会话中的状态通知与送回来源会话的结果消息分别记录。当前接口见[API 文档](../api/README.md)。
+下表对应客户端协议 v28。按请求 ID 更新委派状态，按分派 ID 关联执行说明和报告。会话中的状态通知与送回来源会话的结果消息分别记录。当前接口见[API 文档](../api/README.md)。
 
 | `type` | 产生方 | 字段 | 说明 |
 |---|---|---|---|
 | `assignment_brief` | daemon | `assignment_id`: string、`brief`: string、`criteria?`: string、`workdir`: string、`continue_of?`: string | 成员会话开头注入的分派说明卡片（已移除 `plan_path`） |
 | `member_report` | daemon | `assignment_id`: string、`request_id?`: string、`generation`: uint64、`status`: `progress` \| `blocked` \| `done` \| `failed`、`summary`: string、`result?`: any、`artifacts?`: string[] | 成员调用统一 `report_task` 工具并通过强校验（`request_id` 归属、`generation` 围栏与本次分派的交付路径）后生成的结构化结果卡片 |
 | `delegate_envelope_updated` | daemon | `request_id`: string、`from_member`: string、`from_assignment`: string、`kind`: `assist` 或 `handoff`、`summary?`: string、`status`: `open` \| `awaiting_dispatch` \| `dispatched` \| `completed` \| `failed` \| `cancelled` \| `interrupted`、`executor_member?`: string、`executor_assignment?`: string、`refs?`: string[]、`artifacts?`: string[]、`log_path?`: string | 成员调用统一 `request_delegate` 生成委派信封。事件的 `kind` 取请求中的 `mode`。状态变化显示来源、执行成员与结果摘要 |
-| `delivery_state_changed` | daemon | `delivery_id`: string、`session_id`: string、`assignment_id?`: string、`generation`: uint64、`turn_id?`: string、`state`: `pending` \| `queued` \| `in_flight` \| `acknowledged` \| `uncertain` \| `fenced`、`reason?`: string | 与账本同事务提交。进入 `in_flight` 起必须携带目标 `turn_id`；人工核查结论写入 `reason`。客户端按投递 ID 展示当前状态 |
+| `delivery_state_changed` | daemon | `delivery_id`: string、`session_id`: string、`assignment_id?`: string、`generation`: uint64、`turn_id?`: string、`state`: `pending` \| `queued` \| `in_flight` \| `acknowledged` \| `uncertain` \| `fenced`、`reason?`: string | 与账本同事务提交。进入 `in_flight` 起必须携带目标 `turn_id`；人工核查结论写入 `reason`。客户端按投递 ID 关联事件。Web 展示接收者和送达状态，隐藏内部编号和代次，保留人工核查入口 |
 
 ## 4. 适配器产出边界
 

@@ -225,6 +225,9 @@ impl Orchestrator {
                 || a.branch.is_none()
                 || a.task != task.id
                 || a.mode != Some(WriteMode::Worktree)
+                || a.session
+                    .as_ref()
+                    .is_some_and(|s| self.router.turn_state(s) != crate::router::TurnState::Idle)
                 || !a.state.is_terminal()
                 || rows
                     .iter()

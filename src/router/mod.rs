@@ -44,10 +44,12 @@ pub struct SessionInfo {
     pub team: TeamId,
     pub member: MemberId,
     pub status: SessionStatus,
+    #[serde(default)]
+    pub input_blocked: Option<String>,
     pub reopen_blocked: bool,
     pub mode_reason: Option<String>,
     pub task: Option<TaskId>,
-    /// 当前(或最近一次)服务的分派。
+    /// 轮次绑定或当前活动分派。
     pub assignment: Option<AssignmentId>,
     pub role: SessionRole,
     /// 所属任务的驱动方;直接对话为 None。字符串取值见 `orchestrator::task::Driver`。
@@ -72,6 +74,7 @@ pub struct SessionInfo {
 #[serde(rename_all = "snake_case")]
 pub enum SessionStatus {
     Active,
+    Dormant,
     Closed,
 }
 
@@ -240,9 +243,13 @@ impl Router {
         let mut stmt = conn.prepare(
             "SELECT s.id,s.team,s.member,CASE WHEN s.role='direct' AND s.task_id IS NULL THEN s.user_closed ELSE s.closed_at IS NOT NULL END,s.task_id,s.role,s.taken_over,s.title,
                     s.created_at,s.updated_at,s.activity,s.turn,s.last_seq,t.driver,
-                    (SELECT id FROM assignments WHERE session_id=s.id ORDER BY id DESC LIMIT 1),
+                    (SELECT assignment_id FROM session_binding WHERE id=s.id),
                     s.cwd,s.settings,(s.turn<>'idle'
-                        OR s.role='member'),s.mode_reason
+                        OR s.role='member'),s.mode_reason,
+                    (s.role='member' AND t.ended_at IS NULL AND s.user_closed=0 AND EXISTS(
+                       SELECT 1 FROM assignments a WHERE a.session_id=s.id AND a.branch IS NOT NULL AND a.started_at IS NOT NULL)),
+                    (s.role='member' AND t.ended_at IS NOT NULL),
+                    EXISTS(SELECT 1 FROM assignments a JOIN current_interruptions i ON i.assignment_id=a.id WHERE a.session_id=s.id)
              FROM sessions s LEFT JOIN tasks t ON t.id=s.task_id
              WHERE (?1 IS NULL OR s.team=?1) AND (?2 IS NULL OR s.task_id=?2)
                AND s.id BETWEEN ?3 AND ?4 ORDER BY s.id DESC LIMIT ?5",
@@ -257,12 +264,24 @@ impl Router {
         let mut sessions = Vec::new();
         while let Some(row) = rows.next()? {
             let id = SessionId::from_seq(row.get(0)?);
+            let dormant = row.get::<_, bool>(19)? && !self.host.is_running(&id);
             sessions.push(SessionInfo {
                 capabilities: self.host.running_capabilities(&id),
                 id,
                 team: TeamId::from(row.get::<_, String>(1)?),
                 member: MemberId::from(row.get::<_, String>(2)?),
-                status: if row.get::<_, bool>(3)? {
+                input_blocked: if row.get::<_, bool>(20)? {
+                    Some("任务已结束，仅可查看历史".into())
+                } else if row.get::<_, bool>(21)? {
+                    Some("执行已中断，请从任务操作恢复".into())
+                } else if !dormant && row.get::<_, bool>(3)? {
+                    Some("会话已关闭".into())
+                } else {
+                    None
+                },
+                status: if dormant {
+                    SessionStatus::Dormant
+                } else if row.get::<_, bool>(3)? || row.get::<_, bool>(20)? {
                     SessionStatus::Closed
                 } else {
                     SessionStatus::Active
@@ -349,16 +368,23 @@ impl Router {
         payload: EventPayload,
     ) -> Result<SessionEvent> {
         let (seq,boundary,turn_id,member_assignment):(i64,bool,Option<String>,Option<i64>)=tx.query_row(
-            "SELECT last_seq,merge_boundary,turn_id,(SELECT id FROM assignments WHERE session_id=s.id ORDER BY id DESC LIMIT 1) FROM sessions s WHERE s.id=?",
+            "SELECT last_seq,merge_boundary,turn_id,(SELECT assignment_id FROM session_binding WHERE id=s.id) FROM sessions s WHERE s.id=?",
             [seq_of(session.as_str())],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
         let event = SessionEvent {
             session: session.clone(),
             seq: (seq + 1) as u64,
             ts: chrono::Utc::now(),
             source,
-            assignment: assignment
-                .cloned()
-                .or_else(|| member_assignment.map(AssignmentId::from_seq)),
+            assignment: if matches!(
+                &payload,
+                EventPayload::DeliveryStateChanged(_) | EventPayload::AttentionRef { .. }
+            ) {
+                assignment.cloned()
+            } else {
+                assignment
+                    .cloned()
+                    .or_else(|| member_assignment.map(AssignmentId::from_seq))
+            },
             turn_id,
             event: payload,
         };
@@ -442,7 +468,7 @@ impl Router {
             let tx = conn.unchecked_transaction()?;
             tx.execute(
             "INSERT INTO session_prompts(session_id,prompt,generation,assignment_id)
-             SELECT s.id,?2,s.generation,(SELECT max(id) FROM assignments WHERE session_id=s.id) FROM sessions s LEFT JOIN tasks t ON t.id=s.task_id
+             SELECT s.id,?2,s.generation,(SELECT max(id) FROM assignments WHERE session_id=s.id AND state IN ('running','waiting','blocked')) FROM sessions s LEFT JOIN tasks t ON t.id=s.task_id
              WHERE s.id=?1 AND s.closed_at IS NULL AND NOT (s.role='superagent' AND t.driver='me' AND ?3)",
             params![
                 seq_of(session.as_str()),
@@ -534,6 +560,11 @@ impl Router {
             (prompt, generation, id)
         };
         let started = std::time::Instant::now();
+        let mut prompt = prompt;
+        let info = self.get_session(session)?;
+        if info.role == SessionRole::Member && info.assignment.is_none() {
+            prompt.content.insert(0,PromptBlock::Text{text:"【任务内用户对话】当前没有分派，在原工作树按权限处理并直接回复用户，不要上报、委派或沿用旧卡临时授权。\n".into()});
+        }
         let result = self.host.prompt_at(session, generation, prompt).await;
         tracing::info!(event="prompt.submitted", session_id=%session, generation, turn_id=%format_args!("t_{id}"),delivery_id=%format_args!("dl_{id}"),ok=result.is_ok(),elapsed_ms=started.elapsed().as_millis() as u64);
         if let Err(error) = result {

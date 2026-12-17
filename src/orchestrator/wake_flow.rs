@@ -22,7 +22,7 @@ impl Orchestrator {
         wake: &wake::Wake,
     ) -> Result<()> {
         let inserted = conn.execute("INSERT INTO session_prompts(session_id,prompt,generation,assignment_id,state)
-            SELECT s.id,?2,s.generation,(SELECT max(id) FROM assignments WHERE session_id=s.id),'pending'
+            SELECT s.id,?2,s.generation,(SELECT max(id) FROM assignments WHERE session_id=s.id AND state IN ('running','waiting','blocked')),'pending'
             FROM sessions s WHERE s.id=?1 AND s.closed_at IS NULL",
             params![id(session.as_str(),"s_")?,serde_json::to_string(&prompt(wake.render(),Source::System))?])?;
         if inserted != 1 {

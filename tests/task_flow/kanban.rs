@@ -481,3 +481,305 @@ async fn template_settings_are_captured_and_collab_notifies_idle_lead() {
     assert!(outside.assignment.is_none() && outside.reason.unwrap().contains("模板范围"));
     o.cancel_task(me(), task).await.unwrap();
 }
+
+async fn control(h: &Harness, task: &TaskId, mut change: Value) -> banzi::error::Result<()> {
+    change["task"] = json!(task);
+    if change.get("revision").is_none() {
+        change["revision"] = json!(tree(h, task).await.board.revision);
+    }
+    h.s.orchestrator
+        .control_card(me(), serde_json::from_value(change).unwrap())
+        .await
+}
+
+#[tokio::test]
+async fn desk_pause_reassign_release_and_revision() {
+    let h = setup(json!([{"steps":[{"type":"wait"}]}]), "worktree").await;
+    add_test_member(&h, "other", "worktree");
+    let o = &h.s.orchestrator;
+    let task = create(&h, Driver::Me).await;
+    control(&h, &task, json!({"action":"pause"})).await.unwrap();
+    let a = o.assign(me(), assign(&task)).await.unwrap().assignment;
+    let b = o.assign(me(), assign(&task)).await.unwrap().assignment;
+    let before = tree(&h, &task).await;
+    assert!(before.board.paused && before.assignments.iter().all(|a| a.session.is_none()));
+    control(
+        &h,
+        &task,
+        json!({"card":a,"action":"edit_paused","member":"other","brief":"修改后的输入"}),
+    )
+    .await
+    .unwrap();
+    assert!(
+        control(
+            &h,
+            &task,
+            json!({"action":"resume","revision":before.board.revision})
+        )
+        .await
+        .is_err()
+    );
+    control(&h, &task, json!({"card":b,"action":"resume"}))
+        .await
+        .unwrap();
+    let released = tree(&h, &task).await;
+    assert!(released.board.paused);
+    assert_eq!(released.assignments[0].member.as_str(), "other");
+    assert!(released.assignments[0].session.is_none());
+    assert!(released.assignments[1].session.is_some());
+    assert!(
+        control(&h, &task, json!({"card":b,"action":"pause"}))
+            .await
+            .is_err()
+    );
+    control(&h, &task, json!({"action":"resume"}))
+        .await
+        .unwrap();
+    let resumed = tree(&h, &task).await;
+    assert!(!resumed.board.paused && resumed.board.controls.iter().all(|c| !c.released));
+    assert!(resumed.assignments[0].session.is_none());
+    control(&h, &task, json!({"card":a,"action":"resume"}))
+        .await
+        .unwrap();
+    let end = tree(&h, &task).await;
+    assert_eq!(end.task.card_count, 2);
+    assert_eq!(end.assignments[0].brief, "修改后的输入");
+    assert!(
+        end.board
+            .phases
+            .iter()
+            .any(|p| p.card == a.as_str() && p.state == "paused")
+    );
+    assert!(
+        end.board
+            .phases
+            .iter()
+            .any(|p| p.card == a.as_str() && p.state == "running")
+    );
+    o.cancel_task(me(), task).await.unwrap();
+}
+
+fn chat_message() -> Vec<banzi::event::PromptBlock> {
+    vec![banzi::event::PromptBlock::Text {
+        text: "继续检查".into(),
+    }]
+}
+
+async fn sleep_member(h: &Harness, session: &SessionId) {
+    h.s.store
+        .conn()
+        .execute(
+            "UPDATE sessions SET updated_at='2020-01-01T00:00:00Z' WHERE id=?",
+            [banzi::store::seq_of(session.as_str())],
+        )
+        .unwrap();
+    h.s.orchestrator.maintain().await.unwrap();
+    assert_eq!(
+        h.s.router.get_session(session).unwrap().status,
+        banzi::router::SessionStatus::Dormant
+    );
+}
+
+#[tokio::test]
+async fn desk_member_chat_has_no_old_assignment_and_gates_new_cards() {
+    let h=setup(json!([
+        {"steps":[{"type":"tool","name":"report_task","arguments":{"status":"done","summary":"完成"}}]},
+        {"contains":"继续检查","steps":[{"type":"delay","ms":250},{"type":"end","cost_usd":1.25}]},
+        {"steps":[{"type":"wait"}]}
+    ]),"worktree").await;
+    let task = create(&h, Driver::Me).await;
+    let o = &h.s.orchestrator;
+    o.assign(me(), assign(&task)).await.unwrap();
+    wait(&h, &task, |t| {
+        t.assignments[0].state == AssignmentState::Done
+            && t.sessions
+                .iter()
+                .all(|s| s.turn == banzi::router::TurnState::Idle)
+    })
+    .await;
+    let before = tree(&h, &task).await;
+    let session = before.assignments[0].session.clone().unwrap();
+    control(&h, &task, json!({"action":"pause"})).await.unwrap();
+    o.user_prompt(me(), session.clone(), chat_message())
+        .await
+        .unwrap();
+    assert!(
+        h.s.router
+            .get_session(&session)
+            .unwrap()
+            .assignment
+            .is_none()
+    );
+    for name in ["report_task", "request_delegate"] {
+        assert!(matches!(
+            h.s.tools.call(&session, name, json!({})).await,
+            Err(banzi::Error::Denied(_))
+        ));
+    }
+    o.assign(me(), assign(&task)).await.unwrap();
+    control(&h, &task, json!({"action":"resume"}))
+        .await
+        .unwrap();
+    assert!(tree(&h, &task).await.assignments[1].session.is_none());
+    wait(&h, &task, |t| t.assignments[1].session.is_some()).await;
+    let after = tree(&h, &task).await;
+    assert_eq!(after.assignments[0].turns, before.assignments[0].turns);
+    assert_eq!(after.task.cost_usd, before.task.cost_usd + 1.25);
+    assert!(
+        after
+            .deliveries
+            .iter()
+            .any(|d| d.session_id == session && d.assignment_id.is_none())
+    );
+    assert!(h.s.router.events_after(&session,0).unwrap().iter().any(|e|e.assignment.is_none() && matches!(&e.event,banzi::event::EventPayload::UserMessage{text,..} if text=="继续检查")));
+    o.cancel_task(me(), task).await.unwrap();
+    assert!(o.user_prompt(me(), session, chat_message()).await.is_err());
+}
+
+#[tokio::test]
+async fn desk_dormant_member_requires_explicit_fresh_context() {
+    let h=setup(json!([{"steps":[{"type":"tool","name":"report_task","arguments":{"status":"done","summary":"完成"}}]}]),"worktree").await;
+    let task = create(&h, Driver::Me).await;
+    let o = &h.s.orchestrator;
+    o.assign(me(), assign(&task)).await.unwrap();
+    wait(&h, &task, |t| {
+        t.assignments[0].state == AssignmentState::Done
+            && t.sessions
+                .iter()
+                .all(|s| s.turn == banzi::router::TurnState::Idle)
+    })
+    .await;
+    let t = tree(&h, &task).await;
+    let s = t.assignments[0].session.clone().unwrap();
+    let cwd = h.s.router.get_session(&s).unwrap().cwd;
+    std::fs::write(cwd.join("pending.txt"), "保留").unwrap();
+    sleep_member(&h, &s).await;
+    assert!(matches!(
+        o.user_prompt(me(), s.clone(), chat_message()).await,
+        Err(banzi::Error::FreshSessionRequired(_))
+    ));
+    assert_eq!(tree(&h, &task).await.deliveries.len(), t.deliveries.len());
+    std::fs::write(o.dirs.config.join("scenario.json"),json!({"version":2,"turns":[{"contains":"继续检查","steps":[{"type":"message","text":"继续"}]}]}).to_string()).unwrap();
+    o.prompt_with_context(me(), s.clone(), chat_message(), true, Some(String::new()))
+        .await
+        .unwrap();
+    wait(&h, &task, |t| {
+        t.sessions
+            .iter()
+            .all(|s| s.turn == banzi::router::TurnState::Idle)
+    })
+    .await;
+    assert_eq!(
+        std::fs::read_to_string(cwd.join("pending.txt")).unwrap(),
+        "保留"
+    );
+    assert_eq!(tree(&h, &task).await.task.card_count, 1);
+    assert!(h.s.router.get_session(&s).unwrap().assignment.is_none());
+    o.cancel_task(me(), task).await.unwrap();
+}
+
+#[tokio::test]
+async fn desk_external_adapter_restores_native_session_once() {
+    let h = setup(json!([]), "worktree").await;
+    let o = &h.s.orchestrator;
+    std::fs::write(o.dirs.global_config(),format!("[engines.fake]\nadapter='external'\ncommand={:?}\nargs=['fake-agent']\nversion='0.x'\n[agents.dev]\nengine='fake'\ndescription='测试'\n[superagent]\nagent='dev'\n",env!("CARGO_BIN_EXE_banzi"))).unwrap();
+    h.s.config.reload().unwrap();
+    let task = create(&h, Driver::Me).await;
+    let a = o.assign(me(), assign(&task)).await.unwrap().assignment;
+    wait(&h, &task, |t| t.assignments[0].unreported).await;
+    let session = tree(&h, &task).await.assignments[0]
+        .session
+        .clone()
+        .unwrap();
+    o.report(
+        Caller::Member {
+            session: session.clone(),
+            assignment: a,
+            task: task.clone(),
+        },
+        serde_json::from_value(json!({"status":"done","summary":"完成"})).unwrap(),
+    )
+    .await
+    .unwrap();
+    let identity = || {
+        h.s.store
+            .conn()
+            .query_row(
+                "SELECT engine_session_id,generation FROM sessions WHERE id=?",
+                [banzi::store::seq_of(session.as_str())],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
+            )
+            .unwrap()
+    };
+    let (native, generation) = identity();
+    sleep_member(&h, &session).await;
+    let send = || o.user_prompt(me(), session.clone(), chat_message());
+    let (first, second) = tokio::join!(send(), send());
+    first.unwrap();
+    second.unwrap();
+    wait(&h, &task, |t| {
+        t.deliveries
+            .iter()
+            .filter(|d| d.session_id == session && d.assignment_id.is_none())
+            .count()
+            == 2
+            && t.sessions
+                .iter()
+                .all(|s| s.turn == banzi::router::TurnState::Idle)
+    })
+    .await;
+    assert_eq!(identity(), (native, generation + 1));
+    o.cancel_task(me(), task).await.unwrap();
+}
+
+#[tokio::test]
+async fn desk_edit_pending_card_keeps_its_origin_and_returns_the_report() {
+    let h = delegation_harness(json!([
+        {"steps":[build_request("原始请求")]},
+        {"contains":"委派 c_1 的结果","steps":[]}
+    ]))
+    .await;
+    std::fs::write(
+        h.s.orchestrator.dirs.config.join("builder.json"),
+        json!({"version":2,"turns":[{"contains":"只执行修订输入","steps":[
+            {"type":"tool","name":"report_task","arguments":{
+                "status":"done","request_id":"c_1","summary":"修订输入已执行"
+            }}
+        ]}]})
+        .to_string(),
+    )
+    .unwrap();
+    let task = create(&h, Driver::Me).await;
+    let origin =
+        h.s.orchestrator
+            .assign(me(), assign(&task))
+            .await
+            .unwrap()
+            .assignment;
+    wait(&h, &task, |t| {
+        t.delegations.len() == 1 && t.assignments[0].state == AssignmentState::Waiting
+    })
+    .await;
+    control(&h, &task, json!({"action":"pause"})).await.unwrap();
+    control(
+        &h,
+        &task,
+        json!({"action":"edit_paused","card":"c_1","brief":"只执行修订输入","member":"builder"}),
+    )
+    .await
+    .unwrap();
+    let paused = tree(&h, &task).await;
+    assert_eq!(paused.task.card_count, 2);
+    assert_eq!(paused.delegations[0].envelope.brief, "原始请求");
+    assert_eq!(paused.assignments[1].brief, "只执行修订输入");
+    assert!(paused.assignments[1].session.is_none());
+    control(&h, &task, json!({"action":"resume","card":"c_1"}))
+        .await
+        .unwrap();
+    wait(&h, &task, |t| t.delegations[0].delivered).await;
+    let after = tree(&h, &task).await;
+    assert!(after.board.paused);
+    assert_eq!(after.task.card_count, 2);
+    assert_eq!(after.delegations[0].requester, origin);
+    assert_eq!(after.delegations[0].state, DelegationState::Done);
+}

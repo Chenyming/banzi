@@ -245,6 +245,11 @@ pub struct SessionsHistoryParams {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionsPromptParams {
+    #[serde(default)]
+    pub allow_fresh: bool,
+    /// 由客户端绑定发送时看到的分派。空字符串表示没有活动分派。
+    #[serde(default)]
+    pub expected_assignment: Option<String>,
     pub session: SessionId,
     /// ACP 的内容块:文本、图片、资源引用。
     pub content: Vec<PromptBlock>,

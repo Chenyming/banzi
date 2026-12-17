@@ -148,8 +148,9 @@ export function AssignDialog({ tree, team, request, continuation, close }: {
   const members = eligibleMembers(team, origin)
   const target = tree.assignments.find(item => item.id === continuation)
   const [member, setMember] = useState(target?.member ?? members.find(item => item.id === request?.envelope.target_hint)?.id ?? members[0]?.id ?? '')
-  const [brief, setBrief] = useState(request?.envelope.brief ?? '')
-  const [criteria, setCriteria] = useState(request?.envelope.done_criteria ?? '')
+  const override=tree.board.controls.find(c=>c.card===request?.id && c.brief)
+  const [brief, setBrief] = useState(override?.brief ?? request?.envelope.brief ?? '')
+  const [criteria, setCriteria] = useState(override?.done_criteria ?? request?.envelope.done_criteria ?? '')
   const [continueOf, setContinue] = useState(target?.id ?? '')
   const [key]=useState(() => Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join(''))
   return <FormDialog wide={!!request} title={request ? '分派任务卡' : '分派成员'} close={close} label="确认分派"

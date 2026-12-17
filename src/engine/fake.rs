@@ -57,8 +57,22 @@ impl EngineAdapter for FakeAdapter {
             banzi_tools: ToolDelivery::InBand,
             live_tool_update: true,
             reports_cost: true,
-            list_models: false,
+            list_models: true,
         })
+    }
+    async fn list_models(&self, _query: &super::ModelQuery) -> Result<Vec<super::ModelInfo>> {
+        Ok(["test-model", "fake-reasoning"]
+            .into_iter()
+            .map(|id| super::ModelInfo {
+                id: id.into(),
+                label: None,
+                thinking_levels: if id == "test-model" {
+                    vec!["low".into(), "medium".into()]
+                } else {
+                    vec!["medium".into(), "high".into()]
+                },
+            })
+            .collect())
     }
     async fn self_check(&self) -> EngineHealth {
         let problems = self

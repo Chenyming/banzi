@@ -1,0 +1,75 @@
+/* 任务固定栏、纵排概览和任务看板共用的控件 */
+.task-header { align-items: center; padding-block: 10px; min-height: 58px; }
+.desk-heading h1 { font-size: 1.12rem; max-width: min(45vw, 52ch); }
+.task-summary, .task-kanban { container-type: inline-size; }
+.task-summary > * { flex-shrink: 0; }
+.task-kanban select, .desk-filters button { width: auto; padding: 5px 10px; border-radius: 7px; font-size: .9rem; }
+.desk-filters button { color: var(--muted); }
+.desk-filters button:hover, .desk-filters button[aria-pressed=true] { background: var(--raised); color: var(--brand); }
+.agent-cards { display: grid; grid-template-columns: repeat(6,minmax(0,1fr)); gap: 10px; }
+.agent-cards button, .desk-tile { padding: 12px; text-align: left; display: grid; min-width: 0; gap: 8px; }
+.agent-cards button:hover:enabled, .desk-tile:hover { border-color: var(--brand); background: var(--raised); }
+.agent-cards button:disabled { cursor: default; }
+.desk-columns { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%, 190px),1fr)); gap: 14px; align-items: start; }
+.desk-column > .row { padding-bottom: 7px; border-bottom: 1px solid var(--border); }
+.desk-tile strong, .desk-title { overflow-wrap: anywhere; }
+.desk-tile .row, .gantt .desk-title .row { min-width: 0; gap: 6px; }
+.party { display: inline-block; max-width: 100%; width: fit-content; min-width: 0; padding: 3px 9px; border-radius: 8px; color: var(--secondary); background: var(--raised); font-size: .87rem; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.party.executor, .party.unassigned { color: var(--brand); background: color-mix(in srgb,currentColor 12%,transparent); }
+.party.unassigned { color: var(--warning); }
+.compact-states { display: none; }
+.desk-row { display: grid; grid-template-columns: minmax(0,1fr) 98px repeat(2, minmax(76px,10%)) 216px; align-items: center; gap: 12px; min-height: 56px; padding: 8px 16px; }
+.desk-row + .desk-row { border-top: 1px solid var(--border); }
+.desk-row .state { justify-self: start; }
+.desk-row.kanban-heading { min-height: 40px; }
+.desk-row.kanban-heading > :last-child { text-align: right; }
+.desk-actions { gap: 8px; justify-content: flex-end; }
+.desk-actions .button { width: 104px; white-space: nowrap; padding-inline: 5px; }
+.desk-title { text-align: left; font-weight: 550; }
+.desk-title:hover { color: var(--brand); }
+.gantt { overflow: auto; }
+.gantt-row { display: grid; align-items: center; grid-template-columns: 235px minmax(230px, 1fr); gap: 14px; padding: 10px 14px; min-width: 530px; }
+.gantt-row + .gantt-row { border-top: 1px solid var(--border); }
+.gantt-track { height: 32px; display: flex; align-items: center; position: relative; border-right: 2px solid var(--brand); background: repeating-linear-gradient(to right,var(--border) 0 1px, transparent 1px 25%); }
+.gantt-track button { position: absolute; height: 20px; min-width: 2px; color: var(--secondary); background: repeating-linear-gradient(125deg,currentColor 0 2px,transparent 2px 5px); border-radius: 3px; }
+.gantt-track button[data-state=running] { background: var(--brand); }
+.gantt-track button[data-state=running][data-done=true] { background: var(--success); }
+.gantt-track button[data-state=approval] { color: var(--warning); }
+.gantt-track button[data-state=paused] { color: var(--danger); }
+.gantt-track button[data-state=awaiting_dispatch] { color: var(--brand); }
+.gantt-track button:hover, .gantt-track button:focus-visible { outline: 2px solid var(--text); z-index: 1; }
+.agent-wave { width: 32px; height: 12px; background: radial-gradient(circle, var(--brand) 2px, transparent 2.5px) 0 center/10px 10px; animation: agent-wait 1.1s linear infinite; }
+@keyframes agent-wait { to { background-position-x: 10px; } }
+@media (prefers-reduced-motion: reduce) { .agent-wave { animation: none; } }
+@container (max-width: 1060px) { .agent-cards { grid-template-columns: repeat(3,minmax(0,1fr)); } }
+@container (max-width: 735px) {
+  .agent-cards { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .desk-row.kanban-heading { display: none; }
+  .desk-row { grid-template-columns: minmax(0,1fr) minmax(0,1fr) auto; gap: 9px; padding: 14px; }
+  .desk-title { grid-column: 1/3; }
+  .desk-row .state { justify-self: end; }
+  .desk-row .desk-actions { grid-column: 1/-1; }
+  .desk-row .desk-actions .button { flex: 1; }
+}
+@container (max-width: 580px) {
+  .compact-states { display: flex; }
+  .desk-column[data-selected=false], .desk-column > .row { display: none; }
+  .desk-columns { display: block; }
+  .agent-cards button { padding: 9px; }
+  .agent-cards button > .row { flex-wrap: wrap; }
+}
+@media (max-width: 740px) {
+  .task-header { flex-wrap: wrap; gap: 6px; }
+  .desk-heading h1 { max-width: 55vw; }
+  .task-header > .row:last-child { margin-inline-start: auto; }
+}
+.approval-wave { width: 16px; height: 16px; background: radial-gradient(circle, var(--warning) 1.3px, transparent 1.5px) 0 0/4px 4px; clip-path: polygon(0 0,100% 0,64% 50%,100% 100%,0 100%,36% 50%); }
+@media (prefers-reduced-motion: no-preference) {
+  .approval-wave { animation: approval-wait 2.5s ease-in-out infinite; }
+  @keyframes approval-wait { 70% { transform: rotate(0); } 100% { transform: rotate(180deg); } }
+}
+@container (max-width: 580px) {
+  .gantt-row { grid-template-columns: minmax(0,1fr); min-width: 0; gap: 5px; }
+  .gantt-row .desk-title { grid-column: auto; }
+  .gantt-track { height: 26px; }
+}

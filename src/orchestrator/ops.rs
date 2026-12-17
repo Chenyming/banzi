@@ -215,6 +215,8 @@ impl DelegationState {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DelegationInfo {
+    #[serde(default)]
+    pub delivered: bool,
     pub envelope: DelegateParams,
     pub id: DelegationId,
     pub task: TaskId,
@@ -492,6 +494,10 @@ pub struct ToolRequestInfo {
 /// `status` / `tasks/get` 的返回:任务树(分派、工具请求、待处理项、驱动方)。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TaskTree {
+    #[serde(default)]
+    pub eligible_members: Vec<String>,
+    #[serde(default)]
+    pub approvals: Vec<AttentionItem>,
     pub board: BoardPlan,
     pub deliveries: Vec<crate::event::Delivery>,
     pub sessions: Vec<crate::router::SessionInfo>,
@@ -550,6 +556,14 @@ pub struct PublishedCard {
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct BoardPlan {
+    #[serde(default)]
+    pub preparing: Vec<String>,
+    #[serde(default)]
+    pub paused: bool,
+    #[serde(default)]
+    pub controls: Vec<CardControl>,
+    #[serde(default)]
+    pub phases: Vec<CardPhase>,
     pub revision: i64,
     pub published: Vec<PublishedCard>,
     pub history: Vec<PublishedCard>,
@@ -597,4 +611,42 @@ pub struct CommitMeta {
     pub paths: Vec<String>,
     pub message: String,
     pub preview: String,
+}
+
+#[derive(Debug, Deserialize, Serialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum BoardAction {
+    Pause,
+    Resume,
+    Edit,
+    EditPaused,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ControlCard {
+    pub task: TaskId,
+    pub revision: i64,
+    pub card: Option<String>,
+    pub action: BoardAction,
+    pub member: Option<MemberId>,
+    pub brief: Option<String>,
+    pub done_criteria: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CardControl {
+    pub card: String,
+    pub paused: bool,
+    pub released: bool,
+    pub brief: Option<String>,
+    pub done_criteria: Option<String>,
+    pub changed_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CardPhase {
+    pub card: String,
+    pub state: String,
+    pub at: String,
 }

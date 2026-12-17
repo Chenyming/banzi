@@ -124,3 +124,5 @@ pub const N_ATTENTION_RESOLVED: &str = "attention/resolved";
 pub const N_BOARD_UPDATED: &str = "board/updated";
 /// [补] 任务树变化;订阅 `task:<id>` 后收到,客户端收到后按需 `tasks/get`。
 pub const N_TASKS_UPDATED: &str = "tasks/updated";
+pub const TASKS_CONTROL_CARD: &str = "tasks/control_card";
+pub const SESSIONS_MODELS: &str = "sessions/models";

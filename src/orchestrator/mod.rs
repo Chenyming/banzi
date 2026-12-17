@@ -48,6 +48,7 @@ mod decision;
 mod delegation;
 mod devices;
 pub mod limits;
+mod member_chat;
 mod merge_flow;
 pub mod ops;
 pub mod policy;
@@ -604,6 +605,17 @@ impl Orchestrator {
         _session: SessionId,
         _content: Vec<crate::event::PromptBlock>,
     ) -> Result<()> {
+        self.prompt_with_context(_caller, _session, _content, false, None)
+            .await
+    }
+    pub async fn prompt_with_context(
+        &self,
+        _caller: Caller,
+        _session: SessionId,
+        _content: Vec<crate::event::PromptBlock>,
+        allow_fresh: bool,
+        expected_assignment: Option<String>,
+    ) -> Result<()> {
         Self::require_me(&_caller)?;
         let info = self.router.get_session(&_session)?;
         if self.session_was_closed(&_session)? {
@@ -617,6 +629,30 @@ impl Orchestrator {
         {
             self.restart_direct(&info).await?;
         }
+        let member_chat = if info.role == crate::host::SessionRole::Member {
+            // 在快捷回答用户问题之前核对消息归属，防止旧输入答到新卡。
+            if let Some(reason) = &info.input_blocked {
+                return Err(crate::Error::InvalidState(reason.clone()));
+            }
+            let active = info
+                .assignment
+                .as_ref()
+                .map(|a| self.assignment_info(a))
+                .transpose()?
+                .filter(|a| !a.state.is_terminal());
+            if expected_assignment
+                .as_deref()
+                .is_some_and(|s| s != active.as_ref().map_or("", |a| a.id.as_str()))
+                || (allow_fresh && active.is_some())
+            {
+                return Err(crate::Error::InvalidState(
+                    "成员分派已变化，请重新核对消息".into(),
+                ));
+            }
+            active.is_none()
+        } else {
+            false
+        };
         let blocks: Option<Vec<_>> = _content
             .iter()
             .map(|block| match block {
@@ -655,6 +691,9 @@ impl Orchestrator {
             return Err(crate::Error::InvalidState(
                 "任务已结束，会话仅供回看".into(),
             ));
+        }
+        if member_chat {
+            return self.member_chat(&info, _content, allow_fresh).await;
         }
         if text_only
             && let Some(assignment) = info.assignment

@@ -8,12 +8,12 @@ import type { AttentionActions } from '../components/attention'
 import { Changes } from '../components/changes'
 import { display, PathChip, RichText } from '../components/content'
 import { Workspace } from './workspace'
-import { Mailbox } from '../components/delivery'
-import { Blank, Button, clock, dollars, explain, Problem, Status, terminalTask } from '../components/ui'
+
+import { Blank, Button, Modal, clock, dollars, explain, Problem, Status, terminalTask } from '../components/ui'
 import type { Root, TaskTree, Trace } from '../protocol/types'
 import { openResource, reloadResource, rpc, useData } from '../store'
 import { TaskKanban } from './task-kanban'
-import { Pulse } from './board'
+import { AgentOverview } from './task-overview'
 import { AssignDialog, FormDialog, EditTaskSettings } from './forms'
 
 export const taskTabs = [
@@ -86,7 +86,8 @@ export function TaskPage({ id, tab, session, branch, pendingRequest, clearReques
   const [busy, setBusy] = useState(false)
   const tree = useData(s => s.tasks[id])
   const ready = useData(s => s.connection.phase === 'ready')
-  const team = useData(s => s.teams.find(item => item.name === tree?.task.team))
+  const configuredTeam = useData(s => s.teams.find(item => item.name === tree?.task.team))
+  const team = configuredTeam && tree ? {...configuredTeam,members:configuredTeam.members.filter(m=>tree.eligible_members.includes(m.id))}:configuredTeam
   const error = useData(s => s.errors[`task:${id}`])
   const visibleAttention = useData(s => s.visibleAttention)
   const attentionById = useData(s => s.attention)
@@ -94,6 +95,7 @@ export function TaskPage({ id, tab, session, branch, pendingRequest, clearReques
   useEffect(() => openResource(`task:${id}`), [id])
   const task = tree?.task
   function chat(id: string) { navigate('agents', id) }
+  const [approvalFor, setApprovalFor] = useState<string>()
   const [allowFresh, setAllowFresh] = useState(false)
   function show(value: TaskDialog) { setMenuOpen(false); setAllowFresh(false); setNote(''); setDialog(value) }
 
@@ -106,7 +108,7 @@ export function TaskPage({ id, tab, session, branch, pendingRequest, clearReques
     catch (error) { toast.error(explain(error)) } finally { setBusy(false) }
   }
 
-  if (!tree || !task) return <><header className="page-header"><div className="row">{nav}<h1 className="mono">{id}</h1></div></header>
+  if (!tree || !task) return <><header className="page-header"><div className="row">{nav}<h1>任务</h1></div></header>
     <div className="page-body"><Problem message={error} retry={() => reloadResource(`task:${id}`)} />{!error && <Blank>正在读取任务…</Blank>}</div></>
 
   const end = terminalTask(task.state)
@@ -118,6 +120,11 @@ export function TaskPage({ id, tab, session, branch, pendingRequest, clearReques
   ].filter((item, index, list) => list.findIndex(other => other.path === item.path) === index)
   const taskPending = tree.attention.filter(item => !item.resolution && !attentionById[item.id]?.resolution)
   const mergedAttention = [...new Map([...taskPending, ...attention].map(item => [item.id, item])).values()]
+  const approvals=[...new Map([...tree.approvals,...mergedAttention.filter(i=>i.kind==='permission')].map(i=>[i.id,attentionById[i.id]?.resolution?attentionById[i.id]:i])).values()]
+  const pending=approvals.filter(i=>!i.resolution)
+  const others=mergedAttention.filter(i=>i.kind!=='permission')
+  const cardProps={tree:{...tree,approvals},team,chat,openFile:actions.openFile,approvals:(assignment?:string)=>setApprovalFor(assignment??''),
+    assign:(request?:string)=>show({kind:'assign',request}),cancel:(kind:'cancel-assignment'|'cancel-request',id:string)=>show({kind,id})}
   const changeCount = new Set(tree.assignments.filter(item => item.branch || item.mode === 'direct').map(a => a.branch || a.id)).size
   const configuredRequest = current?.kind === 'assign' && current.request ? tree.delegations.find(item => item.id === current.request) : undefined
   const titles = { cleanup_worktrees: '清理工作树', recover: '恢复任务', cancel: '取消任务', finish: '结束任务', fail: '标记任务失败',
@@ -143,18 +150,18 @@ export function TaskPage({ id, tab, session, branch, pendingRequest, clearReques
 
   return <>
     <header className="page-header task-header">
-      <div className="stack min-zero">
-        <div className="row wrap">
-          {nav}<Button variant="ghost" onClick={() => teamPage(task.team)}><ArrowLeft size={15} />{task.team}</Button>
-          <span className="mono muted small">{task.id}</span>
-        </div>
-        <div className="row wrap min-zero"><h1>{task.title}</h1>
-          <Status state={task.state === 'new' && task.wait_reason === 'queued' ? 'queued' : task.state} />
-          <code className="muted small">{dollars(task.cost_usd)}</code></div>
+      <div className="row min-zero wrap desk-heading">
+        {nav}<Button variant="ghost" onClick={()=>teamPage(task.team)}><ArrowLeft size={15}/>{task.team}</Button>
+        <h1 className="ellipsis" title={task.title}>{task.title}</h1>
+        <Status state={task.state==='new' && task.wait_reason==='queued'?'queued':task.state}/>
+        <code className="muted small">{dollars(task.cost_usd)}</code>
       </div>
-      <div className="row wrap">{worktreeActions}</div>
+      <div className="row wrap"><Button variant={pending.length?'primary':'outline'} onClick={()=>setApprovalFor('')}>审批 {pending.length}</Button>{worktreeActions}</div>
     </header>
-    {tab !== 'summary' && tab !== 'plan' && (uncertain>0 || awaiting>0 || bottlenecks.length>0) && <button className="notice warning" onClick={()=>navigate('summary')}>
+    {approvalFor!==undefined && <Modal wide title="任务审批" close={()=>setApprovalFor(undefined)}>
+      <AttentionList items={approvals.filter(i=>!approvalFor || i.assignment===approvalFor)} actions={actions}/>
+    </Modal>}
+    {tab !== 'summary' && tab !== 'plan' && (uncertain>0 || awaiting>0 || bottlenecks.length>0) && <button className="notice warning" onClick={()=>navigate(uncertain?'agents':'plan')}>
       {[uncertain ? `${uncertain} 条投递待核查` : '',awaiting ? `${awaiting} 张卡待分派` : '',...bottlenecks].filter(Boolean).join(' · ')}
     </button>}
     <Tabs.Root value={tab} onValueChange={value => navigate(value as TaskTab)} className="task-tabs">
@@ -179,26 +186,19 @@ export function TaskPage({ id, tab, session, branch, pendingRequest, clearReques
                   {option.value === 'collab' ? '开启协作' : '交给带队人'}
                 </Button>)
               : <Button disabled={!ready || busy || task.state === 'new'} onClick={() => void mutate('tasks/take_over')}>切回由我驱动</Button>)}
+            {!end && <Button variant="primary" disabled={!ready || !!tree.board.edit_blocked} onClick={()=>show({kind:'assign'})}>分派任务</Button>}
             {task.superagent_session && <Button variant="ghost" onClick={() => chat(task.superagent_session!)}><Bot size={16} />与 superagent 对话</Button>}
           </div>
         </div>
         {task.wait_reason && task.wait_reason !== 'queued' && <Problem message={task.wait_reason} />}
         {task.summary && <section className="card padded stack"><h2>任务总结</h2><RichText text={task.summary} /></section>}
-        {mergedAttention.length > 0 && <section className="stack"><h2 className="section-title">待处理 <span className="count">{mergedAttention.filter(item => !item.resolution).length}</span></h2>
-          <AttentionList items={mergedAttention} actions={actions} empty={false} /></section>}
-        <div className="row spread wrap">
-          <Pulse tree={{ ...tree, task: { ...task, superagent_session: null } }} open={chat} />
-          <Mailbox task={id} deliveries={tree.deliveries.filter(d => !d.assignment_id)} />
-        </div>
+        {pending.length>0 && <section className="stack"><h2>待审批</h2><AttentionList items={pending} actions={actions}/></section>}
+        <AgentOverview tree={cardProps.tree} team={team} open={chat}/>
+        <TaskKanban {...cardProps} overview/>
+        {others.length>0 && <section className="stack"><h2>待处理 {others.length}</h2><AttentionList items={others} actions={actions}/></section>}
       </Tabs.Content>
       <Tabs.Content value="plan" className="page-body">
-        <div className="row wrap muted">
-          <span className={task.card_count >= task.max_cards ? 'badge warning' : ''}>任务卡 {task.card_count} / {task.max_cards}</span>
-          <span>每次分派最多 {task.max_turns} 轮</span>
-          <span>按建议自动派发{task.hint_dispatch ? '已开启' : '已关闭'}</span>
-        </div>
-        <TaskKanban team={team} tree={tree} chat={chat} openFile={actions.openFile}
-          assign={request => show({kind:'assign', request})} cancel={(kind, id) => show({kind,id})} />
+        <TaskKanban {...cardProps}/>
       </Tabs.Content>
       <Tabs.Content forceMount value="agents" className="page-body task-workspace-page">
         <Workspace tree={tree} roots={roots} session={session} select={id => navigate('agents', id)}
@@ -224,7 +224,7 @@ export function TaskPage({ id, tab, session, branch, pendingRequest, clearReques
       {current.kind === 'cleanup_worktrees' && <p>清理会永久删除成员工作树目录，包括 Git 忽略的本地文件、环境配置和构建缓存。含有未提交改动或未跟踪且未忽略文件的工作树会跳过。成员分支、任务产物和历史记录会保留。</p>}
       {['finish', 'fail'].includes(current.kind)
         ? <label>{current.kind === 'finish' ? '任务总结' : '失败原因'}<textarea rows={3} value={note} onChange={e => setNote(e.target.value)} required /></label>
-        : <p className="muted">确认{titles[current.kind]} {('id' in current && current.id) || id}？</p>}
+        : <p className="muted">确认{titles[current.kind]} {task.title}？</p>}
     </FormDialog>}
   </>
 }
