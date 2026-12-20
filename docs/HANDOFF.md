@@ -151,7 +151,7 @@ banzi 给 agent 的工具(编排、上报、命令工具)也由适配器负责�
 
 **(7) 上游不认识引擎,只认能力(R-ENG-10)。** 每个适配器用 `engine::Capabilities` 如实声明:发不发权限请求和提问、能否取消 / 中途换模型 / 换模式、能否 resume / fork、能否挂外部 MCP、banzi 工具怎么送达、报不报费用。host 和 orchestrator 按能力降级(调用前拒绝并说明原因、`teams check` 提示 agent 定义用不了的功能),不写 `if 引擎 == …`。新增引擎(pi、opencode、自研 agent)的步骤在 `engine/mod.rs` 开头;做完那五步之后不应该需要改任何上游模块。
 
-**(8) agent 定义和位置分开;superagent 是一个位置(R-TEAM-8、9)。** 全局 `[agents.<名>]` 定义"一个 agent 是谁"(引擎、模型、思考深度、system prompt、MCP 和职责说明),不含 Skill 或项目相关内容;项目组里 `[[members]]` 的条目和 `[superagent]` 是位置,各引用一个定义,成员再加上只属于本项目的绑定、Skill 来源、暴露清单和 `allow_skill_propose`。解析位置用 `GlobalConfig::agent_for` / `superagent_agent` / `description_of`,Skill 清单按位置解析，不再合并定义级技能。superagent 和 `memory_curator` 的 Skill 提议权限由系统强制关闭。
+**(8) agent 定义和位置分开;superagent 是一个位置(R-TEAM-8、9)。** 全局 `[agents.<名>]` 定义"一个 agent 是谁"(引擎、模型、思考深度、system prompt、MCP 和职责说明),不含 Skill 或项目相关内容;项目组里 `[[members]]` 的条目和 `[superagent]` 是位置,各引用一个定义,成员再加上只属于本项目的绑定、Skill 来源和暴露清单。普通成员可选 `allow_skill_propose`，`[superagent]` 不接受该字段。解析位置用 `GlobalConfig::agent_for` / `superagent_agent` / `description_of`,Skill 清单按位置解析，不再合并定义级技能。superagent 和 `memory_curator` 的 Skill 提议权限由系统强制关闭。
 
 superagent 和成员用同一种定义,**差别全部由位置决定、由系统强制**,代码里对应三处:工具表按 `SessionRole` 生成(`tools::catalog::tools_for`);`host/spec.rs` 给 superagent 位置的会话加 `SessionSpec::deny_actions`(禁改文件、禁执行命令、禁起子 agent,适配器映射成引擎的工具名);`Orchestrator::authorize` 对 superagent 位置的这类权限请求直接拒绝(给禁不掉工具的引擎兜底)。不要通过在 agent 定义里写 `deny_tools`、或者靠提示词来实现这些约束。
 
@@ -359,9 +359,9 @@ acp-mux 用 smol,banzi 用 tokio;迁移的是逻辑,不是照搬代码。
 ### 2026-12-21 Skill 改为共享 Git 技能源（需求定稿，代码待实现）
 
 - Skill 不再区分“全局 Skill”和“项目 Skill”，也不再从 `meta/skills` 或 `skit` 解析。Skill 由全局配置登记的具名 Git 技能源管理，使用 `source/name` 标识，多个项目组可以共享同一来源。
-- agent 定义不携带 Skill 清单。项目组的 `superagent` 和 `members` 位置分别配置 `skill_sources`、`skills` 与 `allow_skill_propose`。前者授权浏览来源和选择新提议目标，`skills` 决定原生暴露和读取，提议权限独立控制并对 superagent、`memory_curator` 强制关闭。同一位置的 Skill `name` 部分必须唯一。
+- agent 定义不携带 Skill 清单。项目组的 `superagent` 和 `members` 位置分别配置 `skill_sources`、`skills`，普通成员可选配置 `allow_skill_propose`。前者授权浏览来源和选择新提议目标，`skills` 决定原生暴露和读取，提议权限独立控制并对 superagent、`memory_curator` 强制关闭。同一位置的 Skill `name` 部分必须唯一，`[superagent]` 不接受 `allow_skill_propose` 字段。
 - agent 通过受限 `bundle_path` 提交创建、更新、删除或重命名提议。提议接收、编辑和批准扫描疑似密钥，第一版拒绝二进制文件。用户审核后写入来源 checkout 并创建本地 Git 提交，推送单独触发。成员私有副本仍由用户显式同步，活跃会话跳过同步。
-- 具名来源使用 Git 地址、分支和仓库内 `root` 配置，内部 checkout 统一位于 `<数据目录>/skill-sources/<来源>/`。来源按规范化仓库和分支加锁，发布意图持久化并在重启后核对。第一版固定为 `root` 下每个直接子目录一个 Skill 包，目录名与 `SKILL.md` 的 `name` 一致。重命名通过来源和所有引用配置的一次迁移完成。详情见[共享 Git 技能源与成员原生加载](skills-integration.md)。现有 `src/config`、`src/skills.rs` 和相关 API 仍是旧模型，后续实现前需按这份设计迁移并同步接口文档。
+- 具名来源使用 Git 地址、分支和仓库内 `root` 配置，内部 checkout 统一位于 `<数据目录>/skill-sources/<来源>/`。来源按固定 `branch_lock -> repo_lock` 顺序加锁。发布意图持久化并记录来源 commit、受影响 TOML 路径、基线哈希和目标内容，重启后逐个核对并补齐迁移。第一版固定为 `root` 下每个直接子目录一个 Skill 包，目录名与 `SKILL.md` 的 `name` 一致。重命名先提交来源 Git，再逐个原子替换 TOML，全部完成后由 daemon 直接刷新内存配置。详情见[共享 Git 技能源与成员原生加载](skills-integration.md)。现有 `src/config`、`src/skills.rs` 和相关 API 仍是旧模型，后续实现前需按这份设计迁移并同步接口文档。
 
 ### 2026-12-20 Git 记忆审核版本窗口与来源锁
 

@@ -40,7 +40,6 @@ agent = "lead"
 skill_sources = ["common"]
 skills = ["common/orchestration"]
 preload = ["common/orchestration"]
-allow_skill_propose = false
 
 [[members]]
 id = "developer"
@@ -53,7 +52,7 @@ allow_skill_propose = true
 
 - `skill_sources` 允许成员浏览来源，并限制新 Skill 提议的目标仓库。它本身不授予提议写权限。
 - `skills` 决定进入成员原生技能目录的 Skill，也决定成员可读取已有 Skill。
-- `allow_skill_propose` 独立控制创建、更新、删除和重命名提议，默认关闭。`memory_curator` 和 superagent 位置由系统强制关闭。
+- 成员位置的 `allow_skill_propose` 独立控制创建、更新、删除和重命名提议，默认关闭。`memory_curator` 和 superagent 位置不提供该配置字段，由系统强制关闭。
 - `preload` 只能引用 `skills` 中已经同步的 Skill，将正文加入首条分派消息。
 - agent 定义不再提供 Skill 默认清单，成员位置不继承或追加 agent 定义中的 Skill。
 - 任务和卡片不能临时扩大成员的 Skill 暴露范围。
@@ -69,7 +68,7 @@ allow_skill_propose = true
 - 对已暴露 Skill 提交更新、删除或重命名提议
 - 查看自己的提议状态
 
-agent 不能直接修改 Git 技能源。新 Skill 的目标来源必须来自当前成员的 `skill_sources`，且调用方必须显式启用 `allow_skill_propose`。更新、删除和重命名已有 Skill 时，目标 Skill 必须在当前成员的 `skills` 中。superagent 和 `memory_curator` 不接收 Skill 提议工具。
+agent 不能直接修改 Git 技能源。新 Skill 的目标来源必须来自当前成员的 `skill_sources`，且调用方必须显式启用 `allow_skill_propose`。更新、删除和重命名已有 Skill 时，目标 Skill 必须在当前成员的 `skills` 中。superagent 和 `memory_curator` 不接收 Skill 提议工具，`[superagent]` 配置中出现 `allow_skill_propose` 时由配置检查报错。
 
 ## 提议、审核和发布
 
@@ -79,9 +78,11 @@ banzi 在数据目录保存每个提议的完整技能包、目标 `source/name`
 
 批准发布前，banzi 检查来源仓库状态、Skill 引用关系、技能包格式、大小和疑似密钥。提议接收、用户编辑和批准发布都扫描整个技能包，命中疑似密钥时拒绝继续。第一版只接受 UTF-8 文本文件和文本脚本，拒绝二进制资源。批准并写入会把内容写入来源 checkout 并创建本地 Git commit。推送是独立操作，也可以在批准时勾选。推送失败保留本地 commit，并标记为待推送。用户手动推送后，banzi 可重新读取来源状态。
 
-共享来源中的 Skill 变更可能影响多个项目组。审核页显示引用该 Skill 的项目组和成员，以及各自当前同步的 commit。删除仍被成员清单引用的 Skill 时，阻止发布。重命名作为一次迁移操作，审核页列出受影响引用，用户确认后同时更新来源目录、frontmatter 和所有引用配置。配置文件发生外部修改时整次迁移失败并要求重新准备。
+共享来源中的 Skill 变更可能影响多个项目组。审核页显示引用该 Skill 的项目组和成员，以及各自当前同步的 commit。删除仍被成员清单引用的 Skill 时，阻止发布。重命名作为一次迁移操作，审核页列出受影响引用。`skill_publish` intent 记录受影响 TOML 路径、基线哈希、目标内容和来源目标 commit。批准前先校验所有 TOML 未被外部修改，再提交来源 Git，随后逐个原子替换 TOML。全部替换成功后，daemon 直接调用配置重载逻辑更新内存配置，不要求用户再次执行 `banzi reload`。
 
-来源操作按规范化仓库和分支加锁。仓库级锁保护 fetch、索引和远端状态，分支级锁保护 checkout、提议发布和本地提交。批准写入前在 SQLite `intents` 中登记 `skill_publish` 意图，构造临时结果并原子替换，提交完成后再清除意图。daemon 重启时核对意图、工作树、索引和 HEAD，无法确认时保留现场并阻止继续发布。
+如果 daemon 在来源提交后中断，恢复逻辑逐个核对 TOML。已经是目标内容的视为完成，仍是基线内容的继续原子替换，出现其他内容时保留冲突并阻止继续同步。配置迁移完成前不清除 intent。
+
+来源操作按规范化仓库和分支加锁，固定顺序为 `branch_lock -> repo_lock`。仓库级锁保护 fetch、索引和远端状态，分支级锁保护 checkout、提议发布和本地提交。所有同时需要两把锁的路径都遵守该顺序，禁止反向获取。批准写入前在 SQLite `intents` 中登记 `skill_publish` 意图，构造临时结果并原子替换，提交和配置迁移完成后再清除意图。daemon 重启时核对意图、工作树、索引、HEAD 和 TOML 基线，无法确认时保留现场并阻止继续发布。
 
 ## 技能包校验
 

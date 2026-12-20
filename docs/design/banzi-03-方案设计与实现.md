@@ -300,7 +300,6 @@ cache_disk_limit_gb = 200
 extra_rules = "改动超过 3 个 crate 时拆成多个子任务"
 skill_sources = ["common"]
 skills = ["common/zed-team-conventions"]
-allow_skill_propose = false
 
 # ---- 成员:引用一个 agent 定义,加上只属于本项目的绑定（同任务同成员串行，无 max_instances） ----
 [[members]]
@@ -381,7 +380,7 @@ prompt = "审查 {版本} 相对上一个 tag 的改动，按需请求构建已�
 
 ### 3.3 规则
 
-- **agent 定义和位置分开(R-TEAM-8、9):** 全局 `[agents.<名>]` 定义"一个 agent 是谁"(引擎、模型、思考深度、system prompt、MCP、职责说明),不含 Skill。项目组里 `[[members]]` 和 `[superagent]` 的每个条目是一个位置,引用一个定义,加上只属于本项目的绑定(外部目录和访问权限、命令工具、放行规则、Skill 来源、暴露清单和 `allow_skill_propose`)。同一个定义可以被引用多次，各位置可以选择不同的 Skill。`memory_curator` 和 superagent 位置由系统强制关闭 Skill 提议。
+- **agent 定义和位置分开(R-TEAM-8、9):** 全局 `[agents.<名>]` 定义"一个 agent 是谁"(引擎、模型、思考深度、system prompt、MCP、职责说明),不含 Skill。项目组里 `[[members]]` 和 `[superagent]` 的每个条目是一个位置,引用一个定义,加上只属于本项目的绑定(外部目录和访问权限、命令工具、放行规则、Skill 来源和暴露清单)。普通成员可用 `allow_skill_propose` 独立开启提议工具，默认关闭。`[superagent]` 不提供该字段，`memory_curator` 和 superagent 位置由系统强制关闭 Skill 提议。
 - **superagent 位置有且只有一个:** 项目组的 `[superagent] agent` 指定放哪个定义,不写用全局 `[superagent] agent`,两处都没有时配置无效。superagent 和成员用同一种定义;编排工具、禁改文件、禁执行命令、禁起子 agent 由系统按位置加上(第 4.1 节),不写在定义里,定义也不能叫 `superagent`。
 - **分层覆盖:** 全局 → 项目组 → 任务模板 → 这一次任务的临时修改。
 - **工作目录与权限。** 普通成员的 `cwd` 固定指向自己的 worktree。外部目录来自项目组 `roots`，成员用 `add_dirs` 逐项指定 `read` 或 `write`，权限受 `max_access` 限制。直接对话使用独立的 detached worktree。
@@ -611,7 +610,7 @@ git -C <数据目录>/teams/<项目组>/repo worktree add \
 
 **封装层次:** 引擎(经适配器封装)→ agent 定义(全局、独立:引擎、模型、思考深度、system prompt、MCP 和职责说明)→ 位置(项目组里的成员或 superagent:引用一个定义,加项目绑定、Skill 来源和暴露清单)。Skill 不属于 agent 定义，下面说的"成员的 X"不包含定义级 Skill。
 
-成员和 superagent 位置的 `skill_sources` 是可浏览和选择新提议目标的 Git 来源清单，`skills` 是原生暴露和读取清单，值为 `source/name`，`allow_skill_propose` 独立控制提议工具。每个位置的 `name` 部分必须唯一，避免原生技能目录碰撞。适配器接收该位置已经发布的私有技能目录，并通过引擎原生机制加载。
+成员和 superagent 位置的 `skill_sources` 是可浏览和选择新提议目标的 Git 来源清单，`skills` 是原生暴露和读取清单，值为 `source/name`。普通成员的 `allow_skill_propose` 独立控制提议工具，`[superagent]` 不接受该字段。每个位置的 `name` 部分必须唯一，避免原生技能目录碰撞。适配器接收该位置已经发布的私有技能目录，并通过引擎原生机制加载。
 
 ### 6.1 注入层次
 
@@ -629,7 +628,7 @@ git -C <数据目录>/teams/<项目组>/repo worktree add \
 
 ### 6.2 项目组选配与同步
 
-项目组位置按 `source/name` 选配 Skill。来源是全局登记的具名 Git 仓库，多个项目组可以共享同一来源，checkout 位于 `<数据目录>/skill-sources/<来源>/`。启用 `allow_skill_propose` 的普通成员通过受限 `bundle_path` 提交创建、更新、删除或重命名提议，用户审核后写入来源并创建本地提交，推送单独触发。提议接收、编辑和批准均扫描疑似密钥，第一版拒绝二进制文件。来源按仓库和分支加锁，发布意图持久化并在重启后核对。手动同步时将完整目录复制到成员私有位置并记录来源、commit 和摘要。成员有活跃会话时跳过同步，发布失败时保留上次内容。[分发流程及示例](../skills-integration.md)
+项目组位置按 `source/name` 选配 Skill。来源是全局登记的具名 Git 仓库，多个项目组可以共享同一来源，checkout 位于 `<数据目录>/skill-sources/<来源>/`。启用 `allow_skill_propose` 的普通成员通过受限 `bundle_path` 提交创建、更新、删除或重命名提议，用户审核后写入来源并创建本地提交，推送单独触发。提议接收、编辑和批准均扫描疑似密钥，第一版拒绝二进制文件。来源按固定的 `branch_lock -> repo_lock` 顺序加锁，发布 intent 记录来源 commit、受影响 TOML 路径和基线哈希，并在重启后核对。重命名先提交来源 Git，再逐个原子替换 TOML，全部完成后由 daemon 直接刷新内存配置。手动同步时将完整目录复制到成员私有位置并记录来源、commit 和摘要。成员有活跃会话时跳过同步，发布失败时保留上次内容。[分发流程及示例](../skills-integration.md)
 
 ### 6.3 会话原生加载
 
