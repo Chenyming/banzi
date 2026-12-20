@@ -14,6 +14,15 @@ impl Memory {
     pub(crate) async fn discard_verified(&self, proposal: &Proposal) -> Result<bool> {
         let _write = self.writes.lock().await;
         let root = self.proposal_root(proposal)?;
+        let _source_guard = proposal
+            .target
+            .as_ref()
+            .and_then(|target| target.binding.as_ref())
+            .map(|source| self.source_guard(source));
+        let _source_guard = match _source_guard {
+            Some(guard) => Some(guard.await),
+            None => None,
+        };
         check_target(&root, &proposal.path, false)?;
         check_target(&root, "_index.md", false)?;
         if git::run(&root, &["rev-parse", "--verify", "--quiet", "HEAD"])
@@ -126,6 +135,15 @@ impl Memory {
         let _write = self.writes.lock().await;
         valid_component(&proposal.id)?;
         let root = self.proposal_root(proposal)?;
+        let _source_guard = proposal
+            .target
+            .as_ref()
+            .and_then(|target| target.binding.as_ref())
+            .map(|source| self.source_guard(source));
+        let _source_guard = match _source_guard {
+            Some(guard) => Some(guard.await),
+            None => None,
+        };
         let external = proposal.target.as_ref().and_then(|t| t.binding.as_ref());
         if let Some(source) = external {
             source.verify(&self.dirs).await?;

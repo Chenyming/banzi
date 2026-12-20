@@ -155,6 +155,11 @@ impl Memory {
             if only.is_some_and(|b| b != m.name) {
                 continue;
             }
+            let _source_guard = if let Some(source) = m.binding.as_ref() {
+                Some(self.source_guard(source).await)
+            } else {
+                None
+            };
             let mut error = None;
             let commit = m.version(&self.dirs).await.unwrap_or_else(|e| {
                 error = Some(e.to_string());
@@ -220,6 +225,11 @@ impl Memory {
     pub async fn document(&self, team: &TeamId, block: &str, key: &str) -> Result<Value> {
         let _guard = self.writes.lock().await;
         let m = self.mount(team, block)?;
+        let _source_guard = if let Some(source) = m.binding.as_ref() {
+            Some(self.source_guard(source).await)
+        } else {
+            None
+        };
         let commit = m.version(&self.dirs).await?;
         let path = entry_path(key);
         let text = self
@@ -320,6 +330,11 @@ impl Memory {
     ) -> Result<Value> {
         let _guard = self.writes.lock().await;
         let m = self.mount(team, block)?;
+        let _source_guard = if let Some(source) = m.binding.as_ref() {
+            Some(self.source_guard(source).await)
+        } else {
+            None
+        };
         let path = entry_path(key);
         check_target(&m.path, &path, false)?;
         let current = m
@@ -380,6 +395,11 @@ impl Memory {
     pub(crate) async fn agent_entry(&self, team: &TeamId, block: &str, key: &str) -> Result<Value> {
         let _guard = self.writes.lock().await;
         let m = self.mount(team, block)?;
+        let _source_guard = if let Some(source) = m.binding.as_ref() {
+            Some(self.source_guard(source).await)
+        } else {
+            None
+        };
         let commit = m.version(&self.dirs).await?;
         let text = self
             .read_published(team, block, &entry_path(key))?

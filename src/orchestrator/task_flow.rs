@@ -1309,6 +1309,9 @@ impl Orchestrator {
         edits: Option<&crate::memory::DraftEdits>,
     ) -> Result<()> {
         Self::require_me(&caller)?;
+        if accept {
+            self.sync_review_source(&caller, proposal).await?;
+        }
         let _decision = self.memory_decisions.lock().await;
         self.apply_review_locked(caller, proposal, accept, edits)
             .await
@@ -1330,12 +1333,29 @@ impl Orchestrator {
         for (intent, data) in pending {
             self.reconcile_review_intent(intent, &data).await?;
             if let Some(done) = self.memory.decision(proposal)? {
-                return if done == accept {
-                    Ok(())
-                } else {
-                    Err(Error::InvalidState("归档已经完成，不能反向处理".into()))
-                };
+                if done != accept {
+                    return Err(Error::InvalidState("归档已经完成，不能反向处理".into()));
+                }
+                if accept
+                    && matches!(&caller, Caller::Me { .. })
+                    && let Some(receipt) = self.memory.decision_receipt(proposal)?
+                {
+                    self.memory.push_proposal(&receipt.proposal).await?;
+                }
+                return Ok(());
             }
+        }
+        if let Some(done) = self.memory.decision(proposal)? {
+            if done != accept {
+                return Err(Error::InvalidState("归档已经完成，不能反向处理".into()));
+            }
+            if accept
+                && matches!(&caller, Caller::Me { .. })
+                && let Some(receipt) = self.memory.decision_receipt(proposal)?
+            {
+                self.memory.push_proposal(&receipt.proposal).await?;
+            }
+            return Ok(());
         }
         if let Some(edits) = edits {
             self.memory.edit_draft(proposal, edits).await?;
@@ -1371,7 +1391,14 @@ impl Orchestrator {
             }
             return Err(error);
         }
-        self.finish_memory_decision(&caller, proposal, accept, intent)
+        self.finish_memory_decision(&caller, proposal, accept, intent)?;
+        if accept
+            && matches!(&caller, Caller::Me { .. })
+            && let Some(receipt) = self.memory.decision_receipt(proposal)?
+        {
+            self.memory.push_proposal(&receipt.proposal).await?;
+        }
+        Ok(())
     }
     pub(super) fn finish_memory_decision(
         &self,

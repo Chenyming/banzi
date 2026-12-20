@@ -313,11 +313,11 @@ impl Memory {
     }
 
     async fn sync_mount(&self, block: Mount, initialize: bool, first: bool) -> Result<SyncState> {
-        let _guard = self.writes.lock().await;
         let source = block
             .binding
             .as_ref()
             .ok_or_else(|| Error::InvalidParams("仅独立 Git 记忆块支持同步".into()))?;
+        let _source_guard = self.source_guard(source).await;
         std::fs::create_dir_all(source.cache(&self.dirs))?;
         let mut state = source.state(&self.dirs)?;
         if first && source.state_path(&self.dirs).exists() {
@@ -350,13 +350,24 @@ impl Memory {
         expected_binding: &Binding,
         expected_remote: Option<&str>,
     ) -> Result<()> {
-        let _guard = self.writes.lock().await;
         let block = self.mount(team, name)?;
         let source = block
             .binding
             .as_ref()
             .filter(|s| *s == expected_binding)
             .ok_or_else(|| Error::InvalidState("记忆来源已变化".into()))?;
+        let _source_guard = self.source_guard(source).await;
+        self.push_block_locked(&block, source, expected, expected_remote)
+            .await
+    }
+
+    async fn push_block_locked(
+        &self,
+        block: &Mount,
+        source: &Binding,
+        expected: &str,
+        expected_remote: Option<&str>,
+    ) -> Result<()> {
         let mut state = source.state(&self.dirs)?;
         if !block.writable()
             || state.error.is_some()
@@ -401,5 +412,40 @@ impl Memory {
         state.remote = Some(expected.into());
         state.synced = Some(chrono::Utc::now().to_rfc3339());
         source.save(&self.dirs, &state)
+    }
+
+    pub(crate) async fn push_proposal(&self, proposal: &Proposal) -> Result<bool> {
+        let Some(team) = proposal.team.as_ref() else {
+            return Ok(false);
+        };
+        let Some(target) = proposal.target.as_ref() else {
+            return Ok(false);
+        };
+        let Some(source) = target.binding.as_ref() else {
+            return Ok(false);
+        };
+        let block = self.mount(team, &target.block)?;
+        let _source_guard = self.source_guard(source).await;
+        let commit = source.verify(&self.dirs).await?;
+        let state = source.state(&self.dirs)?;
+        let Some(base) = target.commit.as_deref() else {
+            return Ok(false);
+        };
+        let pending_since_review = git::run_ok(
+            &block.path,
+            &["rev-list", "--count", &format!("{base}..{commit}")],
+        )
+        .await?
+        .trim()
+        .parse::<u32>()
+        .unwrap_or(0);
+        let review_base_is_current =
+            state.remote.as_deref() == Some(base) || state.remote.is_none();
+        if !review_base_is_current || pending_since_review != 1 {
+            return Ok(false);
+        }
+        self.push_block_locked(&block, source, &commit, state.remote.as_deref())
+            .await?;
+        Ok(true)
     }
 }

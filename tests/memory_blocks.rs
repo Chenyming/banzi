@@ -151,7 +151,7 @@ async fn source_review_updates_only_authorized_fields() {
     fs::write(&facts, data.to_string()).unwrap();
     assert_eq!(run().await.unwrap()[0]["status"], "待审修订");
     assert_eq!(run().await.unwrap()[0]["status"], "跳过");
-    assert_eq!(m.inbox(&team).await.unwrap().len(), 1);
+    let proposal = m.inbox(&team).await.unwrap().pop().unwrap();
     fs::remove_file(facts).unwrap();
     assert_eq!(run().await.unwrap()[0]["verified"], row["verified"]);
     assert_eq!(o.memory_reviews(location()).unwrap()[0]["status"], "待核实");
@@ -159,7 +159,18 @@ async fn source_review_updates_only_authorized_fields() {
         m.document(&team, "jira", "PROJ-1234").await.unwrap()["content"],
         "# 技术结论"
     );
-    assert!(m.list_blocks(&team, Some("jira"), true).await.unwrap()[0]["sync"]["remote"].is_null());
+    o.decide_memory(me(), &proposal.id, true).await.unwrap();
+    let block = m
+        .list_blocks(&team, Some("jira"), true)
+        .await
+        .unwrap()
+        .remove(0);
+    assert!(block["sync"]["remote"].is_string());
+    assert!(
+        block["pending"]
+            .as_array()
+            .is_some_and(|pending| !pending.is_empty())
+    );
 }
 
 #[tokio::test]

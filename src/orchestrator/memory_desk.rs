@@ -1,4 +1,4 @@
-//! 用户的记忆工作台。查阅、草稿、提交与推送分别授权。
+//! 用户的记忆工作台。查阅、草稿、人工归档和 Git 推送按流程授权。
 use super::*;
 use crate::error::Error;
 use crate::memory::{Binding, Destination, Layer, Proposal, ProposeParams, SearchHit, SyncState};
@@ -96,6 +96,53 @@ impl Orchestrator {
     fn scoped_memory(&self, s: &Scope) -> Result<Memory> {
         self.memory
             .scoped(&s.team, s.member.as_ref(), s.task.as_ref())
+    }
+
+    pub(super) async fn sync_review_source(&self, caller: &Caller, proposal: &str) -> Result<()> {
+        let draft = if let Some(draft) = self
+            .memory
+            .proposals(None)
+            .await?
+            .into_iter()
+            .find(|p| p.id == proposal)
+        {
+            draft
+        } else if let Some(receipt) = self.memory.decision_receipt(proposal)? {
+            receipt.proposal
+        } else {
+            return Err(Error::NotFound(format!("记忆草稿 {proposal}")));
+        };
+        let Some(team) = draft.team.as_ref() else {
+            return Ok(());
+        };
+        let Some(target) = draft.target.as_ref() else {
+            return Ok(());
+        };
+        if target.binding.is_none() {
+            return Ok(());
+        }
+        let result = self.memory.sync_block(team, &target.block, false).await;
+        self.source_event(
+            caller,
+            team,
+            &target.block,
+            "review_sync",
+            match &result {
+                Ok(state) => json!(state),
+                Err(error) => json!({"error":error.to_string()}),
+            },
+        )?;
+        result.map(|_| ())
+    }
+
+    pub async fn memory_draft(
+        &self,
+        caller: Caller,
+        proposal: &str,
+    ) -> Result<(Proposal, String, Vec<String>)> {
+        Self::require_me(&caller)?;
+        self.sync_review_source(&caller, proposal).await?;
+        self.memory.draft(proposal).await
     }
 
     pub async fn memory_blocks(&self, s: Scope) -> Result<Value> {

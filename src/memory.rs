@@ -23,6 +23,7 @@ use crate::workspace::git;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -119,6 +120,8 @@ pub struct Memory {
     store: Option<crate::store::Store>,
     config: Option<crate::config::watch::ConfigHandle>,
     writes: std::sync::Arc<tokio::sync::Mutex<()>>,
+    source_writes:
+        std::sync::Arc<tokio::sync::Mutex<HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>>,
     scope: Option<Vec<String>>,
     references: Vec<crate::config::MemoryRef>,
 }
@@ -130,6 +133,7 @@ impl Memory {
             store: None,
             config: None,
             writes: Default::default(),
+            source_writes: Default::default(),
             scope: None,
             references: vec![],
         }
@@ -140,6 +144,18 @@ impl Memory {
             config: Some(config),
             ..Self::new(dirs)
         }
+    }
+
+    pub(super) async fn source_guard(&self, source: &Binding) -> tokio::sync::OwnedMutexGuard<()> {
+        let key = format!("{}\0{}", source.url, source.branch);
+        let lock = {
+            let mut locks = self.source_writes.lock().await;
+            locks
+                .entry(key)
+                .or_insert_with(|| std::sync::Arc::new(tokio::sync::Mutex::new(())))
+                .clone()
+        };
+        lock.lock_owned().await
     }
 
     fn mounts(&self, team: &TeamId) -> Result<Vec<Mount>> {
@@ -344,6 +360,11 @@ impl Memory {
                 }
                 continue;
             }
+            let _source_guard = if let Some(source) = mount.binding.as_ref() {
+                Some(self.source_guard(source).await)
+            } else {
+                None
+            };
             if !mount.path.exists() {
                 continue;
             }
@@ -446,7 +467,13 @@ impl Memory {
     }
     pub async fn read_block(&self, team: &TeamId, block: &str, path: &str) -> Result<String> {
         let _guard = self.writes.lock().await;
-        self.mount(team, block)?.version(&self.dirs).await?;
+        let mount = self.mount(team, block)?;
+        let _source_guard = if let Some(source) = mount.binding.as_ref() {
+            Some(self.source_guard(source).await)
+        } else {
+            None
+        };
+        mount.version(&self.dirs).await?;
         self.read_published(team, block, &entry_path(path))?
             .ok_or_else(|| Error::InvalidState("该记忆条目等待归档核对".into()))
     }
@@ -543,6 +570,11 @@ impl Memory {
             ));
         }
         let m = self.mount(_team, &name)?;
+        let _source_guard = if let Some(source) = m.binding.as_ref() {
+            Some(self.source_guard(source).await)
+        } else {
+            None
+        };
         if destination
             .expected_binding
             .as_ref()
@@ -837,6 +869,15 @@ impl Memory {
             .into_iter()
             .find(|p| p.id == _proposal)
             .ok_or_else(|| Error::NotFound(format!("记忆提议 {_proposal}")))?;
+        let _source_guard = proposal
+            .target
+            .as_ref()
+            .and_then(|target| target.binding.as_ref())
+            .map(|source| self.source_guard(source));
+        let _source_guard = match _source_guard {
+            Some(guard) => Some(guard.await),
+            None => None,
+        };
         let root = self.proposal_root(&proposal)?;
         let draft = self.dirs.global_memory().join("_inbox").join(_proposal);
         let dir = if draft.is_dir() {
@@ -991,6 +1032,11 @@ impl Memory {
         let mut pin_budget = 1200;
         let mut indexes = Vec::new();
         for mount in mounts.iter().filter(|m| m.index) {
+            let _source_guard = if let Some(source) = mount.binding.as_ref() {
+                Some(self.source_guard(source).await)
+            } else {
+                None
+            };
             if mount.binding.is_some() && mount.version(&self.dirs).await.is_err() {
                 continue;
             }
@@ -1037,10 +1083,15 @@ impl Memory {
         }
         for reference in &self.references {
             let label = format!("{} / {}", reference.block, reference.key);
+            let reference_mount = self.mount(_team, &reference.block)?;
+            let _source_guard = if let Some(source) = reference_mount.binding.as_ref() {
+                Some(self.source_guard(source).await)
+            } else {
+                None
+            };
             match self.read_published(_team, &reference.block, &entry_path(&reference.key)) {
                 Ok(Some(value)) => {
-                    let mount = self.mount(_team, &reference.block)?;
-                    let Ok(version) = mount.version(&self.dirs).await else {
+                    let Ok(version) = reference_mount.version(&self.dirs).await else {
                         text.push_str(&format!("\n引用 {label} 当前不可访问，请核对分支。\n"));
                         continue;
                     };
