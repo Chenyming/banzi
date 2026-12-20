@@ -356,6 +356,13 @@ acp-mux 用 smol,banzi 用 tokio;迁移的是逻辑,不是照搬代码。
 
 ## 8. 骨架对设计文档的解释、补充和偏离
 
+### 2026-12-21 Skill 改为共享 Git 技能源（需求定稿，代码待实现）
+
+- Skill 不再区分“全局 Skill”和“项目 Skill”，也不再从 `meta/skills` 或 `skit` 解析。Skill 由全局配置登记的具名 Git 技能源管理，使用 `source/name` 标识，多个项目组可以共享同一来源。
+- agent 定义不携带 Skill 清单。项目组的 `superagent` 和 `members` 位置分别配置 `skill_sources` 与 `skills`。前者授权浏览来源和创建提议，后者决定原生暴露、读取和已有 Skill 的修改提议范围。
+- agent 通过工具提交创建、更新、删除或重命名提议。用户审核后写入来源 checkout 并创建本地 Git 提交，推送单独触发。成员私有副本仍由用户显式同步，活跃会话跳过同步。
+- 具名来源使用 Git 地址、分支和仓库内 `root` 配置。第一版固定为 `root` 下每个直接子目录一个 Skill 包，目录名与 `SKILL.md` 的 `name` 一致。详情见[共享 Git 技能源与成员原生加载](skills-integration.md)。现有 `src/config`、`src/skills.rs` 和相关 API 仍是旧模型，后续实现前需按这份设计迁移并同步接口文档。
+
 ### 2026-12-20 Git 记忆审核版本窗口与来源锁
 
 - 用户确认面向单用户，审核期间按记忆来源串行同步、归档、恢复和推送。Git 草稿打开审核时读取本地正文并显示同步状态，确认归档前再同步对应 Block 并再次核对远端 HEAD、本地 HEAD、目标条目版本和草稿指纹，提交后使用 `--force-with-lease` 跟踪推送结果。

@@ -28,8 +28,8 @@ flowchart TB
  mcp["banzi 工具<br/>给 superagent:编排工具<br/>给成员:上报、委派请求、命令工具、项目组信息、记忆"]
  end
 
- subgraph external["技能中心(独立项目)"]
- center["技能中心服务"]
+ subgraph external["具名 Git 技能源"]
+ center["Git 仓库 checkout"]
  end
 
  subgraph agents["agent 进程"]
@@ -52,7 +52,7 @@ flowchart TB
  host -- "agent 对 banzi 工具的调用" --> mcp
  members -. "仅接收不了内带工具的引擎:MCP 转接程序" .-> mcp
  mcp --> orch
- orch -- "项目组目录查询与手动同步" --> center
+ orch -- "来源登记、提议审核、提交、推送与手动同步" --> center
 ```
 
 **模块与 crate 划分(从 acp-mux 迁出):**
@@ -195,12 +195,11 @@ command = "npx"
 args = ["-y", "@upstash/context7-mcp"]
 
 # ---- agent 定义:独立于项目组,可复用。项目组的成员和 superagent 都引用它 ----
-# 一个定义 = 引擎(经适配器封装)+ 模型 + system prompt + 技能。不含任何项目相关的东西。
+# 一个定义 = 引擎(经适配器封装)+ 模型 + system prompt。不含项目组 Skill。
 [agents.orchestrator]
 engine = "claude"
 description = "带头人:拆任务、选人、分派、汇总结果"
 prompt_file = "prompts/superagent.md"
-skills = ["orchestration"]
 # 不用写 deny_tools:放在 superagent 位置上时,系统按位置禁改文件、禁执行命令
 
 [agents.coder]
@@ -209,7 +208,6 @@ description = "写代码,跑检查和测试"
 mode = "full-access"
 thinking = "high" # 思考深度;取值由引擎决定,原样传给适配器
 mcp = ["context7"]
-skills = ["git-commit"] # 角色技能名称，手动同步后供引擎发现
 # options = { … } # 其余引擎特有的配置,键值原样传给适配器
 
 [agents.reviewer]
@@ -217,7 +215,6 @@ engine = "codex"
 description = "审查 diff,找正确性和边界问题,不改代码"
 mode = "read-only"
 prompt_file = "prompts/reviewer.md"
-skills = ["code-review"]
 
 [agents.assistant]
 engine = "claude"
@@ -228,9 +225,10 @@ description = "整理文档、笔记之类的轻量工作"
 [superagent]
 agent = "orchestrator"
 
-[skills]
-skit = "skit" # 查询和同步项目技能目录中缺少的技能
-cache = "~/.cache/skit"
+[skill_sources.common]
+url = "git@github.com:me/skills-common.git"
+branch = "main"
+root = "skills"
 
 [auth]
 claude_home = "~/.claude"
@@ -300,7 +298,8 @@ cache_disk_limit_gb = 200
 [superagent]
 # agent = "orchestrator" # 不写用全局 [superagent] agent
 extra_rules = "改动超过 3 个 crate 时拆成多个子任务"
-skills = ["zed-team-conventions"] # 在 agent 定义的技能之外追加
+skill_sources = ["common"]
+skills = ["common/zed-team-conventions"]
 
 # ---- 成员:引用一个 agent 定义,加上只属于本项目的绑定（同任务同成员串行，无 max_instances） ----
 [[members]]
@@ -340,7 +339,8 @@ add_dirs = { server-build-src = "read", acp-spec = "read" }
 [[members]]
 id = "curator"
 agent = "assistant"
-skills = ["memory-curation"]
+skill_sources = ["common"]
+skills = ["common/memory-curation"]
 description = "整理记忆,只能写记忆提议"
 role = "memory_curator"
 
@@ -382,7 +382,7 @@ prompt = "审查 {版本} 相对上一个 tag 的改动，按需请求构建已�
 
 ### 3.3 规则
 
-- **agent 定义和位置分开(R-TEAM-8、9):** 全局 `[agents.<名>]` 定义"一个 agent 是谁"(引擎、模型、思考深度、system prompt、技能、MCP、职责说明),不含项目相关的内容;项目组里 `[[members]]` 的每个条目是一个位置,引用一个定义,加上只属于本项目的绑定(外部目录和访问权限、命令工具、放行规则)。同一个定义可以被引用多次。成员条目可以写自己的职责说明、追加技能,其余不覆盖定义。
+- **agent 定义和位置分开(R-TEAM-8、9):** 全局 `[agents.<名>]` 定义"一个 agent 是谁"(引擎、模型、思考深度、system prompt、MCP、职责说明),不含 Skill。项目组里 `[[members]]` 和 `[superagent]` 的每个条目是一个位置,引用一个定义,加上只属于本项目的绑定(外部目录和访问权限、命令工具、放行规则、Skill 来源和暴露清单)。同一个定义可以被引用多次，各位置可以选择不同的 Skill。
 - **superagent 位置有且只有一个:** 项目组的 `[superagent] agent` 指定放哪个定义,不写用全局 `[superagent] agent`,两处都没有时配置无效。superagent 和成员用同一种定义;编排工具、禁改文件、禁执行命令、禁起子 agent 由系统按位置加上(第 4.1 节),不写在定义里,定义也不能叫 `superagent`。
 - **分层覆盖:** 全局 → 项目组 → 任务模板 → 这一次任务的临时修改。
 - **工作目录与权限。** 普通成员的 `cwd` 固定指向自己的 worktree。外部目录来自项目组 `roots`，成员用 `add_dirs` 逐项指定 `read` 或 `write`，权限受 `max_access` 限制。直接对话使用独立的 detached worktree。
@@ -408,11 +408,11 @@ CLI 与已认证的 Web 设备共用 `daemon/reload`。响应和配置变更事�
 | 下一次分派、工具或授权请求 | 成员的外部目录与权限、命令工具、投卡权限、成员授权覆盖和全局 `policies` 在对应操作中读取。登记命令使用本次调用的定义，`setup_hook` 在需要初始化工作树时使用。执行中的命令继续使用启动时的参数。 |
 | 工具表送达引擎 | daemon 在每次 banzi 工具调用前校验当前可用工具。引擎侧工具列表在启动或分派续接时刷新；支持 `live_tool_update` 的适配器可在刷新时更新列表，其余适配器在可安全重启时加载。reload 本身完成配置替换后，不会向所有活跃会话广播新工具表。[调用校验](../../src/tools/mod.rs) · [续接处理](../../src/orchestrator/assign_flow.rs) |
 | 下一次调度、熔断判断或周期维护 | `breakers`、空闲回收、`records.raw_retention_days` 和 `workspace.cache_disk_limit_gb` 按各自检查时机生效。调低任务限额可能让正在运行的任务挂起。传给引擎的 `max_turns` 则在会话启动时设置。[周期维护](../../src/orchestrator/recovery.rs) |
-| 创建任务或会话 | 任务创建时记录模板生成的目标和驱动方。后续分派仍按当前模板的成员范围校验。新会话按当前位置解析 Agent 或默认 superagent 定义，加载引擎命令及参数、模型、模式、思考深度、引擎选项、MCP、原生工具范围、实例环境、技能配置和原生记忆隔离配置。凭据来源路径在准备实例 home 时读取，已有凭据链接的处理取决于适配器。[任务创建](../../src/orchestrator/task_flow.rs) · [实例启动](../../src/host/mod.rs) |
+| 创建任务或会话 | 任务创建时记录模板生成的目标和驱动方。后续分派仍按当前模板的成员范围校验。新会话按当前位置解析 Agent 和 Skill 清单，加载引擎命令及参数、模型、模式、思考深度、引擎选项、MCP、原生工具范围、实例环境、技能目录和原生记忆隔离配置。凭据来源路径在准备实例 home 时读取，已有凭据链接的处理取决于适配器。[任务创建](../../src/orchestrator/task_flow.rs) · [实例启动](../../src/host/mod.rs) |
 | Prompt 与规则正文 | 新会话从生效配置中拼装 `prompt_file`、`meta/rules.md` 和适用的 `extra_rules`。已有会话保留启动时的系统提示词，运行中成员可用 `team_info` 读取最近一次成功加载的项目规则。 |
 | daemon 启动与恢复 | `gateway.listen` 和 `gateway.socket` 在 daemon 启动时绑定，变更监听地址须重启 daemon。旧配置 `recovery.auto_resume` 不再触发执行。[监听绑定](../../src/daemon.rs) · [启动恢复](../../src/orchestrator/recovery.rs) |
 
-**专题方案的生效点。** v2 技能清单在手动 reload 后生效，私有技能副本由用户手动同步，随后启动的实例加载已同步版本。v2 记忆工具按最近一次手动加载的挂载清单校验每次调用，已卸载的 Block 从下一次调用起停止提供内容，已经进入会话的文本仍保留在上下文中；已有任务的外部路径处理见[已有任务的外部路径](../agent-data-exchange.md)。[技能同步设计](../skills-integration.md) · [记忆挂载设计](../memory-system.md)
+**专题方案的生效点。** Skill 来源和成员位置的 `skill_sources`、`skills`、`preload` 在手动 reload 后生效，私有 Skill 副本由用户手动同步，随后启动的实例加载已同步版本。活跃会话保留旧版本。Skill 提议由用户审核后写入具名 Git 来源并创建本地提交，推送单独触发。v2 记忆工具按最近一次手动加载的挂载清单校验每次调用，已卸载的 Block 从下一次调用起停止提供内容，已经进入会话的文本仍保留在上下文中；已有任务的外部路径处理见[已有任务的外部路径](../agent-data-exchange.md)。[技能同步设计](../skills-integration.md) · [记忆挂载设计](../memory-system.md)
 
 ## 4. 任务看板
 
@@ -504,7 +504,8 @@ Codex、agy 和 Pi 的普通执行成员默认启用全权限原生工具。提�
 ├─ logs/banzi.log
 └─ teams/<项目组>/
  ├─ repo/ 项目组唯一受管 Git 仓库（业务代码主干克隆）
- ├─ meta/ 同仓库 `banzi/meta` 分支独立 worktree（rules.md、memory/、skills/，对 agent 不可直接挂载）
+ ├─ skill-sources/<来源>/ 具名 Git 技能源的 checkout（按来源共享）
+ ├─ meta/ 同仓库 `banzi/meta` 分支独立 worktree（rules.md、memory/，对 agent 不可直接挂载）
  ├─ logs/agents/<成员>-<会话 ID>.log 进程标准错误
  ├─ homes/<成员>/synced-skills/ 成员技能副本
  ├─ homes/<成员>/<任务 ID 或 direct>/ 运行目录、设置与凭据链接
@@ -544,7 +545,7 @@ git -C <数据目录>/teams/<项目组>/repo worktree add \
 ```
 
 - 所有 `worktree` 统一从受管仓库 `<数据目录>/teams/<项目组>/repo/` 拉出；任务创建时记录受管仓库业务主干的基准提交（`repo.branch` 对应提交）。外部 `roots.<名称>` 仅作为附加目录（`add_dirs`），不再承载 `worktree`。
-- 同仓库通过**双轨分支**隔离：业务分支及任务 `worktree` 仅含业务代码；全局数据分支 `banzi/meta` 检出在 `teams/<项目组>/meta/`。当 `banzi/meta` 更新后，**不对已有业务分支做 `git merge`**，而是由运行时通道按原机制分别生效：`memory/` 由 `memory_search` / `memory_read` 实时读取；`skills/` 通过手动 `banzi skills sync` 空闲热更新到 `homes/<成员>/synced-skills/current/`；`rules.md` 经 `banzi reload` 刷新系统提示词、`team_info` 与受排除的兜底副本。
+- 同仓库通过**双轨分支**隔离：业务分支及任务 `worktree` 仅含业务代码；资料分支 `banzi/meta` 检出在 `teams/<项目组>/meta/`，包含规则和记忆。Skill 使用独立的具名 Git 技能源，不放入业务分支或项目组 `meta/`。来源更新后由用户触发 `banzi skills sync`，空闲成员再将指定 `source/name` 热更新到 `homes/<成员>/synced-skills/current/`；`rules.md` 经 `banzi reload` 刷新系统提示词、`team_info` 与受排除的兜底副本。
 - 普通分派的 `cwd` 是系统按任务和成员生成的私有 worktree 根目录（`worktrees/<成员>/`）。成员的引擎配置位于 `homes/<成员>/`，草稿位于任务的 `scratch/<成员>/`。仓库用 submodule 时自动 `git submodule update --init`，主仓库的 hooks 在 worktree 中同样生效。
 - 同一任务里同一实例的后续分派(`continue_of`)复用 worktree 和分支。
 - daemon 启动和显式重载时准备本地仓库。首次克隆时复用远端资料分支，缺少时在本地创建有独立根提交的资料分支。之后由用户在对应工作树显式拉取和推送。
@@ -608,9 +609,9 @@ git -C <数据目录>/teams/<项目组>/repo worktree add \
 
 ## 6. 成员的封装与技能
 
-**封装层次:** 引擎(经适配器封装)→ agent 定义(全局、独立:引擎、模型、思考深度、system prompt、技能)→ 位置(项目组里的成员或 superagent:引用一个定义,加项目绑定)。下面说的"成员的 X"都是"定义的 X 加上成员条目追加的部分"。
+**封装层次:** 引擎(经适配器封装)→ agent 定义(全局、独立:引擎、模型、思考深度、system prompt、MCP 和职责说明)→ 位置(项目组里的成员或 superagent:引用一个定义,加项目绑定、Skill 来源和暴露清单)。Skill 不属于 agent 定义，下面说的"成员的 X"不包含定义级 Skill。
 
-角色定义的 `skills` 是显式技能名称，项目组可为每个成员和 superagent 单独追加。适配器接收该位置已经发布的私有技能目录，并通过引擎原生机制加载。
+成员和 superagent 位置的 `skill_sources` 是可提交提议的 Git 来源清单，`skills` 是原生暴露和读取清单，值为 `source/name`。适配器接收该位置已经发布的私有技能目录，并通过引擎原生机制加载。
 
 ### 6.1 注入层次
 
@@ -628,7 +629,7 @@ git -C <数据目录>/teams/<项目组>/repo worktree add \
 
 ### 6.2 项目组选配与同步
 
-项目组按名称选配技能，解析时优先查 `meta/skills/`，缺少时查 skit。手动同步时将完整目录复制到成员私有位置并记录版本。成员有活跃会话时跳过同步，发布失败时保留上次内容。superagent 使用自己的清单。[分发流程及示例](../skills-integration.md)
+项目组位置按 `source/name` 选配 Skill。来源是全局登记的具名 Git 仓库，多个项目组可以共享同一来源。agent 通过技能工具提交创建、更新、删除或重命名提议，用户审核后写入来源并创建本地提交，推送单独触发。手动同步时将完整目录复制到成员私有位置并记录来源、commit 和摘要。成员有活跃会话时跳过同步，发布失败时保留上次内容。[分发流程及示例](../skills-integration.md)
 
 ### 6.3 会话原生加载
 
@@ -723,7 +724,7 @@ banzi 处在所有 agent 和客户端中间,引擎的每条原始消息都经过
 | ACP 编辑器 ↔ 系统 | `banzi acp [--team] [--member] [--task]` 桥接:编辑器侧为标准 ACP v1(stdio),桥接内部用 banzi 协议连 daemon,只投影会话子集(第 11.3 节);忽略编辑器的 cwd;带 `--task` 时新建会话由桥接调用 `tasks/assign` |
 | 系统 ↔ superagent、成员 | 引擎适配器:Claude Code 为 headless stream-json(stdio),Codex 为 app-server JSON-RPC(stdio),agy 为 headless stream-json(stdio);不经过 ACP |
 | superagent、成员 ↔ 系统 | 引擎适配器的官方通道:prompt、取消、权限请求、提问、banzi 工具调用;仅接收不了内带工具的引擎,工具调用另经 `banzi mcp` 转接程序 |
-| 项目组选配与同步 → 技能中心 | `skit search "" --json`、`skit load <名称> --json --verify` |
+| 项目组选配与同步 → Git 技能源 | Git checkout、Skill 提议、Git commit、用户触发 push 和成员私有目录同步 |
 
 ### 11.2 banzi 协议
 
