@@ -279,7 +279,12 @@ async fn memory_archive_prepares_new_files_and_preserves_deleted_versioned_files
     git::run_ok(&root, &["add", "unrelated"]).await.unwrap();
     memory.decide(&second.id, true).await.unwrap();
     let updated = std::fs::read(&index).unwrap();
-    assert!(updated.starts_with(&before));
+    let updated = String::from_utf8(updated).unwrap();
+    let before = String::from_utf8(before).unwrap();
+    let new_link = format!("[[{}]]", second.path.trim_end_matches(".md"));
+    let old_link = format!("[[{}]]", first.path.trim_end_matches(".md"));
+    assert!(updated.contains(before.lines().next().unwrap()));
+    assert!(updated.find(&new_link).unwrap() < updated.find(&old_link).unwrap());
     assert_eq!(
         git::run_ok(&root, &["diff", "--cached", "--name-only", "--relative"])
             .await

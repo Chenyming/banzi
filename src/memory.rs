@@ -1075,7 +1075,7 @@ fn archived(text: &str) -> bool {
         .is_some_and(|v| v["banzi_archived"] == true)
 }
 
-fn updated_index(before: &str, path: &str, previous: Option<&str>, content: &str) -> String {
+fn updated_index(before: &str, path: &str, _previous: Option<&str>, content: &str) -> String {
     let link = format!("[[{}]]", path.trim_end_matches(".md"));
     if archived(content) {
         return before
@@ -1084,22 +1084,31 @@ fn updated_index(before: &str, path: &str, previous: Option<&str>, content: &str
             .collect();
     }
     let entry = format!("- {link}:{}\n", memory_title(content));
-    let mut text = before.to_owned();
-    if path != "_index.md" {
-        if !text.contains(&link) {
-            if !text.ends_with('\n') {
-                text.push('\n');
-            }
-            text.push_str(&entry);
-        } else if let Some(old) = previous {
-            let prior = format!("- {link}:{}\n", memory_title(old));
-            text = text
-                .split_inclusive('\n')
-                .map(|line| if line == prior { entry.as_str() } else { line })
-                .collect();
-        }
+    if path == "_index.md" {
+        return before.to_owned();
     }
-    text
+    let marker = format!("- {link}:");
+    let mut text = before
+        .split_inclusive('\n')
+        .filter(|line| !line.starts_with(&marker))
+        .collect::<String>();
+    let mut output = String::with_capacity(text.len() + entry.len());
+    let mut inserted = false;
+    for line in text.split_inclusive('\n') {
+        if !inserted && line.trim_start().starts_with("- [[") {
+            output.push_str(&entry);
+            inserted = true;
+        }
+        output.push_str(line);
+    }
+    if !inserted {
+        if !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str(&entry);
+        return text;
+    }
+    output
 }
 
 fn proposal_diff(path: &str, previous: Option<&str>, content: &str) -> String {
@@ -1272,6 +1281,7 @@ fn valid_component(name: &str) -> Result<()> {
     }
     Ok(())
 }
+
 struct PublishedFiles {
     root: PathBuf,
     builtin: bool,
@@ -1387,4 +1397,29 @@ fn memory_title(content: &str) -> String {
         .chars()
         .take(120)
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::updated_index;
+
+    #[test]
+    fn updated_index_puts_new_entries_first() {
+        let before = "# 记忆索引\n\n说明\n- [[older]]:旧经验\n";
+        let updated = updated_index(before, "new.md", None, "# 新经验\n\n正文");
+        assert_eq!(
+            updated,
+            "# 记忆索引\n\n说明\n- [[new]]:新经验\n- [[older]]:旧经验\n"
+        );
+    }
+
+    #[test]
+    fn updated_index_moves_revised_entries_first() {
+        let before = "# 记忆索引\n\n- [[newer]]:较新\n- [[older]]:旧经验\n";
+        let updated = updated_index(before, "older.md", Some("# 旧经验"), "# 修订经验");
+        assert_eq!(
+            updated,
+            "# 记忆索引\n\n- [[older]]:修订经验\n- [[newer]]:较新\n"
+        );
+    }
 }
