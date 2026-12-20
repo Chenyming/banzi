@@ -153,6 +153,7 @@ export function SkillPicker({ team, ready, revision }: { team: Team; ready: bool
 
 interface Draft { target?: { block: string; scope: string; shared: string[]; commit?: string; binding?: { branch: string } }; id: string; task?: string; assignment?: string; diff?: string; evidence: string; layer: string; path: string }
 interface DraftRead { proposal: Draft; content: string; tags: string[]; sync_error?: string }
+interface DecisionResult { decided: boolean; archived: boolean; pushed: boolean; push_error?: string }
 
 export function MemoryInbox({ team, ready, standalone, changed }: { team: string; ready: boolean; standalone?: boolean; changed?: () => void }) {
   const [drafts, setDrafts] = useState<Draft[]>()
@@ -180,9 +181,16 @@ export function MemoryInbox({ team, ready, standalone, changed }: { team: string
     if (!item || (!accept && !window.confirm(`丢弃草稿 ${item.path}？此操作不能撤销。`))) return
     setBusy(true)
     try {
-      if (accept) await rpc('memory/inbox_archive', { proposal: item.id, content: body, ...(!item.target && item.path === item.id + '.md' && { layer, path: path.trim() }), tags: [...new Set(tags.split(/[,，]/).map(t => t.trim()).filter(Boolean))] })
-      else await rpc('memory/inbox_discard', { proposal: item.id })
-      setItem(undefined); setMessage(accept ? '草稿已归档' : '草稿已丢弃'); await load(); changed?.()
+      let resultMessage = '草稿已丢弃'
+      if (accept) {
+        const result = await rpc<DecisionResult>('memory/inbox_archive', { proposal: item.id, content: body, ...(!item.target && item.path === item.id + '.md' && { layer, path: path.trim() }), tags: [...new Set(tags.split(/[,，]/).map(t => t.trim()).filter(Boolean))] })
+        resultMessage = result.push_error
+          ? `草稿已归档，但推送失败：${result.push_error}`
+          : result.archived && !result.pushed && item.target?.binding
+            ? '草稿已归档（未推送）'
+            : '草稿已归档'
+      } else await rpc<DecisionResult>('memory/inbox_discard', { proposal: item.id })
+      setItem(undefined); setMessage(resultMessage); await load(); changed?.()
     } catch (error) { setMessage(explain(error)) } finally { setBusy(false) }
   }
   const [expanded, setExpanded] = useState(!!standalone)
