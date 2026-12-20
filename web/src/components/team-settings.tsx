@@ -152,6 +152,7 @@ export function SkillPicker({ team, ready, revision }: { team: Team; ready: bool
 }
 
 interface Draft { target?: { block: string; scope: string; shared: string[]; commit?: string; binding?: { branch: string } }; id: string; task?: string; assignment?: string; diff?: string; evidence: string; layer: string; path: string }
+interface DraftRead { proposal: Draft; content: string; tags: string[]; sync_error?: string }
 
 export function MemoryInbox({ team, ready, standalone, changed }: { team: string; ready: boolean; standalone?: boolean; changed?: () => void }) {
   const [drafts, setDrafts] = useState<Draft[]>()
@@ -160,6 +161,7 @@ export function MemoryInbox({ team, ready, standalone, changed }: { team: string
   const [path, setPath] = useState('')
   const [body, setBody] = useState('')
   const [tags, setTags] = useState('')
+  const [syncError, setSyncError] = useState<string>()
   const [message, setMessage] = useState('')
   const [busy, setBusy] = useState(false)
   async function load() {
@@ -170,8 +172,8 @@ export function MemoryInbox({ team, ready, standalone, changed }: { team: string
   async function open(id: string) {
     setBusy(true)
     try {
-      const draft = await rpc<{ proposal: Draft; content: string; tags: string[] }>('memory/inbox_read', { proposal: id })
-      setItem(draft.proposal); setPath(draft.proposal.path); setLayer(draft.proposal.layer); setBody(draft.content); setTags(draft.tags.join('，')); setMessage('')
+      const draft = await rpc<DraftRead>('memory/inbox_read', { proposal: id })
+      setItem(draft.proposal); setPath(draft.proposal.path); setLayer(draft.proposal.layer); setBody(draft.content); setTags(draft.tags.join('，')); setSyncError(draft.sync_error); setMessage('')
     } catch (error) { setMessage(explain(error)) } finally { setBusy(false) }
   }
   async function decide(accept: boolean) {
@@ -197,6 +199,7 @@ export function MemoryInbox({ team, ready, standalone, changed }: { team: string
       {item.target && <small>适用范围 · {item.target.scope}　共享 · {item.target.shared.join('、')}　{item.target.binding?.branch} {item.target.commit?.slice(0, 10)}</small>}
       <small>来源 · {[team, item.task, item.assignment].filter(Boolean).join(' / ')}</small>
       <p>{item.evidence}</p>
+      {syncError && <p role="alert">上次远端同步失败，归档前会重新核对。{syncError}</p>}
       {item.diff && <details><summary>查看提议差异</summary><pre className="payload">{item.diff}</pre></details>}
     </div><label className="stack">记忆正文<textarea rows={8} value={body} onChange={e => setBody(e.target.value)} /></label>
       <label className="stack">标签（逗号分隔）<input value={tags} onChange={e => setTags(e.target.value)} /></label>

@@ -149,7 +149,6 @@ impl Memory {
         only: Option<&str>,
         user: bool,
     ) -> Result<Vec<Value>> {
-        let _guard = self.writes.lock().await;
         let mut values = Vec::new();
         for m in self.mounts(team)? {
             if only.is_some_and(|b| b != m.name) {
@@ -223,7 +222,6 @@ impl Memory {
         Ok(values)
     }
     pub async fn document(&self, team: &TeamId, block: &str, key: &str) -> Result<Value> {
-        let _guard = self.writes.lock().await;
         let m = self.mount(team, block)?;
         let _source_guard = if let Some(source) = m.binding.as_ref() {
             Some(self.source_guard(source).await)
@@ -328,7 +326,6 @@ impl Memory {
         key: &str,
         sha: &str,
     ) -> Result<Value> {
-        let _guard = self.writes.lock().await;
         let m = self.mount(team, block)?;
         let _source_guard = if let Some(source) = m.binding.as_ref() {
             Some(self.source_guard(source).await)
@@ -393,7 +390,6 @@ impl Memory {
         Ok(self)
     }
     pub(crate) async fn agent_entry(&self, team: &TeamId, block: &str, key: &str) -> Result<Value> {
-        let _guard = self.writes.lock().await;
         let m = self.mount(team, block)?;
         let _source_guard = if let Some(source) = m.binding.as_ref() {
             Some(self.source_guard(source).await)

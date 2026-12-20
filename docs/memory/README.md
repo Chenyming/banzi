@@ -21,6 +21,6 @@
 
 ## 版本范围
 
-本指南的可执行步骤对应 banzi 客户端协议 v29。自定义 Block 可以挂载本地 Markdown 目录，Agent 通过记忆工具只读查阅。`MEMORY.md` 是放在块根目录的使用说明，可用 `memory_describe` 查看。创建说明、挂载目录、归档一条知识是三个独立操作。
+本指南的可执行步骤对应 banzi 客户端协议 v30。自定义 Block 可以挂载本地 Markdown 目录，Agent 通过记忆工具只读查阅。`MEMORY.md` 是放在块根目录的使用说明，可用 `memory_describe` 查看。创建说明、挂载目录、归档一条知识是三个独立操作。
 
 独立 Git 记忆源见[分支配置](../memory-system.md#31-配置示例)。使用 `banzi memory blocks demo` 查看有效挂载，`banzi memory read demo jira PROJ-1234` 按键读取。当前能力清单见[实现与验收](../memory-system.md#8-当前实现与验收)。

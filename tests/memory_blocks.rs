@@ -136,7 +136,8 @@ async fn source_review_updates_only_authorized_fields() {
     let team = "demo".into();
     m.sync_block(&team, "jira", true).await.unwrap();
     let id = create(m, &team, "jira", "# 技术结论").await;
-    o.decide_memory(me(), &id, true).await.unwrap();
+    let decision = o.decide_memory(me(), &id, true).await.unwrap();
+    assert!(decision.decided && decision.archived && decision.pushed);
     let run = || o.run_memory_review(me(), location());
     assert_eq!(run().await.unwrap()[0]["status"], "待核实");
     let mut data = json!({"key":"PROJ-1234","version":"4","fields":{"status":"已关闭","fix_version":"v1"},"evidence":"工单快照"});
@@ -171,6 +172,44 @@ async fn source_review_updates_only_authorized_fields() {
             .as_array()
             .is_some_and(|pending| !pending.is_empty())
     );
+}
+
+#[tokio::test]
+async fn inbox_read_remains_available_when_sync_fails() {
+    let (root, _, dirs) = setup().await;
+    let config = ConfigHandle::fixed(dirs.clone(), Config::load(&dirs, false).unwrap());
+    let services =
+        banzi::daemon::build(dirs, config, banzi::store::Store::open_in_memory().unwrap());
+    let m = &services.memory;
+    let o = &services.orchestrator;
+    let team = "demo".into();
+    m.sync_block(&team, "jira", true).await.unwrap();
+    let info = m
+        .list_blocks(&team, Some("jira"), true)
+        .await
+        .unwrap()
+        .remove(0);
+    let source: Binding = serde_json::from_value(info["binding"].clone()).unwrap();
+    m.push_block(
+        &team,
+        "jira",
+        info["commit"].as_str().unwrap(),
+        &source,
+        None,
+    )
+    .await
+    .unwrap();
+    let id = create(m, &team, "jira", "# 待审核").await;
+    let remote = std::path::PathBuf::from(&source.url);
+    let unavailable = root.path().join("knowledge.git.offline");
+    fs::rename(&remote, &unavailable).unwrap();
+    assert!(m.sync_block(&team, "jira", false).await.is_err());
+
+    let (_, content, _, sync_error) = o.memory_draft(me(), &id).await.unwrap();
+    assert_eq!(content, "# 待审核");
+    assert!(sync_error.is_some());
+
+    fs::rename(unavailable, remote).unwrap();
 }
 
 #[tokio::test]

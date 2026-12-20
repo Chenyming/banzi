@@ -12,6 +12,7 @@ use crate::router::{NewSession, TurnState};
 use crate::store::events::{BusinessEvent, EventKind as EK};
 use crate::workspace::{git, shared};
 use rusqlite::params;
+use serde::Serialize;
 use serde_json::{Value, json};
 
 pub(super) fn task_required(task: Option<TaskId>) -> Result<TaskId> {
@@ -19,6 +20,15 @@ pub(super) fn task_required(task: Option<TaskId>) -> Result<TaskId> {
 }
 pub(super) fn prompt(text: String, source: Source) -> Prompt {
     Prompt::text(source, text)
+}
+
+#[derive(Debug, Serialize)]
+pub struct MemoryDecisionResult {
+    pub decided: bool,
+    pub archived: bool,
+    pub pushed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub push_error: Option<String>,
 }
 
 impl Orchestrator {
@@ -1298,7 +1308,12 @@ impl Orchestrator {
         self.store.append_event(&event)?;
         Ok(proposal)
     }
-    pub async fn decide_memory(&self, caller: Caller, proposal: &str, accept: bool) -> Result<()> {
+    pub async fn decide_memory(
+        &self,
+        caller: Caller,
+        proposal: &str,
+        accept: bool,
+    ) -> Result<MemoryDecisionResult> {
         self.review_memory(caller, proposal, accept, None).await
     }
     pub async fn review_memory(
@@ -1307,7 +1322,7 @@ impl Orchestrator {
         proposal: &str,
         accept: bool,
         edits: Option<&crate::memory::DraftEdits>,
-    ) -> Result<()> {
+    ) -> Result<MemoryDecisionResult> {
         Self::require_me(&caller)?;
         if accept {
             self.sync_review_source(&caller, proposal).await?;
@@ -1322,7 +1337,7 @@ impl Orchestrator {
         proposal: &str,
         accept: bool,
         edits: Option<&crate::memory::DraftEdits>,
-    ) -> Result<()> {
+    ) -> Result<MemoryDecisionResult> {
         // 未核对完成前禁止丢弃原稿或改变回退依据。
         let pending = {
             let conn = self.store.conn();
@@ -1336,26 +1351,14 @@ impl Orchestrator {
                 if done != accept {
                     return Err(Error::InvalidState("归档已经完成，不能反向处理".into()));
                 }
-                if accept
-                    && matches!(&caller, Caller::Me { .. })
-                    && let Some(receipt) = self.memory.decision_receipt(proposal)?
-                {
-                    self.memory.push_proposal(&receipt.proposal).await?;
-                }
-                return Ok(());
+                return self.memory_decision_result(&caller, proposal, accept).await;
             }
         }
         if let Some(done) = self.memory.decision(proposal)? {
             if done != accept {
                 return Err(Error::InvalidState("归档已经完成，不能反向处理".into()));
             }
-            if accept
-                && matches!(&caller, Caller::Me { .. })
-                && let Some(receipt) = self.memory.decision_receipt(proposal)?
-            {
-                self.memory.push_proposal(&receipt.proposal).await?;
-            }
-            return Ok(());
+            return self.memory_decision_result(&caller, proposal, accept).await;
         }
         if let Some(edits) = edits {
             self.memory.edit_draft(proposal, edits).await?;
@@ -1386,19 +1389,36 @@ impl Orchestrator {
             } else {
                 self.reconcile_review_intent(intent, &data).await?;
                 if self.memory.decision(proposal)? == Some(accept) {
-                    return Ok(());
+                    return self.memory_decision_result(&caller, proposal, accept).await;
                 }
             }
             return Err(error);
         }
         self.finish_memory_decision(&caller, proposal, accept, intent)?;
+        self.memory_decision_result(&caller, proposal, accept).await
+    }
+    async fn memory_decision_result(
+        &self,
+        caller: &Caller,
+        proposal: &str,
+        accept: bool,
+    ) -> Result<MemoryDecisionResult> {
+        let mut result = MemoryDecisionResult {
+            decided: true,
+            archived: accept,
+            pushed: false,
+            push_error: None,
+        };
         if accept
-            && matches!(&caller, Caller::Me { .. })
+            && matches!(caller, Caller::Me { .. })
             && let Some(receipt) = self.memory.decision_receipt(proposal)?
         {
-            self.memory.push_proposal(&receipt.proposal).await?;
+            match self.memory.push_proposal(&receipt.proposal).await {
+                Ok(pushed) => result.pushed = pushed,
+                Err(error) => result.push_error = Some(error.to_string()),
+            }
         }
-        Ok(())
+        Ok(result)
     }
     pub(super) fn finish_memory_decision(
         &self,

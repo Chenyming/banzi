@@ -1,6 +1,6 @@
 # banzi 协议接口文档
 
-协议版本 **29**。客户端与服务端使用相同版本。任务看板显示逐卡分派和待派请求，附件按分派与报告归档。[任务看板设计](../design/banzi-06-任务看板.md)说明交接过程，[fake 环境](06-fake.md)可用于联调。
+协议版本 **30**。客户端与服务端使用相同版本。任务看板显示逐卡分派和待派请求，附件按分派与报告归档。[任务看板设计](../design/banzi-06-任务看板.md)说明交接过程，[fake 环境](06-fake.md)可用于联调。
 
 ## 连接、身份和错误
 
@@ -11,8 +11,8 @@
 连接后先调用 `hello`:
 
 ```json
-{"jsonrpc":"2.0","id":1,"method":"hello","params":{"protocol":29,"client":{"name":"banzi-android","version":"0.1.0"},"token":"设备令牌"}}
-{"jsonrpc":"2.0","id":1,"result":{"server_id":"服务端持久ID","version":"0.1.0","protocol":29,"device":"phone","capabilities":["teams","sessions","attention","tasks","board","memory","memory_blocks","files","breakers","skills","prompts"]}}
+{"jsonrpc":"2.0","id":1,"method":"hello","params":{"protocol":30,"client":{"name":"banzi-android","version":"0.1.0"},"token":"设备令牌"}}
+{"jsonrpc":"2.0","id":1,"result":{"server_id":"服务端持久ID","version":"0.1.0","protocol":30,"device":"phone","capabilities":["teams","sessions","attention","tasks","board","memory","memory_blocks","files","breakers","skills","prompts"]}}
 ```
 
 本机不需要 `token`,身份为 `local`;WebSocket 必填设备令牌。设备令牌只在创建时返回一次,服务端保存哈希。`server_id` 变更时客户端不能沿用旧游标。服务能力表示接口已接线,运行中会话的引擎能力见 `SessionInfo.capabilities`。转接程序在本机通过 `mcp:{session,token}` 握手,随后只能调用 `mcp/message`。
@@ -231,7 +231,7 @@ TaskTree 为 `{task:TaskInfo,board:BoardPlan,eligible_members:[string],approvals
 | `memory/push` | `{team,block,binding:{url,branch},commit,remote}` | 用户确认该分支全部待推送提交，`remote` 为上次同步的远端版本，首次为 null |
 | `memory/review`、`memory/reviews` | `{team,block,key?}` | 前者复核指定条目或整块，后者列出该组当前绑定下各条目的最新结果。含 `key,status,reason,checked,verified` 和可选的 `proposal,before,after` |
 | `memory/proposals` | `{}` | 待审提议数组 |
-| `memory/decide` | `{proposal,accept}` | `null`;批准后写入Git并关闭对应待处理项 |
+| `memory/decide` | `{proposal,accept}` | `{decided,archived,pushed,push_error?}`。本地归档完成后即返回成功，远端推送失败保留 `archived:true,pushed:false,push_error` 并等待后续补推 |
 | `breakers/list` | `{}` | `[{target,reason,opened_at}]` |
 | `breakers/reset` | `{target}` | `null`;target=`member:team/member` 或 `tool:team/tool` |
 | `devices/add` | `{name,url?}` | `{name,token,link}`;仅本机;url 覆盖 gateway.public_url,两者至少提供一个 |
@@ -243,8 +243,8 @@ TaskTree 为 `{task:TaskInfo,board:BoardPlan,eligible_members:[string],approvals
 | `skills/catalog` | `{team,member}` | 返回技能目录、成员选择和角色自带项 |
 | `skills/save` | `{team,member,previous,selected}` | 保存成员技能选择，随后手动重载配置、同步技能 |
 | `skills/sync` | `{team, member?}` | 按成员返回 `synced`、技能版本清单及新增、更新和移除的名称（`changes`）、`skipped` 和活跃会话及任务、或 `failed` 和原因 |
-| `memory/inbox_list`、`memory/inbox_read` | `{team}` 或 `{proposal}` | 分别列出项目组草稿、读取正文和标签 |
-| `memory/inbox_archive`、`memory/inbox_discard` | `{proposal,content,tags?,layer?,path?}` 或 `{proposal}` | 人工审核归档或丢弃，返回 null。仅新建可选层和相对路径。省略 tags 保留，[] 清空 |
+| `memory/inbox_list`、`memory/inbox_read` | `{team}` 或 `{proposal}` | 分别列出项目组草稿、读取正文和标签。`inbox_read` 离线读取本地草稿，远端上次同步错误通过 `sync_error` 返回 |
+| `memory/inbox_archive`、`memory/inbox_discard` | `{proposal,content,tags?,layer?,path?}` 或 `{proposal}` | 返回 `{decided,archived,pushed,push_error?}`。仅新建可选层和相对路径。省略 tags 保留，[] 清空 |
 | `memory/extract` | `{task,block?}` | 在原终态任务板手动发布整理卡，返回 null。在途重复请求报错，重新发布保留历史。草稿须人工审核 |
 | `daemon/reload` | `{}` | 用户通过本机或已认证 WebSocket 手动重载，返回 `{generation, ok, error, broken_teams:[{team,errors}]}`。全局失败沿用原配置代数 |
 | `daemon/restart` | `{drain?}` | `null`;仅本机,drain 默认false |

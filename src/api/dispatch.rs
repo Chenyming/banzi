@@ -467,8 +467,11 @@ pub async fn dispatch(
         }
         m::INBOX_READ => {
             let p: DraftRef = parse(params)?;
-            let (proposal, content, tags) = orch.memory_draft(me(), &p.proposal).await?;
-            json(serde_json::json!({"proposal":proposal,"content":content,"tags":tags}))
+            let (proposal, content, tags, sync_error) =
+                orch.memory_draft(me(), &p.proposal).await?;
+            json(
+                serde_json::json!({"proposal":proposal,"content":content,"tags":tags,"sync_error":sync_error}),
+            )
         }
         m::INBOX_ARCHIVE => {
             let p: ArchiveDraftParams = parse(params)?;

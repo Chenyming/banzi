@@ -318,6 +318,8 @@ impl Memory {
             .as_ref()
             .ok_or_else(|| Error::InvalidParams("仅独立 Git 记忆块支持同步".into()))?;
         let _source_guard = self.source_guard(source).await;
+        // 同一裸仓库的不同分支共享 FETCH_HEAD，fetch 和读取必须按仓库串行。
+        let _repo_guard = self.repo_guard(source).await;
         std::fs::create_dir_all(source.cache(&self.dirs))?;
         let mut state = source.state(&self.dirs)?;
         if first && source.state_path(&self.dirs).exists() {

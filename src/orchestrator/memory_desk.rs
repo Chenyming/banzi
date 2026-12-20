@@ -139,10 +139,11 @@ impl Orchestrator {
         &self,
         caller: Caller,
         proposal: &str,
-    ) -> Result<(Proposal, String, Vec<String>)> {
+    ) -> Result<(Proposal, String, Vec<String>, Option<String>)> {
         Self::require_me(&caller)?;
-        self.sync_review_source(&caller, proposal).await?;
-        self.memory.draft(proposal).await
+        let (proposal, content, tags) = self.memory.draft(proposal).await?;
+        let sync_error = self.memory.draft_sync_error(&proposal)?;
+        Ok((proposal, content, tags, sync_error))
     }
 
     pub async fn memory_blocks(&self, s: Scope) -> Result<Value> {
@@ -280,7 +281,7 @@ impl Orchestrator {
         event.data = json!(proposal);
         self.store.append_event(&event)?;
         if !p.draft {
-            self.decide_memory(caller, &proposal.id, true).await?
+            self.decide_memory(caller, &proposal.id, true).await?;
         }
         Ok(proposal)
     }

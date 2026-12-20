@@ -122,6 +122,8 @@ pub struct Memory {
     writes: std::sync::Arc<tokio::sync::Mutex<()>>,
     source_writes:
         std::sync::Arc<tokio::sync::Mutex<HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>>,
+    repo_writes:
+        std::sync::Arc<tokio::sync::Mutex<HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>>,
     scope: Option<Vec<String>>,
     references: Vec<crate::config::MemoryRef>,
 }
@@ -134,6 +136,7 @@ impl Memory {
             config: None,
             writes: Default::default(),
             source_writes: Default::default(),
+            repo_writes: Default::default(),
             scope: None,
             references: vec![],
         }
@@ -152,6 +155,17 @@ impl Memory {
             let mut locks = self.source_writes.lock().await;
             locks
                 .entry(key)
+                .or_insert_with(|| std::sync::Arc::new(tokio::sync::Mutex::new(())))
+                .clone()
+        };
+        lock.lock_owned().await
+    }
+
+    pub(super) async fn repo_guard(&self, source: &Binding) -> tokio::sync::OwnedMutexGuard<()> {
+        let lock = {
+            let mut locks = self.repo_writes.lock().await;
+            locks
+                .entry(source.url.clone())
                 .or_insert_with(|| std::sync::Arc::new(tokio::sync::Mutex::new(())))
                 .clone()
         };
@@ -338,7 +352,6 @@ impl Memory {
         tags: &[String],
         limit: usize,
     ) -> Result<Vec<SearchHit>> {
-        let _guard = self.writes.lock().await;
         let hidden = self.unsettled()?;
         let query = query.to_lowercase();
         let query = query.trim();
@@ -466,7 +479,6 @@ impl Memory {
         self.read_block(_team, &block, _path).await
     }
     pub async fn read_block(&self, team: &TeamId, block: &str, path: &str) -> Result<String> {
-        let _guard = self.writes.lock().await;
         let mount = self.mount(team, block)?;
         let _source_guard = if let Some(source) = mount.binding.as_ref() {
             Some(self.source_guard(source).await)
@@ -556,7 +568,6 @@ impl Memory {
                 secrets.join("、")
             )));
         }
-        let _write = self.writes.lock().await;
         let name = destination
             .block
             .clone()
@@ -575,6 +586,7 @@ impl Memory {
         } else {
             None
         };
+        let _write = self.writes.lock().await;
         if destination
             .expected_binding
             .as_ref()
@@ -752,6 +764,16 @@ impl Memory {
         Ok((proposal, body.to_string(), tags))
     }
 
+    pub(crate) fn draft_sync_error(&self, proposal: &Proposal) -> Result<Option<String>> {
+        proposal
+            .target
+            .as_ref()
+            .and_then(|target| target.binding.as_ref())
+            .map(|source| source.state(&self.dirs).map(|state| state.error))
+            .transpose()
+            .map(|error| error.flatten())
+    }
+
     /// 在登记接受意图之前把用户审定的正文与标签写回草稿，故障恢复仍可读取同一版本。
     pub async fn edit_draft(&self, id: &str, edits: &DraftEdits) -> Result<()> {
         valid_component(id)?;
@@ -862,7 +884,6 @@ impl Memory {
     /// 接受即应用 diff 并提交,提交信息带来源;拒绝即删除提议文件。
     pub async fn decide(&self, _proposal: &str, _accept: bool) -> Result<()> {
         valid_component(_proposal)?;
-        let _write = self.writes.lock().await;
         let mut proposal = self
             .proposals(None)
             .await?
@@ -878,6 +899,7 @@ impl Memory {
             Some(guard) => Some(guard.await),
             None => None,
         };
+        let _write = self.writes.lock().await;
         let root = self.proposal_root(&proposal)?;
         let draft = self.dirs.global_memory().join("_inbox").join(_proposal);
         let dir = if draft.is_dir() {
@@ -1028,7 +1050,6 @@ impl Memory {
                 mount.description.chars().take(200).collect::<String>()
             ));
         }
-        let _guard = self.writes.lock().await;
         let mut pin_budget = 1200;
         let mut indexes = Vec::new();
         for mount in mounts.iter().filter(|m| m.index) {

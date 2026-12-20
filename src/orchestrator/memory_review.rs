@@ -233,7 +233,7 @@ impl Orchestrator {
                     .apply_review_locked(Caller::System, &proposal.id, true, None)
                     .await
                 {
-                    Ok(()) => {
+                    Ok(_) => {
                         row["status"] = json!("自动同步");
                         row["proposal"] = Value::Null
                     }

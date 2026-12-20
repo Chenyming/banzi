@@ -12,7 +12,6 @@ impl Memory {
 
     /// 旧凭据与意图互相矛盾时，不凭文件名删除内容。用户恢复原文后才解除隔离。
     pub(crate) async fn discard_verified(&self, proposal: &Proposal) -> Result<bool> {
-        let _write = self.writes.lock().await;
         let root = self.proposal_root(proposal)?;
         let _source_guard = proposal
             .target
@@ -23,6 +22,7 @@ impl Memory {
             Some(guard) => Some(guard.await),
             None => None,
         };
+        let _write = self.writes.lock().await;
         check_target(&root, &proposal.path, false)?;
         check_target(&root, "_index.md", false)?;
         if git::run(&root, &["rev-parse", "--verify", "--quiet", "HEAD"])
@@ -132,7 +132,6 @@ impl Memory {
 
     /// 返回 true 表示已查到本次归档提交，可补记完成事件。
     pub(crate) async fn reconcile_review(&self, proposal: &Proposal) -> Result<bool> {
-        let _write = self.writes.lock().await;
         valid_component(&proposal.id)?;
         let root = self.proposal_root(proposal)?;
         let _source_guard = proposal
@@ -144,6 +143,7 @@ impl Memory {
             Some(guard) => Some(guard.await),
             None => None,
         };
+        let _write = self.writes.lock().await;
         let external = proposal.target.as_ref().and_then(|t| t.binding.as_ref());
         if let Some(source) = external {
             source.verify(&self.dirs).await?;
