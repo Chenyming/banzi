@@ -92,7 +92,7 @@ banzi 是个人自托管的通用 Agent 协作系统。项目组由一个 supera
 | 提交与合并 | 所有成员 worktree 均保留未提交改动。成员不自行提交或切换分支。我在任务页批量提交成员工作树，在项目组页另行提交资料。合并另由我指定分支和顺序，每步 `merge --no-ff` 后运行登记的 `check`，冲突停下等我处理 |
 | 工作区 | 三层:全局(全局记忆与草稿箱 `_inbox/`);项目组(受管 Git 仓库 `repo/`、全局数据分支检出 `meta/`、成员运行目录、构建缓存);任务(分派交付目录 `artifacts/<分派 ID>/`、各成员的私有 worktree 和分支、草稿、记录；无 `PLAN.md`) |
 | 记忆 | `AGENTS.md` / `CLAUDE.md` 由用户维护，不承载记忆，Agent 不主动修改。项目任务记录 Block 自动覆盖本组每个任务。全局及项目长期经验由我审阅归档。任务结束后可手动发布整理卡，由专用成员提交草稿。派发历史独立保留，用于编排与审计。 |
-| 技能 | Skill 由具名 Git 技能源管理，使用 `source/name` 标识。成员位置显式选择 `skill_sources` 和 `skills`，通过物理拷贝投放到成员私有目录，供引擎原生加载。agent 可提交创建、更新、删除和重命名提议，用户审核后创建 Git 提交，推送与成员同步由用户触发（详见 [技能接入设计](../skills-integration.md)） |
+| 技能 | Skill 由具名 Git 技能源管理，使用 `source/name` 标识。成员位置显式选择 `skill_sources`、`skills` 和 `allow_skill_propose`，通过物理拷贝投放到成员私有目录，供引擎原生加载。同一位置的 Skill `name` 部分必须唯一。允许提议的普通 agent 可提交创建、更新、删除和重命名提议，用户审核后创建 Git 提交，推送与成员同步由用户触发（详见 [技能接入设计](../skills-integration.md)） |
 | 配置 | TOML 与规则 Markdown，用户保存修改后通过 CLI `banzi reload` 或 Web UI（`daemon/reload`）手动触发重载，运行中的 daemon 加载新配置。模型和思考强度作为新会话的默认值，用户可在 CLI 或 Web 中为当前会话单独修改。 |
 | 等待方式 | 异步 + 唤醒,superagent 和调用工具的成员都不阻塞等待 |
 | 授权(v0.4 调整) | Codex、agy、Pi 的普通执行成员默认使用全权限原生工具。全权限下由成员遵守目录约定，superagent 和记忆管理员按职责限制操作。引擎发起的权限请求按项目组策略处理，必要时交给用户。 |
