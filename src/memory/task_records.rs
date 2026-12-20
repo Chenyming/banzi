@@ -52,7 +52,7 @@ impl Memory {
         self.store = Some(store);
         self
     }
-    fn task_store(&self) -> Result<&Store> {
+    pub(super) fn task_store(&self) -> Result<&Store> {
         self.store
             .as_ref()
             .ok_or_else(|| Error::InvalidState("未接入任务记录".into()))
@@ -94,6 +94,11 @@ impl Memory {
             hits.push((
                 r.updated,
                 SearchHit {
+                    scope: Some(team.to_string()),
+                    key: r.path.clone(),
+                    branch: None,
+                    commit: None,
+                    updated_at: chrono::DateTime::<chrono::Utc>::from(r.updated).to_rfc3339(),
                     block: format!("tasks:{team}"),
                     layer: None,
                     path: r.path,

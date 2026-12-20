@@ -95,6 +95,15 @@ export function TaskPage({ id, tab, session, branch, pendingRequest, clearReques
   useEffect(() => openResource(`task:${id}`), [id])
   const task = tree?.task
   function chat(id: string) { navigate('agents', id) }
+  const [targetBlock, setTargetBlock] = useState('')
+  const [blocks, setBlocks] = useState<string[]>([])
+  useEffect(() => {
+    if (!ready || !task || !terminalTask(task.state)) return
+    let stale = false
+    void rpc<{ blocks: { block: string; writable: boolean }[] }>('memory/blocks', { team: task.team, task: id })
+      .then(result => { if (!stale) setBlocks(result.blocks.filter(b => b.writable).map(b => b.block)) }).catch(() => {})
+    return () => { stale = true }
+  }, [ready, id, task?.state])
   const [approvalFor, setApprovalFor] = useState<string>()
   const [allowFresh, setAllowFresh] = useState(false)
   function show(value: TaskDialog) { setMenuOpen(false); setAllowFresh(false); setNote(''); setDialog(value) }
@@ -134,7 +143,9 @@ export function TaskPage({ id, tab, session, branch, pendingRequest, clearReques
   const awaiting=tree.delegations.filter(r=>r.state==='pending').length
   const worktreeActions = <>
     {end && changeCount > 0 && <Button disabled={!ready || busy} onClick={() => show({ kind: 'cleanup_worktrees' })}>清理工作树</Button>}
-    {end && <Button disabled={!ready || busy || tree.board?.published.some(c => ['queued', 'starting', 'running'].includes(c.curation_state ?? ''))} onClick={() => void mutate("memory/extract")}>提炼记忆草稿</Button>}
+    {end && !!blocks.length && <select aria-label="指定整理记忆块" value={targetBlock} onChange={e => setTargetBlock(e.target.value)}>
+      <option value="">默认整理范围</option>{blocks.map(b => <option key={b}>{b}</option>)}</select>}
+    {end && <Button disabled={!ready || busy || tree.board?.published.some(c => ['queued', 'starting', 'running'].includes(c.curation_state ?? ''))} onClick={() => void mutate("memory/extract", { block: targetBlock || undefined })}>提炼记忆草稿</Button>}
     {!end && <div className="task-operations" ref={operations}>
       <button type="button" ref={trigger} className="button button-outline" aria-expanded={menuOpen}
         aria-controls="task-operations" onClick={() => setMenuOpen(open => !open)}>任务操作</button>

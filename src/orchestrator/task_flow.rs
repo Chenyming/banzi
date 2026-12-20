@@ -114,13 +114,16 @@ impl Orchestrator {
     pub fn set_task_settings(&self, caller: Caller, p: TaskSettings) -> Result<TaskInfo> {
         Self::require_me(&caller)?;
         let task = self.task_info(&p.task)?;
+        if let Some(s) = &p.memory {
+            self.config.current().team(&task.team)?.check_memory(s)?;
+        }
         limits::validate(
             p.max_turns.unwrap_or(task.max_turns),
             p.max_cards.unwrap_or(task.max_cards),
         )?;
         self.mutate(self.event(&caller,&task,None,EK::TaskSettingsChanged,json!(p)), |tx|{
-            if tx.execute("UPDATE tasks SET max_turns=coalesce(?,max_turns),max_cards=coalesce(?,max_cards),hint_dispatch=coalesce(?,hint_dispatch) WHERE id=? AND ended_at IS NULL",
-                params![p.max_turns,p.max_cards,p.hint_dispatch,id(p.task.as_str(),"t_")?])?!=1{
+            if tx.execute("UPDATE tasks SET max_turns=coalesce(?,max_turns),max_cards=coalesce(?,max_cards),hint_dispatch=coalesce(?,hint_dispatch),memory=coalesce(?,memory) WHERE id=? AND ended_at IS NULL",
+                params![p.max_turns,p.max_cards,p.hint_dispatch,p.memory.as_ref().map(serde_json::to_string).transpose()?,id(p.task.as_str(),"t_")?])?!=1{
                 return Err(Error::InvalidState("任务已结束".into()));
             }
             Ok(())
@@ -144,6 +147,13 @@ impl Orchestrator {
                     .ok_or_else(|| Error::NotFound(format!("模板 {n}")))
             })
             .transpose()?;
+        let memory = params
+            .memory
+            .as_ref()
+            .or_else(|| template.and_then(|t| t.memory.as_ref()));
+        if let Some(s) = memory {
+            team.check_memory(s)?;
+        }
         let defaults = &config.global.limits;
         let max_turns = params
             .max_turns
@@ -191,7 +201,7 @@ impl Orchestrator {
         let task = {
             let conn = self.store.conn();
             let tx = conn.unchecked_transaction()?;
-            tx.execute("INSERT INTO tasks(team,title,prompt,template,driver,state,wait_reason,base_branches,created_at,updated_at,max_turns,max_cards,hint_dispatch) VALUES(?,?,?,?,?,'new','queued',?,?,?,?,?,?)",params![params.team.as_str(),title,text,params.template,name(&driver)?,serde_json::to_string(&bases)?,now,now,max_turns,max_cards,hint_dispatch])?;
+            tx.execute("INSERT INTO tasks(team,title,prompt,template,driver,state,wait_reason,base_branches,created_at,updated_at,max_turns,max_cards,hint_dispatch,memory) VALUES(?,?,?,?,?,'new','queued',?,?,?,?,?,?,?)",params![params.team.as_str(),title,text,params.template,name(&driver)?,serde_json::to_string(&bases)?,now,now,max_turns,max_cards,hint_dispatch,memory.map(serde_json::to_string).transpose()?])?;
             let task = TaskId::from_seq(tx.last_insert_rowid());
             tx.execute(
                 "INSERT INTO task_boards(task_id) VALUES(?)",
@@ -200,7 +210,7 @@ impl Orchestrator {
             let mut event = BusinessEvent::new(EK::TaskCreated, db::actor(&caller));
             event.task = Some(task.clone());
             event.team = Some(params.team.clone());
-            event.data = json!({"title":title,"prompt":text,"driver":driver,"max_turns":max_turns,"max_cards":max_cards,"hint_dispatch":hint_dispatch});
+            event.data = json!({"title":title,"prompt":text,"driver":driver,"max_turns":max_turns,"max_cards":max_cards,"hint_dispatch":hint_dispatch,"memory":memory});
             Store::append_event_on(&tx, &event)?;
             tx.execute(
                 "INSERT INTO intents(kind,data,created_at) VALUES('task_dir',?,?)",
@@ -329,7 +339,11 @@ impl Orchestrator {
         let mut text = prompts::superagent_first_prompt(
             &text,
             &self.dirs.task(&task.team, &task.id).to_string_lossy(),
-            &self.memory.injection(&task.team).await?,
+            &self
+                .memory
+                .scoped(&task.team, Some(&MemberId::superagent()), Some(&task.id))?
+                .injection(&task.team)
+                .await?,
         );
         let loaded = self
             .load_skills(
@@ -1220,6 +1234,15 @@ impl Orchestrator {
         session: &SessionId,
         params: crate::memory::ProposeParams,
     ) -> Result<crate::memory::Proposal> {
+        self.propose_to_block(session, params, Default::default())
+            .await
+    }
+    pub async fn propose_to_block(
+        &self,
+        session: &SessionId,
+        params: crate::memory::ProposeParams,
+        destination: crate::memory::Destination,
+    ) -> Result<crate::memory::Proposal> {
         let info = self.router.get_session(session)?;
         if info.role == SessionRole::Superagent
             && let Some(task) = &info.task
@@ -1232,14 +1255,27 @@ impl Orchestrator {
                 &self.task_info(task)?,
             )?;
         }
+        let review = self.investigation(session)?;
+        if let Some(r) = &review
+            && (destination.block.as_ref() != Some(&r.block)
+                || destination
+                    .key
+                    .as_deref()
+                    .is_none_or(|k| k != r.key && format!("{k}.md") != r.key)
+                || destination.version.as_ref() != Some(&r.version)
+                || destination.create)
+        {
+            return Err(Error::Denied("来源复核只能修订本次选定的原条目".into()));
+        }
         let proposal = self
-            .memory
+            .session_memory(session)?
             .propose_from(
                 &info.team,
                 info.task.as_ref(),
                 info.assignment.as_ref(),
                 Some(&info.member),
                 params,
+                destination,
             )
             .await?;
         let mut event = BusinessEvent::new(
@@ -1250,6 +1286,10 @@ impl Orchestrator {
                 crate::store::events::Actor::Member
             },
         );
+        if let Some(r) = review {
+            self.store.conn().execute("UPDATE memory_reviews SET result=json_set(result,'$.status','待审修订','$.proposal',?) WHERE team=? AND block=? AND binding=? AND entry=? AND fingerprint=? AND json_extract(result,'$.status')='已交管理员'",
+                params![proposal.id,info.team.as_str(),r.block,r.binding,r.key,r.fingerprint])?;
+        }
         event.team = Some(info.team.clone());
         event.task = info.task.clone();
         event.assignment = info.assignment.clone();
@@ -1270,6 +1310,16 @@ impl Orchestrator {
     ) -> Result<()> {
         Self::require_me(&caller)?;
         let _decision = self.memory_decisions.lock().await;
+        self.apply_review_locked(caller, proposal, accept, edits)
+            .await
+    }
+    pub(super) async fn apply_review_locked(
+        &self,
+        caller: Caller,
+        proposal: &str,
+        accept: bool,
+        edits: Option<&crate::memory::DraftEdits>,
+    ) -> Result<()> {
         // 未核对完成前禁止丢弃原稿或改变回退依据。
         let pending = {
             let conn = self.store.conn();

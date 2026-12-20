@@ -251,7 +251,10 @@ impl Orchestrator {
         let mut system = format!(
             "{}\n{}",
             team.rules_text.clone(),
-            self.memory.injection(&info.team).await?
+            self.memory
+                .scoped(&info.team, Some(&info.member), info.task.as_ref())?
+                .injection(&info.team)
+                .await?
         );
         for skill in &loaded {
             system.push_str(&format!("\n# 技能:{}\n{}\n", skill.name, skill.content));

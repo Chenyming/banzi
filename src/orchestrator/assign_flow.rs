@@ -25,6 +25,7 @@ impl Orchestrator {
     pub async fn assign_card(&self, caller: Caller, card: DirectCard) -> Result<AssignResult> {
         Self::require_me(&caller)?;
         let params = AssignParams {
+            memory_refs: card.memory_refs,
             task: Some(card.task),
             member: card.member,
             brief: card.brief,
@@ -53,6 +54,7 @@ impl Orchestrator {
             .map(|id| request_on(&self.store.conn(), id))
             .transpose()?;
         let params = AssignParams {
+            memory_refs: p.memory_refs,
             task: Some(p.task),
             member: p.member,
             brief: p
@@ -126,6 +128,11 @@ impl Orchestrator {
         };
         if let Some(a) = key.lookup(&self.store.conn())? {
             return Ok((a.into(), false));
+        }
+        if !p.memory_refs.is_empty() {
+            self.memory
+                .scoped(&task.team, Some(&p.member), Some(&task.id))?
+                .with_refs(&task.team, &p.memory_refs)?;
         }
         let request = p
             .request
@@ -657,7 +664,12 @@ impl Orchestrator {
                 skill_names,
             )
             .await?;
-        let memory = self.memory.injection(&task.team).await?;
+        let memory = self
+            .memory
+            .scoped(&task.team, Some(&a.member), Some(&task.id))?
+            .with_refs(&task.team, &p.memory_refs)?
+            .injection(&task.team)
+            .await?;
         let mut dirs = vec![
             AddDir {
                 path: artifact_dir,

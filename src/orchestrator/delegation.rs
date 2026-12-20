@@ -46,6 +46,7 @@ pub(super) fn suggested_assignment(
     }
     wait_graph::check(conn, req, &member)?;
     Ok(AssignParams {
+        memory_refs: vec![],
         task: Some(req.task.clone()),
         member,
         idempotency_key: None,

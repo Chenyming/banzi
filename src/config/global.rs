@@ -45,6 +45,17 @@ pub struct GlobalConfig {
 impl GlobalConfig {
     /// 全局层面的引用校验:agent 定义引用的引擎和 MCP 必须存在,默认的 superagent 必须存在。
     pub fn validate(&self) -> Result<()> {
+        let mut sources = std::collections::BTreeSet::new();
+        for (id, block) in &self.memory.blocks {
+            block.validate(id)?;
+            if let (Some(url), Some(branch)) = (&block.url, &block.branch)
+                && !sources.insert((url, branch))
+            {
+                return Err(Error::Config(format!(
+                    "重复登记 Git 记忆源 {id}，请共享已有块"
+                )));
+            }
+        }
         for id in self.memory.blocks.keys() {
             if id.is_empty()
                 || id == "global"
@@ -430,9 +441,18 @@ pub struct MemoryConfig {
     pub blocks: BTreeMap<String, MemoryBlock>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Default, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MemoryBlock {
+    pub source: Option<String>,
+    pub url: Option<String>,
+    pub branch: Option<String>,
+    pub access: Option<String>,
+    pub curator: Option<String>,
+    pub review_hours: Option<u32>,
+    pub authority: Option<String>,
+    #[serde(default)]
+    pub sync_fields: Vec<String>,
     #[serde(default)]
     pub description: String,
     pub path: Option<String>,
@@ -445,5 +465,87 @@ impl Default for MemoryConfig {
             isolate_native: true,
             blocks: BTreeMap::new(),
         }
+    }
+}
+
+impl MemoryBlock {
+    pub fn is_git(&self) -> bool {
+        self.source.as_deref() == Some("git")
+    }
+    pub fn writable(&self) -> bool {
+        self.is_git() && self.access.as_deref() == Some("propose")
+    }
+    pub fn validate(&self, id: &str) -> Result<()> {
+        let bad = |reason: &str| Error::Config(format!("记忆块 {id}: {reason}"));
+        if !matches!(self.inject.as_deref(), None | Some("index" | "search_only"))
+            || !matches!(self.access.as_deref(), None | Some("read_only" | "propose"))
+        {
+            return Err(bad("inject 或 access 无效"));
+        }
+        if self.is_git() {
+            let url = self.url.as_deref().unwrap_or_default();
+            let branch = self.branch.as_deref().unwrap_or_default();
+            if self.path.is_some()
+                || url.trim().is_empty()
+                || url.starts_with('-')
+                || url.contains("::")
+                || url.chars().any(char::is_control)
+                || !(url.starts_with('/')
+                    || url.starts_with("ssh://")
+                    || url.starts_with("https://")
+                    || url.starts_with("file:///")
+                    || url.starts_with("git@"))
+                || url
+                    .strip_prefix("https://")
+                    .is_some_and(|s| s.split('/').next().is_some_and(|host| host.contains('@')))
+                || url
+                    .strip_prefix("ssh://")
+                    .and_then(|s| s.split('/').next())
+                    .and_then(|s| s.split_once('@'))
+                    .is_some_and(|(user, _)| user.contains(':'))
+                || url.contains(['?', '#'])
+            {
+                return Err(bad(
+                    "请填写不含凭据的 Git URL 或绝对路径，不能同时填写 path",
+                ));
+            }
+            if branch.is_empty()
+                || branch.starts_with('-')
+                || branch == "HEAD"
+                || branch.contains("..")
+                || branch.contains("@{")
+                || branch.contains([' ', ':', '~', '^', '?', '*', '[', '\\'])
+                || branch.chars().any(char::is_control)
+                || branch.split('/').any(|p| {
+                    p.is_empty() || p.starts_with('.') || p.ends_with(".lock") || p.ends_with('.')
+                })
+            {
+                return Err(bad("Git 分支名无效"));
+            }
+        } else if !matches!(self.source.as_deref(), None | Some("directory"))
+            || self.url.is_some()
+            || self.branch.is_some()
+            || self.access.as_deref() == Some("propose")
+        {
+            return Err(bad("目录只允许只读访问，Git 来源请填写 source = git"));
+        }
+        if self.review_hours == Some(0)
+            || (!self.writable() && (self.review_hours.is_some() || !self.sync_fields.is_empty()))
+        {
+            return Err(bad("定期复核和字段同步需要可写块和正数间隔"));
+        }
+        if self
+            .authority
+            .as_deref()
+            .is_some_and(|s| !std::path::Path::new(s).is_absolute())
+            || (!self.sync_fields.is_empty() && self.authority.is_none())
+            || self
+                .sync_fields
+                .iter()
+                .any(|s| !matches!(s.as_str(), "status" | "fix_version"))
+        {
+            return Err(bad("同步须指定权威数据目录和 status 或 fix_version 字段"));
+        }
+        Ok(())
     }
 }

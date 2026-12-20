@@ -1,6 +1,6 @@
 # banzi 开发交接文档
 
-> 2026-12-16 更新。当前设计见[任务看板](design/banzi-06-任务看板.md)。第 8、10 节按时间保留历史方案及实测范围。
+> 2026-12-18 更新。当前设计见[任务看板](design/banzi-06-任务看板.md)和[记忆系统](memory-system.md)。第 8、10 节按时间保留历史方案及实测范围。
 > 本文记录实现、验证、剩余工作和设计偏离。它不重复设计文档的内容,只给指向。
 
 ## 1. 现状
@@ -9,12 +9,12 @@
 
 | 项 | 当前验证状态 |
 |---|---|
-| 常规测试 | 客户端协议 v28 的 Rust 测试 255 项通过，11 项默认忽略。Web 单测 18 项和两套浏览器联调通过。详见第 10 节。Linux arm64 上一次全量记录为 2026-11-30 的 155 项 |
+| 常规测试 | 客户端协议 v29 的 Rust 测试 261 项通过，默认忽略 11 项。Web 单测 18 项和两套浏览器联调通过。详见第 10 节。Linux arm64 上一次全量记录为 2026-11-30 的 155 项 |
 | 真实 Codex | 0.177.3 的启动与权限设置、真实模型工具调用、恢复及取消通过。同成员两张 worktree 卡复用会话，自审期间 Git 查询和文件写入均未请求审批。既有 0.156.0 实测记录见方案第 13 节 |
 | 真实任务 | 早期实测覆盖并行、审查、续接、合并和构建请求往返。新看板的成员接力与附件交接已用 fake 验证，真实引擎的多轮回送待验证 |
 | ACP | macOS 上 fake 与真实 Codex 均通过空闲重启和活动输出、审批等待、工具等待期间的强杀，以及持续离线的验收。重连期限覆盖握手和恢复，旧 prompt 不重发，迟到审批失效 |
-| 数据库 | SQLite v22。持久化派发前暂停、单卡放行与阶段记录。使用 `delegations` 保存投卡与回送信息，附件按分派和报告归档 |
-| 协议 | banzi v28，外置适配器 v4。接口目录见 [协议文档](api/README.md) |
+| 数据库 | SQLite v23。新增任务记忆选择、整理范围、来源复核与定时记录。持久化派发前暂停、单卡放行与阶段记录。使用 `delegations` 保存投卡与回送信息，附件按分派和报告归档 |
+| 协议 | banzi v29，外置适配器 v4。接口目录见 [协议文档](api/README.md) |
 | 任务看板 | 用户、superagent 或按设置采用来源建议选人，Web 支持批量派发。同任务同成员串行接单，按权限投递协助或独立移交。支持全板或单卡暂停、派发前改派与编辑、未上报提示和手动提交 |
 | 运行辅助 | stderr 轮转、周期清理、配置重载事件、drain、adapter-check 已实现;systemd/launchd/CI 模板已提供,未安装或远端运行 |
 
@@ -52,12 +52,14 @@ banzi fake-agent                              # 说适配器协议的参考程�
 | 方向讨论 | [design/banzi-01-方向讨论.md](design/banzi-01-方向讨论.md) | 做什么、不做什么、已定决策。**动手前必读第 1、2 节** |
 | 需求设计 | [design/banzi-02-需求设计.md](design/banzi-02-需求设计.md) | 编号需求 `R-XXX-n` 和验收口径 |
 | 方案设计与实现 | [design/banzi-03-方案设计与实现.md](design/banzi-03-方案设计与实现.md) | 配置、机制、协议、实测清单 |
+| 记忆块 | [使用指南](memory/README.md)、[创建 Skill](memory/banzi-create-memory-block/SKILL.md) | 组织资料、生成 `MEMORY.md`、挂载和试读 |
+| Web 交互 | [UI 规范](gui-spec.md)、[项目组概览](prototypes/memory-desk.html#team)、[记忆工作台](prototypes/memory-desk.html) | 查看目标布局与离线原型。已上线操作见 [Web 使用说明](web.md) |
 | 运行诊断 | [诊断字段与等待原因](diagnostics.md)、[banzi-debug](skills/banzi-debug/SKILL.md) | 按启动、任务、分派、投递、会话和轮次排障 |
 | 任务看板 | [看板设计](design/banzi-06-任务看板.md) · [数据交换](agent-data-exchange.md) | 逐卡派发、结果回送与恢复 |
 | 历史复评 | [恢复与成果管理跟踪表](reviews/2026-12-13-orchestration-tracker.md) | 旧版实测记录。派发与回送规则以上一行的看板设计为准 |
 | 开发计划 | [design/banzi-04-开发计划.md](design/banzi-04-开发计划.md) | 阶段划分和每阶段的验收 |
 | 本文 | `HANDOFF.md` | 设计要点、目录、分阶段指南和验证记录 |
-| 接口文档 | [api/README.md](api/README.md) | banzi 协议 v28，含方法目录与游标规则 |
+| 接口文档 | [api/README.md](api/README.md) | banzi 协议 v29，含方法目录与游标规则 |
 | 适配器协议 | [adapter-protocol.md](adapter-protocol.md) | 外置适配器（自研 agent、边车）与 banzi 之间的协议 v4，banzi 一侧已实现 |
 
 规则(来自方向讨论):下层文档与上层冲突时以上层为准。代码注释里的 `R-TASK-5` 指需求编号,"方案 4.3"指方案文档的章节。
@@ -329,7 +331,7 @@ acp-mux 用 smol,banzi 用 tokio;迁移的是逻辑,不是照搬代码。
 
 ### 阶段 3:记忆
 
-见[记忆系统设计](memory-system.md)。`memory.rs` 负责挂载、检索与审阅，`memory/task_records.rs` 生成本组任务只读视图。`curation.rs` 处理终态任务板上手动发布的整理卡，`prompts.rs` 注入限长参考资料。派发历史独立管理。
+现状见[记忆系统第 8 节](memory-system.md#8-当前实现与验收)，目标见[Git 记忆源与分支隔离](memory-system.md#3-git-记忆源与分支隔离)。`memory.rs` 负责挂载、检索与审阅，`memory/task_records.rs` 生成本组任务只读视图。`curation.rs` 处理终态任务板上手动发布的整理卡，`prompts.rs` 注入限长参考资料。派发历史独立管理。
 
 ### 之后:更多引擎
 
@@ -353,6 +355,12 @@ acp-mux 用 smol,banzi 用 tokio;迁移的是逻辑,不是照搬代码。
 - 涉及引擎行为的地方先实测再写,不要凭记忆写 Claude Code 的输出格式。
 
 ## 8. 骨架对设计文档的解释、补充和偏离
+
+### 2026-12-17 Memory Block 分治（客户端 v29，SQLite v23）
+
+- [目标设计](memory-system.md#1-memory-block-分治)将 Memory Block 与 Agent、Skill 并列定义。各块自述组织与修订规则。独立 Git 记忆仓库按分支划分 Block，同一仓库的不同分支对应不同 Block，块内的键、版本、草稿和复核状态分开管理。按来源复核已有条目的 Dreaming 默认产出草稿。仅用户显式授权的确定性字段同步可自动归档。
+- `memory/blocks.rs`、`memory/git_source.rs`、`memory/review.rs` 与编排层 `memory_desk.rs`、`memory_review.rs` 接入项目组、成员、任务范围、分支管理与来源核对。Web 的[记忆工作台](web.md)按项目组进入，任务和 Agent 列表上方仅保留一行入口。
+- 现阶段通过用户指定的独立 JSON 快照核实授权字段，未连接实时 Jira。语义调查复用终态任务整理卡，需要为快照指定 `review_task`、原文版本和块管理员。语义候选须人工审核。完整故障矩阵仍须补齐。输入格式和实际范围见[记忆系统第 8 节](memory-system.md#81-已实现能力)。
 
 ### 2026-12-16 任务页、派发控制与成员唤醒（客户端 v28，SQLite v22）
 
@@ -533,7 +541,7 @@ Web 首版遵循 `gui-spec.md` v0.15 的五标签与全宽 Agents 布局。`web-
 | P1 | 真实看板交接与引擎专项验收 | 旧版实测含接管、插话、限额、熔断、Luna 构建请求往返与推理增量。新看板待验证真实引擎下的成员排队、附件交接和多轮回送，另需验证实际技能中心和 MCP instructions |
 | P2 | 交付整理与独立验收 | 外部通知、远端 CI 验收和旧进度清理。部署方式由用户选择 |
 
-App 是独立开发线;pi/opencode/自研 agent 和定期记忆整理仍属于后续阶段,不混入本轮核心收尾。
+App 是独立开发线。pi/opencode/自研 agent 仍属后续阶段。按来源复核的 Dreaming 已列入[记忆扩展计划](design/banzi-04-开发计划.md)，与本轮核心验收分开。
 
 - **版本控制。** `banzi/` 是独立 Git 仓库，主分支为 `main`，远端为 [Chenyming/banzi](https://github.com/Chenyming/banzi)。
 - **部署方式(2026-11-15 用户决定)。** 不限定 systemd、launchd 或其他方式,无需验证这两种服务管理器的启停、重启或集成生命周期。现有模板仅作可选示例,未安装不算未完成任务。banzi 自身的退出、恢复、进程回收和通知逻辑仍按功能要求验证;外部通知与远端 CI 尚未实际执行。
@@ -543,6 +551,14 @@ App 是独立开发线;pi/opencode/自研 agent 和定期记忆整理仍属于�
 - **第 8 节里标"待确认"的各条。**
 
 ## 10. 验证记录
+
+### 2026-12-18 记忆工作台与协议 v29
+
+- macOS 全量 `cargo test --no-fail-fast -- --test-threads=1` 通过 261 项，默认忽略 11 项。并行构建和测试时曾出现冷缓存安装、会话启动超时和可执行文件加载错误。停止并行构建后在原时限内通过。`cargo fmt --check`、`cargo clippy --all-targets`、`python3 script/check-layers.py`、`git diff --check` 均通过。
+- Web 生产构建、18 项单测及两套 Chromium 联调通过。真实 daemon 配合 fake 引擎验证项目组一行入口、待审直达、草稿审核、检索、修订、手机返回列表、来源缺失、会话摘录仅生成草稿、远端分支查询、登记挂载和首次推送。
+- [分支和来源测试](../tests/memory_blocks.rs)使用本地裸仓库。覆盖首次登记、并发初始化、首次推送冲突、同仓同名条目隔离、远端删分支、配置修订号、授权字段同步、保留原文和待审候选。自动同步时没有远端提交。
+- [任务流程测试](../tests/task_flow.rs)使用 fake 引擎。来源复核可按指定的终态任务排入整理卡，管理员提交原条目修订后仍须用户审核。现有归档恢复、原文变更冲突与任务隔离用例保留。
+- 外部知识源使用本地 Git 测试仓库与 JSON 快照。没有使用真实 Jira 账户、生产仓库、第三方凭据或真实模型。
 
 ### 2026-12-16 任务页与协议 v28
 

@@ -72,6 +72,12 @@ pub fn save_from_task(
         },
     )?;
     let mut template = TemplateConfig {
+        memory: conn
+            .query_row("SELECT memory FROM tasks WHERE id=?", [seq], |r| {
+                r.get::<_, Option<String>>(0)
+            })?
+            .map(|s| serde_json::from_str(&s))
+            .transpose()?,
         id: _id.into(),
         max_turns: Some(max_turns),
         max_cards: Some(max_cards),
@@ -120,6 +126,7 @@ mod tests {
     #[test]
     fn renders_and_reports_missing_arguments() {
         let template = TemplateConfig {
+            memory: None,
             id: "release-check".into(),
             max_turns: None,
             max_cards: None,

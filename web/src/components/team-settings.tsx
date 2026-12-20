@@ -151,9 +151,9 @@ export function SkillPicker({ team, ready, revision }: { team: Team; ready: bool
   </details>
 }
 
-interface Draft { id: string; task?: string; assignment?: string; diff?: string; evidence: string; layer: string; path: string }
+interface Draft { target?: { block: string; scope: string; shared: string[]; commit?: string; binding?: { branch: string } }; id: string; task?: string; assignment?: string; diff?: string; evidence: string; layer: string; path: string }
 
-export function MemoryInbox({ team, ready, standalone }: { team: string; ready: boolean; standalone?: boolean }) {
+export function MemoryInbox({ team, ready, standalone, changed }: { team: string; ready: boolean; standalone?: boolean; changed?: () => void }) {
   const [drafts, setDrafts] = useState<Draft[]>()
   const [item, setItem] = useState<Draft>()
   const [layer, setLayer] = useState('team')
@@ -178,9 +178,9 @@ export function MemoryInbox({ team, ready, standalone }: { team: string; ready: 
     if (!item || (!accept && !window.confirm(`丢弃草稿 ${item.path}？此操作不能撤销。`))) return
     setBusy(true)
     try {
-      if (accept) await rpc('memory/inbox_archive', { proposal: item.id, content: body, ...(item.path === item.id + '.md' && { layer, path: path.trim() }), tags: [...new Set(tags.split(/[,，]/).map(t => t.trim()).filter(Boolean))] })
+      if (accept) await rpc('memory/inbox_archive', { proposal: item.id, content: body, ...(!item.target && item.path === item.id + '.md' && { layer, path: path.trim() }), tags: [...new Set(tags.split(/[,，]/).map(t => t.trim()).filter(Boolean))] })
       else await rpc('memory/inbox_discard', { proposal: item.id })
-      setItem(undefined); setMessage(accept ? '草稿已归档' : '草稿已丢弃'); await load()
+      setItem(undefined); setMessage(accept ? '草稿已归档' : '草稿已丢弃'); await load(); changed?.()
     } catch (error) { setMessage(explain(error)) } finally { setBusy(false) }
   }
   const [expanded, setExpanded] = useState(!!standalone)
@@ -193,15 +193,16 @@ export function MemoryInbox({ team, ready, standalone }: { team: string; ready: 
     {drafts?.length === 0 && <p>没有待审核的草稿。</p>}
     {drafts?.map(d => <Button key={d.id} disabled={!ready || busy} onClick={() => open(d.id)}>{d.task ?? d.id} · {d.evidence}</Button>)}
     {item && <><div className="stack">
-      <strong>{item.path}</strong>
+      <strong>{item.target?.block ?? item.layer} / {item.path}</strong>
+      {item.target && <small>适用范围 · {item.target.scope}　共享 · {item.target.shared.join('、')}　{item.target.binding?.branch} {item.target.commit?.slice(0, 10)}</small>}
       <small>来源 · {[team, item.task, item.assignment].filter(Boolean).join(' / ')}</small>
       <p>{item.evidence}</p>
       {item.diff && <details><summary>查看提议差异</summary><pre className="payload">{item.diff}</pre></details>}
     </div><label className="stack">记忆正文<textarea rows={8} value={body} onChange={e => setBody(e.target.value)} /></label>
       <label className="stack">标签（逗号分隔）<input value={tags} onChange={e => setTags(e.target.value)} /></label>
-      <label>归档位置 <select value={layer} disabled={busy || item.path !== item.id + '.md'} onChange={e => setLayer(e.target.value)}>
+      {!item.target && <><label>归档位置 <select value={layer} disabled={busy || item.path !== item.id + '.md'} onChange={e => setLayer(e.target.value)}>
         <option value="team">项目组记忆</option><option value="global">全局记忆</option></select></label>
-      <label className="stack">归档路径<input value={path} disabled={busy || item.path !== item.id + '.md'} placeholder="auth/login.md" onChange={e => setPath(e.target.value)} /></label>
+      <label className="stack">归档路径<input value={path} disabled={busy || item.path !== item.id + '.md'} placeholder="auth/login.md" onChange={e => setPath(e.target.value)} /></label></>}
       <div className="row"><Button disabled={!ready || busy || !body.trim()} onClick={() => decide(true)}>审核并归档</Button>
         <Button disabled={!ready || busy} onClick={() => decide(false)}>丢弃草稿</Button></div></>}
     {message && <p role="status">{message}</p>}

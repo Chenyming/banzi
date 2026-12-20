@@ -162,6 +162,8 @@ codex_home = "~/.codex"       # 已登录账号的凭据来源
 | 命令工具和委派 | 在 `[repo.commands]` 登记命令，由 `[[tools]]` 引用。成员用 `tools = ["check"]` 声明工具。设置 `allow_delegate = false` 可禁止该成员投卡，仍可接单和上报。 |
 | 技能、记忆和运行策略 | 项目技能按名称优先从 `meta/skills/` 读取，缺少时从 skit 获取，成员通过引擎原生目录加载已同步的技能，`[memory.blocks.<名称>]` 登记记忆块，项目组 `[memory].blocks` 选择挂载项。并发与运行上限在 `[limits]`，授权在 `[policies.*]`，中断恢复在 `[recovery]`。 |
 
+从主导航或项目组概览进入[记忆工作台](docs/web.md)，按项目组查阅、修订、审核和复核来源。独立 Git 记忆块按分支登记，共享同一块的项目组可以查阅相同的正式内容。保存与推送分开确认。参见[记忆块使用指南](docs/memory/README.md)。
+
 项目任务记录自动按组可查。任务结束后可用 `banzi memory extract <任务ID>` 手动发布整理卡，专用成员提议，用户审核归档。派发历史独立保留。[记忆系统设计](docs/memory-system.md)
 
 普通成员按 Agent 定义的权限运行。附加目录的只读标记不会自动降低全权限，原生命令能否受到限制取决于引擎。superagent 和记忆管理员使用各自的工具限制。新会话使用 agent 定义的 `model` 和 `thinking`。在 Web 会话页可以修改当前会话的模型和思考强度，也可以运行 `banzi sessions set-model s_1 <模型ID>` 和 `banzi sessions set-thinking s_1 high`。修改在空闲时保存，下一轮生效。
@@ -239,6 +241,8 @@ banzi devices add web --url ws://127.0.0.1:8765/ws
 | `banzi attention list`、`banzi attention answer <ID> --option <选项>` | 查看和应答审批或提问，自由文本用 `--text` |
 | `banzi sessions log <会话 ID>`、`banzi tasks trace t_1` | 查看会话记录或任务时间线 |
 | `banzi skills sync <项目组> [成员]` | 同步指定空闲成员的技能，省略成员时处理全组 |
+| `banzi memory blocks <项目组>`、`banzi memory search <项目组> [关键词]`、`banzi memory read <项目组> <块名> <键>` | 查看挂载、检索或按键读取 |
+| `banzi memory sync <项目组> <块名>`、`banzi memory review <项目组> <块名> [键]` | 同步 Git 分支、按来源复核 |
 | `banzi memory extract <任务 ID>`、`banzi memory list` | 从已结束的任务提炼草稿，查看待审条目 |
 | `banzi acp --team demo` | 将本机 daemon 作为 stdio agent 接入 ACP 编辑器 |
 | `banzi recover <任务 ID>` | 核对工作区后恢复中断的分派。确认可新建会话时加 `--allow-fresh` |
@@ -262,6 +266,6 @@ cargo clippy --locked --all-targets -- -D warnings
 python3 script/check-layers.py
 ```
 
-远程客户端使用 banzi 协议 v28。外置适配器可用 `banzi adapter-check -- <程序> [参数…]` 自检。[客户端协议](docs/api/README.md) · [适配器协议](docs/adapter-protocol.md) · [交接与验证记录](docs/HANDOFF.md) · [设计文档](docs/design/banzi-03-方案设计与实现.md)
+远程客户端使用 banzi 协议 v29。外置适配器可用 `banzi adapter-check -- <程序> [参数…]` 自检。[客户端协议](docs/api/README.md) · [适配器协议](docs/adapter-protocol.md) · [交接与验证记录](docs/HANDOFF.md) · [设计文档](docs/design/banzi-03-方案设计与实现.md)
 
 许可证为 [GPL-3.0-or-later](LICENSE)。

@@ -3,7 +3,7 @@ use super::*;
 
 impl Memory {
     pub(crate) fn review_target(&self, p: &Proposal) -> Result<PathBuf> {
-        let root = self.root(p.layer, p.team.as_ref())?;
+        let root = self.proposal_root(p)?;
         Ok(root
             .canonicalize()
             .or_else(|_| std::path::absolute(&root))?
@@ -13,7 +13,7 @@ impl Memory {
     /// 旧凭据与意图互相矛盾时，不凭文件名删除内容。用户恢复原文后才解除隔离。
     pub(crate) async fn discard_verified(&self, proposal: &Proposal) -> Result<bool> {
         let _write = self.writes.lock().await;
-        let root = self.root(proposal.layer, proposal.team.as_ref())?;
+        let root = self.proposal_root(proposal)?;
         check_target(&root, &proposal.path, false)?;
         check_target(&root, "_index.md", false)?;
         if git::run(&root, &["rev-parse", "--verify", "--quiet", "HEAD"])
@@ -67,9 +67,8 @@ impl Memory {
     }
 
     pub(crate) async fn check_archive_target(&self, draft: &Proposal) -> Result<()> {
-        let root = self
-            .root(draft.layer, draft.team.as_ref())?
-            .canonicalize()?;
+        self.check_binding(draft).await?;
+        let root = self.proposal_root(draft)?.canonicalize()?;
         let hidden = self.unsettled()?;
         if hidden.contains(&root.join(&draft.path)) {
             return Err(Error::InvalidState("此条目有未处理的归档".into()));
@@ -126,8 +125,13 @@ impl Memory {
     pub(crate) async fn reconcile_review(&self, proposal: &Proposal) -> Result<bool> {
         let _write = self.writes.lock().await;
         valid_component(&proposal.id)?;
-        let root = self.root(proposal.layer, proposal.team.as_ref())?;
-        if proposal.layer == Layer::Team
+        let root = self.proposal_root(proposal)?;
+        let external = proposal.target.as_ref().and_then(|t| t.binding.as_ref());
+        if let Some(source) = external {
+            source.verify(&self.dirs).await?;
+        }
+        if external.is_none()
+            && proposal.layer == Layer::Team
             && let Some(team) = &proposal.team
         {
             self.check_team_memory(team)?;
@@ -179,6 +183,38 @@ impl Memory {
             ));
         }
         // 只回退可由原文和草稿重建且逐字一致的写入。无法确认的编辑交给用户。
+        if external.is_some() {
+            // 独立仓库只写入目标条目，绝不操作其他块的索引。
+            let staged = git::run(
+                &root,
+                &[
+                    "--literal-pathspecs",
+                    "diff",
+                    "--cached",
+                    "--quiet",
+                    "--",
+                    path,
+                ],
+            )
+            .await?;
+            if !staged.success {
+                if git::run_ok(&root, &["show", &format!(":./{path}")]).await? != content {
+                    return Err(Error::InvalidState("暂存区另有修改，保留现场".into()));
+                }
+                git::run_ok(
+                    &root,
+                    &["--literal-pathspecs", "reset", "--quiet", "--", path],
+                )
+                .await?;
+            }
+            if current != previous {
+                match previous {
+                    Some(text) => atomic_write(&root.join(path), text.as_bytes())?,
+                    None => std::fs::remove_file(root.join(path))?,
+                }
+            }
+            return Ok(false);
+        }
         let index = root.join("_index.md");
         let before = if path == "_index.md" {
             previous.clone()

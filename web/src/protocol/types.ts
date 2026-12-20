@@ -42,6 +42,7 @@ export interface Team {
 export type Driver = 'me' | 'collab' | 'superagent'
 
 export interface Task {
+  memory?: { blocks?: string[] | null; refs: { block: string; key: string }[] } | null
   max_turns: number
   max_cards: number
   card_count: number

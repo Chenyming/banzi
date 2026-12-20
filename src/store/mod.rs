@@ -41,6 +41,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("delegations-v20.sql"),
     include_str!("tasks-v21.sql"),
     include_str!("desk-v22.sql"),
+    include_str!("memory-v23.sql"),
 ];
 
 #[derive(Clone)]

@@ -198,6 +198,9 @@ export function TeamForm({
               }
             />
           </div>
+          <StringListField label="带队人记忆范围 · memory_blocks" values={asStringArray(superagent.memory_blocks)}
+            suggestions={blocks} help="未设置时沿用项目组挂载"
+            onChange={(next, remove) => onChange(['superagent', 'memory_blocks'], remove ? undefined : next, remove ? null : tomlLiteral(next))} />
           <TextareaField
             label="追加规则文本 · extra_rules"
             value={typeof superagent.extra_rules === 'string' ? superagent.extra_rules : undefined}
@@ -518,6 +521,9 @@ export function TeamForm({
                         }
                       />
                     </div>
+                    <StringListField label="成员记忆范围 · memory_blocks" values={asStringArray(member.memory_blocks)}
+                      suggestions={asStringArray(memory.blocks).concat(globalMemoryBlocks)} help="未设置时沿用项目组挂载"
+                      onChange={(next, remove) => onChange(['members', idx, 'memory_blocks'], remove ? undefined : next, remove ? null : tomlLiteral(next))} />
                     {!isCurator && <TextareaField
                       label="职责说明 · description"
                       value={typeof member.description === 'string' ? member.description : undefined}

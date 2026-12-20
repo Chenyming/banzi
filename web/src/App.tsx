@@ -4,7 +4,7 @@ import { Toaster } from 'sonner'
 import { AttentionList } from './components/attention'
 import type { AttentionActions } from './components/attention'
 import { FileReader } from './components/files'
-import { MemoryInbox } from './components/team-settings'
+import { MemoryPage } from './pages/memory'
 import { SessionPanel } from './components/session'
 import { Blank, Button, IconButton, Modal, Picker, Problem, Status } from './components/ui'
 import type { Task } from './protocol/types'
@@ -24,7 +24,8 @@ function readRoute(): Route {
   try {
     const [page, id, tab, detail] = location.hash.slice(1).split('/').filter(Boolean).map(decodeURIComponent)
     if (page === 'task' && id) return { page, id, tab: tab === 'files' ? 'agents' : taskTabs.find(([key]) => key === tab)?.[0] ?? 'summary', detail }
-    if (page === 'team' && id || page === 'direct' || page === 'files' || page === 'memory' || page === 'nav') return { page, id }
+    if (page === 'memory') return { page, id, detail: tab }
+    if (page === 'team' && id || page === 'direct' || page === 'files' || page === 'nav') return { page, id }
   } catch { /* 无效的页面路径回到总览。 */ }
   return { page: 'board' }
 }
@@ -105,7 +106,7 @@ function Sidebar({ route, go, newSession, settings, theme, setTheme, collapsed, 
         <button type="button" className="nav-row" aria-current={route.page === 'files' ? 'page' : undefined} onClick={() => go({ page: 'files' })}>
           <FolderCode size={17} /><span>工作区文件</span></button>
         <button type="button" className="nav-row" aria-current={route.page === 'memory' ? 'page' : undefined} onClick={() => go({ page: 'memory' })}>
-          <BookOpen size={17} /><span>记忆审核</span></button>
+          <BookOpen size={17} /><span>记忆工作台</span></button>
       </nav>
       <section className="stack sidebar-section">
         <h2>项目组</h2>
@@ -116,6 +117,7 @@ function Sidebar({ route, go, newSession, settings, theme, setTheme, collapsed, 
               <IconButton aria-expanded={!closed[team.name]} label={`${closed[team.name] ? '展开' : '收起'} ${team.name}`}
                 onClick={() => setClosed(current => ({ ...current, [team.name]: !current[team.name] }))}>{closed[team.name] ? <ChevronRight size={15} /> : <ChevronDown size={15} />}</IconButton>
               <button type="button" className="nav-label mono" onClick={() => go({ page: 'team', id: team.name })}>{team.name}</button>
+              <IconButton label={`${team.name} 记忆工作台`} onClick={() => go({ page: 'memory', id: team.name })}><BookOpen size={14} /></IconButton>
               {!!tasks.length && <small className="muted right mono">{tasks.length}</small>}
             </div>
             {!closed[team.name] && <div className="nav-tasks">{tasks.slice(0, 8).map(task => <button key={task.id} type="button" title={task.title}
@@ -213,6 +215,7 @@ function Workbench({ theme, setTheme }: { theme: Theme; setTheme: (theme: Theme)
   const [request, setRequest] = useState<string>()
   const ready = useData(s => s.connection.phase === 'ready')
   const teams = useData(s => s.teams)
+  const memory = (id: string, detail?: string) => go({ page: 'memory', id, detail })
   const activeTeam = teams.find(team => team.name === route.id)
   const pending = useData(s => s.visibleAttention)
   const count = useMemo(() => pending.filter(item => !item.resolution).length, [pending])
@@ -256,8 +259,8 @@ function Workbench({ theme, setTheme }: { theme: Theme; setTheme: (theme: Theme)
         </div>
       </div>
       <ConnectionNotice settings={() => setSettings(true)} />
-      {route.page === 'board' && <BoardPage nav={nav} actions={actions} teamPage={openTeam} taskPage={openTask} create={() => setCreateTask({})} />}
-      {route.page === 'team' && (activeTeam ? <TeamPage key={activeTeam.name} team={activeTeam} nav={nav} back={() => go({ page: 'board' })}
+      {route.page === 'board' && <BoardPage memory={memory} nav={nav} actions={actions} teamPage={openTeam} taskPage={openTask} create={() => setCreateTask({})} />}
+      {route.page === 'team' && (activeTeam ? <TeamPage memory={memory} key={activeTeam.name} team={activeTeam} nav={nav} back={() => go({ page: 'board' })}
         actions={actions} taskPage={openTask} create={() => setCreateTask({ team: activeTeam.name })} files={() => go({ page: 'files', id: activeTeam.name })} />
         : <><header className="page-header"><div className="row">{nav}<h1>{route.id}</h1></div></header><div className="page-body">
           <Problem message={teamError} /><Blank>等待加载项目组配置，或该项目组已从配置中移除。</Blank></div></>)}
@@ -265,18 +268,7 @@ function Workbench({ theme, setTheme }: { theme: Theme; setTheme: (theme: Theme)
         session={route.tab === 'agents' ? route.detail : undefined} branch={route.tab === 'changes' ? route.detail : undefined}
         pendingRequest={request} clearRequest={() => setRequest(undefined)} nav={nav} teamPage={openTeam} actions={actions}
         navigate={(tab, detail) => go({ page: 'task', id: route.id, tab, detail }, route.tab === tab)} />}
-      {route.page === 'memory' && <>
-        <header className="page-header"><div className="row wrap">{nav}<h1>记忆审核</h1></div>
-          {!!teams.length && <Picker label="按项目组筛选" value={activeTeam?.name ?? '*'}
-            options={[{ value: '*', label: '全部项目组' }, ...teams.map(t => ({ value: t.name, label: t.name }))]}
-            change={id => go({ page: 'memory', id: id === '*' ? undefined : id })} />}</header>
-        <div className="page-body stack">
-          <p className="muted">草稿需由你审核归档后才会参与检索。修订已有条目时，请先核对来源和差异。</p>
-          <Problem message={teamError} />
-          {!teams.length && !teamError && <Blank>尚无可用项目组。</Blank>}
-          {(activeTeam ? [activeTeam] : teams).map(t => <MemoryInbox key={t.name} team={t.name} ready={ready} standalone />)}
-        </div>
-      </>}
+      {route.page === 'memory' && <MemoryPage nav={nav} teams={teams} current={route.id} tab={route.detail} choose={memory} />}
       {route.page === 'files' && <FilesPage teams={teams} current={route.id} choose={id => go({ page: 'files', id })} nav={nav} openFile={openFile} />}
       {route.page === 'direct' && <>
         <header className="page-header"><div className="row">{nav}<h1>直接对话</h1></div>

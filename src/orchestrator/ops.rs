@@ -56,6 +56,7 @@ pub struct HandOverParams {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct CreateTaskParams {
+    pub memory: Option<crate::config::MemorySelection>,
     pub max_turns: Option<u32>,
     pub max_cards: Option<u32>,
     pub hint_dispatch: Option<bool>,
@@ -73,6 +74,7 @@ pub struct CreateTaskParams {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct TaskSettings {
+    pub memory: Option<crate::config::MemorySelection>,
     pub task: TaskId,
     pub max_turns: Option<u32>,
     pub max_cards: Option<u32>,
@@ -115,6 +117,8 @@ pub struct CreateSessionParams {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DirectCard {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub memory_refs: Vec<crate::config::MemoryRef>,
     pub task: TaskId,
     pub member: MemberId,
     pub brief: String,
@@ -130,6 +134,8 @@ pub struct DirectCard {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DispatchCardParams {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub memory_refs: Vec<crate::config::MemoryRef>,
     pub task: TaskId,
     pub member: MemberId,
     /// 待分派的成员委派。填写后可沿用来源方的说明和完成标准。
@@ -150,6 +156,8 @@ pub struct UpdateCardBrief {
 /// 执行记录引用实际分派 ID。
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct AssignParams {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub memory_refs: Vec<crate::config::MemoryRef>,
     pub task: Option<TaskId>,
     /// 成员 ID,只能从项目组名单中选。
     pub member: MemberId,
@@ -419,6 +427,7 @@ pub struct ToolAccepted {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TaskInfo {
+    pub memory: Option<crate::config::MemorySelection>,
     pub max_turns: u32,
     pub max_cards: u32,
     pub hint_dispatch: bool,

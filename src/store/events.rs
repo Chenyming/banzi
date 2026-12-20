@@ -85,6 +85,8 @@ event_kinds! {
     SkillLoaded => "skill_loaded",
     MemoryProposed => "memory_proposed",
     MemoryDecided => "memory_decided",
+    MemorySourceChanged => "memory_source_changed",
+    MemoryReviewed => "memory_reviewed",
 }
 
 /// 谁做的。与 `orchestrator::ops::Caller` 对应,但只保留角色,不带会话细节。

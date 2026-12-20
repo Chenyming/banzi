@@ -138,6 +138,14 @@ pub async fn dispatch(
                 | m::SESSIONS_REOPEN
                 | m::SESSIONS_PROMPT
                 | m::TASKS_CREATE
+                | m::MEMORY_WRITE
+                | m::MEMORY_DELETE
+                | m::MEMORY_SYNC
+                | m::MEMORY_PUSH
+                | m::MEMORY_REGISTER
+                | m::MEMORY_CONFIGURE
+                | m::MEMORY_MOUNTS
+                | m::MEMORY_REVIEW
                 | m::TASKS_COMMIT_ALL
                 | m::TEAMS_COMMIT_META
                 | m::TASKS_SETTINGS
@@ -436,6 +444,23 @@ pub async fn dispatch(
             let params: SkillSyncParams = parse(params)?;
             json(orch.sync_skills(me(), &params.team, params.member).await?)
         }
+        m::MEMORY_BLOCKS => orch.memory_blocks(parse(params)?).await,
+        m::MEMORY_DESCRIBE => orch.memory_describe(parse(params)?).await,
+        m::MEMORY_SEARCH | m::MEMORY_BROWSE => json(orch.memory_search(parse(params)?).await?),
+        m::MEMORY_READ => orch.memory_read(parse(params)?).await,
+        m::MEMORY_HISTORY => orch.memory_history(parse(params)?).await,
+        m::MEMORY_WRITE | m::MEMORY_DELETE => json(
+            orch.memory_write(me(), parse(params)?, method == m::MEMORY_DELETE)
+                .await?,
+        ),
+        m::MEMORY_SYNC => json(orch.memory_sync(me(), parse(params)?).await?),
+        m::MEMORY_PUSH => json(orch.memory_push(me(), parse(params)?).await?),
+        m::MEMORY_MOUNTS => json(orch.memory_mounts(me(), parse(params)?).await?),
+        m::MEMORY_BRANCHES => json(orch.memory_branches(me(), parse(params)?).await?),
+        m::MEMORY_REGISTER => json(orch.memory_register(me(), parse(params)?).await?),
+        m::MEMORY_REVIEW => json(orch.run_memory_review(me(), parse(params)?).await?),
+        m::MEMORY_REVIEWS => json(orch.memory_reviews(parse(params)?)?),
+        m::MEMORY_CONFIGURE => json(orch.memory_configure(me(), parse(params)?).await?),
         m::INBOX_LIST => {
             let p: TeamRef = parse(params)?;
             json(services.memory.inbox(&p.team).await?)
@@ -457,8 +482,13 @@ pub async fn dispatch(
             json(orch.decide_memory(me(), &p.proposal, false).await?)
         }
         m::MEMORY_EXTRACT => {
-            let params: TaskRef = parse(params)?;
-            json(orch.extract_memory(me(), &params.task)?)
+            #[derive(serde::Deserialize)]
+            struct Extract {
+                task: crate::ids::TaskId,
+                block: Option<String>,
+            }
+            let params: Extract = parse(params)?;
+            json(orch.extract_memory_for(me(), &params.task, params.block.as_deref())?)
         }
         m::MEMORY_PROPOSALS => json(services.memory.proposals(None).await?),
         m::MEMORY_DECIDE => {
@@ -503,6 +533,9 @@ pub async fn dispatch(
             let result = tokio::task::spawn_blocking(move || orch.reload_config())
                 .await
                 .map_err(anyhow::Error::from)??;
+            if result.ok {
+                services.orchestrator.initialize_memory().await;
+            }
             json(result)
         }
         m::DAEMON_RESTART => {
@@ -563,6 +596,7 @@ fn hello(services: &Services, conn: &mut Conn, params: HelloParams) -> Result<Va
             "tasks",
             "board",
             "memory",
+            "memory_blocks",
             "files",
             "breakers",
             "skills",

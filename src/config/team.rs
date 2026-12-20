@@ -149,6 +149,7 @@ pub struct WorkspaceConfig {
 #[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct TeamSuperagentConfig {
+    pub memory_blocks: Option<Vec<String>>,
     /// 放在 superagent 位置上的 agent 定义;不写用全局 `[superagent] agent`(R-TEAM-6)。
     /// 两处都没有时这个项目组的配置无效。
     pub agent: Option<String>,
@@ -183,6 +184,7 @@ pub enum MemberRole {
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MemberConfig {
+    pub memory_blocks: Option<Vec<String>>,
     pub id: String,
     /// 引用全局 `[agents.<名>]`。
     pub agent: String,
@@ -292,6 +294,7 @@ fn default_allow_delegate() -> bool {
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TemplateConfig {
+    pub memory: Option<MemorySelection>,
     pub max_turns: Option<u32>,
     pub max_cards: Option<u32>,
     pub hint_dispatch: Option<bool>,
@@ -313,4 +316,52 @@ pub struct FlowStep {
     pub member: String,
     /// 分派说明模板。
     pub brief: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MemorySelection {
+    pub blocks: Option<Vec<String>>,
+    #[serde(default)]
+    pub refs: Vec<MemoryRef>,
+}
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryRef {
+    pub block: String,
+    pub key: String,
+}
+impl TeamConfig {
+    pub fn mounted_memory(&self) -> Vec<String> {
+        self.memory.blocks.clone().unwrap_or_else(|| {
+            vec![
+                format!("team:{}", self.name),
+                format!("tasks:{}", self.name),
+                "global".into(),
+            ]
+        })
+    }
+    pub fn check_memory(&self, selection: &MemorySelection) -> crate::Result<()> {
+        let mounted = self.mounted_memory();
+        let allowed = selection.blocks.as_ref().unwrap_or(&mounted);
+        if allowed.iter().any(|b| !mounted.contains(b))
+            || allowed
+                .iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len()
+                != allowed.len()
+            || selection.refs.len() > 5
+            || selection.refs.iter().any(|r| {
+                !allowed.contains(&r.block)
+                    || r.key.trim().is_empty()
+                    || r.key.len() > 512
+                    || r.key.chars().any(char::is_control)
+            })
+        {
+            return Err(crate::Error::InvalidParams(
+                "记忆选择须在本组挂载范围内，引用最多 5 条".into(),
+            ));
+        }
+        Ok(())
+    }
 }

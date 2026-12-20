@@ -234,12 +234,31 @@ impl ToolService {
         if !self.tools(session)?.iter().any(|tool| tool.name == name) {
             return Err(Error::Denied(format!("工具 {name} 不在当前会话工具表中")));
         }
-        if matches!(name, c::MEMORY_SEARCH | c::MEMORY_READ | c::MEMORY_PROPOSE) {
+        if matches!(
+            name,
+            c::MEMORY_LIST
+                | c::MEMORY_DESCRIBE
+                | c::MEMORY_SEARCH
+                | c::MEMORY_READ
+                | c::MEMORY_PROPOSE
+        ) {
             let info = self.router.get_session(session)?;
+            let memory = self.orchestrator.session_memory(session)?;
             return match name {
+                c::MEMORY_LIST => json_of(memory.list_blocks(&info.team, None, false).await?),
+                c::MEMORY_DESCRIBE => {
+                    let block = arguments["block"]
+                        .as_str()
+                        .ok_or_else(|| Error::InvalidParams("缺少 block".into()))?;
+                    json_of(
+                        memory
+                            .list_blocks(&info.team, Some(block), false)
+                            .await?
+                            .pop(),
+                    )
+                }
                 c::MEMORY_SEARCH => json_of(
-                    self.orchestrator
-                        .memory
+                    memory
                         .search_blocks(
                             &info.team,
                             arguments["query"]
@@ -253,7 +272,7 @@ impl ToolService {
                 ),
                 c::MEMORY_READ => {
                     if !arguments["items"].is_null() {
-                        if ["block", "path", "layer"]
+                        if ["block", "key", "path", "layer"]
                             .iter()
                             .any(|key| !arguments[*key].is_null())
                         {
@@ -263,19 +282,14 @@ impl ToolService {
                         }
                         let items: Vec<crate::memory::ReadItem> =
                             parse(arguments["items"].clone())?;
-                        return json_of(
-                            self.orchestrator
-                                .memory
-                                .read_many(&info.team, &items)
-                                .await?,
-                        );
+                        return memory.agent_entries(&info.team, &items).await;
                     }
                     let path = arguments["path"]
                         .as_str()
+                        .or_else(|| arguments["key"].as_str())
                         .ok_or_else(|| Error::InvalidParams("缺少 path".into()))?;
-                    let memory = &self.orchestrator.memory;
                     if let Some(block) = arguments["block"].as_str() {
-                        json_of(memory.read_block(&info.team, block, path).await?)
+                        memory.agent_entry(&info.team, block, path).await
                     } else {
                         json_of(
                             memory
@@ -286,7 +300,7 @@ impl ToolService {
                 }
                 _ => json_of(
                     self.orchestrator
-                        .propose_memory(session, parse(arguments)?)
+                        .propose_to_block(session, parse(arguments.clone())?, parse(arguments)?)
                         .await?,
                 ),
             };

@@ -217,15 +217,16 @@ stateDiagram-v2
 
 1. **未知枚举前向降级约定（客户端规范）**：
    - 协议端保持 `EventPayload` 已有 `Unknown` 兜底；客户端对 `AttentionKind`、`CardKind` 等枚举同样实现「未知变体通用卡片降级」（展示 `title` + `payload` + `options` 按钮），确保后续新增审批类型时前端不会白屏。
-当前记忆接口与[记忆系统设计](memory-system.md)一致。`memory/inbox_list`、`memory/inbox_read`、`memory/inbox_archive`、`memory/inbox_discard` 供用户审阅草稿。归档时可编辑正文和标签，新建时可指定层和相对路径。用户对终态任务调用 `memory/extract {task}` 发布专用整理卡，在原板查看状态和历史。草稿须审核后才进入正式检索。
+现行记忆接口见[记忆系统当前实现](memory-system.md#8-当前实现与验收)。`memory/inbox_list`、`memory/inbox_read`、`memory/inbox_archive`、`memory/inbox_discard` 供用户审阅草稿。归档时可编辑正文和标签，新建时可指定层和相对路径。用户对终态任务调用 `memory/extract {task}` 发布专用整理卡，在原板查看状态和历史。草稿须审核后才进入正式检索。
 
 2. **未来功能的独立扩展点（首版不实现，保持命名空间清晰）**：
    - **代码/文件名搜索**：后续可在 `workspace/*` 下新增 `workspace/search { root, query, limit? }`，不改动 `workspace/browse`。
    - **浏览器图片/文件附件**：避免把大文件 base64 塞进 16MiB JSON-RPC 帧；后续如需 Web 端发图，建议通过反代受令牌保护的上传端点或 `files/stage` 落盘至受控临时目录，再将返回的路径/ID 传入 `PromptBlock::Attachment`。
-   - **记忆工作台专用接口（`memory/*`，W3 规划，对齐 `docs/memory-system.md`）**：
-     - `memory/blocks`（列出已注册及项目组挂载的 Block 清单、优先级、描述与是否外部只读目录）；
+   - **记忆工作台专用接口（`memory/*`，客户端 v29，对齐 `docs/memory-system.md`）**：
+     - `memory/blocks`（列出已注册及项目组挂载的 Block 清单、挂载顺序、描述和能力。Git 来源按仓库和分支标识 Block，分别展示实际版本和同步状态）；
      - `memory/browse`、`memory/read`、`memory/search`。暂缓 FTS5，`tags` 可传多个标签，匹配同时具备这些标签的条目。空查询按更新时间倒序。
-     - `memory/write`、`memory/delete`（仅限托管 Block 人工编辑/删除，提交落入 Git 历史）；
+     - `memory/write`、`memory/delete` 只允许用户维护可写块，复核原来源、分支和条目版本。同仓多分支的访问与提交遵循[分支隔离规则](memory-system.md#3-git-记忆源与分支隔离)。
+     - `memory/register`、`memory/mounts`、`memory/configure` 用文件修订号保护配置。`memory/sync` 和 `memory/push` 分开调用，`memory/review`、`memory/reviews` 负责按来源核对与查阅结果。参数见[协议目录](api/README.md)。
      - 记忆目录继续保持不进入通用 `files/read` 白名单。
    - **项目组技能选配与空闲同步接口（`skills/*`，W3 规划，对齐 `docs/skills-integration.md`）**：
      - `skills/catalog { team, member }`（查询项目组配置的来源，返回可用技能和成员已选择的名称供筛选、勾选）；

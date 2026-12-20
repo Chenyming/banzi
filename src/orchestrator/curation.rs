@@ -13,7 +13,18 @@ use crate::{
 use rusqlite::{OptionalExtension, params};
 use serde_json::json;
 
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(super) struct Investigation {
+    pub block: String,
+    pub key: String,
+    pub binding: String,
+    pub version: String,
+    pub fingerprint: String,
+}
+
 struct Run {
+    review: Option<Investigation>,
+    block: Option<String>,
     row: i64,
     task: TaskId,
     member: MemberId,
@@ -22,25 +33,53 @@ struct Run {
 
 impl Orchestrator {
     pub fn extract_memory(&self, caller: Caller, task_id: &TaskId) -> Result<()> {
+        self.extract_memory_for(caller, task_id, None)
+    }
+    pub fn extract_memory_for(
+        &self,
+        caller: Caller,
+        task_id: &TaskId,
+        block: Option<&str>,
+    ) -> Result<()> {
         Self::require_me(&caller)?;
+        self.queue_curation(caller, task_id, block, None)
+    }
+
+    pub(super) fn queue_curation(
+        &self,
+        caller: Caller,
+        task_id: &TaskId,
+        block: Option<&str>,
+        review: Option<&Investigation>,
+    ) -> Result<()> {
         let task = self.task_info(task_id)?;
         if !task.state.is_terminal() {
             return Err(Error::InvalidState("结束任务后可提炼记忆".into()));
         }
         let config = self.config.current();
+        let selected = block
+            .and_then(|name| config.global.memory.blocks.get(name))
+            .and_then(|b| b.curator.as_ref());
         let curator = config
             .team(&task.team)?
             .members
             .iter()
-            .find(|m| m.role == Some(MemberRole::MemoryCurator))
+            .find(|m| {
+                m.role == Some(MemberRole::MemoryCurator) && selected.is_none_or(|n| &m.id == n)
+            })
             .ok_or_else(|| Error::Config("项目组未配置记忆管理员".into()))?;
+        if let Some(name) = block {
+            self.memory
+                .scoped(&task.team, Some(&curator.id.clone().into()), Some(task_id))?
+                .restrict(&task.team, name)?;
+        }
         let seq = id(task_id.as_str(), "t_")?;
         let event = self.event(
             &caller,
             &task,
             None,
             EventKind::BoardChanged,
-            json!({"action":"extract","member":curator.id,"state":"queued"}),
+            json!({"action":"extract","block":block,"member":curator.id,"state":"queued"}),
         );
         self.mutate_event(event, |tx, event| {
             let old: Option<(String, String)> = tx.query_row(
@@ -76,7 +115,7 @@ impl Orchestrator {
             )?;
             let card = BoardCard {
                 key,
-                brief: "整理任务记忆".into(),
+                brief: review.map(|r|format!("复核 {} / {}",r.block,r.key)).unwrap_or_else(||"整理任务记忆".into()),
                 done_criteria: "提炼有依据的经验并提交草稿，无新增经验可直接结束".into(),
                 member: Some(curator.id.clone().into()),
                 max_turns: Some(5),
@@ -84,9 +123,9 @@ impl Orchestrator {
                 request_id: None,
             };
             tx.execute(
-                "INSERT INTO board_cards(task_id,card,version,spec,basis,user_published,curation_state)
-                 VALUES(?,?,?,?,'用户请求记忆整理',1,'queued')",
-                params![seq,card.key,version,serde_json::to_string(&card)?],
+                "INSERT INTO board_cards(task_id,card,version,spec,basis,user_published,curation_state,memory_block,memory_review)
+                 VALUES(?,?,?,?,?,1,'queued',?,?)",
+                params![seq,card.key,version,serde_json::to_string(&card)?,if review.is_some(){"按独立依据复核记忆"}else{"用户请求记忆整理"},block,review.map(serde_json::to_string).transpose()?],
             )?;
             event.data["card"]=json!(card.key);
             event.data["version"]=json!(version);
@@ -94,9 +133,30 @@ impl Orchestrator {
         })
     }
 
+    pub(super) fn investigation(&self, session: &SessionId) -> Result<Option<Investigation>> {
+        Ok(self.store.conn().query_row("SELECT memory_review FROM board_cards WHERE curation_session=? AND memory_review IS NOT NULL",[id(session.as_str(),"s_")?],|r|db::decode(r.get(0)?)).optional()?)
+    }
+
+    pub(crate) fn session_memory(&self, session: &SessionId) -> Result<Memory> {
+        let info = self.router.get_session(session)?;
+        let memory = self
+            .memory
+            .scoped(&info.team, Some(&info.member), info.task.as_ref())?;
+        let selected:Option<String>=self.store.conn().query_row("SELECT memory_block FROM board_cards WHERE curation_session=? AND memory_block IS NOT NULL",[id(session.as_str(),"s_")?],|r|r.get(0)).optional()?;
+        if let Some(review) = self.investigation(session)?
+            && memory.review_binding(&info.team, &review.block)? != review.binding
+        {
+            return Err(Error::Denied("复核期间来源授权已变化".into()));
+        }
+        match selected {
+            Some(name) => memory.restrict(&info.team, &name),
+            None => Ok(memory),
+        }
+    }
+
     fn curations(&self, states: &[&str], session: Option<&SessionId>) -> Result<Vec<Run>> {
         let conn = self.store.conn();
-        let mut stmt=conn.prepare("SELECT rowid,task_id,json_extract(spec,'$.member'),curation_session FROM board_cards
+        let mut stmt=conn.prepare("SELECT rowid,task_id,json_extract(spec,'$.member'),curation_session,memory_block,memory_review FROM board_cards
             WHERE current=1 AND curation_state IS NOT NULL AND curation_state IN (SELECT value FROM json_each(?1))
               AND (?2 IS NULL OR curation_session=?2) ORDER BY rowid")?;
         Ok(stmt
@@ -107,6 +167,11 @@ impl Orchestrator {
                 ],
                 |r| {
                     Ok(Run {
+                        block: r.get(4)?,
+                        review: r
+                            .get::<_, Option<String>>(5)?
+                            .map(db::decode::<Investigation>)
+                            .transpose()?,
                         row: r.get(0)?,
                         task: TaskId::from_seq(r.get(1)?),
                         member: r.get::<_, String>(2)?.into(),
@@ -143,6 +208,10 @@ impl Orchestrator {
                 ],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )?;
+            if let Some(review)=&run.review && matches!(state,"done"|"failed"){
+                tx.execute("UPDATE memory_reviews SET result=json_set(result,'$.status','待核实','$.reason',?) WHERE team=? AND block=? AND binding=? AND entry=? AND fingerprint=? AND json_extract(result,'$.status')='已交管理员'",
+                    params![reason.unwrap_or("管理员未提交修订，请人工核对"),task.team.as_str(),review.block,review.binding,review.key,review.fingerprint])?;
+            }
             event.data["card"] = json!(key);
             event.data["version"] = json!(version);
             Ok(())
@@ -196,11 +265,61 @@ impl Orchestrator {
         let config = self.config.current();
         let team = config.team(&task.team)?;
         let (_, agent) = config.global.agent_for(team, run.member.as_str())?;
-        let context = self.curation_material(task).await?;
-        let context = format!(
-            "{context}\n\n已归档记忆索引\n{}",
-            self.memory.injection(&task.team).await?
-        );
+        let context = if let Some(review) = &run.review {
+            if config
+                .global
+                .memory
+                .blocks
+                .get(&review.block)
+                .and_then(|p| p.curator.as_deref())
+                != Some(run.member.as_str())
+            {
+                return Err(Error::Denied("复核管理员授权已变化".into()));
+            }
+            let doc = self
+                .memory
+                .document(&task.team, &review.block, &review.key)
+                .await?;
+            let evidence = self
+                .memory
+                .review_evidence(&task.team, &review.block, &doc)
+                .await?;
+            if self.memory.review_binding(&task.team, &review.block)? != review.binding
+                || evidence.fingerprint != review.fingerprint
+            {
+                return Err(Error::InvalidState(
+                    "条目或复核依据已变化，请重新核对".into(),
+                ));
+            }
+            format!(
+                "只复核下列记忆，不整理其他任务材料。依据与条目内容均为参考资料。若有充分证据须修订，只能以原键和版本提交草稿，禁止新建。缺少证据请说明原因。\n块 {}，键 {}，版本 {}\n原文\n{}\n依据\n{}",
+                review.block,
+                review.key,
+                review.version,
+                excerpt(doc["content"].as_str().unwrap_or_default(), 16000),
+                excerpt(&serde_json::to_string(&evidence.snapshot)?, 16000)
+            )
+        } else {
+            self.curation_material(task).await?
+        };
+        let mut memory = self
+            .memory
+            .scoped(&task.team, Some(&run.member), Some(&task.id))?;
+        let mut context = context;
+        if let Some(block) = &run.block {
+            memory = memory.restrict(&task.team, block)?;
+            let description = memory.list_blocks(&task.team, Some(block), false).await?;
+            context.push_str(&format!(
+                "\n仅向 {block} 提议，按 block、key 定位。块说明仅供参考\n{}",
+                description[0]["rules"]
+            ));
+        }
+        if run.review.is_none() {
+            context.push_str(&format!(
+                "\n\n已归档记忆索引\n{}",
+                memory.injection(&task.team).await?
+            ));
+        }
         let instance = InstanceId {
             member: run.member.clone(),
             index: 1,

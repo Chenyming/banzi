@@ -392,7 +392,35 @@ pub enum SkillsCommand {
 #[derive(Subcommand, Debug)]
 pub enum MemoryCommand {
     /// 从已结束的任务提炼记忆草稿。
-    Extract { task: String },
+    Extract {
+        task: String,
+        #[arg(long)]
+        block: Option<String>,
+    },
+    /// 列出有效挂载和分支状态。
+    Blocks { team: String },
+    /// 按项目组检索，可限定记忆块。
+    Search {
+        team: String,
+        #[arg(default_value = "")]
+        query: String,
+        #[arg(long)]
+        block: Option<String>,
+    },
+    /// 按块和键读取当前版本。
+    Read {
+        team: String,
+        block: String,
+        key: String,
+    },
+    /// 同步所选分支的本地缓存。
+    Sync { team: String, block: String },
+    /// 复核整个块或一个条目。
+    Review {
+        team: String,
+        block: String,
+        key: Option<String>,
+    },
     /// 待审阅的提议。
     List,
     /// 接受提议并提交到记忆仓库。
@@ -634,7 +662,24 @@ fn request_for(command: Command) -> Result<(&'static str, Value)> {
             (m::SKILLS_SYNC, json!({ "team": team, "member": member }))
         }
         Command::Memory(command) => match command {
-            MemoryCommand::Extract { task } => (m::MEMORY_EXTRACT, json!({ "task": task })),
+            MemoryCommand::Extract { task, block } => {
+                (m::MEMORY_EXTRACT, json!({ "task": task,"block":block }))
+            }
+            MemoryCommand::Blocks { team } => (m::MEMORY_BLOCKS, json!({"team":team})),
+            MemoryCommand::Search { team, query, block } => (
+                m::MEMORY_SEARCH,
+                json!({"team":team,"query":query,"block":block}),
+            ),
+            MemoryCommand::Read { team, block, key } => {
+                (m::MEMORY_READ, json!({"team":team,"block":block,"key":key}))
+            }
+            MemoryCommand::Sync { team, block } => {
+                (m::MEMORY_SYNC, json!({"team":team,"block":block}))
+            }
+            MemoryCommand::Review { team, block, key } => (
+                m::MEMORY_REVIEW,
+                json!({"team":team,"block":block,"key":key.unwrap_or_default()}),
+            ),
             MemoryCommand::List => (m::MEMORY_PROPOSALS, json!({})),
             MemoryCommand::Accept { proposal } => (
                 m::MEMORY_DECIDE,
@@ -679,6 +724,7 @@ fn tasks_request(command: TasksCommand) -> Result<(&'static str, Value)> {
             (
                 m::TASKS_CREATE,
                 to_value(&CreateTaskParams {
+                    memory: None,
                     max_turns,
                     max_cards,
                     hint_dispatch,
@@ -754,6 +800,7 @@ fn tasks_request(command: TasksCommand) -> Result<(&'static str, Value)> {
         } => (
             m::TASKS_ASSIGN,
             to_value(&DirectCard {
+                memory_refs: vec![],
                 task: task.into(),
                 member: member.into(),
                 brief,

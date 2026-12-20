@@ -49,6 +49,8 @@ mod delegation;
 mod devices;
 pub mod limits;
 mod member_chat;
+pub mod memory_desk;
+mod memory_review;
 mod merge_flow;
 pub mod ops;
 pub mod policy;
@@ -118,6 +120,7 @@ pub struct Orchestrator {
     scheduling: tokio::sync::Mutex<schedule_log::ScheduleLog>,
     launching: tokio::sync::Mutex<()>,
     merging: tokio::sync::Mutex<()>,
+    memory_reviews: tokio::sync::Mutex<()>,
     memory_decisions: tokio::sync::Mutex<()>,
     restarting_direct: tokio::sync::Mutex<()>,
     last_cleanup: tokio::sync::Mutex<Option<std::time::Instant>>,
@@ -261,6 +264,7 @@ impl Orchestrator {
             reloading: std::sync::Mutex::new(()),
             launching: tokio::sync::Mutex::new(()),
             merging: tokio::sync::Mutex::new(()),
+            memory_reviews: tokio::sync::Mutex::new(()),
             memory_decisions: tokio::sync::Mutex::new(()),
             restarting_direct: tokio::sync::Mutex::new(()),
             last_cleanup: tokio::sync::Mutex::new(None),

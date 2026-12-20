@@ -40,11 +40,28 @@ export function FormDialog<T>({ title, description, close, submit, complete, chi
   </Modal>
 }
 
+function parseRefs(text: string) {
+  return text.split('\n').map(line => line.trim()).filter(Boolean).map(line => {
+    const [block, ...parts] = line.split('/')
+    return { block, key: parts.join('/') }
+  })
+}
+function References({ value, change }: { value: string; change: (v: string) => void }) {
+  return <label>记忆引用<textarea rows={2} value={value} onChange={e => change(e.target.value)}
+    placeholder="从记忆工作台复制，每行一个 块名/条目键，最多 5 条" /></label>
+}
+
 function useTaskSettings(task?: Task) {
+  const [mode, setMode] = useState(task?.memory?.blocks ? 'custom' : 'inherit')
+  const [names, setNames] = useState(task?.memory?.blocks?.join(', ') ?? '')
+  const [refs, setRefs] = useState(task?.memory?.refs.map(r => `${r.block}/${r.key}`).join('\n') ?? '')
+  const memory = mode === 'custom' || refs.trim() || task?.memory ? {
+    blocks: mode === 'custom' ? names.split(/[,，\s]+/).filter(Boolean) : undefined, refs: parseRefs(refs),
+  } : undefined
   const [turns, setTurns] = useState(String(task?.max_turns ?? ''))
   const [cards, setCards] = useState(String(task?.max_cards ?? ''))
   const [hint, setHint] = useState(String(task?.hint_dispatch ?? ''))
-  const values = { max_turns: turns ? Number(turns) : undefined, max_cards: cards ? Number(cards) : undefined,
+  const values = { memory, max_turns: turns ? Number(turns) : undefined, max_cards: cards ? Number(cards) : undefined,
     hint_dispatch: hint === '' ? undefined : hint === 'true' }
   const fields = <div className="stack">
     <div className="form-grid">
@@ -55,6 +72,11 @@ function useTaskSettings(task?: Task) {
       {!task && <option value="">沿用模板或全局设置</option>}
       <option value="false">关闭</option><option value="true">开启</option>
     </select></label>
+    <label>任务记忆范围<select value={mode} onChange={e => setMode(e.target.value)}>
+      <option value="inherit">{task || refs.trim() ? '沿用项目组挂载' : '沿用模板或项目组挂载'}</option><option value="custom">限定记忆块</option>
+    </select></label>
+    {mode === 'custom' && <label>允许的记忆块<input placeholder="块名用逗号分隔，留空禁用全部" value={names} onChange={e => setNames(e.target.value)} /></label>}
+    <References value={refs} change={setRefs} />
     <small className="muted">开启后，手动驱动的任务也会按新请求中有效的成员建议自动派发。已有卡片保持原状。</small>
   </div>
   return { values, fields }
@@ -151,12 +173,13 @@ export function AssignDialog({ tree, team, request, continuation, close }: {
   const override=tree.board.controls.find(c=>c.card===request?.id && c.brief)
   const [brief, setBrief] = useState(override?.brief ?? request?.envelope.brief ?? '')
   const [criteria, setCriteria] = useState(override?.done_criteria ?? request?.envelope.done_criteria ?? '')
+  const [refs, setRefs] = useState('')
   const [continueOf, setContinue] = useState(target?.id ?? '')
   const [key]=useState(() => Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join(''))
   return <FormDialog wide={!!request} title={request ? '分派任务卡' : '分派成员'} close={close} label="确认分派"
     disabled={!members.some(item => item.id === member) || !brief.trim() || (!!request && request.state !== 'pending')}
     submit={() => rpc('tasks/assign', { task: tree.task.id, member, brief: brief.trim(), done_criteria: criteria.trim() || undefined,
-      continue_of: continueOf || undefined, request_id: request?.id, idempotency_key: key })}
+      memory_refs: parseRefs(refs), continue_of: continueOf || undefined, request_id: request?.id, idempotency_key: key })}
     complete={() => { reloadResource(`task:${tree.task.id}`); toast.success('分派已提交') }}>
     {request && <div className="notice warning"><strong>{request.envelope.summary}</strong>
       <span>来源 {origin ?? request.requester}</span>
@@ -165,6 +188,7 @@ export function AssignDialog({ tree, team, request, continuation, close }: {
       change={value => { setMember(value); setContinue('') }} /></div>
     {team && !members.length && <p className="notice warning">当前没有可承接此任务的成员。请检查项目组成员配置。</p>}
     <label>任务说明<textarea value={brief} onChange={e => setBrief(e.target.value)} rows={4} required /></label>
+    <References value={refs} change={setRefs} />
     <label>完成标准<input value={criteria} placeholder="可选" onChange={e => setCriteria(e.target.value)} /></label>
   </FormDialog>
 }

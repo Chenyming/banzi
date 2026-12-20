@@ -353,6 +353,18 @@ async fn serve_locked(dirs: Dirs, lock: &mut std::fs::File) -> Result<()> {
         let services = services.clone();
         async move { crate::gateway::serve_websocket(services, &global.gateway.listen).await }
     });
+    let reviews = tokio::spawn({
+        let orch = services.orchestrator.clone();
+        async move {
+            orch.initialize_memory().await;
+            loop {
+                if let Err(e) = orch.scheduled_memory_review().await {
+                    tracing::warn!(%e,"来源复核未完成")
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            }
+        }
+    });
     let maintenance = tokio::spawn({
         let services = services.clone();
         async move {
@@ -372,6 +384,7 @@ async fn serve_locked(dirs: Dirs, lock: &mut std::fs::File) -> Result<()> {
         _=interrupt.recv()=>Ok(()),
         _=terminate.recv()=>Ok(()),
     };
+    reviews.abort();
     services.router.begin_shutdown();
     if services.drain.load(std::sync::atomic::Ordering::Acquire) {
         loop {

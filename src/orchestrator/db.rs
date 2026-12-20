@@ -93,6 +93,7 @@ pub(super) fn task_on(
         |row| {
             let team = row.get::<_, String>("team")?.into();
             Ok(TaskInfo {
+                memory: row.get::<_,Option<String>>("memory")?.map(decode).transpose()?,
                 max_turns: row.get("max_turns")?, max_cards: row.get("max_cards")?,
                 hint_dispatch: row.get("hint_dispatch")?, card_count: row.get("card_count")?,
                 recovery_pending: row.get("recovery_pending")?,

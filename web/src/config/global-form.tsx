@@ -962,6 +962,24 @@ export function GlobalForm({
                       onChange(['memory', 'blocks', name, 'description'], v ?? '', tomlLiteral(v ?? ''))
                     }
                   />
+                  <SelectField label="存储来源 · source" value={asString(block.source) || undefined} unsetLabel="默认目录"
+                    options={[{ value: 'directory', label: '只读目录' }, { value: 'git', label: '独立 Git 分支' }]}
+                    onChange={v => onChange(['memory', 'blocks', name, 'source'], v, v ? tomlLiteral(v) : null)} />
+                  {block.source === 'git' && <>
+                    {['url', 'branch', 'curator', 'authority'].map((key, i) =>
+                      <TextField key={key} label={['仓库地址 · url', '分支 · branch', '记忆管理员 · curator', '权威快照目录 · authority'][i]}
+                        value={asString(block[key]) || undefined}
+                        onChange={v => onChange(['memory', 'blocks', name, key], v, v ? tomlLiteral(v) : null)} />)}
+                    <SelectField label="记忆访问 · access" value={asString(block.access) || undefined} unsetLabel="默认只读"
+                      options={[{ value: 'read_only', label: '只读' }, { value: 'propose', label: '允许提议' }]}
+                      onChange={v => onChange(['memory', 'blocks', name, 'access'], v, v ? tomlLiteral(v) : null)} />
+                    <NumberField label="复核间隔（小时） · review_hours" min={1}
+                      value={typeof block.review_hours === 'number' ? block.review_hours : undefined}
+                      onChange={v => onChange(['memory', 'blocks', name, 'review_hours'], v, v ? tomlLiteral(v) : null)} />
+                    <StringListField label="授权同步字段 · sync_fields" values={asStringArray(block.sync_fields)}
+                      suggestions={['status', 'fix_version']} allowCustom={false}
+                      onChange={(v, remove) => onChange(['memory', 'blocks', name, 'sync_fields'], remove ? undefined : v, remove ? null : tomlLiteral(v))} />
+                  </>}
                   <TextField
                     label="目录路径 · path"
                     value={typeof block.path === 'string' ? block.path : undefined}

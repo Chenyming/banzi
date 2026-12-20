@@ -1,6 +1,6 @@
 # banzi 协议接口文档
 
-协议版本 **28**。客户端与服务端使用相同版本。任务看板显示逐卡分派和待派请求，附件按分派与报告归档。[任务看板设计](../design/banzi-06-任务看板.md)说明交接过程，[fake 环境](06-fake.md)可用于联调。
+协议版本 **29**。客户端与服务端使用相同版本。任务看板显示逐卡分派和待派请求，附件按分派与报告归档。[任务看板设计](../design/banzi-06-任务看板.md)说明交接过程，[fake 环境](06-fake.md)可用于联调。
 
 ## 连接、身份和错误
 
@@ -11,8 +11,8 @@
 连接后先调用 `hello`:
 
 ```json
-{"jsonrpc":"2.0","id":1,"method":"hello","params":{"protocol":28,"client":{"name":"banzi-android","version":"0.1.0"},"token":"设备令牌"}}
-{"jsonrpc":"2.0","id":1,"result":{"server_id":"服务端持久ID","version":"0.1.0","protocol":28,"device":"phone","capabilities":["teams","sessions","attention","tasks","board","memory","files","breakers","skills","prompts"]}}
+{"jsonrpc":"2.0","id":1,"method":"hello","params":{"protocol":29,"client":{"name":"banzi-android","version":"0.1.0"},"token":"设备令牌"}}
+{"jsonrpc":"2.0","id":1,"result":{"server_id":"服务端持久ID","version":"0.1.0","protocol":29,"device":"phone","capabilities":["teams","sessions","attention","tasks","board","memory","memory_blocks","files","breakers","skills","prompts"]}}
 ```
 
 本机不需要 `token`,身份为 `local`;WebSocket 必填设备令牌。设备令牌只在创建时返回一次,服务端保存哈希。`server_id` 变更时客户端不能沿用旧游标。服务能力表示接口已接线,运行中会话的引擎能力见 `SessionInfo.capabilities`。转接程序在本机通过 `mcp:{session,token}` 握手,随后只能调用 `mcp/message`。
@@ -140,7 +140,7 @@ TeamSummary 的 `roots` 是登记根目录数组，每项包含 `name` 和展开
 - `paused` 为全板标志。`controls[]` 包含 `card,paused,released,brief,done_criteria,changed_at`，分别记录单卡暂停、单次放行与用户修改。可启动的前提为 `!control.paused && (!board.paused || control.released)`。驱动方式、成员占用、恢复和熔断仍单独检查。
 - `phases[]` 按写入顺序给出 `{card,state,at}`。同卡下一条记录是上一段的终点。`approvals[]` 保留该任务权限请求与回执，按 `assignment`、`created_at` 和 `resolution.at` 从执行段中分离审批时间。`eligible_members` 列出任务模板范围内的普通成员，选择执行者时还应排除委派来源。
 
-整理卡的 `assignment` 为空，`curation_state` 为 `queued/starting/running/done/failed` 之一，`curation_session` 为会话 ID 或 null，`issue` 保留失败原因。普通卡两个整理字段均为 null。整理卡只能由用户通过 `memory/extract` 发布，订阅原任务的 `board_changed` 事件可见 `action=extract`、`card`、`version`、`member`、`state`。
+整理卡的 `assignment` 为空，`curation_state` 为 `queued/starting/running/done/failed` 之一，`curation_session` 为会话 ID 或 null，`issue` 保留失败原因。普通卡两个整理字段均为 null。整理卡由用户通过 `memory/extract` 发布，或由已配置的来源复核根据 `review_task` 排入原任务，订阅原任务的 `board_changed` 事件可见 `action=extract`、`card`、`version`、`member`、`state`。
 
 - `review_of` 引用本任务已完成的分派 ID 数组，用于读取对应工作树和差异。`continue_of` 引用同成员的已结束分派，沿用工作树。
 - `TaskInfo.recovery_available` 表示存在可处理的恢复事项，`recovery_pending` 仅表示重启待确认。`tasks/recover` 不代替回答 `ask_me`、同意或拒绝合并、调整限额及解除人工暂停。恢复后若仍有未决问题或合并确认，返回 `waiting_for_me`，不会分派、启动或自动唤醒。
@@ -218,6 +218,18 @@ TaskTree 为 `{task:TaskInfo,board:BoardPlan,eligible_members:[string],approvals
 |---|---|---|
 | `workspace/browse` | `{path}` | `{path,entries:[{name,path,directory,symlink,size?}],truncated}`;最多2000项 |
 | `files/read` | `{path,offset?,limit?}` | `{path,content,offset,next_offset,size,truncated}`;UTF-8 文本，字节数默认 64 KiB，限制在 4 B 至 1 MiB |
+| `memory/blocks` | `{team,member?,task?}` | `{blocks,mounted,available,drafts,revision,global_revision}`。有效块按挂载顺序返回，含后端、共享组、可写状态和分支同步信息。两个修订号分别用于项目组和全局配置 |
+| `memory/describe` | `{team,block,member?,task?}` | 单个块及 `rules`，优先读取 `MEMORY.md` |
+| `memory/browse`、`memory/search` | `{team,member?,task?,block?,query?,tags?}` | 至多 50 条，含 `block,key,path,branch,commit,updated_at,title,snippet,scope,layer`。空查询按更新时间倒序 |
+| `memory/read`、`memory/history` | `{team,member?,task?,block,key,commit?}` | 前者返回当前正文、元数据、版本摘要 `version`、共享范围和最近 30 条提交。后者须指定该分支历史内的完整 `commit`，返回对应版本全文 |
+| `memory/write`、`memory/delete` | `{team,block,key,scope,evidence,content?,version?,create?,draft?,session?,messages?,binding?,shared?}` | 新建传 `create:true`，修订和废弃传 `version`。写入须含正文。`draft:true` 留待人工审核。选取本组会话的 1 至 20 个消息序号强制生成草稿。`binding` 与 `shared` 传预览时的分支与共享组，变化时拒绝保存。废弃保留历史。返回提议，直接维护同时完成本地归档 |
+| `memory/branches` | `{team,url}` | 用户主动查询 Git 远端分支名，不创建或检出分支 |
+| `memory/register` | `{team,revision,block,description,url,branch,access}` | 使用全局修订号登记 Git 块，随后需挂载 |
+| `memory/mounts` | `{team,revision,blocks}` | 使用项目组修订号保存完整挂载顺序，空数组禁用 |
+| `memory/configure` | `{team,revision,block,curator?,authority?,review_hours?,sync_fields}` | 使用全局修订号替换块策略，省略项清除。字段授权为空数组时关闭自动同步 |
+| `memory/sync` | `{team,block}` | 返回 `{remote,synced,error}`，只允许快进，失败时保留缓存 |
+| `memory/push` | `{team,block,binding:{url,branch},commit,remote}` | 用户确认该分支全部待推送提交，`remote` 为上次同步的远端版本，首次为 null |
+| `memory/review`、`memory/reviews` | `{team,block,key?}` | 前者复核指定条目或整块，后者列出该组当前绑定下各条目的最新结果。含 `key,status,reason,checked,verified` 和可选的 `proposal,before,after` |
 | `memory/proposals` | `{}` | 待审提议数组 |
 | `memory/decide` | `{proposal,accept}` | `null`;批准后写入Git并关闭对应待处理项 |
 | `breakers/list` | `{}` | `[{target,reason,opened_at}]` |
@@ -233,7 +245,7 @@ TaskTree 为 `{task:TaskInfo,board:BoardPlan,eligible_members:[string],approvals
 | `skills/sync` | `{team, member?}` | 按成员返回 `synced`、技能版本清单及新增、更新和移除的名称（`changes`）、`skipped` 和活跃会话及任务、或 `failed` 和原因 |
 | `memory/inbox_list`、`memory/inbox_read` | `{team}` 或 `{proposal}` | 分别列出项目组草稿、读取正文和标签 |
 | `memory/inbox_archive`、`memory/inbox_discard` | `{proposal,content,tags?,layer?,path?}` 或 `{proposal}` | 人工审核归档或丢弃，返回 null。仅新建可选层和相对路径。省略 tags 保留，[] 清空 |
-| `memory/extract` | `{task}` | 在原终态任务板手动发布整理卡，返回 null。在途重复请求报错，重新发布保留历史。草稿须人工审核 |
+| `memory/extract` | `{task,block?}` | 在原终态任务板手动发布整理卡，返回 null。在途重复请求报错，重新发布保留历史。草稿须人工审核 |
 | `daemon/reload` | `{}` | 用户通过本机或已认证 WebSocket 手动重载，返回 `{generation, ok, error, broken_teams:[{team,errors}]}`。全局失败沿用原配置代数 |
 | `daemon/restart` | `{drain?}` | `null`;仅本机,drain 默认false |
 | `mcp/message` | `{message:MCP帧}` | `{message:应答帧或null}`;仅已认证的转接会话 |
@@ -264,11 +276,14 @@ restart 令 daemon 退出,由服务管理器重启;drain 会拒绝新轮次,等�
 | 25 | 2026-12-15 | 删除 `TaskInfo.legacy_artifacts`，统一任务交付目录。成员工具 `team_info` 增加 `handoff`，继续提供当前成员的可请求能力。 |
 | 26 | 2026-12-16 | 新增成员投卡权限、协助与独立移交、分派交付目录和未上报标记。移除业务能力目录、源码快照、验证字段、分派时限和会话策略选择。 |
 | 28 | 2026-12-16 | 成员休眠与唤醒、无分派对话、会话模型枚举、派发前暂停与改派、阶段记录和审批回执。 |
+| 29 | 2026-12-17 | 新增记忆工作台、分支同步、来源复核、范围和引用。新增 `memory_source_changed`、`memory_reviewed` 业务事件。 |
 | 27 | 2026-12-16 | 任务级实例、任务设置及卡片计数、按来源建议派发、批量提交和项目资料提交。 |
 
 ## 工具和 CLI 补充
 
-记忆工具 `memory_propose {layer,path?,content,evidence}` 省略 path 新建，指定已有条目相对路径修订。提议只交完整正文与依据，沿用原始元数据并记录最新来源。批准时核对原文。`memory_search {query,block?,tags?}` 支持本项目的 `tasks:<项目组>` 只读任务记录。`memory_read` 传 `{block,path}` 或 `{layer,path}` 返回字符串，传 `{items:[{block,path}]}` 返回有序字符串数组，1 至 5 项，合计最多 256 KiB。单条参数与 items 互斥。
+`tasks/create`、`tasks/settings`、模板和 `TaskInfo` 使用 `memory:{blocks?,refs?:[{block,key}]}`。省略 `blocks` 沿用挂载，空数组禁用。手动分派和带队人派发可传 `memory_refs:[{block,key}]`。每组引用最多 5 条，始终受实际挂载和成员范围约束。
+
+成员用 `memory_list {}` 和 `memory_describe {block}` 发现可用块，`memory_search {query,block?,tags?}` 检索。`memory_read {block,key}` 返回 `{block,key,version,commit,content}`，`path` 可作为 `key` 的别名。`items:[{block,key}]` 批量读取 1 至 5 项，按输入顺序返回，正文总量不超过 256 KiB。`memory_propose {block,key,content,evidence,scope?,version?,create?}` 修订传读取时的 `version`，新建传 `create:true`。内置层仍可用 `{layer,path}` 读取文本或用 `{layer,path?,content,evidence}` 提议。已绑定块的草稿不能改投其他层、分支或路径。
 
 业务事件 `config_changed.data` 为 `{generation,ok,error,broken_teams:[{team,errors}]}`;全局配置失败不替换快照,因此 generation 不变。成功重载影响后续分派/工具请求,进程级设置在空闲后重建实例;监听地址仍需重启。
 

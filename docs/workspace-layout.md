@@ -98,7 +98,9 @@
 
 **安全与读写边界**
 
-记忆目录不主动加入会话的 `cwd` 和 `add_dirs`。全权限引擎仍受其实际运行环境约束。成员通过 `memory_search` 和 `memory_read` 查阅，`memory_propose` 只投递草稿。用户审阅后由服务端核对原文、写入 Git。见[记忆系统设计](memory-system.md)。
+记忆目录不主动加入会话的 `cwd` 和 `add_dirs`。全权限引擎仍受其实际运行环境约束。成员通过 `memory_search` 和 `memory_read` 查阅，`memory_propose` 只投递草稿。用户审阅后由服务端核对原文、写入 Git。见[当前记忆实现](memory-system.md#8-当前实现与验收)。
+
+[独立 Git 记忆源](memory-system.md#3-git-记忆源与分支隔离)使用 `<数据目录>/memory-sources/<URL 摘要>/objects.git` 和同级的 `<分支摘要>/`、`<分支摘要>.json` 保存对象、工作树和同步状态。它们不增加项目组的受管业务仓库数量。同一仓库共享对象缓存，各分支独立检出或提供等效隔离。记忆源不加入业务工作树、任务提交或清理范围。
 
 ---
 

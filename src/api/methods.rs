@@ -82,6 +82,22 @@ pub const WORKSPACE_BROWSE: &str = "workspace/browse";
 pub const FILES_READ: &str = "files/read";
 
 // ---- 记忆 ----
+pub const MEMORY_BLOCKS: &str = "memory/blocks";
+pub const MEMORY_DESCRIBE: &str = "memory/describe";
+pub const MEMORY_SEARCH: &str = "memory/search";
+pub const MEMORY_BROWSE: &str = "memory/browse";
+pub const MEMORY_READ: &str = "memory/read";
+pub const MEMORY_WRITE: &str = "memory/write";
+pub const MEMORY_DELETE: &str = "memory/delete";
+pub const MEMORY_SYNC: &str = "memory/sync";
+pub const MEMORY_PUSH: &str = "memory/push";
+pub const MEMORY_BRANCHES: &str = "memory/branches";
+pub const MEMORY_REGISTER: &str = "memory/register";
+pub const MEMORY_MOUNTS: &str = "memory/mounts";
+pub const MEMORY_CONFIGURE: &str = "memory/configure";
+pub const MEMORY_REVIEW: &str = "memory/review";
+pub const MEMORY_REVIEWS: &str = "memory/reviews";
+pub const MEMORY_HISTORY: &str = "memory/history";
 pub const MEMORY_PROPOSALS: &str = "memory/proposals";
 pub const INBOX_LIST: &str = "memory/inbox_list";
 pub const INBOX_READ: &str = "memory/inbox_read";

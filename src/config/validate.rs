@@ -27,6 +27,52 @@ pub fn validate_team(global: &GlobalConfig, team: &TeamConfig, check_fs: bool) -
             }
         }
     }
+    // 成员和模板的配置可以暂时未挂载，使用时仍须与当前挂载取交集。
+    let mut registered = team.clone();
+    registered.memory.blocks = Some(
+        [
+            format!("team:{}", team.name),
+            format!("tasks:{}", team.name),
+            "global".into(),
+        ]
+        .into_iter()
+        .chain(global.memory.blocks.keys().cloned())
+        .collect(),
+    );
+    for selected in team
+        .members
+        .iter()
+        .map(|m| &m.memory_blocks)
+        .chain([&team.superagent.memory_blocks])
+        .flatten()
+    {
+        if let Err(e) = registered.check_memory(&super::MemorySelection {
+            blocks: Some(selected.clone()),
+            refs: vec![],
+        }) {
+            errors.push(e.to_string())
+        }
+    }
+    for selected in team.templates.iter().filter_map(|t| t.memory.as_ref()) {
+        if let Err(e) = registered.check_memory(selected) {
+            errors.push(e.to_string())
+        }
+    }
+    for id in team.mounted_memory() {
+        if let Some(curator) = global
+            .memory
+            .blocks
+            .get(&id)
+            .and_then(|b| b.curator.as_deref())
+            && !team
+                .member(curator)
+                .is_some_and(|m| m.role == Some(MemberRole::MemoryCurator))
+        {
+            errors.push(format!(
+                "记忆块 {id} 指定的 {curator} 必须是本组 memory_curator"
+            ));
+        }
+    }
     if !valid_name(&team.name) {
         errors.push("项目组名称必须是普通路径段".into());
     }
@@ -98,6 +144,8 @@ pub fn validate_team(global: &GlobalConfig, team: &TeamConfig, check_fs: bool) -
             "report_task",
             "request_delegate",
             "team_info",
+            "memory_list",
+            "memory_describe",
             "memory_search",
             "memory_read",
             "memory_propose",

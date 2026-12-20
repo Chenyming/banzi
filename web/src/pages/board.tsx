@@ -1,10 +1,10 @@
 import { BatchCommit } from '../components/changes'
-import { ReloadConfig, PromptFiles, SkillPicker, MemoryInbox } from '../components/team-settings'
-import { Activity, ArrowLeft, ChevronRight, FolderCode, LayoutGrid, Radio, Wrench } from 'lucide-react'
+import { ReloadConfig, PromptFiles, SkillPicker } from '../components/team-settings'
+import { BookOpen, Settings, Activity, ArrowLeft, ChevronRight, FolderCode, LayoutGrid, Radio, Wrench } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AttentionList } from '../components/attention'
 import type { AttentionActions } from '../components/attention'
-import { Blank, Button, dollars, elapsed, explain, Picker, Problem, Status } from '../components/ui'
+import { IconButton, Blank, Button, dollars, elapsed, explain, Picker, Problem, Status } from '../components/ui'
 import type { EngineHealth, Task, TaskTree, Team } from '../protocol/types'
 import { refreshTeams, reloadResource, rpc, useData } from '../store'
 import { WorkspaceFiles } from '../components/files'
@@ -43,10 +43,28 @@ export function TaskRow({ task, tree, open, openAgent }: {
   </div>
 }
 
-export function BoardPage({ actions, teamPage, taskPage, create, nav }: {
+function useDraftCounts() {
+  const ready = useData(s => s.connection.phase === 'ready')
+  const cursor = useData(s => s.board?.cursor)
+  const [counts, setCounts] = useState<Record<string, number>>({})
+  useEffect(() => {
+    let stale = false
+    if (ready) void rpc<{ team: string }[]>('memory/proposals', {}).then(rows => {
+      const next: Record<string, number> = Object.create(null)
+      for (const { team } of rows) next[team] = (next[team] || 0) + 1
+      if (!stale) setCounts(next)
+    }).catch(() => { if (!stale) setCounts({}) })
+    return () => { stale = true }
+  }, [ready, cursor])
+  return counts
+}
+
+export function BoardPage({ memory, actions, teamPage, taskPage, create, nav }: {
+  memory: (team: string, tab?: string) => void
   actions: AttentionActions; teamPage: (team: string) => void
   taskPage: (task: string, session?: string) => void; create: () => void; nav: React.ReactNode
 }) {
+  const drafts = useDraftCounts()
   const board = useData(s => s.board)
   const teams = useData(s => s.teams)
   const items = useData(s => s.visibleAttention)
@@ -92,6 +110,7 @@ export function BoardPage({ actions, teamPage, taskPage, create, nav }: {
                 <span className="badge muted mono">{team.members.length} 名成员</span>
                 {tasks.length > 0 && <span className="badge muted mono" title="当前任务列表的费用小计">{dollars(tasks.reduce((sum, task) => sum + task.cost_usd, 0))}</span>}
               </div>
+              {!!drafts[team.name] && <Button onClick={() => memory(team.name, 'inbox')}>查看草稿 · 待审 {drafts[team.name]}</Button>}
               <div className="team-tasks">
                 {tasks.slice(0, 5).map(task => <TaskRow key={task.id} task={task} tree={active.find(tree => tree.task.id === task.id)}
                   open={() => taskPage(task.id)} openAgent={session => taskPage(task.id, session)} />)}
@@ -106,10 +125,12 @@ export function BoardPage({ actions, teamPage, taskPage, create, nav }: {
   </>
 }
 
-export function TeamPage({ team, nav, back, actions, taskPage, create, files }: {
+export function TeamPage({ memory, team, nav, back, actions, taskPage, create, files }: {
+  memory: (team: string, tab?: string) => void
   team: Team; nav: React.ReactNode; back: () => void; actions: AttentionActions
   taskPage: (task: string, session?: string) => void; create: () => void; files: () => void
 }) {
+  const drafts = useDraftCounts()
   const [history, setHistory] = useState<Task[]>([])
   const [before, setBefore] = useState<string>()
   const loadedOlder = useRef(false)
@@ -189,6 +210,11 @@ export function TeamPage({ team, nav, back, actions, taskPage, create, files }: 
     <header className="page-header">
       <div className="row wrap min-zero">{nav}<Button className="desktop-back" variant="ghost" onClick={back}><ArrowLeft size={16} />总览</Button>
         <h1 className="mono">{team.name}</h1><Status state={team.ok ? 'ok' : 'error'} /></div>
+      <div className="row memory-shortcuts">
+        <Button onClick={() => memory(team.name)}><BookOpen size={15} />记忆工作台</Button>
+        {!!drafts[team.name] && <Button onClick={() => memory(team.name, 'inbox')}>待审 {drafts[team.name]}</Button>}
+        <IconButton label="设置记忆挂载范围" onClick={() => memory(team.name, 'manage')}><Settings size={16} /></IconButton>
+      </div>
       <div className="row wrap">
         <Button onClick={() => { settings.current?.focus(); settings.current?.scrollIntoView({ block: 'start' }) }}>
           <Wrench size={16} />项目组配置
@@ -205,12 +231,28 @@ export function TeamPage({ team, nav, back, actions, taskPage, create, files }: 
       </div>
       <section className="stack"><h2 className="section-title">待处理 <span className="count">{items.filter(item => !item.resolution).length}</span></h2>
         <AttentionList items={items} actions={actions} /></section>
+      <div className="team-work">
       <section className="stack">
         <h2 className="section-title">任务</h2><Problem message={error} />
         {list.length ? <div className="card task-list">{list.map(task => <TaskRow key={task.id} task={task} tree={running.find(tree => tree.task.id === task.id)}
           open={() => taskPage(task.id)} openAgent={session => taskPage(task.id, session)} />)}</div> : <Blank>此项目组尚无任务。</Blank>}
         {before && <Button onClick={() => void moreTasks()} disabled={!ready || busy}>加载更早的任务</Button>}
       </section>
+      <section className="stack">
+        <h2 className="section-title">Agent <span className="count">{team.members.length + Number(!!team.superagent)}</span></h2>
+        <div className="card team-agents">
+          {team.superagent && <div className="row spread"><strong>superagent</strong><code>{team.superagent}</code></div>}
+          {team.members.map(m => {
+            const active = running.flatMap(t => t.assignments.filter(a => a.member === m.id && a.session && !a.ended_at).map(a => ({ task: t.task, session: a.session })))
+            return <div className="stack" key={m.id}>
+              <div className="row spread"><strong className="mono">{m.id}</strong><small className="muted">{m.role === 'memory_curator' ? '记忆管理员' : m.agent}</small></div>
+              {active.map(a => <Button variant="ghost" key={a.session} onClick={() => taskPage(a.task.id, a.session!)}><Activity size={14} /><span className="ellipsis">{a.task.title}</span></Button>)}
+            </div>
+          })}
+          {!team.members.length && !team.superagent && <Blank>尚未配置成员</Blank>}
+        </div>
+      </section>
+      </div>
       <section className="stack" tabIndex={-1} ref={settings} aria-label="项目组配置">
         <div className="row spread wrap">
           <h2 className="section-title"><Wrench size={17} />项目组配置</h2>
@@ -241,7 +283,6 @@ export function TeamPage({ team, nav, back, actions, taskPage, create, files }: 
         </section>}
         {syncResult && <p role="status">{syncResult}</p>}
         {team.ok && <>
-          <MemoryInbox key={'MemoryInbox-' + team.name} team={team.name} ready={ready} />
           <SkillPicker key={'SkillPicker-' + team.name} team={team} ready={ready} revision={revision} />
           <PromptFiles key={'PromptFiles-' + team.name} team={team} ready={ready} revision={revision} />
         </>}

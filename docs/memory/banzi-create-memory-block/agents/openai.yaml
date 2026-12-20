@@ -1,0 +1,4 @@
+interface:
+  display_name: "创建 banzi 记忆块"
+  short_description: "从实际查询和更新场景出发，设计记忆块并生成可直接使用的 MEMORY.md"
+  default_prompt: "请用 $banzi-create-memory-block 引导我设计一个记忆块，确认用途、定位方式和更新依据后，生成根目录的 MEMORY.md。"

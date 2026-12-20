@@ -3134,6 +3134,7 @@ async fn dispatch_requests(h: &Harness, task: &TaskId, selected: &[(&DelegationI
             .dispatch_card(
                 me(),
                 DispatchCardParams {
+                    memory_refs: vec![],
                     task: task.clone(),
                     member: (*member).into(),
                     request_id: Some((*request).clone()),
@@ -4138,3 +4139,57 @@ mod board_review;
 
 #[path = "task_flow/kanban.rs"]
 mod kanban;
+
+#[tokio::test]
+async fn memory_review_queues_a_scoped_curator_and_keeps_the_original() {
+    let h = setup(json!([]), "read").await;
+    let orch = &h.s.orchestrator;
+    let team = "demo".into();
+    let task = create(&h, Driver::Me).await;
+    orch.finish(
+        me(),
+        serde_json::from_value(json!({"task":task,"summary":"保留原始任务结果"})).unwrap(),
+    )
+    .await
+    .unwrap();
+    let facts = orch.dirs.config.join("facts");
+    std::fs::create_dir(&facts).unwrap();
+    let global = orch.dirs.global_config();
+    let group = orch.dirs.teams_config_dir().join("demo.toml");
+    let config = std::fs::read_to_string(&global).unwrap();
+    std::fs::write(&global,format!("{config}\n[memory.blocks.topic]\nsource='git'\nurl={:?}\nbranch='knowledge'\ncurator='curator'\naccess='propose'\nauthority={facts:?}\n",h.repo)).unwrap();
+    let text = std::fs::read_to_string(&group).unwrap();
+    std::fs::write(group,format!("{text}\n[[members]]\nid='curator'\nagent='dev'\nrole='memory_curator'\n[memory]\nblocks=['topic','global']\n")).unwrap();
+    h.s.config.reload().unwrap();
+    orch.initialize_memory().await;
+    let write = json!({"team":"demo","block":"topic","key":"a","scope":"测试","evidence":"原依据","content":"原始结论","create":true});
+    orch.memory_write(me(), serde_json::from_value(write).unwrap(), false)
+        .await
+        .unwrap();
+    let doc = h.s.memory.document(&team, "topic", "a").await.unwrap();
+    let snapshot = json!({"key":"a","evidence":"测试报告已经更新","version":"42","review_task":task,"entry_version":doc["version"]});
+    std::fs::write(facts.join("a.json"), snapshot.to_string()).unwrap();
+    let scenario = json!({"version":2,"turns":[{"steps":[{"type":"tool","name":"memory_propose","arguments":{"block":"topic","key":"a","version":doc["version"],"content":"建议修订","evidence":"测试报告"}}]}]});
+    std::fs::write(orch.dirs.config.join("scenario.json"), scenario.to_string()).unwrap();
+    let location =
+        || serde_json::from_value(json!({"team":"demo","block":"topic","key":"a"})).unwrap();
+    let result = orch.run_memory_review(me(), location()).await.unwrap();
+    assert_eq!(result[0]["status"], "已交管理员", "{result:?}");
+    orch.maintain().await.unwrap();
+    wait(&h, &task, |t| {
+        t.board
+            .published
+            .iter()
+            .any(|c| c.curation_state.as_deref() == Some("done"))
+    })
+    .await;
+    assert_eq!(
+        orch.memory_reviews(location()).unwrap()[0]["status"],
+        "待审修订"
+    );
+    assert_eq!(h.s.memory.inbox(&team).await.unwrap().len(), 1);
+    assert_eq!(
+        h.s.memory.document(&team, "topic", "a").await.unwrap()["content"],
+        "原始结论"
+    );
+}

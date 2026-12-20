@@ -227,12 +227,21 @@ banzi sessions set-thinking s_1 high
 
 ### 记忆 `[memory]`
 
+自定义 Block 支持[本地只读目录](memory/create.md)和[独立 Git 分支](memory-system.md#31-配置示例)。在「记忆工作台 → 管理记忆块」全局登记后，勾选项目组需要的块并保存挂载。首次登记会核对远端，只有允许写入且确认缺失的分支才会在本地初始化。推送需单独确认。
+
 | 表与字段 | 默认值 | 用法与示例 |
 | --- | --- | --- |
 | `[memory].isolate_native` | `true` | 控制适配器的引擎原生记忆隔离。Codex 据此关闭原生记忆生成和读取。banzi 的项目记忆与审批单独管理。 |
 | `[memory.blocks.<块名>].description` | `""` | 自定义块的简介，例如 `"已确认的发布约定"`。块名仅用小写英文字母、数字、`-`、`_`，`global` 为保留名。 |
+| `[memory.blocks.<块名>].source` | `"directory"` | `"git"` 使用独立仓库，必须同时指定 `url`、`branch`，不能指定 `path`。同一仓库的不同分支分别命名 |
+| `access` | `"read_only"` | Git 块可设 `"propose"` 允许提议与用户维护。凭据由宿主 Git 管理 |
+| `curator` | 项目组首位记忆管理员 | 指定整理该块的成员 ID，各挂载组须有对应的 `memory_curator` |
+| `authority` | 未设置 | 由用户维护的块外权威快照目录，使用绝对路径。格式见[来源复核](memory-system.md#81-已实现能力) |
+| `review_hours`、`sync_fields` | 关闭、`[]` | 可写 Git 块按正整数小时复核，显式列出 `status`、`fix_version` 中允许自动同步的字段。自动同步需要 `authority`，不会推送 |
 | `[memory.blocks.<块名>].path` | `<数据目录>/memory/blocks/<块名>` | Markdown 目录，也可指定绝对路径、`~/` 或相对全局配置目录的路径。 |
 | `[memory.blocks.<块名>].inject` | 省略，仅列简介 | `"index"` 注入该块的 `_index.md` 内容。`"search_only"` 仅显示简介，正文按需检索。实现只对字面值 `index` 开启索引注入。 |
+
+项目组 `[memory].blocks` 指定有序挂载。`[[members]]` 和 `[superagent]` 可用 `memory_blocks` 进一步收窄。模板和任务可设 `memory = { blocks = ["jira_main"], refs = [{block="jira_main", key="PROJ-1234"}] }`。未设置范围沿用上层，空列表禁用。引用不增加权限。
 
 例如在全局文件末尾定义一个资料块，再在使用它的项目组中挂载。项目和全局内置块默认注入索引。草稿由用户审核并可组合多个标签，标签在审核条目时填写。
 

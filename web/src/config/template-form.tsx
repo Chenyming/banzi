@@ -99,6 +99,15 @@ export function TemplateForm({
           placeholder="留空表示可使用项目组全部成员"
           onChange={(next, remove) => setField('members', next, remove)}
         />
+        <StringListField label="模板记忆块 · memory.blocks" values={asStringArray(asRecord(data.memory).blocks)}
+          suggestions={asStringArray(asRecord(team.memory).blocks)}
+          onChange={(v, remove) => onChange([...prefix, 'memory', 'blocks'], remove ? undefined : v, remove ? null : tomlLiteral(v))} />
+        <StringListField label="模板记忆引用 · memory.refs" placeholder="块名/条目键"
+          values={Array.isArray(asRecord(data.memory).refs) ? (asRecord(data.memory).refs as Record<string, string>[]).map(r => `${r.block}/${r.key}`) : []}
+          onChange={(values, remove) => {
+            const refs = values.map(v => { const [block, ...key] = v.split('/'); return { block, key: key.join('/') } })
+            onChange([...prefix, 'memory', 'refs'], remove ? undefined : refs, remove ? null : tomlLiteral(refs))
+          }} />
         <TextareaField
           label="任务提示词 · prompt"
           value={asString(data.prompt)}
