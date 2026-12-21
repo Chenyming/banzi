@@ -200,6 +200,59 @@ description = "基于 Pi 的 superagent"
 | `no_context_files` | `boolean` | `false` | 为 `true` 时禁用 `cwd` 树中的 `AGENTS.md` 自动发现（彻底仅依赖 `system_prompt`） |
 | `builtin_tools` | `string[]` | `["read","bash","edit","write","grep","find","ls"]` | 覆盖基础候选内置工具集（仍受 `allow_tools` / `deny_tools` / `deny_actions` 约束） |
 
+### 3.4 模型目录、推理级别与上下文信息
+
+模型和推理级别由适配器按当前凭据返回，客户端不硬编码引擎名称或模型清单。配置编辑器和 agent 对话界面共用同一套 `ModelInfo`，聊天界面的模型与推理级别使用下拉选择器。
+
+统一目录项在现有字段基础上增加可选元数据：
+
+```json
+{
+  "id": "provider/model-id",
+  "label": "展示名称",
+  "thinking_levels": ["off", "low", "medium", "high", "xhigh"],
+  "default_thinking": "medium",
+  "context_window": 200000,
+  "max_output_tokens": 16384
+}
+```
+
+字段约定如下：
+
+- `thinking_levels` 是当前模型实际支持的推理级别。空数组表示适配器没有提供可枚举级别，客户端禁用推理下拉框并显示当前值或适配器提示。
+- `default_thinking` 只用于初次展示，不覆盖会话已有的 `settings.thinking`。
+- `context_window` 和 `max_output_tokens` 是模型目录的静态元数据，缺失时返回 `null`。客户端不得根据模型名称猜测数值。
+- 会话运行期间的 `usage_updated.context_window` 是实际上下文窗口的权威值，优先用于占用率和状态提示。
+
+各适配器的来源和边界如下：
+
+| 适配器 | 模型来源 | 推理级别 | 上下文长度 |
+|---|---|---|---|
+| `pi` | `ModelRegistry.getAll()`，过滤未配置凭据的模型 | 从 `reasoning` 和 `thinkingLevelMap` 计算 | 读取 Pi `Model.contextWindow` 和 `maxTokens` |
+| `codex-app-server` | `model/list` | 读取 `supportedReasoningEfforts` 和默认 effort | 只有 Codex 返回时才填，缺失则等待会话 usage |
+| `agy-headless` | `agy models` 的结构化或文本输出 | 按当前安装版本的结构化 `/effort` 查询结果填充 | 只有 CLI 明确返回时才填 |
+| `external` | 适配器协议 `models/list` | 由外置适配器返回 | 由外置适配器返回 |
+
+Pi 已具备 `ModelRegistry` 和 `models/list` 的基础。边车枚举时调用 `hasConfiguredAuth`，返回 `provider/modelId`，按 `thinkingLevelMap` 过滤 `off`、`minimal`、`low`、`medium`、`high`、`xhigh`，并附带上下文元数据。不会读取或返回凭据内容。
+
+Codex 继续使用 app-server 的 `model/list`。该接口直接提供模型展示名、可用 reasoning effort 和默认值。解析器保留未知字段的兼容性，不把缺失的上下文长度当成固定常量。
+
+agy 现有 `agy models` 解析只能得到模型 ID 和展示名。实现时优先使用该版本 CLI 提供的结构化输出。若模型列表不包含 effort 元数据，则对每个候选模型执行受超时和并发上限保护的只读查询 `agy -p "/effort" --model <id> --output-format json`，解析当前模型的可用级别。必须先用实际安装版本录制输出格式，再固定解析器和契约测试。查询失败只影响该模型的推理下拉框，不影响模型本身显示。
+
+模型目录按 `(engine, auth_home)` 缓存并合并并发请求，设置短 TTL。切换模型后重新取该模型的 `thinking_levels`，原推理级别不在新列表时清空并提示重新选择。列表请求带会话和当前设置快照，过期响应不得覆盖较新的选择。
+
+### 3.5 对话界面的选择行为
+
+`sessions/models` 返回模型目录以及 `set_model`、`set_thinking` 能力。聊天界面按以下规则展示：
+
+1. 模型使用下拉列表，当前值不在目录中时保留为“当前值不可用”，不静默改写配置。
+2. 推理级别使用所选模型的 `thinking_levels` 下拉列表。适配器未提供目录时禁用选择器并保留当前值。
+3. 模型项可显示 `label` 和上下文长度，当前会话的上下文占用继续显示实际 usage。
+4. 只有适配器声明对应 `set_model` 或 `set_thinking` 且会话空闲时允许切换，切换结果以适配器返回的 `settings_changed` 为准。
+5. 对话界面不提供自由文本模型输入。配置编辑器可以保留“自定义模型 ID”入口，以支持目录之外的明确配置。
+
+这套行为同样适用于 Pi、Codex 和 agy。上游按 `Capabilities` 和返回目录降级，不按引擎名称分支。
+
 ---
 
 ## 4. 协议 v4 传输与生命周期设计
@@ -517,9 +570,11 @@ x86_64 Linux 发布文件已在 Alpine 3.25、Debian 12 和仅放入 `banzi` 的
    - `session/set_tools` 动态新增/移除工具并验证 LLM 工具表随之变化；
    - `session/cancel` 中断正在等待 `session/permission`、`session/tool_call` 和长时 `bash` 的轮次；
    - `session/set_model`、`session/set_thinking`、`session/set_mode`；
+   - `models/list` 返回带凭据的 Pi 模型、每个模型的推理级别和上下文元数据；切换模型后推理级别列表随之更新；
    - `resume`（续接历史）与 `fork`（独立新分支）以及未知 `session_id` 返回 `-32003`；
    - `skill_dirs` 隔离（确保全局/仓库未授权技能不被加载）；
    - `shutdown` 与 stdin EOF 无残留进程退出。
+3. 目录联调覆盖模型目录缓存、并发请求合并、凭据目录切换和过期响应丢弃。模型目录缺少上下文长度时，客户端继续使用会话 `usage_updated` 的实际值，不填猜测值。
 
 ### 阶段 P3：`banzi adapter-check` 与真实模型验收
 
@@ -538,6 +593,7 @@ x86_64 Linux 发布文件已在 Alpine 3.25、Debian 12 和仅放入 `banzi` 的
    - **superagent 位置**：`deny_actions` 禁用 `edit`/`write`/`bash`，仅凭 banzi 编排工具完成 `get_team` → `assign` → 唤醒 → `finish_task`；
    - **续接与恢复**：关闭进程后按 `session_id` 恢复上下文并回忆口令；
    - **技能隔离**：在用户全局 `~/.pi/agent/skills` 与仓库 `.pi/skills` 放置 canary 技能，确认 `skill_dirs` 未包含时模型不可见。
+   - **模型选择**：Pi、Codex 和 agy 在对话界面使用模型与推理级别下拉列表。Pi 的上下文长度来自 `ModelRegistry`，Codex 和 agy 未提供时显示运行中 usage 的上下文窗口，不允许客户端按模型名称推断。
 
 ---
 
