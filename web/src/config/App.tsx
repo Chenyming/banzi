@@ -195,6 +195,8 @@ export default function ConfigApp({ embedded = false, initialFile, transport }: 
       }
       const savedEngines = asRecord(globalSnapshot.engines)
       const savedEngine = engineName ? asRecord(savedEngines[engineName]) : {}
+      // UX 备忘：当前 doc.dirty 会让仅修改 Agent 字段时也要求先保存，暂按安全优先处理。
+      // 若后续觉得碍事，可只比较 stableJson(savedEngine) 和 global.auth。
       const saved = !!engineName && !doc.dirty && Object.keys(savedEngine).length > 0 && stableJson(savedEngine) === stableJson(engine)
       const key = modelCacheKey(engine, authHome)
       if (embedded && !saved) {
