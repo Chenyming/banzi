@@ -123,7 +123,7 @@ pub struct Orchestrator {
     merging: tokio::sync::Mutex<()>,
     memory_reviews: tokio::sync::Mutex<()>,
     memory_decisions: tokio::sync::Mutex<()>,
-    skill_publishing: tokio::sync::Mutex<()>,
+    skill_migrations: tokio::sync::Mutex<()>,
     restarting_direct: tokio::sync::Mutex<()>,
     last_cleanup: tokio::sync::Mutex<Option<std::time::Instant>>,
 }
@@ -268,7 +268,7 @@ impl Orchestrator {
             merging: tokio::sync::Mutex::new(()),
             memory_reviews: tokio::sync::Mutex::new(()),
             memory_decisions: tokio::sync::Mutex::new(()),
-            skill_publishing: tokio::sync::Mutex::new(()),
+            skill_migrations: tokio::sync::Mutex::new(()),
             restarting_direct: tokio::sync::Mutex::new(()),
             last_cleanup: tokio::sync::Mutex::new(None),
         }

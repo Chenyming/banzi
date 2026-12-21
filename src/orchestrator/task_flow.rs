@@ -471,7 +471,8 @@ impl Orchestrator {
                 &self.dirs.skill_sources(),
                 sources,
                 &config.global.skills,
-            )?
+            )
+            .await?
         };
         Ok(json!({"items":catalog,"selected":selected,"skill_sources":sources}))
     }

@@ -833,7 +833,7 @@ impl PreparedSkills {
 }
 
 /// 读取授权来源的目录，供 catalog API 使用。
-pub fn catalog_from_sources(
+pub async fn catalog_from_sources(
     sources: &BTreeMap<String, SkillSourceConfig>,
     source_base: &Path,
     allowed: &[String],
@@ -844,6 +844,7 @@ pub fn catalog_from_sources(
         let cfg = sources
             .get(source)
             .ok_or_else(|| Error::Config(format!("不存在的 Skill 来源 {source}")))?;
+        let _source_lock = lock_source(cfg).await;
         let checkout = source_base.join(source);
         let root = checkout.join(&cfg.root);
         let commit = std::process::Command::new("git")
