@@ -492,3 +492,4 @@
 | `reviews/` | [`2026-12-02-5def3d4-backend-review.md`](reviews/2026-12-02-5def3d4-backend-review.md) 评审后端。[`2026-12-02-a1d0afb-web-ui-review.md`](reviews/2026-12-02-a1d0afb-web-ui-review.md) 评审 Web 界面。[`2026-12-09-0bd559d-review.md`](reviews/2026-12-09-0bd559d-review.md) 评审项目受管仓库与资料分支。[`review-2a577c0.md`](reviews/review-2a577c0.md) 评审配置重载、技能和记忆等改动。 |
 | `skills/` | 存放仓库自带的技能说明。 |
 | `skills/banzi-debug/` | [`SKILL.md`](skills/banzi-debug/SKILL.md) 记录排查 daemon、会话和工作区问题的方法。 |
+| `../banzi-config-recommender/` | [`SKILL.md`](../banzi-config-recommender/SKILL.md) 将项目或工作流转换为推荐的 banzi 配置。 |
