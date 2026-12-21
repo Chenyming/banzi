@@ -91,14 +91,58 @@ pub fn validate_team(global: &GlobalConfig, team: &TeamConfig, check_fs: bool) -
             &team.superagent.preload,
         )))
     {
-        if let Ok((_, agent)) = global.agent_for(team, id)
-            && let Some(name) = preload
-                .iter()
-                .find(|n| !selected.contains(n) && !agent.skills.contains(n))
-        {
+        if let Some(name) = preload.iter().find(|n| !selected.contains(n)) {
             errors.push(format!(
                 "成员 {id} 的 preload 技能 {name} 未在 skills 中登记"
             ));
+        }
+        let mut names = BTreeSet::new();
+        for skill in selected.iter() {
+            if global.skill_sources.is_empty() {
+                if !valid_name(skill) {
+                    errors.push(format!("成员 {id} 的 Skill 名称无效: {skill}"));
+                }
+                continue;
+            }
+            match skill.split_once('/') {
+                Some((source, name))
+                    if !source.is_empty() && valid_name(source) && valid_name(name) =>
+                {
+                    if !global.skill_sources.contains_key(source) {
+                        errors.push(format!(
+                            "成员 {id} 的 Skill {skill} 引用了不存在的来源 {source}"
+                        ));
+                    }
+                    if !names.insert(name) {
+                        errors.push(format!("成员 {id} 的 Skill 名称重复: {name}"));
+                    }
+                }
+                _ => errors.push(format!("成员 {id} 的 Skill 必须使用 source/name: {skill}")),
+            }
+        }
+        let sources: &[String] = if id == "superagent" {
+            &team.superagent.skill_sources
+        } else {
+            team.member(id)
+                .map(|m| m.skill_sources.as_slice())
+                .unwrap_or(&[])
+        };
+        let allowed_sources: BTreeSet<_> = sources.iter().map(String::as_str).collect();
+        for source in sources {
+            if !global.skill_sources.contains_key(source) {
+                errors.push(format!(
+                    "成员 {id} 的 skill_sources 引用了不存在的来源 {source}"
+                ));
+            }
+        }
+        if !global.skill_sources.is_empty() {
+            for skill in selected {
+                if let Some((source, _)) = skill.split_once('/')
+                    && !allowed_sources.contains(source)
+                {
+                    errors.push(format!("成员 {id} 的 Skill {skill} 未授权来源 {source}"));
+                }
+            }
         }
     }
     // 每个项目组有且只有一个 superagent:位置是固定的,这里只检查放上去的 agent 定义。
@@ -220,6 +264,9 @@ pub fn validate_team(global: &GlobalConfig, team: &TeamConfig, check_fs: bool) -
                 errors.push(format!(
                     "{who} 是记忆管理员，不能附加外部目录或登记命令工具"
                 ));
+            }
+            if member.allow_skill_propose {
+                errors.push(format!("{who} 是 memory_curator，不能开启 Skill 提议"));
             }
             continue;
         }
@@ -414,6 +461,57 @@ mod tests {
         );
         assert!(
             !errors.iter().any(|error| error.contains("成员 dev")),
+            "{errors:?}"
+        );
+    }
+
+    #[test]
+    fn git_skill_identity_and_source_authorization_are_checked() {
+        let mut global = global();
+        global.skill_sources.insert(
+            "common".into(),
+            crate::config::SkillSourceConfig {
+                url: "./skills".into(),
+                branch: "main".into(),
+                root: "skills".into(),
+            },
+        );
+        let team = team(
+            r#"
+            [[members]]
+            id = "dev"
+            agent = "p"
+            skill_sources = ["common"]
+            skills = ["common/review", "other/review"]
+            preload = ["common/review"]
+        "#,
+        );
+        let errors = validate_team(&global, &team, false);
+        assert!(
+            errors.iter().any(|e| e.contains("未授权来源 other")),
+            "{errors:?}"
+        );
+        assert!(
+            errors.iter().any(|e| e.contains("Skill 名称重复")),
+            "{errors:?}"
+        );
+    }
+
+    #[test]
+    fn memory_curator_cannot_enable_skill_proposals() {
+        let config = team(
+            r#"
+            [[members]]
+            id = "curator"
+            agent = "p"
+            description = "整理"
+            role = "memory_curator"
+            allow_skill_propose = true
+        "#,
+        );
+        let errors = validate_team(&global(), &config, false);
+        assert!(
+            errors.iter().any(|e| e.contains("不能开启 Skill 提议")),
             "{errors:?}"
         );
     }

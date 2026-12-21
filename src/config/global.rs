@@ -19,6 +19,9 @@ pub struct GlobalConfig {
     /// agent 定义:独立于项目组、可复用(R-TEAM-8)。项目组的成员和 superagent 都引用它。
     #[serde(default)]
     pub agents: BTreeMap<String, AgentConfig>,
+    /// 具名 Git 技能源。Skill 的身份是 `source/name`。
+    #[serde(default)]
+    pub skill_sources: BTreeMap<String, SkillSourceConfig>,
     /// 项目组没有自己指定时,superagent 位置用哪个 agent 定义。
     #[serde(default)]
     pub superagent: SuperagentDefaults,
@@ -45,6 +48,22 @@ pub struct GlobalConfig {
 impl GlobalConfig {
     /// 全局层面的引用校验:agent 定义引用的引擎和 MCP 必须存在,默认的 superagent 必须存在。
     pub fn validate(&self) -> Result<()> {
+        for (name, source) in &self.skill_sources {
+            if name.is_empty()
+                || !name.bytes().all(|b| {
+                    b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_')
+                })
+            {
+                return Err(Error::Config(format!("技能来源名称无效: {name}")));
+            }
+            if source.url.trim().is_empty() || source.branch.trim().is_empty() {
+                return Err(Error::Config(format!("技能来源 {name} 缺少 url 或 branch")));
+            }
+            if source.root.is_empty() || source.root.starts_with('/') || source.root.contains("..")
+            {
+                return Err(Error::Config(format!("技能来源 {name} 的 root 无效")));
+            }
+        }
         let mut sources = std::collections::BTreeSet::new();
         for (id, block) in &self.memory.blocks {
             block.validate(id)?;
@@ -238,9 +257,6 @@ pub struct AgentConfig {
     pub prompt_file: Option<String>,
     #[serde(skip)]
     pub prompt_text: Option<String>,
-    /// 这个 agent 自带的显式技能，手动同步到成员目录。成员条目只能追加,不能减少(R-SKILL-1)。
-    #[serde(default)]
-    pub skills: Vec<String>,
     /// 引擎自带工具的白名单 / 黑名单,名字是引擎自己的工具名。
     /// superagent 的禁写不靠这里:系统按位置加(`SessionSpec::deny_actions`)。
     #[serde(default)]
@@ -269,10 +285,15 @@ pub struct SuperagentDefaults {
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SkillsConfig {
+    /// 兼容旧配置的字段仅用于反序列化，不再作为运行时来源。
     #[serde(default = "default_skit")]
     pub skit: String,
     #[serde(default = "default_skit_cache")]
     pub cache: String,
+    #[serde(default = "default_skill_file_limit")]
+    pub max_file_bytes: u64,
+    #[serde(default = "default_skill_bundle_limit")]
+    pub max_bundle_bytes: u64,
 }
 
 impl Default for SkillsConfig {
@@ -280,8 +301,34 @@ impl Default for SkillsConfig {
         Self {
             skit: default_skit(),
             cache: default_skit_cache(),
+            max_file_bytes: default_skill_file_limit(),
+            max_bundle_bytes: default_skill_bundle_limit(),
         }
     }
+}
+
+/// 具名 Git 技能源登记。
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SkillSourceConfig {
+    pub url: String,
+    #[serde(default = "default_skill_branch")]
+    pub branch: String,
+    #[serde(default = "default_skill_root")]
+    pub root: String,
+}
+
+fn default_skill_branch() -> String {
+    "main".into()
+}
+fn default_skill_root() -> String {
+    "skills".into()
+}
+fn default_skill_file_limit() -> u64 {
+    4 * 1024 * 1024
+}
+fn default_skill_bundle_limit() -> u64 {
+    16 * 1024 * 1024
 }
 
 fn default_skit() -> String {

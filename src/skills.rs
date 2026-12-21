@@ -1,114 +1,103 @@
-//! 技能选择、从源加载及成员私有副本的手动同步。
+//! 具名 Git 技能源、Skill 包校验和成员私有副本。
+//!
+//! Skill 的唯一身份是 `source/name`。本模块只负责纯校验、Git checkout 读取和
+//! 原子发布私有副本，提议审核的业务状态由编排层持久化。
 
-use crate::config::{AgentConfig, GlobalConfig, MemberConfig, SkillsConfig, TeamConfig};
+use crate::config::{GlobalConfig, MemberConfig, SkillSourceConfig, SkillsConfig, TeamConfig};
 use crate::engine::SkillsSpec;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 
-/// 项目组同步技能和成员预读私有正文时使用的内容及版本信息。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LoadedSkill {
     pub name: String,
-    /// SKILL.md 正文。
     pub content: String,
-    /// 本地缓存路径。
     pub path: PathBuf,
-    /// 内容摘要和技能库提交号,写进 `SkillLoaded` 事件(R-SKILL-4)。技能中心没有语义化版本。
     pub digest: String,
     pub commit: String,
 }
 
-fn add_names(into: &mut Vec<String>, names: &[String]) {
-    for name in names {
-        if !into.contains(name) {
-            into.push(name.clone());
-        }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SkillVersion {
+    pub source: String,
+    pub name: String,
+    pub digest: String,
+    pub commit: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct Manifest {
+    pub synced_at: String,
+    pub(crate) skills: Vec<SkillVersion>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CatalogItem {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub commit: String,
+}
+
+pub fn valid_source_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
+}
+
+pub fn valid_skill_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with(['.', '-'])
+        && !name.contains(['/', '\\', '\0'])
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+pub fn parse_skill_ref(value: &str) -> Result<(&str, &str)> {
+    let (source, name) = value
+        .split_once('/')
+        .ok_or_else(|| Error::InvalidParams(format!("Skill 必须使用 source/name: {value}")))?;
+    if value.matches('/').count() != 1 || !valid_source_name(source) || !valid_skill_name(name) {
+        return Err(Error::InvalidParams(format!("无效 Skill 身份: {value}")));
     }
+    Ok((source, name))
 }
 
-/// 手动同步时使用的显式技能名，含角色定义与项目组追加项。
-pub fn member_selection(agent: &AgentConfig, member: &MemberConfig) -> Vec<String> {
-    let mut names = agent.skills.clone();
-    add_names(&mut names, &member.skills);
-    names
-}
-
-/// superagent 自己的显式技能清单。
-pub fn superagent_selection(global: &GlobalConfig, team: &TeamConfig) -> Vec<String> {
-    let mut names = global
-        .superagent_agent(team)
-        .map(|(_, agent)| agent.skills.clone())
-        .unwrap_or_default();
-    add_names(&mut names, &team.superagent.skills);
-    names
-}
-
-/// 手动同步时从已配置的源读取选定技能。
-async fn load_selected(
-    config: &SkillsConfig,
-    library: &std::path::Path,
-    names: &[String],
-) -> Result<Vec<LoadedSkill>> {
-    use sha2::{Digest, Sha256};
-    let mut loaded = Vec::new();
-    let mut local = std::collections::BTreeMap::new();
-    if !names.is_empty() {
-        for (item, path, content) in project_skills(library)? {
-            if names.contains(&item.name)
-                && local.insert(item.name.clone(), (path, content)).is_some()
-            {
-                return Err(crate::Error::Config(format!("技能 {} 名称重复", item.name)));
-            }
-        }
+fn parse_manifest_ref<'a>(source: &'a str, name: &'a str) -> Result<(&'a str, &'a str)> {
+    if source.is_empty() && valid_skill_name(name) {
+        return Ok((source, name));
     }
-    let project_commit = if !local.is_empty()
-        && library
-            .parent()
-            .is_some_and(|meta| meta.join(".git").is_file())
-    {
-        crate::workspace::git::run_ok(library, &["rev-parse", "HEAD"])
-            .await?
-            .trim()
-            .to_owned()
+    if valid_source_name(source) && valid_skill_name(name) {
+        Ok((source, name))
     } else {
-        String::new()
-    };
-    for name in names {
-        if let Some((path, content)) = local.remove(name) {
-            loaded.push(LoadedSkill {
-                name: name.clone(),
-                digest: format!("{:x}", Sha256::digest(content.as_bytes())),
-                content,
-                path,
-                commit: project_commit.clone(),
-            });
-        } else {
-            let result = tokio::process::Command::new(&config.skit)
-                .args(["load", name, "--json", "--verify"])
-                .env("SKIT_CACHE", crate::paths::expand_tilde(&config.cache))
-                .kill_on_drop(true)
-                .output()
-                .await?;
-            if !result.status.success() {
-                return Err(crate::Error::Config(format!(
-                    "加载技能 {name} 失败:{}",
-                    String::from_utf8_lossy(&result.stderr)
-                )));
-            }
-            let value: serde_json::Value = serde_json::from_slice(&result.stdout)?;
-            let mut value = value.get("result").cloned().unwrap_or(value);
-            value["name"] = serde_json::json!(name);
-            loaded.push(serde_json::from_value(value)?);
-        }
+        Err(Error::InvalidParams(format!(
+            "无效 Skill 身份: {source}/{name}"
+        )))
     }
-    Ok(loaded)
+}
+
+pub fn member_selection(_agent: &crate::config::AgentConfig, member: &MemberConfig) -> Vec<String> {
+    member.skills.clone()
+}
+
+pub fn superagent_selection(_global: &GlobalConfig, team: &TeamConfig) -> Vec<String> {
+    team.superagent.skills.clone()
 }
 
 fn skill_metadata(content: &str) -> Result<serde_json::Value> {
     let mut lines = content.lines();
     if lines.next() != Some("---") {
-        return Err(crate::Error::Config("技能缺少 YAML frontmatter".into()));
+        return Err(Error::Config("技能缺少 YAML frontmatter".into()));
     }
     let mut yaml = String::new();
     let mut closed = false;
@@ -121,49 +110,219 @@ fn skill_metadata(content: &str) -> Result<serde_json::Value> {
         yaml.push('\n');
     }
     if !closed {
-        return Err(crate::Error::Config("技能 frontmatter 未结束".into()));
+        return Err(Error::Config("技能 frontmatter 未结束".into()));
     }
-    serde_yaml_ng::from_str(&yaml).map_err(|e| crate::Error::Config(format!("技能元数据无效:{e}")))
+    serde_yaml_ng::from_str(&yaml).map_err(|e| Error::Config(format!("技能元数据无效:{e}")))
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SkillVersion {
-    name: String,
-    digest: String,
-    commit: String,
-}
-#[derive(Debug, Serialize, Deserialize)]
-pub struct Manifest {
-    synced_at: String,
-    pub(crate) skills: Vec<SkillVersion>,
-}
-
-fn checked_name(name: &str) -> Result<()> {
-    if name == "_lib"
-        || name.is_empty()
-        || name.starts_with(['.', '-'])
-        || name.contains(['/', '\\', '\0'])
+fn validate_relative(path: &Path) -> Result<()> {
+    if path.is_absolute()
+        || path.components().any(|c| {
+            matches!(
+                c,
+                std::path::Component::ParentDir
+                    | std::path::Component::RootDir
+                    | std::path::Component::Prefix(_)
+            )
+        })
     {
-        return Err(crate::Error::InvalidParams(format!("无效技能名 {name}")));
+        return Err(Error::Config(format!("技能路径越界: {}", path.display())));
     }
     Ok(())
 }
 
-pub(crate) fn read_manifest(root: &std::path::Path) -> Result<Option<Manifest>> {
+/// 校验技能包并返回确定性摘要。所有来源、提议和同步都复用这条路径。
+pub fn validate_package(root: &Path, expected_name: &str, limits: &SkillsConfig) -> Result<String> {
+    if !valid_skill_name(expected_name) {
+        return Err(Error::InvalidParams(format!("无效技能名 {expected_name}")));
+    }
+    let skill_file = root.join("SKILL.md");
+    let meta = std::fs::symlink_metadata(&skill_file)
+        .map_err(|_| Error::Config("技能必须包含 SKILL.md".into()))?;
+    if !meta.is_file() {
+        return Err(Error::Config("SKILL.md 不能是链接或特殊文件".into()));
+    }
+    let content = std::fs::read_to_string(&skill_file)
+        .map_err(|e| Error::Config(format!("SKILL.md 不是 UTF-8 文本:{e}")))?;
+    let front = skill_metadata(&content)?;
+    let declared = front
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default();
+    if declared != expected_name {
+        return Err(Error::Config(format!(
+            "SKILL.md name {declared} 与目录名 {expected_name} 不一致"
+        )));
+    }
+
+    fn walk(
+        dir: &Path,
+        base: &Path,
+        total: &mut u64,
+        hasher: &mut Sha256,
+        limits: &SkillsConfig,
+    ) -> Result<()> {
+        let mut entries = std::fs::read_dir(dir)?.collect::<std::io::Result<Vec<_>>>()?;
+        entries.sort_by_key(|e| e.file_name());
+        for entry in entries {
+            let rel = entry
+                .path()
+                .strip_prefix(base)
+                .map_err(|_| Error::Config("技能路径越界".into()))?
+                .to_owned();
+            validate_relative(&rel)?;
+            let ty = entry.file_type()?;
+            hasher.update(rel.to_string_lossy().as_bytes());
+            hasher.update([0]);
+            if ty.is_dir() {
+                hasher.update(b"D");
+                walk(&entry.path(), base, total, hasher, limits)?;
+            } else if ty.is_file() {
+                let size = entry.metadata()?.len();
+                if size > limits.max_file_bytes {
+                    return Err(Error::Config(format!(
+                        "技能文件 {} 超过 {} 字节上限",
+                        rel.display(),
+                        limits.max_file_bytes
+                    )));
+                }
+                *total = total
+                    .checked_add(size)
+                    .ok_or_else(|| Error::Config("技能包大小溢出".into()))?;
+                if *total > limits.max_bundle_bytes {
+                    return Err(Error::Config(format!(
+                        "技能包超过 {} 字节上限",
+                        limits.max_bundle_bytes
+                    )));
+                }
+                let bytes = std::fs::read(entry.path())?;
+                if std::str::from_utf8(&bytes).is_err() {
+                    return Err(Error::Config(format!(
+                        "技能文件 {} 不是 UTF-8 文本",
+                        rel.display()
+                    )));
+                }
+                hasher.update(b"F");
+                hasher.update(&bytes);
+            } else {
+                return Err(Error::Config(format!(
+                    "技能包含链接或特殊文件 {}",
+                    rel.display()
+                )));
+            }
+        }
+        Ok(())
+    }
+    let mut total = 0;
+    let mut hasher = Sha256::new();
+    walk(root, root, &mut total, &mut hasher, limits)?;
+    Ok(format!("sha256:{:x}", hasher.finalize()))
+}
+
+/// 校验 agent 提交的 bundle_path。路径必须位于调用方授权的某个根目录内，且不能通过
+/// 符号链接逃逸。返回包摘要，调用方可以把它作为提议基线的一部分持久化。
+pub fn validate_bundle_path(
+    bundle: &Path,
+    allowed_roots: &[PathBuf],
+    expected_name: &str,
+    limits: &SkillsConfig,
+) -> Result<String> {
+    let bundle = bundle
+        .canonicalize()
+        .map_err(|e| Error::InvalidParams(format!("技能 bundle_path 无法读取: {e}")))?;
+    if !allowed_roots
+        .iter()
+        .filter_map(|root| root.canonicalize().ok())
+        .any(|root| bundle.starts_with(root))
+    {
+        return Err(Error::Denied("技能 bundle_path 不在允许的工作区内".into()));
+    }
+    let digest = validate_package(&bundle, expected_name, limits)?;
+    scan_secrets(&bundle)?;
+    Ok(digest)
+}
+
+fn scan_secrets(root: &Path) -> Result<()> {
+    fn walk(dir: &Path) -> Result<()> {
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            let ty = entry.file_type()?;
+            if ty.is_dir() {
+                walk(&entry.path())?;
+                continue;
+            }
+            if !ty.is_file() {
+                return Err(Error::Config(format!(
+                    "技能包含链接或特殊文件 {}",
+                    entry.path().display()
+                )));
+            }
+            let text = std::fs::read_to_string(entry.path()).map_err(|_| {
+                Error::Config(format!(
+                    "技能文件 {} 不是 UTF-8 文本",
+                    entry.path().display()
+                ))
+            })?;
+            let upper = text.to_ascii_uppercase();
+            if upper.contains("BEGIN PRIVATE KEY")
+                || upper.contains("AWS_SECRET_ACCESS_KEY")
+                || upper.contains("API_KEY=")
+                || upper.contains("API-KEY:")
+            {
+                return Err(Error::Denied(format!(
+                    "技能文件 {} 命中疑似密钥",
+                    entry.path().display()
+                )));
+            }
+        }
+        Ok(())
+    }
+    walk(root)
+}
+
+fn copy_tree(source: &Path, target: &Path) -> Result<()> {
+    std::fs::create_dir_all(target)?;
+    let mut entries = std::fs::read_dir(source)?.collect::<std::io::Result<Vec<_>>>()?;
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        let target_path = target.join(entry.file_name());
+        let ty = entry.file_type()?;
+        if ty.is_dir() {
+            copy_tree(&entry.path(), &target_path)?;
+        } else if ty.is_file() {
+            std::fs::copy(entry.path(), target_path)?;
+        } else {
+            return Err(Error::Config(format!(
+                "技能包含链接或特殊文件 {}",
+                entry.path().display()
+            )));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn copy_package(source: &Path, target: &Path) -> Result<()> {
+    if target.exists() {
+        return Err(Error::InvalidState("Skill 提议目标已存在".into()));
+    }
+    copy_tree(source, target)
+}
+
+pub(crate) fn read_manifest(root: &Path) -> Result<Option<Manifest>> {
     match std::fs::read(root.join("current/.manifest.json")) {
         Ok(bytes) => {
             let manifest: Manifest = serde_json::from_slice(&bytes)?;
             for skill in &manifest.skills {
-                checked_name(&skill.name)?;
+                parse_manifest_ref(&skill.source, &skill.name)?;
             }
             Ok(Some(manifest))
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error.into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
     }
 }
 
-pub fn session_skills(root: &std::path::Path) -> Result<SkillsSpec> {
+pub fn session_skills(root: &Path) -> Result<SkillsSpec> {
     let mut dirs = Vec::new();
     if let Some(manifest) = read_manifest(root)? {
         let root = root.canonicalize()?;
@@ -174,18 +333,23 @@ pub fn session_skills(root: &std::path::Path) -> Result<SkillsSpec> {
     Ok(SkillsSpec { dirs })
 }
 
-pub fn private_preload(root: &std::path::Path, names: &[String]) -> Result<Vec<LoadedSkill>> {
+pub fn private_preload(root: &Path, names: &[String]) -> Result<Vec<LoadedSkill>> {
     let versions = read_manifest(root)?.map(|m| m.skills).unwrap_or_default();
     names
         .iter()
-        .map(|name| {
+        .map(|full| {
+            let (source, name) = if full.contains('/') {
+                parse_skill_ref(full)?
+            } else {
+                ("", full.as_str())
+            };
             let version = versions
                 .iter()
-                .find(|skill| &skill.name == name)
-                .ok_or_else(|| crate::Error::Config(format!("技能 {name} 尚未同步到成员目录")))?;
+                .find(|v| v.source == source && v.name == name)
+                .ok_or_else(|| Error::Config(format!("技能 {full} 尚未同步到成员目录")))?;
             let path = root.canonicalize()?.join("current").join(name);
             Ok(LoadedSkill {
-                name: name.clone(),
+                name: full.clone(),
                 content: std::fs::read_to_string(path.join("SKILL.md"))?,
                 path,
                 digest: version.digest.clone(),
@@ -195,295 +359,152 @@ pub fn private_preload(root: &std::path::Path, names: &[String]) -> Result<Vec<L
         .collect()
 }
 
-fn copy_tree(
-    source: &std::path::Path,
-    target: &std::path::Path,
-    digest: &mut sha2::Sha256,
-) -> Result<()> {
-    use sha2::Digest;
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::create_dir(target)?;
-    let mut entries = std::fs::read_dir(source)?.collect::<std::io::Result<Vec<_>>>()?;
-    entries.sort_by_key(|e| e.file_name());
-    for entry in entries {
-        let name = entry.file_name();
-        if name == ".git" {
-            continue;
-        }
-        let path = target.join(&name);
-        let ty = entry.file_type()?;
-        digest.update(name.as_encoded_bytes());
-        digest.update([0]);
-        if ty.is_dir() {
-            digest.update(b"D");
-            copy_tree(&entry.path(), &path, digest)?;
-        } else if ty.is_file() {
-            digest.update(b"F");
-            let count = std::fs::copy(entry.path(), &path)?;
-            digest.update((path.metadata()?.permissions().mode() & 0o111).to_le_bytes());
-            digest.update(count.to_le_bytes());
-            std::io::copy(&mut std::fs::File::open(&path)?, digest)?;
-            let mode = path.metadata()?.permissions().mode() & 0o555;
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))?;
-        } else {
-            return Err(crate::Error::Config(format!(
-                "技能包含链接或特殊文件 {}",
-                entry.path().display()
-            )));
-        }
-    }
-    digest.update(b"E");
-    Ok(())
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct CatalogItem {
-    name: String,
-    #[serde(default)]
-    description: String,
-    #[serde(default)]
-    tags: Vec<String>,
-}
-
-/// 清单和同步共用同一套本地技能识别规则；目录名不参与技能选择。
-fn local_skills(entries: std::fs::ReadDir) -> impl Iterator<Item = (CatalogItem, PathBuf, String)> {
-    entries.filter_map(|entry| {
-        let entry = match entry {
-            Ok(entry) => entry,
-            Err(error) => {
-                tracing::warn!(%error, "无法读取技能库条目");
-                return None;
-            }
-        };
-        if !entry.file_type().is_ok_and(|ty| ty.is_dir()) {
-            return None;
-        }
-        let dir = entry.path();
-        let file = dir.join("SKILL.md");
-        match read_local_skill(&file) {
-            Ok(Some((item, content))) => Some((item, dir, content)),
-            Ok(None) => None,
-            Err(error) => {
-                tracing::warn!(path = %file.display(), %error, "跳过无法加载的技能");
-                None
-            }
-        }
-    })
-}
-
-fn read_local_skill(file: &std::path::Path) -> Result<Option<(CatalogItem, String)>> {
-    use std::io::ErrorKind;
-    match std::fs::symlink_metadata(file) {
-        Ok(meta) if !meta.is_file() => return Ok(None),
-        Ok(_) => {}
-        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
-            return Ok(None);
-        }
-        Err(e) => return Err(e.into()),
-    }
-    let content = std::fs::read_to_string(file)?;
-    let meta = skill_metadata(&content)?;
-    let tags = meta.pointer("/metadata/tags").cloned();
-    let mut item: CatalogItem = serde_json::from_value(meta)?;
-    if let Some(tags) = tags {
-        item.tags = serde_json::from_value(tags)?;
-    }
-    checked_name(&item.name)?;
-    Ok(Some((item, content)))
-}
-
-fn project_skills(library: &std::path::Path) -> Result<Vec<(CatalogItem, PathBuf, String)>> {
-    match std::fs::read_dir(library) {
-        Ok(entries) => Ok(local_skills(entries).collect()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(e) => Err(e.into()),
-    }
-}
-pub async fn catalog(config: &SkillsConfig, library: &std::path::Path) -> Result<Vec<CatalogItem>> {
-    let mut items = std::collections::BTreeMap::new();
-    for (item, _, _) in project_skills(library)? {
-        if items.insert(item.name.clone(), item).is_some() {
-            return Err(crate::Error::Config("项目技能名称重复".into()));
-        }
-    }
-    let remote = skit_catalog(config).await;
-    match remote {
-        Ok(skills) => {
-            for skill in skills {
-                items.entry(skill.name.clone()).or_insert(skill);
-            }
-        }
-        Err(e) if !items.is_empty() => tracing::warn!(%e,"skit 目录不可用，只展示项目技能"),
-        Err(e) => return Err(e),
-    }
-    Ok(items.into_values().collect())
-}
-async fn skit_catalog(config: &SkillsConfig) -> Result<Vec<CatalogItem>> {
-    let output = tokio::process::Command::new(&config.skit)
-        .args(["search", "", "--json"])
-        .env("SKIT_CACHE", crate::paths::expand_tilde(&config.cache))
-        .kill_on_drop(true)
+async fn git(cwd: &Path, args: &[&str]) -> Result<String> {
+    let output = tokio::process::Command::new("git")
+        .current_dir(cwd)
+        .args(args)
         .output()
         .await?;
     if !output.status.success() {
-        return Err(crate::Error::Config(format!(
-            "无法读取技能目录: {}",
+        return Err(Error::Config(format!(
+            "git {} 失败: {}",
+            args.join(" "),
             String::from_utf8_lossy(&output.stderr)
         )));
     }
-    let result: serde_json::Value = serde_json::from_slice(&output.stdout)?;
-    Ok(serde_json::from_value(
-        result.get("result").unwrap_or(&result)["skills"].clone(),
-    )?)
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
-/// 修改已登记的 TOML 文件，保留其他成员和注释。通过当前磁盘内容检测同一成员的并发编辑。
-pub fn save_selection(
-    path: &std::path::Path,
-    member: &str,
-    previous: &[String],
-    selected: &[String],
-    inherited: &[String],
-) -> Result<()> {
-    use std::io::Write;
-    use toml_edit::{DocumentMut, Item, TableLike};
-    for name in selected {
-        checked_name(name)?;
-    }
-    let mut doc = std::fs::read_to_string(path)?
-        .parse::<DocumentMut>()
-        .map_err(|e| crate::Error::Config(e.to_string()))?;
-    let table: Option<&mut dyn TableLike> = if member == "superagent" {
-        if !doc.contains_key("superagent") {
-            doc["superagent"] = Item::Table(toml_edit::Table::new());
+pub async fn ensure_source(source: &SkillSourceConfig, checkout: &Path) -> Result<String> {
+    if !checkout.join(".git").exists() {
+        if let Some(parent) = checkout.parent() {
+            std::fs::create_dir_all(parent)?;
         }
-        doc["superagent"].as_table_like_mut()
-    } else {
-        let members = doc
-            .get_mut("members")
-            .ok_or_else(|| crate::Error::NotFound(member.into()))?;
-        if members.is_array_of_tables() {
-            members
-                .as_array_of_tables_mut()
-                .and_then(|a| {
-                    a.iter_mut()
-                        .find(|t| t.get("id").and_then(Item::as_str) == Some(member))
-                })
-                .map(|t| t as &mut dyn TableLike)
-        } else {
-            members
-                .as_array_mut()
-                .and_then(|a| {
-                    a.iter_mut()
-                        .filter_map(|v| v.as_inline_table_mut())
-                        .find(|t| t.get("id").and_then(toml_edit::Value::as_str) == Some(member))
-                })
-                .map(|t| t as &mut dyn TableLike)
+        let output = tokio::process::Command::new("git")
+            .args([
+                "clone",
+                "--branch",
+                &source.branch,
+                &source.url,
+                &checkout.to_string_lossy(),
+            ])
+            .output()
+            .await?;
+        if !output.status.success() {
+            return Err(Error::Config(format!(
+                "克隆 Skill 来源失败: {}",
+                String::from_utf8_lossy(&output.stderr)
+            )));
         }
-    };
-    let table = table.ok_or_else(|| crate::Error::Config(format!("配置中缺少成员 {member}")))?;
-    let current: Vec<_> = table
-        .get("skills")
-        .and_then(Item::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|v| v.as_str())
-        .collect();
-    if current != previous {
-        return Err(crate::Error::InvalidState(
-            "技能选择已被修改，请重新加载清单".into(),
-        ));
     }
-    let array: toml_edit::Array = selected.iter().map(String::as_str).collect();
-    table.insert("skills", toml_edit::value(array));
-    if let Some(preload) = table.get_mut("preload").and_then(Item::as_array_mut) {
-        preload.retain(|v| {
-            v.as_str()
-                .is_some_and(|n| selected.iter().chain(inherited).any(|s| s == n))
+    let branch = git(checkout, &["branch", "--show-current"]).await?;
+    if branch != source.branch {
+        return Err(Error::Config(format!(
+            "Skill 来源当前分支 {branch}，需要 {}",
+            source.branch
+        )));
+    }
+    if !git(checkout, &["status", "--porcelain"]).await?.is_empty() {
+        return Err(Error::InvalidState("Skill 来源工作树有未提交修改".into()));
+    }
+    // 只有工作树干净时才刷新，避免覆盖用户在内部 checkout 中留下的草稿。
+    let fetched = tokio::process::Command::new("git")
+        .current_dir(checkout)
+        .args(["fetch", "--quiet", "origin", &source.branch])
+        .output()
+        .await?;
+    if fetched.status.success() {
+        let ff = tokio::process::Command::new("git")
+            .current_dir(checkout)
+            .args(["merge", "--ff-only", &format!("origin/{}", source.branch)])
+            .output()
+            .await?;
+        if !ff.status.success() {
+            return Err(Error::InvalidState(format!(
+                "Skill 来源无法快进到 {}: {}",
+                source.branch,
+                String::from_utf8_lossy(&ff.stderr)
+            )));
+        }
+    }
+    git(checkout, &["rev-parse", "HEAD"]).await
+}
+
+fn selected_from_sources(
+    sources: &BTreeMap<String, SkillSourceConfig>,
+    source_roots: &BTreeMap<String, PathBuf>,
+    refs: &[String],
+    limits: &SkillsConfig,
+) -> Result<Vec<LoadedSkill>> {
+    let mut result = Vec::new();
+    for full in refs {
+        let (source, name) = parse_skill_ref(full)?;
+        let source_cfg = sources
+            .get(source)
+            .ok_or_else(|| Error::Config(format!("不存在的 Skill 来源 {source}")))?;
+        let root = source_roots
+            .get(source)
+            .ok_or_else(|| Error::Config(format!("未准备 Skill 来源 {source}")))?
+            .join(&source_cfg.root)
+            .join(name);
+        let digest = validate_package(&root, name, limits)?;
+        let commit =
+            std::fs::read_to_string(source_roots[source].join(".git/HEAD")).unwrap_or_default();
+        result.push(LoadedSkill {
+            name: full.clone(),
+            content: std::fs::read_to_string(root.join("SKILL.md"))?,
+            path: root,
+            digest,
+            commit,
         });
     }
-    let mut temp = tempfile::NamedTempFile::new_in(
-        path.parent()
-            .ok_or_else(|| crate::Error::Config("项目组配置没有父目录".into()))?,
-    )?;
-    temp.as_file()
-        .set_permissions(path.metadata()?.permissions())?;
-    temp.write_all(doc.to_string().as_bytes())?;
-    temp.as_file().sync_all()?;
-    temp.persist(path).map_err(|e| e.error)?;
-    Ok(())
+    Ok(result)
 }
 
-/// 在同一文件系统准备完整副本，通过一次 rename 发布目录指针。失败时保留原版本。
-pub(crate) async fn prepare_sync(
-    config: &SkillsConfig,
-    library: &std::path::Path,
-    names: &[String],
-    root: &std::path::Path,
+pub(crate) async fn prepare_sync_from_sources(
+    sources: &BTreeMap<String, SkillSourceConfig>,
+    source_base: &Path,
+    refs: &[String],
+    root: &Path,
+    limits: &SkillsConfig,
 ) -> Result<PreparedSkills> {
-    use sha2::Digest;
-    for name in names {
-        checked_name(name)?;
+    let mut roots = BTreeMap::new();
+    for source_name in refs
+        .iter()
+        .map(|r| parse_skill_ref(r).map(|x| x.0.to_owned()))
+        .collect::<Result<BTreeSet<_>>>()?
+    {
+        let cfg = sources
+            .get(&source_name)
+            .ok_or_else(|| Error::Config(format!("不存在的 Skill 来源 {source_name}")))?;
+        let checkout = source_base.join(&source_name);
+        let commit = ensure_source(cfg, &checkout).await?;
+        roots.insert(source_name, checkout);
+        let _ = commit;
     }
-    let loaded = load_selected(config, library, names).await?;
+    let loaded = selected_from_sources(sources, &roots, refs, limits)?;
     std::fs::create_dir_all(root)?;
     let stage = tempfile::Builder::new()
         .prefix("version-")
         .tempdir_in(root)?;
-    let mut skills = Vec::new();
-    let mut libraries = std::collections::BTreeMap::new();
+    let mut versions = Vec::new();
     for skill in loaded {
-        let source = skill.path.canonicalize()?;
-        if root.canonicalize()?.starts_with(&source) {
-            return Err(crate::Error::Config("技能目录包含同步目标".into()));
-        }
-        let mut digest = sha2::Sha256::new();
-        copy_tree(&source, &stage.path().join(&skill.name), &mut digest)?;
-        let entry = std::fs::read_to_string(stage.path().join(&skill.name).join("SKILL.md"))?;
-        let metadata = skill_metadata(&entry)?;
-        if let Some(deps) = metadata.pointer("/metadata/lib") {
-            let deps: Vec<String> = serde_json::from_value(deps.clone())?;
-            let parent = source
-                .parent()
-                .ok_or_else(|| crate::Error::Config("技能缺少父目录".into()))?;
-            for name in deps {
-                checked_name(&name)?;
-                let dep = parent.join("_lib").join(&name);
-                if !dep.symlink_metadata()?.is_dir()
-                    || root.canonicalize()?.starts_with(dep.canonicalize()?)
-                {
-                    return Err(crate::Error::Config(format!("技能组件路径无效: {name}")));
-                }
-                let staging = tempfile::TempDir::new_in(stage.path())?;
-                let mut hash = sha2::Sha256::new();
-                let copied = staging.path().join(&name);
-                copy_tree(&dep, &copied, &mut hash)?;
-                let hash = hash.finalize();
-                digest.update(name.as_bytes());
-                digest.update(hash);
-                if let Some(existing) = libraries.get(&name) {
-                    if existing != &hash {
-                        return Err(crate::Error::Config(format!(
-                            "选中的技能依赖不一致的组件版本: {name}"
-                        )));
-                    }
-                } else {
-                    let target = stage.path().join("_lib");
-                    std::fs::create_dir_all(&target)?;
-                    std::fs::rename(copied, target.join(&name))?;
-                    libraries.insert(name, hash);
-                }
-            }
-        }
-        skills.push(SkillVersion {
-            name: skill.name,
-            commit: skill.commit,
-            digest: format!("sha256:{:x}", digest.finalize()),
+        let (_, name) = parse_skill_ref(&skill.name)?;
+        copy_tree(&skill.path, &stage.path().join(name))?;
+        versions.push(SkillVersion {
+            source: skill.name.split('/').next().unwrap().to_owned(),
+            name: name.to_owned(),
+            digest: skill.digest,
+            commit: git(
+                &roots[skill.name.split('/').next().unwrap()],
+                &["rev-parse", "HEAD"],
+            )
+            .await?,
         });
     }
     let manifest = Manifest {
         synced_at: chrono::Utc::now().to_rfc3339(),
-        skills,
+        skills: versions,
     };
     std::fs::write(
         stage.path().join(".manifest.json"),
@@ -495,11 +516,92 @@ pub(crate) async fn prepare_sync(
         manifest,
     })
 }
-#[derive(Default, Serialize)]
-pub(crate) struct SkillChanges {
-    added: Vec<String>,
-    updated: Vec<String>,
-    removed: Vec<String>,
+
+async fn legacy_load(config: &SkillsConfig, library: &Path, name: &str) -> Result<LoadedSkill> {
+    let local = library.join(name);
+    if local.join("SKILL.md").is_file() {
+        let digest = validate_package(&local, name, config)?;
+        return Ok(LoadedSkill {
+            name: name.into(),
+            content: std::fs::read_to_string(local.join("SKILL.md"))?,
+            path: local,
+            digest,
+            commit: String::new(),
+        });
+    }
+    let output = tokio::process::Command::new(&config.skit)
+        .args(["load", name, "--json", "--verify"])
+        .env("SKIT_CACHE", crate::paths::expand_tilde(&config.cache))
+        .output()
+        .await?;
+    if !output.status.success() {
+        return Err(Error::Config(format!(
+            "加载技能 {name} 失败: {}",
+            String::from_utf8_lossy(&output.stderr)
+        )));
+    }
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+    let value = value.get("result").cloned().unwrap_or(value);
+    let path: PathBuf = serde_json::from_value(
+        value
+            .get("path")
+            .cloned()
+            .ok_or_else(|| Error::Config("旧技能加载结果缺少 path".into()))?,
+    )?;
+    let content = std::fs::read_to_string(path.join("SKILL.md"))?;
+    let digest = value
+        .get("digest")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_owned();
+    let commit = value
+        .get("commit")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_owned();
+    Ok(LoadedSkill {
+        name: name.into(),
+        content,
+        path,
+        digest,
+        commit,
+    })
+}
+
+pub(crate) async fn prepare_sync_legacy(
+    config: &SkillsConfig,
+    library: &Path,
+    names: &[String],
+    root: &Path,
+) -> Result<PreparedSkills> {
+    std::fs::create_dir_all(root)?;
+    let stage = tempfile::Builder::new()
+        .prefix("version-")
+        .tempdir_in(root)?;
+    let mut versions = Vec::new();
+    for name in names {
+        let skill = legacy_load(config, library, name).await?;
+        copy_tree(&skill.path, &stage.path().join(name))?;
+        versions.push(SkillVersion {
+            source: String::new(),
+            name: name.clone(),
+            digest: skill.digest,
+            commit: skill.commit,
+        });
+    }
+    let manifest = Manifest {
+        synced_at: chrono::Utc::now().to_rfc3339(),
+        skills: versions,
+    };
+    std::fs::write(
+        stage.path().join(".manifest.json"),
+        serde_json::to_vec_pretty(&manifest)?,
+    )?;
+    Ok(PreparedSkills {
+        root: root.to_owned(),
+        stage,
+        manifest,
+    })
 }
 
 pub(crate) struct PreparedSkills {
@@ -507,253 +609,362 @@ pub(crate) struct PreparedSkills {
     stage: tempfile::TempDir,
     manifest: Manifest,
 }
+fn display_ref(skill: &SkillVersion) -> String {
+    if skill.source.is_empty() {
+        skill.name.clone()
+    } else {
+        format!("{}/{}", skill.source, skill.name)
+    }
+}
+#[derive(Debug, Default, Serialize)]
+pub(crate) struct SkillChanges {
+    pub added: Vec<String>,
+    pub updated: Vec<String>,
+    pub removed: Vec<String>,
+}
 impl PreparedSkills {
     pub(crate) fn publish(self) -> Result<(Manifest, SkillChanges)> {
-        let Self {
-            root,
-            stage,
-            manifest,
-        } = self;
-        let root = root.as_path();
-        let old = std::fs::read_link(root.join("current")).ok();
-        let previous = read_manifest(root)?.map(|m| m.skills).unwrap_or_default();
+        let previous = read_manifest(&self.root)?
+            .map(|m| m.skills)
+            .unwrap_or_default();
+        let old = std::fs::read_link(self.root.join("current")).ok();
         let mut changes = SkillChanges::default();
-        for skill in &manifest.skills {
-            match previous.iter().find(|s| s.name == skill.name) {
-                None => changes.added.push(skill.name.clone()),
-                Some(old) if old != skill => changes.updated.push(skill.name.clone()),
+        for item in &self.manifest.skills {
+            match previous
+                .iter()
+                .find(|p| p.source == item.source && p.name == item.name)
+            {
+                None => changes.added.push(display_ref(item)),
+                Some(p) if p != item => changes.updated.push(display_ref(item)),
                 _ => {}
             }
         }
         changes.removed = previous
             .into_iter()
-            .filter(|skill| !manifest.skills.iter().any(|s| s.name == skill.name))
-            .map(|skill| skill.name)
+            .filter(|p| {
+                !self
+                    .manifest
+                    .skills
+                    .iter()
+                    .any(|n| n.source == p.source && n.name == p.name)
+            })
+            .map(|p| display_ref(&p))
             .collect();
-        let pointer = tempfile::tempdir_in(root)?;
-        let version = stage
+        let pointer = tempfile::tempdir_in(&self.root)?;
+        let version = self
+            .stage
             .path()
             .file_name()
-            .ok_or_else(|| crate::Error::Config("私有技能版本目录无名称".into()))?;
+            .ok_or_else(|| Error::Config("私有技能版本目录无名称".into()))?;
+        #[cfg(unix)]
         std::os::unix::fs::symlink(version, pointer.path().join("next"))?;
-        std::fs::rename(pointer.path().join("next"), root.join("current"))?;
-        let _published = stage.keep();
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_dir(version, pointer.path().join("next"))?;
+        std::fs::rename(pointer.path().join("next"), self.root.join("current"))?;
+        let _ = self.stage.keep();
         if let Some(old) = old.filter(|p| {
             p.components().count() == 1 && p.to_str().is_some_and(|n| n.starts_with("version-"))
-        }) && let Err(error) = std::fs::remove_dir_all(root.join(old))
-        {
-            tracing::warn!(%error,"旧技能版本清理失败");
+        }) {
+            let _ = std::fs::remove_dir_all(self.root.join(old));
         }
-        Ok((manifest, changes))
+        Ok((self.manifest, changes))
     }
+}
+
+/// 读取授权来源的目录，供 catalog API 使用。
+pub fn catalog_from_sources(
+    sources: &BTreeMap<String, SkillSourceConfig>,
+    source_base: &Path,
+    allowed: &[String],
+    limits: &SkillsConfig,
+) -> Result<Vec<CatalogItem>> {
+    let mut result = Vec::new();
+    for source in allowed {
+        let cfg = sources
+            .get(source)
+            .ok_or_else(|| Error::Config(format!("不存在的 Skill 来源 {source}")))?;
+        let checkout = source_base.join(source);
+        let root = checkout.join(&cfg.root);
+        let commit = std::process::Command::new("git")
+            .current_dir(&checkout)
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+            .unwrap_or_default();
+        let Ok(entries) = std::fs::read_dir(root) else {
+            continue;
+        };
+        for entry in entries {
+            let entry = entry?;
+            if !entry.file_type()?.is_dir() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().to_string();
+            if !valid_skill_name(&name) {
+                continue;
+            }
+            let _digest = validate_package(&entry.path(), &name, limits)?;
+            let content = std::fs::read_to_string(entry.path().join("SKILL.md"))?;
+            let meta = skill_metadata(&content)?;
+            result.push(CatalogItem {
+                name: format!("{source}/{name}"),
+                description: meta
+                    .get("description")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .to_owned(),
+                tags: Vec::new(),
+                source: source.clone(),
+                commit: commit.clone(),
+            });
+        }
+    }
+    result.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(result)
+}
+
+pub async fn catalog_legacy(config: &SkillsConfig, library: &Path) -> Result<Vec<CatalogItem>> {
+    let mut result = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(library) {
+        for entry in entries {
+            let entry = entry?;
+            if !entry.file_type()?.is_dir() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().to_string();
+            if !valid_skill_name(&name) || !entry.path().join("SKILL.md").is_file() {
+                continue;
+            }
+            let content = std::fs::read_to_string(entry.path().join("SKILL.md"))?;
+            let meta = skill_metadata(&content)?;
+            result.push(CatalogItem {
+                name,
+                description: meta
+                    .get("description")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .to_owned(),
+                tags: Vec::new(),
+                source: String::new(),
+                commit: String::new(),
+            });
+        }
+    }
+    let output = tokio::process::Command::new(&config.skit)
+        .args(["search", "", "--json"])
+        .env("SKIT_CACHE", crate::paths::expand_tilde(&config.cache))
+        .output()
+        .await?;
+    if output.status.success() {
+        let value: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+        let remote = value
+            .get("result")
+            .unwrap_or(&value)
+            .get("skills")
+            .cloned()
+            .unwrap_or_default();
+        for item in serde_json::from_value::<Vec<CatalogItem>>(remote).unwrap_or_default() {
+            if !result.iter().any(|old: &CatalogItem| old.name == item.name) {
+                result.push(item);
+            }
+        }
+    }
+    result.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(result)
+}
+
+pub fn save_selection(
+    path: &Path,
+    member: &str,
+    previous: &[String],
+    selected: &[String],
+) -> Result<()> {
+    use std::io::Write;
+    use toml_edit::{DocumentMut, Item, TableLike};
+    for name in selected {
+        if name.contains('/') {
+            parse_skill_ref(name)?;
+        } else if !valid_skill_name(name) {
+            return Err(Error::InvalidParams(format!("无效技能名 {name}")));
+        }
+    }
+    let mut doc = std::fs::read_to_string(path)?
+        .parse::<DocumentMut>()
+        .map_err(|e| Error::Config(e.to_string()))?;
+    let table: Option<&mut dyn TableLike> = if member == "superagent" {
+        if !doc.contains_key("superagent") {
+            doc["superagent"] = Item::Table(toml_edit::Table::new());
+        }
+        doc["superagent"].as_table_like_mut()
+    } else {
+        doc.get_mut("members").and_then(|members| {
+            if members.is_array_of_tables() {
+                return members.as_array_of_tables_mut().and_then(|a| {
+                    a.iter_mut()
+                        .find(|t| t.get("id").and_then(Item::as_str) == Some(member))
+                        .map(|t| t as &mut dyn TableLike)
+                });
+            }
+            members.as_array_mut().and_then(|a| {
+                a.iter_mut()
+                    .filter_map(|v| v.as_inline_table_mut())
+                    .find(|t| t.get("id").and_then(toml_edit::Value::as_str) == Some(member))
+                    .map(|t| t as &mut dyn TableLike)
+            })
+        })
+    };
+    let table = table.ok_or_else(|| Error::NotFound(member.into()))?;
+    let current: Vec<_> = table
+        .get("skills")
+        .and_then(Item::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str())
+        .collect();
+    if current != previous {
+        return Err(Error::InvalidState(
+            "技能选择已被修改，请重新加载清单".into(),
+        ));
+    }
+    table.insert(
+        "skills",
+        toml_edit::value(
+            selected
+                .iter()
+                .map(String::as_str)
+                .collect::<toml_edit::Array>(),
+        ),
+    );
+    if let Some(preload) = table.get_mut("preload").and_then(Item::as_array_mut) {
+        preload.retain(|v| v.as_str().is_some_and(|n| selected.iter().any(|s| s == n)));
+    }
+    let mut temp = tempfile::NamedTempFile::new_in(
+        path.parent()
+            .ok_or_else(|| Error::Config("项目组配置没有父目录".into()))?,
+    )?;
+    temp.as_file()
+        .set_permissions(path.metadata()?.permissions())?;
+    temp.write_all(doc.to_string().as_bytes())?;
+    temp.as_file().sync_all()?;
+    temp.persist(path).map_err(|e| e.error)?;
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::SkillSourceConfig;
 
-    async fn sync(
-        library: &std::path::Path,
-        names: &[String],
-        root: &std::path::Path,
-    ) -> Result<Manifest> {
-        Ok(prepare_sync(
-            &SkillsConfig {
-                skit: "/nonexistent/skit".into(),
-                ..Default::default()
-            },
-            library,
-            names,
-            root,
-        )
-        .await?
-        .publish()?
-        .0)
+    fn limits() -> SkillsConfig {
+        SkillsConfig::default()
     }
-
-    fn configs() -> (GlobalConfig, TeamConfig) {
-        let global: GlobalConfig = toml::from_str(
-            r#"
-            [engines.fake]
-            adapter = "fake"
-            [agents.lead]
-            engine = "fake"
-            skills = ["orchestration"]
-            [agents.coder]
-            engine = "fake"
-            description = "写代码"
-            skills = ["git-commit"]
-            [superagent]
-            agent = "lead"
-            "#,
+    fn make_skill(root: &Path, name: &str) {
+        std::fs::create_dir_all(root).unwrap();
+        std::fs::write(
+            root.join("SKILL.md"),
+            format!("---\nname: {name}\ndescription: demo\n---\nbody"),
         )
         .unwrap();
-        let team: TeamConfig = toml::from_str(
-            r#"
-            name = "t"
-            repo.url = "./fixture"
-            [superagent]
-            skills = ["team-conventions"]
-            [[members]]
-            id = "server-dev"
-            agent = "coder"
-            skills = ["release-notes"]
-            [[members]]
-            id = "android-dev"
-            agent = "coder"
-            "#,
-        )
-        .unwrap();
-        (global, team)
     }
 
     #[test]
-    fn project_selects_source_and_roles_accept_only_explicit_skills() {
-        for text in [
-            "[agents.dev]\nengine='fake'\nskill_scope={tags=['rust']}",
-            "[skills]\nmode='center'",
-        ] {
+    fn skill_refs_are_explicit_and_names_cannot_collide() {
+        assert_eq!(
+            parse_skill_ref("common/review").unwrap(),
+            ("common", "review")
+        );
+        assert!(parse_skill_ref("review").is_err());
+        let refs = ["a/review", "b/review"];
+        let mut names = BTreeSet::new();
+        assert!(
+            refs.iter()
+                .any(|r| !names.insert(parse_skill_ref(r).unwrap().1))
+        );
+    }
+
+    #[test]
+    fn package_validation_checks_frontmatter_and_text_limits() {
+        let dir = tempfile::tempdir().unwrap();
+        make_skill(dir.path(), "review");
+        assert!(validate_package(dir.path(), "review", &limits()).is_ok());
+        std::fs::write(dir.path().join("SKILL.md"), "---\nname: other\n---\n").unwrap();
+        assert!(validate_package(dir.path(), "review", &limits()).is_err());
+        std::fs::write(dir.path().join("SKILL.md"), [0xff, 0xfe]).unwrap();
+        assert!(validate_package(dir.path(), "review", &limits()).is_err());
+    }
+
+    #[test]
+    fn bundle_path_is_confined_and_scans_suspected_secrets() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().join("review");
+        make_skill(&bundle, "review");
+        assert!(
+            validate_bundle_path(&bundle, &[dir.path().to_owned()], "review", &limits()).is_ok()
+        );
+        std::fs::write(bundle.join("scripts.txt"), "API_KEY=secret").unwrap();
+        assert!(
+            validate_bundle_path(&bundle, &[dir.path().to_owned()], "review", &limits()).is_err()
+        );
+        assert!(
+            validate_bundle_path(&bundle, &[dir.path().join("else")], "review", &limits()).is_err()
+        );
+    }
+
+    #[test]
+    fn source_config_has_git_defaults() {
+        let source: SkillSourceConfig = toml::from_str("url='x'").unwrap();
+        assert_eq!(source.branch, "main");
+        assert_eq!(source.root, "skills");
+    }
+
+    #[tokio::test]
+    async fn git_source_sync_records_source_and_commit() {
+        let dir = tempfile::tempdir().unwrap();
+        let remote = dir.path().join("remote");
+        std::fs::create_dir_all(remote.join("skills/review")).unwrap();
+        make_skill(&remote.join("skills/review"), "review");
+        async fn run(remote: &Path, args: &[&str]) {
+            let output = tokio::process::Command::new("git")
+                .current_dir(remote)
+                .args(args)
+                .output()
+                .await
+                .unwrap();
             assert!(
-                toml::from_str::<GlobalConfig>(text)
-                    .unwrap_err()
-                    .to_string()
-                    .contains("unknown field")
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
             );
         }
-        let team =
-            "name='demo'\n[[members]]\nid='dev'\nagent='coder'\nskill_scope={names=['rust']}";
-        assert!(
-            toml::from_str::<TeamConfig>(team)
-                .unwrap_err()
-                .to_string()
-                .contains("unknown field")
-        );
-    }
-
-    /// 成员条目只能在 agent 定义的基础上追加:定义里的技能一个都不会少。
-    #[test]
-    fn members_extend_the_agent_definition() {
-        let (global, team) = configs();
-        let coder = &global.agents["coder"];
-        let server = team.member("server-dev").unwrap();
-        assert_eq!(
-            member_selection(coder, server),
-            ["git-commit", "release-notes"]
-        );
-
-        // 同一个定义的另一个成员不受影响。
-        let android = team.member("android-dev").unwrap();
-        assert_eq!(member_selection(coder, android), ["git-commit"]);
-    }
-
-    #[test]
-    fn superagent_syncs_only_its_own_selection() {
-        let (global, team) = configs();
-        assert_eq!(
-            superagent_selection(&global, &team),
-            ["orchestration", "team-conventions"]
-        );
-    }
-
-    #[tokio::test]
-    async fn sync_copies_whole_skill_and_only_publishes_successful_updates() {
-        let temp = tempfile::tempdir().unwrap();
-        let library = temp.path().join("library");
-        let source = library.join("test");
-        std::fs::create_dir_all(source.join("scripts")).unwrap();
-        let script = source.join("scripts/check");
-        std::fs::write(&script, b"first").unwrap();
-        let dependency = library.join("_lib/common");
-        std::fs::create_dir_all(&dependency).unwrap();
-        std::fs::write(dependency.join("asset"), "dependency").unwrap();
-        std::fs::write(
-            source.join("SKILL.md"),
-            "---\nname: test\nmetadata:\n  lib: [common]\n---\nTest skill",
+        run(&remote, &["init", "-b", "main"]).await;
+        run(&remote, &["config", "user.email", "banzi@example.invalid"]).await;
+        run(&remote, &["config", "user.name", "banzi-test"]).await;
+        run(&remote, &["add", "."]).await;
+        run(&remote, &["commit", "-m", "initial"]).await;
+        let sources = BTreeMap::from([(
+            String::from("common"),
+            SkillSourceConfig {
+                url: remote.display().to_string(),
+                branch: "main".into(),
+                root: "skills".into(),
+            },
+        )]);
+        let root = dir.path().join("private");
+        let prepared = prepare_sync_from_sources(
+            &sources,
+            &dir.path().join("checkouts"),
+            &["common/review".into()],
+            &root,
+            &limits(),
         )
+        .await
         .unwrap();
-        let config = SkillsConfig {
-            skit: "/nonexistent/skit".into(),
-            ..Default::default()
-        };
-        let root = temp.path().join("private");
-        let names = vec!["test".to_string()];
-        let first = sync(&library, &names, &root).await.unwrap();
-        let alias = temp.path().join("private-alias");
-        std::os::unix::fs::symlink(&root, &alias).unwrap();
-        let native = session_skills(&alias).unwrap();
-        let preloaded = private_preload(&alias, &names).unwrap();
-        assert_eq!(
-            native.dirs,
-            [root.canonicalize().unwrap().join("current/test")]
-        );
-        assert_eq!(preloaded[0].path, native.dirs[0]);
-        let copied = root.join("current/_lib/common/asset");
-        assert_eq!(std::fs::read_to_string(&copied).unwrap(), "dependency");
-        assert!(!copied.is_symlink());
-        let private = root.join("current/test/scripts/check");
-        assert!(private.is_file());
-        assert!(!private.is_symlink());
-        assert!(private.metadata().unwrap().permissions().readonly());
-        std::fs::write(&script, b"second").unwrap();
-        assert_eq!(std::fs::read(&private).unwrap(), b"first");
-        assert!(
-            sync(&library, &["test".into(), "unknown".into()], &root)
-                .await
-                .is_err()
-        );
-        assert_eq!(std::fs::read(&private).unwrap(), b"first");
-        let second = sync(&library, &names, &root).await.unwrap();
-        assert_ne!(first.skills[0].digest, second.skills[0].digest);
-        assert_eq!(std::fs::read(&private).unwrap(), b"second");
-        let (_, changes) = prepare_sync(&config, &library, &[], &root)
-            .await
-            .unwrap()
-            .publish()
-            .unwrap();
-        assert_eq!(changes.removed, names);
-        assert!(!copied.exists());
-        assert!(session_skills(&root).unwrap().dirs.is_empty());
-    }
-
-    #[tokio::test]
-    async fn local_catalog_and_sync_resolve_declared_names_despite_broken_neighbors() {
-        let temp = tempfile::tempdir().unwrap();
-        let library = temp.path().join("library");
-        let write_skill = |dir: &str, bytes: &[u8]| {
-            let dir = library.join(dir);
-            std::fs::create_dir_all(&dir).unwrap();
-            std::fs::write(dir.join("SKILL.md"), bytes).unwrap();
-        };
-        let valid = b"---\nname: valid\nmetadata:\n  tags: [native]\n---\nValid skill";
-        write_skill("alias", valid);
-        write_skill("valid", b"missing frontmatter");
-        write_skill("encoding", &[0xff]);
-        write_skill(
-            "bad-tags",
-            b"---\nname: bad-tags\nmetadata:\n  tags: 42\n---",
-        );
-        let config = SkillsConfig {
-            skit: "/nonexistent/skit".into(),
-            ..Default::default()
-        };
-        let items = catalog(&config, &library).await.unwrap();
-        assert_eq!(items.len(), 1);
-        assert_eq!(items[0].name, "valid");
-        assert_eq!(items[0].tags, ["native"]);
-
-        let root = temp.path().join("private");
-        let names = ["valid".into()];
-        let manifest = sync(&library, &names, &root).await.unwrap();
-        assert_eq!(manifest.skills[0].name, "valid");
-        write_skill("duplicate", valid);
-        let error = sync(&library, &names, &root).await.unwrap_err();
-        assert!(error.to_string().contains("名称重复"));
-        std::fs::remove_dir_all(library.join("duplicate")).unwrap();
-        std::fs::remove_dir_all(library.join("alias")).unwrap();
-        assert!(sync(&library, &names, &root).await.is_err());
-        assert_eq!(
-            std::fs::read(root.join("current/valid/SKILL.md")).unwrap(),
-            valid
-        );
+        let (manifest, changes) = prepared.publish().unwrap();
+        assert_eq!(manifest.skills[0].source, "common");
+        assert_eq!(manifest.skills[0].name, "review");
+        assert_eq!(changes.added, vec!["common/review"]);
+        assert!(root.join("current/review/SKILL.md").is_file());
     }
 }

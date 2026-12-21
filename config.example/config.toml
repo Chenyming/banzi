@@ -34,13 +34,12 @@ command = "npx"
 args = ["-y", "@upstash/context7-mcp"]
 
 # ---- agent 定义:独立于项目组,可复用。项目组的成员和 superagent 都引用它 ----
-# 一个定义 = 引擎(经适配器封装)+ 模型 + system prompt + 技能。不含任何项目相关的东西。
+# 一个定义 = 引擎(经适配器封装)+ 模型 + system prompt。不含任何项目相关的东西。
 [agents.orchestrator]
 engine = "codex"
 model = "gpt-5.6-luna"
 description = "带头人：拆解需求、发布任务卡、查看执行结果"
 prompt_file = "prompts/superagent.md"
-skills = ["orchestration"]
 # 不用写 deny_tools:放在 superagent 位置上时,系统按位置禁改文件、禁执行命令
 
 [agents.coder]
@@ -50,7 +49,6 @@ description = "写代码,跑检查和测试"
 mode = "full-access"
 thinking = "high"                 # 思考深度;取值由引擎决定,原样传给适配器
 # mcp = ["context7"]             # 按需启用外部 MCP
-skills = ["git-commit"]           # 角色自带的技能，手动同步后供成员使用
 # options = { … }                 # 其余引擎特有的配置,键值原样传给适配器
 
 [agents.reviewer]
@@ -59,7 +57,6 @@ model = "gpt-5.6-luna"
 description = "审查 diff,找正确性和边界问题,不改代码"
 mode = "read-only"
 prompt_file = "prompts/reviewer.md"
-skills = ["code-review"]
 
 [agents.assistant]
 engine = "codex"
@@ -70,9 +67,10 @@ description = "整理文档、笔记之类的轻量工作"
 [superagent]
 agent = "orchestrator"
 
-[skills]
-skit = "skit"                        # 技能中心工具;选配时调用 `skit search`，同步时调用 `skit load`
-cache = "~/.cache/skit"
+[skill_sources.common]
+url = "git@github.com:me/skills-common.git"
+branch = "main"
+root = "skills"
 
 [auth]
 claude_home = "~/.claude"

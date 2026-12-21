@@ -154,7 +154,11 @@ pub struct TeamSuperagentConfig {
     /// 两处都没有时这个项目组的配置无效。
     pub agent: Option<String>,
     pub extra_rules: Option<String>,
-    /// 在 agent 定义的技能之外追加的。
+    /// 本位置可浏览的具名 Git 技能源。
+    #[serde(default)]
+    pub skill_sources: Vec<String>,
+    /// 本位置原生暴露和可读取的 Skill，值为 `source/name`。
+    #[serde(default)]
     pub skills: Vec<String>,
     #[serde(default)]
     pub preload: Vec<String>,
@@ -210,11 +214,17 @@ pub struct MemberConfig {
     /// 成员能否向看板投递协助或独立移交。
     #[serde(default = "default_allow_delegate")]
     pub allow_delegate: bool,
-    /// 在 agent 定义的技能之外追加预加载的(项目专属的技能)。只能加,不能减。
+    /// 本位置可浏览的具名 Git 技能源。
+    #[serde(default)]
+    pub skill_sources: Vec<String>,
+    /// 本位置原生暴露和可读取的 Skill，值为 `source/name`。
     #[serde(default)]
     pub skills: Vec<String>,
     #[serde(default)]
     pub preload: Vec<String>,
+    /// 是否允许该普通成员提交 Skill 提议，默认关闭。
+    #[serde(default)]
+    pub allow_skill_propose: bool,
     /// 进程级环境变量;`{cache}` 替换为该实例的缓存目录(方案第 2 节)。
     #[serde(default)]
     pub cache_env: BTreeMap<String, String>,

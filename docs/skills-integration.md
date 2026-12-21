@@ -68,6 +68,8 @@ allow_skill_propose = true
 - 对已暴露 Skill 提交更新、删除或重命名提议
 - 查看自己的提议状态
 
+对应的 agent 工具为 `skill_read`、`skill_propose` 和 `skill_proposals`。`skill_propose` 只负责把经过校验的包写入待审目录，不直接修改来源 checkout；用户审核和发布仍由技能工作台负责。
+
 agent 不能直接修改 Git 技能源。新 Skill 的目标来源必须来自当前成员的 `skill_sources`，且调用方必须显式启用 `allow_skill_propose`。更新、删除和重命名已有 Skill 时，目标 Skill 必须在当前成员的 `skills` 中。superagent 和 `memory_curator` 不接收 Skill 提议工具，`[superagent]` 配置中出现 `allow_skill_propose` 时由配置检查报错。
 
 ## 提议、审核和发布

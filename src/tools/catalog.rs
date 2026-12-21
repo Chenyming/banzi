@@ -66,6 +66,25 @@ pub const MEMORY_DESCRIBE: &str = "memory_describe";
 pub const MEMORY_SEARCH: &str = "memory_search";
 pub const MEMORY_READ: &str = "memory_read";
 pub const MEMORY_PROPOSE: &str = "memory_propose";
+pub const SKILL_READ: &str = "skill_read";
+pub const SKILL_PROPOSE: &str = "skill_propose";
+pub const SKILL_PROPOSALS: &str = "skill_proposals";
+
+fn skill_read_tool() -> ToolSpec {
+    ToolSpec {
+        name: SKILL_READ.into(),
+        description:
+            "读取当前岗位已暴露 Skill 的 SKILL.md。只能读取位置 skills 清单中的完整 source/name。"
+                .into(),
+        input_schema: json!({"type":"object","properties":{"skill":{"type":"string"}},"required":["skill"],"additionalProperties":false}),
+    }
+}
+fn skill_propose_tool() -> ToolSpec {
+    ToolSpec { name: SKILL_PROPOSE.into(), description: "提交 Skill 创建、更新、删除或重命名提议。bundle_path 必须位于当前工作区内，系统会校验包格式并扫描疑似密钥。".into(), input_schema: json!({"type":"object","properties":{"kind":{"enum":["create","update","delete","rename"]},"skill":{"type":"string"},"new_name":{"type":"string"},"bundle_path":{"type":"string"}},"required":["kind","skill"],"additionalProperties":false}) }
+}
+fn skill_proposals_tool() -> ToolSpec {
+    no_args(SKILL_PROPOSALS, "查看自己提交的 Skill 提议状态。")
+}
 
 pub fn superagent_tools() -> Vec<ToolSpec> {
     let mut tools = vec![
@@ -97,6 +116,7 @@ pub fn superagent_tools() -> Vec<ToolSpec> {
             .into_iter()
             .filter(|tool| tool.name != MEMORY_PROPOSE),
     );
+    tools.push(skill_read_tool());
     tools
 }
 
@@ -137,6 +157,11 @@ pub fn member_tools(team: &TeamConfig, member: &MemberConfig) -> Vec<ToolSpec> {
         "读取本次分派 review_of 明确引用的代码改动。",
     ));
     tools.extend(memory_tools());
+    tools.push(skill_read_tool());
+    if member.role.is_none() && member.allow_skill_propose {
+        tools.push(skill_propose_tool());
+        tools.push(skill_proposals_tool());
+    }
     tools
 }
 
@@ -213,7 +238,8 @@ mod tests {
                 "memory_describe",
                 "memory_search",
                 "memory_read",
-                "memory_propose"
+                "memory_propose",
+                "skill_read"
             ]
         );
         for forbidden in [
@@ -225,6 +251,30 @@ mod tests {
         ] {
             assert!(!names.iter().any(|name| name == forbidden));
         }
+    }
+
+    #[test]
+    fn skill_tools_follow_member_proposal_permission() {
+        let team: TeamConfig = toml::from_str(
+            r#"
+            name = "t"
+            repo.url = "./fixture"
+            [[members]]
+            id = "dev"
+            agent = "p"
+            description = "开发"
+            allow_skill_propose = true
+            "#,
+        )
+        .unwrap();
+        let member = team.member("dev").unwrap();
+        let names: Vec<_> = member_tools(&team, member)
+            .into_iter()
+            .map(|tool| tool.name)
+            .collect();
+        assert!(names.contains(&SKILL_READ.to_owned()));
+        assert!(names.contains(&SKILL_PROPOSE.to_owned()));
+        assert!(names.contains(&SKILL_PROPOSALS.to_owned()));
     }
 }
 

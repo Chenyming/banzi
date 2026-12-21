@@ -234,6 +234,123 @@ impl ToolService {
         if !self.tools(session)?.iter().any(|tool| tool.name == name) {
             return Err(Error::Denied(format!("工具 {name} 不在当前会话工具表中")));
         }
+        if matches!(name, c::SKILL_READ | c::SKILL_PROPOSE | c::SKILL_PROPOSALS) {
+            let info = self.router.get_session(session)?;
+            let config = self.config.current();
+            let team = config.team(&info.team)?;
+            let member = team.member(info.member.as_str());
+            let selected_skills = if info.member == crate::ids::MemberId::superagent() {
+                &team.superagent.skills
+            } else {
+                &member
+                    .ok_or_else(|| Error::Denied("当前会话不是成员岗位".into()))?
+                    .skills
+            };
+            if name == c::SKILL_READ {
+                let skill = arguments["skill"]
+                    .as_str()
+                    .ok_or_else(|| Error::InvalidParams("缺少 skill".into()))?;
+                if !selected_skills.iter().any(|selected| selected == skill) {
+                    return Err(Error::Denied("只能读取当前岗位已暴露的 Skill".into()));
+                }
+                let loaded = crate::skills::private_preload(
+                    &self
+                        .orchestrator
+                        .dirs
+                        .member_skills(&info.team, &info.member),
+                    &[skill.to_owned()],
+                )?
+                .pop()
+                .ok_or_else(|| Error::NotFound(skill.into()))?;
+                return Ok(
+                    json!({"skill":skill,"content":loaded.content,"digest":loaded.digest,"commit":loaded.commit}),
+                );
+            }
+            if name == c::SKILL_PROPOSALS {
+                let root = self
+                    .orchestrator
+                    .dirs
+                    .skill_proposals(&info.team, &info.member);
+                let mut result = Vec::new();
+                if let Ok(entries) = std::fs::read_dir(root) {
+                    for entry in entries {
+                        let entry = entry?;
+                        if entry.path().extension().is_some_and(|ext| ext == "json") {
+                            result.push(serde_json::from_slice::<Value>(&std::fs::read(
+                                entry.path(),
+                            )?)?);
+                        }
+                    }
+                }
+                result.sort_by(|a, b| a["created_at"].as_str().cmp(&b["created_at"].as_str()));
+                return Ok(Value::Array(result));
+            }
+            let member = member.ok_or_else(|| Error::Denied("当前会话不是普通成员".into()))?;
+            if !member.allow_skill_propose || member.role.is_some() {
+                return Err(Error::Denied("当前成员未开启 Skill 提议".into()));
+            }
+            let kind = arguments["kind"]
+                .as_str()
+                .ok_or_else(|| Error::InvalidParams("缺少 kind".into()))?;
+            if !matches!(kind, "create" | "update" | "delete" | "rename") {
+                return Err(Error::InvalidParams("无效 Skill 提议类型".into()));
+            }
+            let skill = arguments["skill"]
+                .as_str()
+                .ok_or_else(|| Error::InvalidParams("缺少 skill".into()))?;
+            let (source, old_name) = crate::skills::parse_skill_ref(skill)?;
+            let selected = member.skills.iter().any(|item| item == skill);
+            if kind == "create" {
+                if !member.skill_sources.iter().any(|item| item == source) {
+                    return Err(Error::Denied("新 Skill 目标来源未授权".into()));
+                }
+                if selected {
+                    return Err(Error::InvalidState("Skill 已在当前岗位清单中".into()));
+                }
+            } else if !selected {
+                return Err(Error::Denied(
+                    "更新、删除和重命名只能操作已暴露 Skill".into(),
+                ));
+            }
+            let target_name = if kind == "rename" {
+                arguments["new_name"]
+                    .as_str()
+                    .ok_or_else(|| Error::InvalidParams("重命名缺少 new_name".into()))?
+            } else {
+                old_name
+            };
+            if !crate::skills::valid_skill_name(target_name) {
+                return Err(Error::InvalidParams("无效 Skill 名称".into()));
+            }
+            let bundle = arguments["bundle_path"].as_str();
+            let proposal_root = self
+                .orchestrator
+                .dirs
+                .skill_proposals(&info.team, &info.member);
+            std::fs::create_dir_all(&proposal_root)?;
+            let id = format!(
+                "p_{}",
+                chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+            );
+            if kind != "delete" {
+                let bundle =
+                    bundle.ok_or_else(|| Error::InvalidParams("提议缺少 bundle_path".into()))?;
+                let source_path = std::path::PathBuf::from(bundle);
+                crate::skills::validate_bundle_path(
+                    &source_path,
+                    std::slice::from_ref(&info.cwd),
+                    target_name,
+                    &config.global.skills,
+                )?;
+                crate::skills::copy_package(&source_path, &proposal_root.join(&id))?;
+            }
+            let record = json!({"id":id,"kind":kind,"skill":skill,"target":format!("{source}/{target_name}"),"created_at":chrono::Utc::now().to_rfc3339(),"status":"pending"});
+            std::fs::write(
+                proposal_root.join(format!("{id}.json")),
+                serde_json::to_vec_pretty(&record)?,
+            )?;
+            return Ok(record);
+        }
         if matches!(
             name,
             c::MEMORY_LIST

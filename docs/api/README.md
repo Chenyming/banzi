@@ -1,6 +1,6 @@
 # banzi 协议接口文档
 
-协议版本 **30**。客户端与服务端使用相同版本。任务看板显示逐卡分派和待派请求，附件按分派与报告归档。[任务看板设计](../design/banzi-06-任务看板.md)说明交接过程，[fake 环境](06-fake.md)可用于联调。
+协议版本 **31**。客户端与服务端使用相同版本。任务看板显示逐卡分派和待派请求，附件按分派与报告归档。[任务看板设计](../design/banzi-06-任务看板.md)说明交接过程，[fake 环境](06-fake.md)可用于联调。
 
 ## 连接、身份和错误
 
@@ -11,8 +11,8 @@
 连接后先调用 `hello`:
 
 ```json
-{"jsonrpc":"2.0","id":1,"method":"hello","params":{"protocol":30,"client":{"name":"banzi-android","version":"0.1.0"},"token":"设备令牌"}}
-{"jsonrpc":"2.0","id":1,"result":{"server_id":"服务端持久ID","version":"0.1.0","protocol":30,"device":"phone","capabilities":["teams","sessions","attention","tasks","board","memory","memory_blocks","files","breakers","skills","prompts"]}}
+{"jsonrpc":"2.0","id":1,"method":"hello","params":{"protocol":31,"client":{"name":"banzi-android","version":"0.1.0"},"token":"设备令牌"}}
+{"jsonrpc":"2.0","id":1,"result":{"server_id":"服务端持久ID","version":"0.1.0","protocol":31,"device":"phone","capabilities":["teams","sessions","attention","tasks","board","memory","memory_blocks","files","breakers","skills","prompts"]}}
 ```
 
 本机不需要 `token`,身份为 `local`;WebSocket 必填设备令牌。设备令牌只在创建时返回一次,服务端保存哈希。`server_id` 变更时客户端不能沿用旧游标。服务能力表示接口已接线,运行中会话的引擎能力见 `SessionInfo.capabilities`。转接程序在本机通过 `mcp:{session,token}` 握手,随后只能调用 `mcp/message`。
@@ -240,9 +240,9 @@ TaskTree 为 `{task:TaskInfo,board:BoardPlan,eligible_members:[string],approvals
 | `prompts/preview` | `{team,member}` | 返回当前配置拼装的分派系统提示词，superagent 的任务字段显示占位符 |
 | `prompts/get` | `{scope,target}` | 按 `scope` 读取正文。定义名使用 `agent` 对应的 `prompt_file`，项目组名使用 `team` 对应的 `meta/rules.md` |
 | `prompts/save` | `{scope,target,previous,content}` | 原子保存。previous 与当前磁盘内容不同则报冲突。手动重载后生效 |
-| `skills/catalog` | `{team,member}` | 返回技能目录、成员选择和角色自带项 |
-| `skills/save` | `{team,member,previous,selected}` | 保存成员技能选择，随后手动重载配置、同步技能 |
-| `skills/sync` | `{team, member?}` | 按成员返回 `synced`、技能版本清单及新增、更新和移除的名称（`changes`）、`skipped` 和活跃会话及任务、或 `failed` 和原因 |
+| `skills/catalog` | `{team,member}` | 返回已授权 Git 来源中的 `source/name` 技能目录、位置的 `skill_sources` 和 `selected`。同一位置的名称部分不能重复 |
+| `skills/save` | `{team,member,previous,selected}` | 原子保存位置级 `source/name` 技能选择，配置被外部修改时拒绝。随后手动重载配置并同步 |
+| `skills/sync` | `{team, member?}` | 从 `<data>/skill-sources/<source>/` 的 Git checkout 读取技能包，原子更新成员私有目录。返回包含 `source`、`name`、commit、摘要的 manifest，以及新增、更新和移除的完整身份。活跃成员返回 `skipped` |
 | `memory/inbox_list`、`memory/inbox_read` | `{team}` 或 `{proposal}` | 分别列出项目组草稿、读取正文和标签。`inbox_read` 离线读取本地草稿，远端上次同步错误通过 `sync_error` 返回 |
 | `memory/inbox_archive`、`memory/inbox_discard` | `{proposal,content,tags?,layer?,path?}` 或 `{proposal}` | 返回 `{decided,archived,pushed,push_error?}`。仅新建可选层和相对路径。省略 tags 保留，[] 清空 |
 | `memory/extract` | `{task,block?}` | 在原终态任务板手动发布整理卡，返回 null。在途重复请求报错，重新发布保留历史。草稿须人工审核 |
@@ -272,6 +272,7 @@ restart 令 daemon 退出,由服务管理器重启;drain 会拒绝新轮次,等�
 | 9 | 2026-12-02 | 常驻 superagent、worktree 初始化、拟改动和结构化提问选项 |
 | 10 | 2026-12-05 | 手动重载向已认证设备返回代数和错误，增加规则文件编辑、技能同步和按任务提炼草稿。记忆工具按当前项目组挂载清单检索，可用 `block` 指定记忆块。 |
 | 11 | 2026-12-07 | `get_team` 和 `list_members` 返回的成员 `skills` 字段返回显式技能名数组。模型和思考强度支持会话级覆盖。 |
+| 31 | 2026-12-21 | Skill 改为具名 Git 技能源，位置使用 `skill_sources` 与 `source/name`，同步 manifest 记录来源和 commit。 |
 | 24 | 2026-12-15 | 统一任务看板、逐卡派发、排队编辑、独立回送、会话策略和源码快照。 |
 | 25 | 2026-12-15 | 删除 `TaskInfo.legacy_artifacts`，统一任务交付目录。成员工具 `team_info` 增加 `handoff`，继续提供当前成员的可请求能力。 |
 | 26 | 2026-12-16 | 新增成员投卡权限、协助与独立移交、分派交付目录和未上报标记。移除业务能力目录、源码快照、验证字段、分派时限和会话策略选择。 |

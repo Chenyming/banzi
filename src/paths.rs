@@ -80,6 +80,12 @@ impl Dirs {
     pub fn global_memory(&self) -> PathBuf {
         self.data.join("memory")
     }
+    pub fn skill_source(&self, source: &str) -> PathBuf {
+        self.data.join("skill-sources").join(source)
+    }
+    pub fn skill_sources(&self) -> PathBuf {
+        self.data.join("skill-sources")
+    }
     pub fn direct_session(&self, session: &SessionId) -> PathBuf {
         self.data.join("sessions").join(session.as_str())
     }
@@ -112,6 +118,11 @@ impl Dirs {
     }
     pub fn member_skills(&self, team: &TeamId, member: &MemberId) -> PathBuf {
         self.member_home(team, member).join("synced-skills")
+    }
+    pub fn skill_proposals(&self, team: &TeamId, member: &MemberId) -> PathBuf {
+        self.team(team)
+            .join("skill-proposals")
+            .join(member.as_str())
     }
     pub fn instance_cache(
         &self,

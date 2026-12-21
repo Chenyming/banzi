@@ -439,7 +439,6 @@ impl Orchestrator {
     pub async fn skill_catalog(&self, team_id: &TeamId, member: &MemberId) -> Result<Value> {
         let config = self.config.current();
         let team = config.team(team_id)?;
-        let (_, agent) = config.global.agent_for(team, member.as_str())?;
         // 展示磁盘上已保存的清单。运行时仍从 config 快照取值。
         let saved: crate::config::TeamConfig =
             toml::from_str(&std::fs::read_to_string(&team.config_path)?)
@@ -452,12 +451,38 @@ impl Orchestrator {
                 .ok_or_else(|| Error::NotFound(member.to_string()))?
                 .skills
         };
-        let catalog = crate::skills::catalog(
-            &config.global.skills,
-            &self.dirs.team_meta(team_id).join("skills"),
-        )
-        .await?;
-        Ok(json!({"items":catalog,"selected":selected,"inherited":agent.skills}))
+        let sources = if member == &MemberId::superagent() {
+            &saved.superagent.skill_sources
+        } else {
+            &saved
+                .member(member.as_str())
+                .ok_or_else(|| Error::NotFound(member.to_string()))?
+                .skill_sources
+        };
+        let catalog = if config.global.skill_sources.is_empty() {
+            crate::skills::catalog_legacy(
+                &config.global.skills,
+                &self.dirs.team_meta(team_id).join("skills"),
+            )
+            .await?
+        } else {
+            for source in sources {
+                let source_config = config
+                    .global
+                    .skill_sources
+                    .get(source)
+                    .ok_or_else(|| Error::Config(format!("不存在的 Skill 来源 {source}")))?;
+                crate::skills::ensure_source(source_config, &self.dirs.skill_source(source))
+                    .await?;
+            }
+            crate::skills::catalog_from_sources(
+                &config.global.skill_sources,
+                &self.dirs.skill_sources(),
+                sources,
+                &config.global.skills,
+            )?
+        };
+        Ok(json!({"items":catalog,"selected":selected,"skill_sources":sources}))
     }
 
     pub fn save_skills(
@@ -473,14 +498,7 @@ impl Orchestrator {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let config = self.config.current();
         let team = config.team(team)?;
-        let (_, agent) = config.global.agent_for(team, member.as_str())?;
-        crate::skills::save_selection(
-            &team.config_path,
-            member.as_str(),
-            previous,
-            selected,
-            &agent.skills,
-        )
+        crate::skills::save_selection(&team.config_path, member.as_str(), previous, selected)
     }
 
     pub async fn sync_skills(
@@ -501,24 +519,34 @@ impl Orchestrator {
         });
         let mut results = Vec::new();
         for member in members {
-            let (_, agent) = config.global.agent_for(team, member.as_str())?;
             let _sync = self.member_skill_sync(team_id, &member).lock_owned().await;
             if let Some(skip) = self.busy_skill_member(team_id, &member)? {
                 results.push(skip);
                 continue;
             }
             let names = match team.member(member.as_str()) {
-                Some(m) => crate::skills::member_selection(agent, m),
-                None => crate::skills::superagent_selection(&config.global, team),
+                Some(m) => m.skills.clone(),
+                None => team.superagent.skills.clone(),
             };
             let root = self.dirs.member_skills(team_id, &member);
-            let prepared = crate::skills::prepare_sync(
-                &config.global.skills,
-                &self.dirs.team_meta(team_id).join("skills"),
-                &names,
-                &root,
-            )
-            .await;
+            let prepared = if config.global.skill_sources.is_empty() {
+                crate::skills::prepare_sync_legacy(
+                    &config.global.skills,
+                    &self.dirs.team_meta(team_id).join("skills"),
+                    &names,
+                    &root,
+                )
+                .await
+            } else {
+                crate::skills::prepare_sync_from_sources(
+                    &config.global.skill_sources,
+                    &self.dirs.skill_sources(),
+                    &names,
+                    &root,
+                    &config.global.skills,
+                )
+                .await
+            };
             let _launch = self.launching.lock().await;
             if let Some(skip) = self.busy_skill_member(team_id, &member)? {
                 results.push(skip);
@@ -1502,7 +1530,7 @@ impl Orchestrator {
                 )
             })
             .collect();
-        let members:Vec<Value>=team.members.iter().map(|m|json!({"member":m.id,"description":config.global.description_of(m),"add_dirs":m.external_access(team),"role":m.role,"tools":m.tools,"allow_delegate":m.role.is_none() && m.allow_delegate,"skills":config.global.agents.get(&m.agent).map(|a|crate::skills::member_selection(a,m))})).collect();
+        let members:Vec<Value>=team.members.iter().map(|m|json!({"member":m.id,"description":config.global.description_of(m),"add_dirs":m.external_access(team),"role":m.role,"tools":m.tools,"allow_delegate":m.role.is_none() && m.allow_delegate,"skills":m.skills,"skill_sources":m.skill_sources})).collect();
         Ok(
             json!({"team":task.team,"task":task.id,"driver":task.driver,"rules":team.rules_text.clone(),"task_dir":self.dirs.task(&task.team,&task.id),"roots":roots,"members":members}),
         )

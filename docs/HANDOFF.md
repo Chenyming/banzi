@@ -14,7 +14,7 @@
 | 真实任务 | 早期实测覆盖并行、审查、续接、合并和构建请求往返。新看板的成员接力与附件交接已用 fake 验证，真实引擎的多轮回送待验证 |
 | ACP | macOS 上 fake 与真实 Codex 均通过空闲重启和活动输出、审批等待、工具等待期间的强杀，以及持续离线的验收。重连期限覆盖握手和恢复，旧 prompt 不重发，迟到审批失效 |
 | 数据库 | SQLite v23。新增任务记忆选择、整理范围、来源复核与定时记录。持久化派发前暂停、单卡放行与阶段记录。使用 `delegations` 保存投卡与回送信息，附件按分派和报告归档 |
-| 协议 | banzi v30，外置适配器 v4。接口目录见 [协议文档](api/README.md) |
+| 协议 | banzi v31，外置适配器 v4。接口目录见 [协议文档](api/README.md) |
 | 任务看板 | 用户、superagent 或按设置采用来源建议选人，Web 支持批量派发。同任务同成员串行接单，按权限投递协助或独立移交。支持全板或单卡暂停、派发前改派与编辑、未上报提示和手动提交 |
 | 运行辅助 | stderr 轮转、周期清理、配置重载事件、drain、adapter-check 已实现;systemd/launchd/CI 模板已提供,未安装或远端运行 |
 
@@ -59,7 +59,7 @@ banzi fake-agent                              # 说适配器协议的参考程�
 | 历史复评 | [恢复与成果管理跟踪表](reviews/2026-12-13-orchestration-tracker.md) | 旧版实测记录。派发与回送规则以上一行的看板设计为准 |
 | 开发计划 | [design/banzi-04-开发计划.md](design/banzi-04-开发计划.md) | 阶段划分和每阶段的验收 |
 | 本文 | `HANDOFF.md` | 设计要点、目录、分阶段指南和验证记录 |
-| 接口文档 | [api/README.md](api/README.md) | banzi 协议 v30，含方法目录与游标规则 |
+| 接口文档 | [api/README.md](api/README.md) | banzi 协议 v31，含方法目录与游标规则 |
 | 适配器协议 | [adapter-protocol.md](adapter-protocol.md) | 外置适配器（自研 agent、边车）与 banzi 之间的协议 v4，banzi 一侧已实现 |
 
 规则(来自方向讨论):下层文档与上层冲突时以上层为准。代码注释里的 `R-TASK-5` 指需求编号,"方案 4.3"指方案文档的章节。
@@ -361,7 +361,7 @@ acp-mux 用 smol,banzi 用 tokio;迁移的是逻辑,不是照搬代码。
 - Skill 不再区分“全局 Skill”和“项目 Skill”，也不再从 `meta/skills` 或 `skit` 解析。Skill 由全局配置登记的具名 Git 技能源管理，使用 `source/name` 标识，多个项目组可以共享同一来源。
 - agent 定义不携带 Skill 清单。项目组的 `superagent` 和 `members` 位置分别配置 `skill_sources`、`skills`，普通成员可选配置 `allow_skill_propose`。前者授权浏览来源和选择新提议目标，`skills` 决定原生暴露和读取，提议权限独立控制并对 superagent、`memory_curator` 强制关闭。同一位置的 Skill `name` 部分必须唯一，`[superagent]` 不接受 `allow_skill_propose` 字段。
 - agent 通过受限 `bundle_path` 提交创建、更新、删除或重命名提议。提议接收、编辑和批准扫描疑似密钥，第一版拒绝二进制文件。用户审核后写入来源 checkout 并创建本地 Git 提交，推送单独触发。成员私有副本仍由用户显式同步，活跃会话跳过同步。
-- 具名来源使用 Git 地址、分支和仓库内 `root` 配置，内部 checkout 统一位于 `<数据目录>/skill-sources/<来源>/`。来源按固定 `branch_lock -> repo_lock` 顺序加锁。发布意图持久化并记录来源 commit、受影响 TOML 路径、基线哈希和目标内容，重启后逐个核对并补齐迁移。第一版固定为 `root` 下每个直接子目录一个 Skill 包，目录名与 `SKILL.md` 的 `name` 一致。重命名先提交来源 Git，再逐个原子替换 TOML，全部完成后由 daemon 直接刷新内存配置。详情见[共享 Git 技能源与成员原生加载](skills-integration.md)。现有 `src/config`、`src/skills.rs` 和相关 API 仍是旧模型，后续实现前需按这份设计迁移并同步接口文档。
+- 具名来源使用 Git 地址、分支和仓库内 `root` 配置，内部 checkout 统一位于 `<数据目录>/skill-sources/<来源>/`。当前实现已迁移 `src/config`、`src/skills.rs` 和成员工具到该模型，支持来源 checkout、`source/name` 解析、包校验、原子同步、manifest 版本记录和待审提议目录。来源发布 intent、重命名时的 TOML 原子迁移和审核页面仍待后续阶段接入。详情见[共享 Git 技能源与成员原生加载](skills-integration.md)。
 
 ### 2026-12-20 Git 记忆审核版本窗口与来源锁
 

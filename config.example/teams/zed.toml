@@ -34,7 +34,8 @@ cache_disk_limit_gb = 200
 [superagent]
 # agent = "orchestrator"         # 不写用全局 [superagent] agent
 extra_rules = "改动超过 3 个 crate 时拆成多个子任务"
-skills = ["zed-team-conventions"]   # 在 agent 定义的技能之外追加
+skill_sources = ["common"]
+skills = ["common/zed-team-conventions"]
 
 # ---- 成员:引用一个 agent 定义,加上只属于本项目的绑定 ----
 [[members]]
@@ -42,6 +43,8 @@ id = "server-dev"
 agent = "coder"
 description = "acp-mux 服务端的 Rust 开发"   # 不写用 agent 定义的
 add_dirs = { acp-spec = "read" }
+skill_sources = ["common"]
+skills = ["common/git-commit"]
 cache_env = { CARGO_TARGET_DIR = "{cache}/target" }
 
 [[members]]
@@ -80,7 +83,6 @@ add_dirs = { server = "read", app = "read" }
 [[members]]
 id = "curator"
 agent = "assistant"
-skills = ["memory-curation"]
 role = "memory_curator"
 
 # ---- 命令工具(第 4.3 节)----
