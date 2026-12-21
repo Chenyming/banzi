@@ -427,6 +427,9 @@ impl Orchestrator {
                     if record["status"].as_str() != Some("approved") {
                         continue;
                     }
+                    if record["pushed"].as_bool() == Some(true) {
+                        continue;
+                    }
                     let Ok((source, _)) =
                         skills::parse_skill_ref(record["skill"].as_str().unwrap_or_default())
                     else {
@@ -575,7 +578,7 @@ impl Orchestrator {
             self.reconcile_skill_publish_intent_locked(intent, &source_name, source)
                 .await?;
         }
-        let (mut proposal, _) = read_proposal(&self.dirs, team, member, id)?;
+        let (mut proposal, bundle) = read_proposal(&self.dirs, team, member, id)?;
         validate_proposal_context(&proposal, team, member)?;
         if proposal["status"].as_str() != Some("pending") {
             return Ok(proposal);
@@ -602,13 +605,6 @@ impl Orchestrator {
         let skill = proposal_field(&proposal, "skill")?.to_owned();
         let (_, old_name) = skills::parse_skill_ref(&skill)?;
         let old_name = old_name.to_owned();
-        let (fresh, fresh_bundle) = read_proposal(&self.dirs, team, member, id)?;
-        validate_proposal_context(&fresh, team, member)?;
-        if fresh["status"].as_str() != Some("pending") {
-            return Ok(fresh);
-        }
-        proposal = fresh;
-        let bundle = fresh_bundle;
         let target = proposal_field(&proposal, "target")?.to_owned();
         if proposal["kind"].as_str() == Some("delete") && skill_is_referenced(&config, &skill)? {
             return Err(Error::InvalidState(
