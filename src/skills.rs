@@ -286,9 +286,13 @@ fn scan_package_secrets(root: &Path) -> Result<()> {
 static SOURCE_LOCKS: OnceLock<Mutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>> =
     OnceLock::new();
 
+fn source_lock_key(source: &SkillSourceConfig) -> String {
+    format!("{}\n{}", source.url, source.branch)
+}
+
 fn source_lock(source: &SkillSourceConfig) -> Arc<tokio::sync::Mutex<()>> {
     let locks = SOURCE_LOCKS.get_or_init(|| Mutex::new(BTreeMap::new()));
-    let key = format!("{}\n{}", source.url, source.branch);
+    let key = source_lock_key(source);
     let mut locks = locks
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -340,17 +344,38 @@ pub fn validate_selection(
     Ok(())
 }
 
-fn copy_tree(source: &Path, target: &Path) -> Result<()> {
+fn copy_tree(source: &Path, target: &Path, limits: &SkillsConfig, total: &mut u64) -> Result<()> {
     std::fs::create_dir_all(target)?;
     let mut entries = std::fs::read_dir(source)?.collect::<std::io::Result<Vec<_>>>()?;
     entries.sort_by_key(|e| e.file_name());
     for entry in entries {
+        if entry.file_name() == ".git" {
+            return Err(Error::Config("技能包不能包含 .git 目录".into()));
+        }
         let target_path = target.join(entry.file_name());
         let ty = entry.file_type()?;
         if ty.is_dir() {
-            copy_tree(&entry.path(), &target_path)?;
+            copy_tree(&entry.path(), &target_path, limits, total)?;
         } else if ty.is_file() {
+            let size = entry.metadata()?.len();
+            if size > limits.max_file_bytes {
+                return Err(Error::Config(format!(
+                    "技能文件 {} 超过 {} 字节上限",
+                    entry.path().display(),
+                    limits.max_file_bytes
+                )));
+            }
+            let next = total
+                .checked_add(size)
+                .ok_or_else(|| Error::Config("技能包大小溢出".into()))?;
+            if next > limits.max_bundle_bytes {
+                return Err(Error::Config(format!(
+                    "技能包超过 {} 字节上限",
+                    limits.max_bundle_bytes
+                )));
+            }
             std::fs::copy(entry.path(), target_path)?;
+            *total = next;
         } else {
             return Err(Error::Config(format!(
                 "技能包含链接或特殊文件 {}",
@@ -361,11 +386,15 @@ fn copy_tree(source: &Path, target: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn copy_package(source: &Path, target: &Path) -> Result<()> {
+pub(crate) fn copy_package(source: &Path, target: &Path, limits: &SkillsConfig) -> Result<()> {
     if target.exists() {
         return Err(Error::InvalidState("Skill 提议目标已存在".into()));
     }
-    copy_tree(source, target)
+    if source.file_name().is_some_and(|name| name == ".git") {
+        return Err(Error::Config("技能包不能是 .git 目录".into()));
+    }
+    let mut total = 0;
+    copy_tree(source, target, limits, &mut total)
 }
 
 pub(crate) fn read_manifest(root: &Path) -> Result<Option<Manifest>> {
@@ -477,6 +506,10 @@ async fn git(cwd: &Path, args: &[&str]) -> Result<String> {
 pub async fn ensure_source(source: &SkillSourceConfig, checkout: &Path) -> Result<String> {
     let lock = source_lock(source);
     let _source_guard = lock.lock().await;
+    ensure_source_locked(source, checkout).await
+}
+
+async fn ensure_source_locked(source: &SkillSourceConfig, checkout: &Path) -> Result<String> {
     if !checkout.join(".git").exists() {
         if let Some(parent) = checkout.parent() {
             std::fs::create_dir_all(parent)?;
@@ -582,16 +615,27 @@ pub(crate) async fn prepare_sync_from_sources(
 ) -> Result<PreparedSkills> {
     let mut roots = BTreeMap::new();
     let mut commits = BTreeMap::new();
-    for source_name in refs
+    let source_names = refs
         .iter()
         .map(|r| parse_skill_ref(r).map(|x| x.0.to_owned()))
-        .collect::<Result<BTreeSet<_>>>()?
-    {
+        .collect::<Result<BTreeSet<_>>>()?;
+    let mut _source_guards = Vec::new();
+    let mut lock_configs = BTreeMap::new();
+    for source_name in &source_names {
+        let cfg = sources
+            .get(source_name)
+            .ok_or_else(|| Error::Config(format!("不存在的 Skill 来源 {source_name}")))?;
+        lock_configs.entry(source_lock_key(cfg)).or_insert(cfg);
+    }
+    for (_, cfg) in lock_configs {
+        _source_guards.push(source_lock(cfg).lock_owned().await);
+    }
+    for source_name in source_names {
         let cfg = sources
             .get(&source_name)
             .ok_or_else(|| Error::Config(format!("不存在的 Skill 来源 {source_name}")))?;
         let checkout = source_base.join(&source_name);
-        let commit = ensure_source(cfg, &checkout).await?;
+        let commit = ensure_source_locked(cfg, &checkout).await?;
         commits.insert(source_name.clone(), commit);
         roots.insert(source_name, checkout);
     }
@@ -603,7 +647,8 @@ pub(crate) async fn prepare_sync_from_sources(
     let mut versions = Vec::new();
     for skill in loaded {
         let (_, name) = parse_skill_ref(&skill.name)?;
-        copy_tree(&skill.path, &stage.path().join(name))?;
+        let mut total = 0;
+        copy_tree(&skill.path, &stage.path().join(name), limits, &mut total)?;
         versions.push(SkillVersion {
             source: skill.name.split('/').next().unwrap().to_owned(),
             name: name.to_owned(),
@@ -690,7 +735,8 @@ pub(crate) async fn prepare_sync_legacy(
     let mut versions = Vec::new();
     for name in names {
         let skill = legacy_load(config, library, name).await?;
-        copy_tree(&skill.path, &stage.path().join(name))?;
+        let mut total = 0;
+        copy_tree(&skill.path, &stage.path().join(name), config, &mut total)?;
         versions.push(SkillVersion {
             source: String::new(),
             name: name.clone(),
@@ -1034,6 +1080,22 @@ mod tests {
         assert!(
             validate_bundle_path(&bundle, &[dir.path().join("else")], "review", &limits()).is_err()
         );
+    }
+
+    #[test]
+    fn package_copy_enforces_limits_and_rejects_git_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("review");
+        make_skill(&source, "review");
+        std::fs::write(source.join("large.txt"), vec![b'x'; 2048]).unwrap();
+        let mut small = limits();
+        small.max_file_bytes = 1024;
+        assert!(copy_package(&source, &dir.path().join("staged"), &small).is_err());
+
+        let with_git = dir.path().join("with-git");
+        make_skill(&with_git, "with-git");
+        std::fs::create_dir(with_git.join(".git")).unwrap();
+        assert!(copy_package(&with_git, &dir.path().join("staged-git"), &limits()).is_err());
     }
 
     #[test]

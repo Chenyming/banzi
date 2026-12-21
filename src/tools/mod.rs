@@ -355,6 +355,11 @@ impl ToolService {
                         .find(|item| item.source == source && item.name == old_name)
                 })
                 .map(|item| json!({"commit":item.commit,"digest":item.digest}));
+            if kind != "create" && baseline.is_none() {
+                return Err(Error::InvalidState(
+                    "当前 Skill 没有同步基线，请先同步后再提交提议".into(),
+                ));
+            }
             let mut bundle_digest = None;
             if kind != "delete" {
                 let bundle =
@@ -374,7 +379,7 @@ impl ToolService {
                 }
                 let stage = tempfile::tempdir_in(&proposal_root)?;
                 let staged_bundle = stage.path().join("bundle");
-                crate::skills::copy_package(&source_path, &staged_bundle)?;
+                crate::skills::copy_package(&source_path, &staged_bundle, &config.global.skills)?;
                 let stage_root = stage.path().to_path_buf();
                 let digest = crate::skills::validate_bundle_path(
                     &staged_bundle,
@@ -383,7 +388,6 @@ impl ToolService {
                     &config.global.skills,
                 )?;
                 std::fs::rename(&staged_bundle, proposal_root.join(&id))?;
-                let _ = stage.keep();
                 bundle_digest = Some(digest);
             }
             let record = json!({"id":id,"kind":kind,"skill":skill,"target":format!("{source}/{target_name}"),"created_at":chrono::Utc::now().to_rfc3339(),"status":"pending","team":info.team,"member":info.member,"session":info.id,"baseline":baseline,"bundle_digest":bundle_digest});
