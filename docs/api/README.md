@@ -255,7 +255,7 @@ TaskTree 为 `{task:TaskInfo,board:BoardPlan,eligible_members:[string],approvals
 | `config/render` | `{text,changes}` | `{text,data?,error?}`；只生成预览，不写磁盘 |
 | `config/save` | `{file,previous,text,changes}` | 渲染后的文档和磁盘检查结果；只允许 `Identity::Me`，使用 `previous` 做乐观并发检查 |
 | `config/check` | `{}` | `{ok,errors}`；只检查磁盘文件 |
-| `config/models` | `{engine_name,auth_home?}` | `{supported,models}`；`engine_name` 必须是已保存且通过校验的引擎名称，模型查询有超时限制 |
+| `config/models` | `{engine_name,auth_home?}` | `{supported,models}`；服务端在配置目录锁内从磁盘读取并校验 `config.toml`，`engine_name` 必须是已保存且通过校验的引擎名称。`auth_home` 只能使用已保存配置中的认证目录，模型查询有超时限制 |
 | `daemon/reload` | `{}` | 用户通过本机或已认证 WebSocket 手动重载，返回 `{generation, ok, error, broken_teams:[{team,errors}], restart_required:[field]}`。全局失败沿用原配置代数 |
 | `daemon/restart` | `{drain?}` | `null`;仅本机,drain 默认false |
 | `mcp/message` | `{message:MCP帧}` | `{message:应答帧或null}`;仅已认证的转接会话 |

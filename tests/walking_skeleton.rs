@@ -169,6 +169,26 @@ async fn configuration_editor_methods_use_the_daemon_protocol() {
             .iter()
             .any(|model| model["id"] == "test-model")
     );
+
+    // 保存到磁盘但尚未重载时，模型查询也必须读取已保存的引擎配置。
+    let config_path = harness.dir.path().join("config/config.toml");
+    let mut saved_text = std::fs::read_to_string(&config_path).unwrap();
+    saved_text.push_str("\n[engines.saved]\nadapter = \"fake\"\n");
+    std::fs::write(config_path, saved_text).unwrap();
+    let saved_models: Value = client
+        .call(methods::CONFIG_MODELS, &json!({"engine_name":"saved"}))
+        .await
+        .unwrap();
+    assert_eq!(saved_models["supported"], true);
+    assert!(
+        client
+            .call::<_, Value>(
+                methods::CONFIG_MODELS,
+                &json!({"engine_name":"fake","auth_home":"/tmp/banzi-untrusted-auth"}),
+            )
+            .await
+            .is_err()
+    );
 }
 
 #[tokio::test]

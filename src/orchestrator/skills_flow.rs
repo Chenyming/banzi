@@ -665,25 +665,28 @@ impl Orchestrator {
         )?;
         {
             let _migration_lock = self.skill_migrations.lock().await;
-            let _config_lock = crate::config::editor::lock(&self.dirs)?;
-            let written = apply_migrations(&migrations)?;
-            if !migrations.is_empty() {
-                let outcome = match self.reload_config() {
-                    Ok(outcome) => outcome,
-                    Err(error) => {
+            tokio::task::block_in_place(|| -> Result<()> {
+                let _config_lock = crate::config::editor::lock(&self.dirs)?;
+                let written = apply_migrations(&migrations)?;
+                if !migrations.is_empty() {
+                    let outcome = match self.reload_config() {
+                        Ok(outcome) => outcome,
+                        Err(error) => {
+                            rollback_migrations(&written);
+                            let _ = self.reload_config();
+                            return Err(error);
+                        }
+                    };
+                    if !outcome.ok {
                         rollback_migrations(&written);
                         let _ = self.reload_config();
-                        return Err(error);
+                        return Err(Error::Config(
+                            outcome.error.unwrap_or_else(|| "配置重载失败".into()),
+                        ));
                     }
-                };
-                if !outcome.ok {
-                    rollback_migrations(&written);
-                    let _ = self.reload_config();
-                    return Err(Error::Config(
-                        outcome.error.unwrap_or_else(|| "配置重载失败".into()),
-                    ));
                 }
-            }
+                Ok(())
+            })?;
         }
         proposal_status(&mut proposal, "approved", reason);
         proposal["reviewed_by"] = json!(reviewer);
@@ -924,25 +927,30 @@ impl Orchestrator {
             ));
         }
         let migrations = data["migrations"].as_array().cloned().unwrap_or_default();
-        let _migration_lock = self.skill_migrations.lock().await;
-        let _config_lock = crate::config::editor::lock(&self.dirs)?;
-        let written = apply_migrations(&migrations)?;
-        if !migrations.is_empty() {
-            let outcome = match self.reload_config() {
-                Ok(outcome) => outcome,
-                Err(error) => {
-                    rollback_migrations(&written);
-                    let _ = self.reload_config();
-                    return Err(error);
+        {
+            let _migration_lock = self.skill_migrations.lock().await;
+            tokio::task::block_in_place(|| -> Result<()> {
+                let _config_lock = crate::config::editor::lock(&self.dirs)?;
+                let written = apply_migrations(&migrations)?;
+                if !migrations.is_empty() {
+                    let outcome = match self.reload_config() {
+                        Ok(outcome) => outcome,
+                        Err(error) => {
+                            rollback_migrations(&written);
+                            let _ = self.reload_config();
+                            return Err(error);
+                        }
+                    };
+                    if !outcome.ok {
+                        rollback_migrations(&written);
+                        let _ = self.reload_config();
+                        return Err(Error::Config(
+                            outcome.error.unwrap_or_else(|| "配置重载失败".into()),
+                        ));
+                    }
                 }
-            };
-            if !outcome.ok {
-                rollback_migrations(&written);
-                let _ = self.reload_config();
-                return Err(Error::Config(
-                    outcome.error.unwrap_or_else(|| "配置重载失败".into()),
-                ));
-            }
+                Ok(())
+            })?;
         }
         let was_approved = proposal["status"].as_str() == Some("approved");
         if !was_approved {

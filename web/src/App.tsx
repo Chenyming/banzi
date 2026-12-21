@@ -15,7 +15,7 @@ import { Brand, Login } from './pages/login'
 import { TaskPage, taskTabs } from './pages/task'
 import type { TaskTab } from './pages/task'
 import ConfigApp from './config/App'
-import type { ConfigTransport } from './config/App'
+import type { ConfigTransport, ReloadOutcome } from './config/App'
 
 type Page = 'board' | 'team' | 'task' | 'direct' | 'files' | 'memory' | 'config' | 'nav'
 interface Route { page: Page; id?: string; tab?: TaskTab; detail?: string }
@@ -231,6 +231,9 @@ function Workbench({ theme, setTheme }: { theme: Theme; setTheme: (theme: Theme)
   const configTransport = useMemo<ConfigTransport>(() => ({
     request<T>(operation: string, params: Record<string, unknown> = {}) {
       return rpc<T>(`config/${operation}`, params)
+    },
+    reload() {
+      return rpc<ReloadOutcome>('daemon/reload')
     },
   }), [])
 

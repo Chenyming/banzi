@@ -56,6 +56,14 @@ const THEMES = [
   { value: 'dark', label: 'One Dark' },
 ]
 
+function stableJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`
+  if (value && typeof value === 'object') {
+    return `{${Object.keys(value as Record<string, unknown>).sort().map((key) => `${JSON.stringify(key)}:${stableJson((value as Record<string, unknown>)[key])}`).join(',')}}`
+  }
+  return JSON.stringify(value)
+}
+
 function initialTheme(): Theme {
   try {
     const saved = localStorage.getItem('banzi.theme')
@@ -66,10 +74,11 @@ function initialTheme(): Theme {
   return 'system'
 }
 
-function useTheme() {
+function useTheme(enabled = true) {
   const [theme, setTheme] = useState<Theme>(initialTheme)
   const [resolved, setResolved] = useState<'light' | 'dark'>('dark')
   useEffect(() => {
+    if (!enabled) return
     const media = matchMedia('(prefers-color-scheme: dark)')
     const apply = () => {
       const mode = theme === 'system' ? (media.matches ? 'dark' : 'light') : theme
@@ -87,7 +96,7 @@ function useTheme() {
       /* 仅当前页生效。 */
     }
     return () => media.removeEventListener('change', apply)
-  }, [theme])
+  }, [enabled, theme])
   return { theme, setTheme, resolved }
 }
 
@@ -122,7 +131,7 @@ interface EditorDoc {
   dirty: boolean
 }
 
-interface ReloadOutcome {
+export interface ReloadOutcome {
   generation: number
   ok: boolean
   broken_teams: { team: string; errors: string[] }[]
@@ -139,6 +148,7 @@ function FileIcon({ kind }: { kind: FileKind }) {
 
 export interface ConfigTransport {
   request<T>(operation: string, params?: Record<string, unknown>): Promise<T>
+  reload(): Promise<ReloadOutcome>
 }
 
 interface ConfigAppProps {
@@ -148,8 +158,9 @@ interface ConfigAppProps {
 }
 
 export default function ConfigApp({ embedded = false, initialFile, transport }: ConfigAppProps = {}) {
-  const { theme, setTheme, resolved } = useTheme()
+  const { theme, setTheme, resolved } = useTheme(!embedded)
   const request = transport?.request ?? api
+  const reload = transport?.reload ?? (() => api<ReloadOutcome>('daemon/reload'))
   const configGeneration = useData((state) => state.configGeneration)
   const [showNav, setShowNav] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -184,7 +195,7 @@ export default function ConfigApp({ embedded = false, initialFile, transport }: 
       }
       const savedEngines = asRecord(globalSnapshot.engines)
       const savedEngine = engineName ? asRecord(savedEngines[engineName]) : {}
-      const saved = !!engineName && Object.keys(savedEngine).length > 0 && JSON.stringify(savedEngine) === JSON.stringify(engine)
+      const saved = !!engineName && !doc.dirty && Object.keys(savedEngine).length > 0 && stableJson(savedEngine) === stableJson(engine)
       const key = modelCacheKey(engine, authHome)
       if (embedded && !saved) {
         setModelCache((prev) => ({
@@ -238,7 +249,7 @@ export default function ConfigApp({ embedded = false, initialFile, transport }: 
           inFlightModels.current.delete(key)
         })
     },
-    [embedded, globalSnapshot, request],
+    [doc.dirty, embedded, globalSnapshot, request],
   )
 
   const [newOpen, setNewOpen] = useState(false)
@@ -482,7 +493,7 @@ export default function ConfigApp({ embedded = false, initialFile, transport }: 
   }
 
   async function reloadSaved() {
-    const result = await request<ReloadOutcome>('daemon/reload')
+    const result = await reload()
     setReloadOutcome(result)
     await loadIndex()
     if (result.ok) toast.success(`已重载配置 v${result.generation}`)
@@ -639,10 +650,10 @@ export default function ConfigApp({ embedded = false, initialFile, transport }: 
 
   return (
     <div className="config-workspace">
-      <div id="shell" className={`config-shell ${showNav ? 'show-nav' : ''}`}>
+      <div className={`config-shell ${showNav ? 'show-nav' : ''}`}>
         <aside id="file-nav" className="sidebar" aria-label="配置导航">
         <div className="sidebar-brand row spread">
-          <Brand />
+          {!embedded && <Brand />}
           <Button variant="outline" onClick={openNewModal} disabled={busy}>
             <Plus size={15} /> 新建
           </Button>
@@ -687,7 +698,7 @@ export default function ConfigApp({ embedded = false, initialFile, transport }: 
             <small className="muted">配置目录</small>
             <code id="directory">{catalog.directory}</code>
           </div>
-          <div className="theme-picker row">
+          {!embedded && <div className="theme-picker row">
             <Monitor size={15} aria-hidden />
             <Picker
               label="主题"
@@ -695,11 +706,11 @@ export default function ConfigApp({ embedded = false, initialFile, transport }: 
               options={THEMES}
               change={(v) => setTheme(v as Theme)}
             />
-          </div>
+          </div>}
         </footer>
       </aside>
 
-      <main className="stage">
+      <section className="stage">
         <div className="stage-toolbar row spread">
           <div className="row min-zero">
             <IconButton
@@ -760,7 +771,17 @@ export default function ConfigApp({ embedded = false, initialFile, transport }: 
             <div className="min-zero">
               <strong>{reloadOutcome.ok ? `已加载配置 v${reloadOutcome.generation}` : '配置重载失败'}</strong>
               {reloadOutcome.error && <p>{reloadOutcome.error}</p>}
-              {!!reloadOutcome.broken_teams.length && <p>有 {reloadOutcome.broken_teams.length} 个项目组配置需要修复。</p>}
+              {!!reloadOutcome.broken_teams.length && <div className="stack config-broken-teams">
+                <p>有 {reloadOutcome.broken_teams.length} 个项目组配置需要修复。</p>
+                <ul>
+                  {reloadOutcome.broken_teams.map((item) => (
+                    <li key={item.team}>
+                      <strong>{item.team}</strong>
+                      <ul>{item.errors.map((message, index) => <li key={`${item.team}-${index}`}>{message}</li>)}</ul>
+                    </li>
+                  ))}
+                </ul>
+              </div>}
               {!!reloadOutcome.restart_required?.length && <p>修改了 {reloadOutcome.restart_required.join('、')}，需要重启 daemon。</p>}
             </div>
           </div>
@@ -909,7 +930,7 @@ export default function ConfigApp({ embedded = false, initialFile, transport }: 
             )}
           </div>
         </div>
-      </main>
+      </section>
 
       {showNav && (
         <div className="mobile-nav-footer">

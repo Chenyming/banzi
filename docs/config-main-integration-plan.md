@@ -83,7 +83,7 @@ config/* RPC
 
 `config/save` 必须继续支持 `previous` 乐观并发检查。文件路径只能是 `config.toml`、`teams/*.toml`、`team-templates/*.toml` 和合法项目组目录下的任务模板。服务端不得信任浏览器传入的相对路径，也不得跟随配置目录中的符号链接。
 
-`config/models` 只接受已保存且通过校验的引擎名称，不接受未保存的完整 `EngineConfig`、`command` 或 `args`。服务端根据当前配置解析引擎，禁止通过远程请求临时启动任意 `external` 命令。模型查询必须设置显式超时，超时后回收适配器进程并返回可读错误。`auth_home` 只能引用允许的认证目录。
+`config/models` 只接受已保存且通过校验的引擎名称，不接受未保存的完整 `EngineConfig`、`command` 或 `args`。服务端在配置目录锁内从磁盘读取并校验 `config.toml` 后解析目标引擎，禁止通过远程请求临时启动任意 `external` 命令。模型查询必须设置显式超时，超时后回收适配器进程并返回可读错误。`auth_home` 只能引用已保存配置中的认证目录，不能直接信任客户端路径。
 
 ### 4.2 代码落点
 

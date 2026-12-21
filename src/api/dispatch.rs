@@ -6,8 +6,8 @@
 use super::methods as m;
 use super::types::*;
 use super::{Outgoing, PROTOCOL_VERSION};
-use crate::config::TeamEntry;
 use crate::config::watch::ConfigHandle;
+use crate::config::{AdapterKind, EngineConfig, GlobalConfig, TeamEntry};
 use crate::error::{Error, Result};
 use crate::host::Host;
 use crate::ids::{MemberId, SessionId, TeamId};
@@ -618,22 +618,25 @@ pub async fn dispatch(
                     "请先保存 config.toml 后再查询模型".into(),
                 ));
             }
-            let config = services.config.current();
-            let engine = config
-                .global
-                .engines
-                .get(&name)
-                .ok_or_else(|| {
-                    Error::InvalidParams(format!("未找到已保存的引擎 {name}，请先保存 config.toml"))
-                })?
-                .clone();
-            let auth_home = params
-                .auth_home
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(crate::paths::expand_tilde);
             let dirs = services.config.dirs();
+            let read_dirs = dirs.clone();
+            let requested_auth_home = params.auth_home;
+            let name_for_error = name.clone();
+            let (engine, auth_home) = tokio::task::spawn_blocking(move || {
+                let _config_lock = crate::config::editor::lock(&read_dirs)?;
+                let global: GlobalConfig = crate::config::read_toml(&read_dirs.global_config())?;
+                global.validate()?;
+                let engine = global.engines.get(&name).ok_or_else(|| {
+                    Error::InvalidParams(format!(
+                        "未找到已保存的引擎 {name_for_error}，请先保存 config.toml"
+                    ))
+                })?;
+                let auth_home =
+                    saved_model_auth_home(&global, &name, engine, requested_auth_home.as_deref())?;
+                Ok::<_, Error>((engine.clone(), auth_home))
+            })
+            .await
+            .map_err(anyhow::Error::from)??;
             let result = tokio::time::timeout(
                 std::time::Duration::from_secs(30),
                 crate::engine::query_models(&engine, Some(&dirs), auth_home),
@@ -655,6 +658,51 @@ pub async fn dispatch(
 
         m::MCP_MESSAGE => Err(Error::Denied("mcp/message 只给 banzi mcp 转接程序".into())),
         other => Err(Error::MethodNotFound(other.to_owned())),
+    }
+}
+
+fn saved_model_auth_home(
+    global: &GlobalConfig,
+    engine_name: &str,
+    engine: &EngineConfig,
+    requested: Option<&str>,
+) -> Result<Option<std::path::PathBuf>> {
+    let mut allowed = Vec::new();
+    match engine.adapter {
+        AdapterKind::CodexAppServer => {
+            allowed.push(crate::paths::expand_tilde(&global.auth.codex_home));
+        }
+        AdapterKind::ClaudeHeadless => {
+            allowed.push(crate::paths::expand_tilde(&global.auth.claude_home));
+        }
+        AdapterKind::Pi => {
+            for agent in global
+                .agents
+                .values()
+                .filter(|agent| agent.engine == engine_name)
+            {
+                if let Some(path) = agent.options.get("auth_home").and_then(Value::as_str) {
+                    allowed.push(crate::paths::expand_tilde(path));
+                }
+            }
+        }
+        AdapterKind::AgyHeadless | AdapterKind::External | AdapterKind::Fake => {}
+    }
+    allowed.sort();
+    allowed.dedup();
+    let requested = requested.map(str::trim).filter(|value| !value.is_empty());
+    match requested {
+        None => Ok(allowed.first().cloned()),
+        Some(value) => {
+            let path = crate::paths::expand_tilde(value);
+            if allowed.iter().any(|candidate| candidate == &path) {
+                Ok(Some(path))
+            } else {
+                Err(Error::InvalidParams(
+                    "auth_home 必须来自已保存配置中的认证目录".into(),
+                ))
+            }
+        }
     }
 }
 

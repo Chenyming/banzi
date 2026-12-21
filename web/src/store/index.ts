@@ -393,6 +393,7 @@ function notice(method: string, params: unknown) {
   if (method === 'daemon/config_changed') {
     const generation = (params as { generation?: unknown }).generation
     if (typeof generation === 'number') set({ configGeneration: generation })
+    void refreshTeams()
   } else if (method === 'attention/added' || method === 'attention/resolved') {
     const item = params as Attention & { cursor: number }
     const sub = subscriptions.get('attention')
