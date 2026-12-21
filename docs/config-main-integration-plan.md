@@ -79,9 +79,11 @@ config/* RPC
 | `config/render` | `{ text, changes }` | `{ text, data?, error? }` |
 | `config/save` | `{ file, previous, text, changes }` | 渲染后的文档和磁盘检查结果 |
 | `config/check` | `{}` | `{ ok, errors }` |
-| `config/models` | `{ engine, auth_home? }` | `{ supported, models }` |
+| `config/models` | `{ engine_name, auth_home? }` | `{ supported, models }` |
 
 `config/save` 必须继续支持 `previous` 乐观并发检查。文件路径只能是 `config.toml`、`teams/*.toml`、`team-templates/*.toml` 和合法项目组目录下的任务模板。服务端不得信任浏览器传入的相对路径，也不得跟随配置目录中的符号链接。
+
+`config/models` 只接受已保存且通过校验的引擎名称，不接受未保存的完整 `EngineConfig`、`command` 或 `args`。服务端根据当前配置解析引擎，禁止通过远程请求临时启动任意 `external` 命令。模型查询必须设置显式超时，超时后回收适配器进程并返回可读错误。`auth_home` 只能引用允许的认证目录。
 
 ### 4.2 代码落点
 
@@ -92,28 +94,29 @@ config/* RPC
 - `render(text, changes)`
 - `save(&Dirs, file, previous, text)`
 - `check(&Dirs)`
-- `models(&Dirs, engine, auth_home)` 继续通过现有 `engine::ModelQuery` 调用
+- 配置文件写入锁的获取和释放
 
-独立配置编辑器的 `execute()` 改为调用该模块。`api::dispatch` 只完成权限检查、参数解析和函数转发，不把文件校验或 TOML 修改逻辑写进 API 层。配置编辑器模块仍位于 `config` 层，符合当前模块依赖顺序。
+模型查询放在 `src/engine/`，由 `engine::query_models` 或同层模块通过已保存的引擎配置调用现有 `engine::ModelQuery`。独立配置编辑器和 `api::dispatch` 都调用该引擎层入口。`src/config/editor.rs` 只处理配置文件、TOML 和写入锁，不能依赖 `engine`，以符合 `script/check-layers.py` 的模块顺序。
 
-配置 RPC 仅允许 `Identity::Me`。本机 socket 和已认证 WebSocket 都属于用户操作，agent 身份仍只能调用 `mcp/message`。保存沿用现有目录锁、临时文件 `sync_all`、原子 `persist` 和冲突错误语义。
+配置 RPC 仅允许 `Identity::Me`。本机 socket 和已认证 WebSocket 都属于用户操作，agent 身份仍只能调用 `mcp/message`。`config/save` 与 Skill 迁移共用配置目录文件锁，保存沿用临时文件 `sync_all`、原子 `persist` 和冲突错误语义。
 
 ### 4.3 协议版本和通知
 
 当前协议采用严格版本匹配。新增 `config/*` 方法后应提升 `api::PROTOCOL_VERSION`，同步更新 `docs/api/README.md`、CLI 方法表和前端握手版本。
 
-建议增加 `daemon/config_changed` 通知，载荷直接复用 `ReloadOutcome`。这样同一设备的多个标签页能够在另一标签页重载后刷新配置代数和项目组列表。当前请求的响应仍是权威结果，通知只负责刷新界面。通知不需要新的持久游标，断线重连后通过 `config/index` 和 `teams/list` 全量读取即可。
+建议增加 `daemon/config_changed` 通知，载荷直接复用 `ReloadOutcome`。`reload_config()` 完成快照发布后立即产生该通知，表示 daemon 已替换配置快照。随后异步执行 `initialize_memory()`，其失败单独记录并返回诊断，不改变已发布快照的通知语义。这样同一设备的多个标签页能够在另一标签页重载后刷新配置代数和项目组列表。当前请求的响应仍是权威结果，通知只负责刷新界面。通知不需要新的持久游标，断线重连后通过 `config/index` 和 `teams/list` 全量读取即可。
 
 ## 5. 热加载语义
 
 重载继续复用已有 `Orchestrator::reload_config()`，不另起一套加载器。
 
-1. 取得 `reloading` 互斥锁，防止 CLI、多个浏览器标签页和自动操作并发重载。
+1. daemon 启动并完成实际绑定时，在 `ConfigHandle` 或 `Orchestrator` 中记录 `boot_gateway`，包含实际生效的 `listen` 和 `socket`。同时取得 `reloading` 互斥锁，防止 CLI、多个浏览器标签页和自动操作并发重载。
 2. 通过 `workspace::managed::load` 读取全局配置、项目组、模板和规则正文。
 3. 全局配置失败时保留上一代快照，返回 `ok = false` 和错误文本。
 4. 单个项目组校验失败时，新快照保留该项目组的 `Broken` 状态，其他项目组继续使用新配置。
-5. 成功替换快照后递增 generation，刷新通知配置，写入 `config_changed` 业务事件并广播通知。
-6. 初始化记忆配置的流程继续由 `daemon/reload` 在成功后调用。
+5. 成功替换快照后递增 generation，并将新配置的 `gateway.listen`、`gateway.socket` 与 `boot_gateway` 比较。`ReloadOutcome` 增加 `restart_required: Vec<String>`，固定记录需要重启的字段，即使后续重载只修改成员描述也继续返回该提示。
+6. 写入 `config_changed` 业务事件并广播通知。通知表示快照已经发布，不等待后续记忆初始化。
+7. 初始化记忆配置的流程继续由 `daemon/reload` 在成功后调用，失败结果单独记录。
 
 生效边界保持现有设计。
 
@@ -135,6 +138,9 @@ config/* RPC
 - 保存后先检查当前文件，再按用户动作决定是否重载。跨文件引用错误不得覆盖当前有效快照。
 - 热加载失败时不能回滚磁盘文件。运行时继续使用上一代有效快照，并在页面显示修复入口。
 - 配置目录、规则文件和模型查询返回的路径信息沿用当前已认证 Web 设备的访问边界。
+- 配置文件写入使用 `config` 层导出的跨进程目录文件锁，Skill 迁移和 `config/save` 必须取得同一把锁。
+- `config/index`、`config/read`、`config/save`、`config/check` 的同步文件操作在 `api::dispatch` 中通过 `tokio::task::spawn_blocking` 执行。
+- 允许远程已认证 `Identity::Me` 保存配置意味着该设备被信任修改命令、Hook 和引擎启动配置。若部署不接受这一信任边界，应将 `config/save` 和相关模型查询限制为本机连接。
 
 ## 7. 分阶段实施
 
@@ -142,7 +148,7 @@ config/* RPC
 
 1. 新建 `src/config/editor.rs`，迁移文件索引、文档渲染、保存和检查逻辑。
 2. 让 `banzi config` 改用共享模块，保持现有独立编辑器行为不变。
-3. 增加 `config/index`、`config/read`、`config/render`、`config/save`、`config/check`、`config/models`。
+3. 增加 `config/index`、`config/schema`、`config/read`、`config/render`、`config/save`、`config/check`、`config/models`。
 4. 增加路径穿越、符号链接、并发保存和原子写入测试。
 5. 更新协议文档并提升协议版本。
 
@@ -170,6 +176,8 @@ config/* RPC
 - 全局 TOML 错误时 generation 不变，daemon 继续服务旧配置。
 - 单个项目组错误时 generation 递增，错误项目组标记为 broken，其他项目组仍可查询。
 - `gateway.listen` 修改后重载结果明确提示需要重启。
+- daemon 启动后修改 `gateway.listen`，再次只修改成员描述并重载，结果仍保留 `restart_required`。
+- 远程请求不能通过 `config/models` 启动未保存的任意 `external` 命令，模型查询超时后适配器进程被回收。
 
 ### Web 单测和端到端测试
 
