@@ -7,7 +7,7 @@ use crate::ids::{MemberId, TeamId};
 use crate::skills;
 use crate::store::events::{BusinessEvent, EventKind};
 use crate::workspace::git;
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -315,7 +315,7 @@ async fn commit_source(
         skills::copy_package(bundle, &staged, limits)?;
         skills::validate_bundle_path(
             &staged,
-            std::slice::from_ref(&source_root),
+            std::slice::from_ref(&root.to_path_buf()),
             target_name,
             limits,
         )?;
@@ -455,18 +455,26 @@ impl Orchestrator {
         Ok(())
     }
 
-    fn pending_skill_intents(
-        &self,
-        team: &TeamId,
-        member: &MemberId,
-        proposal: &str,
-    ) -> Result<Vec<(i64, Value)>> {
+    fn skill_intent_data(&self, intent: i64) -> Result<Option<Value>> {
+        self.store
+            .conn()
+            .query_row(
+                "SELECT data FROM intents WHERE id=? AND kind='skill_publish'",
+                [intent],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+            .map(|data| serde_json::from_str(&data).map_err(Error::from))
+            .transpose()
+    }
+
+    fn pending_skill_intents_for_source(&self, source: &str) -> Result<Vec<(i64, Value)>> {
         self.store
             .conn()
             .prepare(
-                "SELECT id,data FROM intents WHERE kind='skill_publish' AND json_extract(data,'$.team')=? AND json_extract(data,'$.member')=? AND json_extract(data,'$.proposal')=? ORDER BY id",
+                "SELECT id,data FROM intents WHERE kind='skill_publish' AND json_extract(data,'$.source')=? ORDER BY id",
             )?
-            .query_map(params![team.as_str(), member.as_str(), proposal], |row| {
+            .query_map([source], |row| {
                 let id = row.get::<_, i64>(0)?;
                 let data = row.get::<_, String>(1)?;
                 let data = serde_json::from_str(&data).map_err(|error| {
@@ -553,8 +561,19 @@ impl Orchestrator {
         Self::require_me(&caller)?;
         let (initial, _) = read_proposal(&self.dirs, team, member, id)?;
         validate_proposal_context(&initial, team, member)?;
-        for (intent, data) in self.pending_skill_intents(team, member, id)? {
-            self.reconcile_skill_publish_intent(intent, &data).await?;
+        let initial_skill = proposal_field(&initial, "skill")?.to_owned();
+        let (source_name, _) = skills::parse_skill_ref(&initial_skill)?;
+        let source_name = source_name.to_owned();
+        let config = self.config.current();
+        let source = config
+            .global
+            .skill_sources
+            .get(&source_name)
+            .ok_or_else(|| Error::Config(format!("不存在的 Skill 来源 {source_name}")))?;
+        let _source_lock = skills::lock_source(source).await;
+        for (intent, _) in self.pending_skill_intents_for_source(&source_name)? {
+            self.reconcile_skill_publish_intent_locked(intent, &source_name, source)
+                .await?;
         }
         let (mut proposal, _) = read_proposal(&self.dirs, team, member, id)?;
         validate_proposal_context(&proposal, team, member)?;
@@ -581,15 +600,8 @@ impl Orchestrator {
         }
         let config = self.config.current();
         let skill = proposal_field(&proposal, "skill")?.to_owned();
-        let (source_name, old_name) = skills::parse_skill_ref(&skill)?;
-        let source_name = source_name.to_owned();
+        let (_, old_name) = skills::parse_skill_ref(&skill)?;
         let old_name = old_name.to_owned();
-        let source = config
-            .global
-            .skill_sources
-            .get(&source_name)
-            .ok_or_else(|| Error::Config(format!("不存在的 Skill 来源 {source_name}")))?;
-        let _source_lock = skills::lock_source(source).await;
         let (fresh, fresh_bundle) = read_proposal(&self.dirs, team, member, id)?;
         validate_proposal_context(&fresh, team, member)?;
         if fresh["status"].as_str() != Some("pending") {
@@ -617,6 +629,9 @@ impl Orchestrator {
             "old_name": old_name,
             "target": target,
             "migrations": migrations,
+            "reviewed_by": reviewer,
+            "reason": reason,
+            "push": push,
             "phase": "prepared"
         });
         let intent = self.intent("skill_publish", intent_data.clone())?;
@@ -793,7 +808,11 @@ impl Orchestrator {
         Ok(json!({"pushed":true,"commit":proposal["commit"]}))
     }
 
-    async fn recover_prepared_skill_intent(&self, data: &Value) -> Result<Option<String>> {
+    async fn recover_prepared_skill_intent_locked(
+        &self,
+        data: &Value,
+        source: &SkillSourceConfig,
+    ) -> Result<Option<String>> {
         let team = TeamId::from(proposal_field(data, "team")?);
         let member = MemberId::from(proposal_field(data, "member")?);
         let id = proposal_field(data, "proposal")?;
@@ -801,12 +820,6 @@ impl Orchestrator {
         validate_proposal_context(&proposal, &team, &member)?;
         let source_name = proposal_field(data, "source")?;
         let config = self.config.current();
-        let source = config
-            .global
-            .skill_sources
-            .get(source_name)
-            .ok_or_else(|| Error::Config(format!("不存在的 Skill 来源 {source_name}")))?;
-        let _source_lock = skills::lock_source(source).await;
         let checkout = self.dirs.skill_source(source_name);
         if !git::is_clean(&checkout).await? {
             return Err(Error::InvalidState(
@@ -845,11 +858,40 @@ impl Orchestrator {
     pub(super) async fn reconcile_skill_publish_intent(
         &self,
         intent: i64,
-        data: &Value,
+        _data: &Value,
     ) -> Result<()> {
-        let mut data = data.clone();
+        let Some(data) = self.skill_intent_data(intent)? else {
+            return Ok(());
+        };
+        let source_name = proposal_field(&data, "source")?.to_owned();
+        let config = self.config.current();
+        let source = config
+            .global
+            .skill_sources
+            .get(&source_name)
+            .ok_or_else(|| Error::Config(format!("不存在的 Skill 来源 {source_name}")))?;
+        let _source_lock = skills::lock_source(source).await;
+        self.reconcile_skill_publish_intent_locked(intent, &source_name, source)
+            .await
+    }
+
+    async fn reconcile_skill_publish_intent_locked(
+        &self,
+        intent: i64,
+        source_name: &str,
+        source: &SkillSourceConfig,
+    ) -> Result<()> {
+        let Some(mut data) = self.skill_intent_data(intent)? else {
+            return Ok(());
+        };
+        if proposal_field(&data, "source")? != source_name {
+            return Err(Error::InvalidState("Skill 发布意图来源与锁不一致".into()));
+        }
         if data["phase"].as_str() == Some("prepared") {
-            let Some(commit) = self.recover_prepared_skill_intent(&data).await? else {
+            let Some(commit) = self
+                .recover_prepared_skill_intent_locked(&data, source)
+                .await?
+            else {
                 self.intent_done(intent)?;
                 return Ok(());
             };
@@ -859,6 +901,10 @@ impl Orchestrator {
                 "UPDATE intents SET data=? WHERE id=?",
                 params![data.to_string(), intent],
             )?;
+            let Some(updated) = self.skill_intent_data(intent)? else {
+                return Ok(());
+            };
+            data = updated;
         }
         if data["phase"].as_str() != Some("source_committed") {
             return Err(Error::InvalidState("Skill 发布意图阶段无效".into()));
@@ -868,14 +914,6 @@ impl Orchestrator {
         let id = proposal_field(&data, "proposal")?;
         let (mut proposal, _) = read_proposal(&self.dirs, &team, &member, id)?;
         validate_proposal_context(&proposal, &team, &member)?;
-        let source_name = proposal_field(&data, "source")?;
-        let config = self.config.current();
-        let source = config
-            .global
-            .skill_sources
-            .get(source_name)
-            .ok_or_else(|| Error::Config(format!("不存在的 Skill 来源 {source_name}")))?;
-        let _source_lock = skills::lock_source(source).await;
         let checkout = self.dirs.skill_source(source_name);
         let current_commit = git::run_ok(&checkout, &["rev-parse", "HEAD"])
             .await?
@@ -908,12 +946,40 @@ impl Orchestrator {
                 ));
             }
         }
-        proposal_status(&mut proposal, "approved", None);
-        proposal["commit"] = data["commit"].clone();
-        proposal["pushed"] = json!(false);
+        let was_approved = proposal["status"].as_str() == Some("approved");
+        if !was_approved {
+            proposal_status(&mut proposal, "approved", data["reason"].as_str());
+            if let Some(reviewed_by) = data["reviewed_by"].as_str() {
+                proposal["reviewed_by"] = json!(reviewed_by);
+            }
+            proposal["commit"] = data["commit"].clone();
+            proposal["pushed"] = json!(false);
+        } else {
+            if proposal["commit"].as_str().is_none() {
+                proposal["commit"] = data["commit"].clone();
+            }
+            if !proposal["pushed"].is_boolean() {
+                proposal["pushed"] = json!(false);
+            }
+        }
         let path = proposal_paths(&self.dirs, &team, &member, id)?.0;
         atomic_json(&path, &proposal)?;
-        self.intent_done(intent)
+        let mut event = BusinessEvent::new(
+            EventKind::SkillProposalDecided,
+            crate::store::events::Actor::System,
+        );
+        event.team = Some(team);
+        event.data = json!({
+            "proposal": id,
+            "accept": true,
+            "commit": proposal["commit"],
+            "pushed": proposal["pushed"],
+            "recovered": true
+        });
+        self.mutate(event, |tx| {
+            tx.execute("DELETE FROM intents WHERE id=?", [intent])?;
+            Ok(())
+        })
     }
 }
 
@@ -984,5 +1050,91 @@ preload = ["common/old"]
         ];
         assert!(apply_migrations(&changes).is_err());
         assert_eq!(std::fs::read_to_string(&first).unwrap(), first_before);
+    }
+
+    #[tokio::test]
+    async fn commit_source_accepts_staged_bundle_outside_source_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let remote = dir.path().join("remote");
+        std::fs::create_dir_all(&remote).unwrap();
+        std::fs::write(remote.join("README"), "source").unwrap();
+
+        async fn git(cwd: &Path, args: &[&str]) {
+            let output = tokio::process::Command::new("git")
+                .current_dir(cwd)
+                .args(args)
+                .output()
+                .await
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "git {} failed: {}",
+                args.join(" "),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+
+        git(&remote, &["init", "-b", "main"]).await;
+        git(&remote, &["config", "user.email", "banzi@example.invalid"]).await;
+        git(&remote, &["config", "user.name", "banzi-test"]).await;
+        git(&remote, &["add", "."]).await;
+        git(&remote, &["commit", "-m", "initial"]).await;
+
+        let checkout = dir.path().join("checkout");
+        let checkout_parent = checkout.parent().unwrap();
+        std::fs::create_dir_all(checkout_parent).unwrap();
+        let clone_output = tokio::process::Command::new("git")
+            .args([
+                "clone",
+                "--branch",
+                "main",
+                &remote.to_string_lossy(),
+                &checkout.to_string_lossy(),
+            ])
+            .output()
+            .await
+            .unwrap();
+        assert!(clone_output.status.success());
+
+        let proposal_root = dir.path().join("proposals/member");
+        let bundle = proposal_root.join("input/review");
+        std::fs::create_dir_all(&bundle).unwrap();
+        std::fs::write(
+            bundle.join("SKILL.md"),
+            "---\nname: review\ndescription: demo\n---\nbody",
+        )
+        .unwrap();
+        let proposal = json!({
+            "id": "p_test",
+            "kind": "create",
+            "skill": "common/review",
+            "target": "common/review"
+        });
+        let source = SkillSourceConfig {
+            url: remote.to_string_lossy().into_owned(),
+            branch: "main".into(),
+            root: "skills".into(),
+        };
+
+        let commit = commit_source(
+            &source,
+            &checkout,
+            &proposal_root,
+            &proposal,
+            &bundle,
+            &crate::config::SkillsConfig::default(),
+        )
+        .await
+        .unwrap();
+        assert!(!commit.is_empty());
+        assert!(checkout.join("skills/review/SKILL.md").is_file());
+        assert!(
+            git::run(&checkout, &["status", "--porcelain"])
+                .await
+                .unwrap()
+                .stdout
+                .trim()
+                .is_empty()
+        );
     }
 }
