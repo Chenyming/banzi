@@ -253,17 +253,17 @@ impl ToolService {
                 if !selected_skills.iter().any(|selected| selected == skill) {
                     return Err(Error::Denied("只能读取当前岗位已暴露的 Skill".into()));
                 }
-                let loaded = crate::skills::private_preload(
+                let relative = arguments["path"].as_str().unwrap_or("SKILL.md");
+                let (relative, loaded) = crate::skills::read_resource(
                     &self
                         .orchestrator
                         .dirs
                         .member_skills(&info.team, &info.member),
-                    &[skill.to_owned()],
-                )?
-                .pop()
-                .ok_or_else(|| Error::NotFound(skill.into()))?;
+                    skill,
+                    relative,
+                )?;
                 return Ok(
-                    json!({"skill":skill,"content":loaded.content,"digest":loaded.digest,"commit":loaded.commit}),
+                    json!({"skill":skill,"path":relative,"content":loaded.content,"digest":loaded.digest,"commit":loaded.commit}),
                 );
             }
             if name == c::SKILL_PROPOSALS {
@@ -276,9 +276,15 @@ impl ToolService {
                     for entry in entries {
                         let entry = entry?;
                         if entry.path().extension().is_some_and(|ext| ext == "json") {
-                            result.push(serde_json::from_slice::<Value>(&std::fs::read(
-                                entry.path(),
-                            )?)?);
+                            match std::fs::read(entry.path())
+                                .ok()
+                                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+                            {
+                                Some(record) => result.push(record),
+                                None => {
+                                    tracing::warn!(path = %entry.path().display(), "跳过损坏的 Skill 提议记录")
+                                }
+                            }
                         }
                     }
                 }
@@ -328,27 +334,67 @@ impl ToolService {
                 .dirs
                 .skill_proposals(&info.team, &info.member);
             std::fs::create_dir_all(&proposal_root)?;
-            let id = format!(
-                "p_{}",
-                chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
-            );
+            let mut id;
+            loop {
+                id = format!("p_{}", crate::store::devices::random_token()?);
+                if !proposal_root.join(&id).exists()
+                    && !proposal_root.join(format!("{id}.json")).exists()
+                {
+                    break;
+                }
+            }
+            let skill_root = self
+                .orchestrator
+                .dirs
+                .member_skills(&info.team, &info.member);
+            let baseline = crate::skills::read_manifest(&skill_root)?
+                .and_then(|manifest| {
+                    manifest
+                        .skills
+                        .into_iter()
+                        .find(|item| item.source == source && item.name == old_name)
+                })
+                .map(|item| json!({"commit":item.commit,"digest":item.digest}));
+            let mut bundle_digest = None;
             if kind != "delete" {
                 let bundle =
                     bundle.ok_or_else(|| Error::InvalidParams("提议缺少 bundle_path".into()))?;
                 let source_path = std::path::PathBuf::from(bundle);
-                crate::skills::validate_bundle_path(
-                    &source_path,
-                    std::slice::from_ref(&info.cwd),
+                let source_path = if source_path.is_relative() {
+                    info.cwd.join(source_path)
+                } else {
+                    source_path
+                };
+                let source_path = source_path.canonicalize().map_err(|error| {
+                    Error::InvalidParams(format!("技能 bundle_path 无法读取: {error}"))
+                })?;
+                let workdir = info.cwd.canonicalize()?;
+                if !source_path.starts_with(&workdir) {
+                    return Err(Error::Denied("技能 bundle_path 不在当前工作区内".into()));
+                }
+                let stage = tempfile::tempdir_in(&proposal_root)?;
+                let staged_bundle = stage.path().join("bundle");
+                crate::skills::copy_package(&source_path, &staged_bundle)?;
+                let stage_root = stage.path().to_path_buf();
+                let digest = crate::skills::validate_bundle_path(
+                    &staged_bundle,
+                    std::slice::from_ref(&stage_root),
                     target_name,
                     &config.global.skills,
                 )?;
-                crate::skills::copy_package(&source_path, &proposal_root.join(&id))?;
+                std::fs::rename(&staged_bundle, proposal_root.join(&id))?;
+                let _ = stage.keep();
+                bundle_digest = Some(digest);
             }
-            let record = json!({"id":id,"kind":kind,"skill":skill,"target":format!("{source}/{target_name}"),"created_at":chrono::Utc::now().to_rfc3339(),"status":"pending"});
-            std::fs::write(
-                proposal_root.join(format!("{id}.json")),
-                serde_json::to_vec_pretty(&record)?,
-            )?;
+            let record = json!({"id":id,"kind":kind,"skill":skill,"target":format!("{source}/{target_name}"),"created_at":chrono::Utc::now().to_rfc3339(),"status":"pending","team":info.team,"member":info.member,"session":info.id,"baseline":baseline,"bundle_digest":bundle_digest});
+            let record_path = proposal_root.join(format!("{id}.json"));
+            let mut record_file = tempfile::NamedTempFile::new_in(&proposal_root)?;
+            use std::io::Write;
+            record_file.write_all(&serde_json::to_vec_pretty(&record)?)?;
+            record_file.as_file().sync_all()?;
+            record_file
+                .persist_noclobber(record_path)
+                .map_err(|error| error.error)?;
             return Ok(record);
         }
         if matches!(

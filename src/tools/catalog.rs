@@ -74,9 +74,9 @@ fn skill_read_tool() -> ToolSpec {
     ToolSpec {
         name: SKILL_READ.into(),
         description:
-            "读取当前岗位已暴露 Skill 的 SKILL.md。只能读取位置 skills 清单中的完整 source/name。"
+            "读取当前岗位已暴露 Skill 的正文或包内资源。只能读取位置 skills 清单中的完整 source/name，path 是包内相对路径。"
                 .into(),
-        input_schema: json!({"type":"object","properties":{"skill":{"type":"string"}},"required":["skill"],"additionalProperties":false}),
+        input_schema: json!({"type":"object","properties":{"skill":{"type":"string"},"path":{"type":"string"}},"required":["skill"],"additionalProperties":false}),
     }
 }
 fn skill_propose_tool() -> ToolSpec {

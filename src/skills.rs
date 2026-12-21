@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LoadedSkill {
@@ -238,11 +239,11 @@ pub fn validate_bundle_path(
         return Err(Error::Denied("技能 bundle_path 不在允许的工作区内".into()));
     }
     let digest = validate_package(&bundle, expected_name, limits)?;
-    scan_secrets(&bundle)?;
+    scan_package_secrets(&bundle)?;
     Ok(digest)
 }
 
-fn scan_secrets(root: &Path) -> Result<()> {
+fn scan_package_secrets(root: &Path) -> Result<()> {
     fn walk(dir: &Path) -> Result<()> {
         for entry in std::fs::read_dir(dir)? {
             let entry = entry?;
@@ -263,21 +264,80 @@ fn scan_secrets(root: &Path) -> Result<()> {
                     entry.path().display()
                 ))
             })?;
+            let findings = crate::records::trace::scan_secrets(&text);
             let upper = text.to_ascii_uppercase();
-            if upper.contains("BEGIN PRIVATE KEY")
+            if !findings.is_empty()
                 || upper.contains("AWS_SECRET_ACCESS_KEY")
                 || upper.contains("API_KEY=")
                 || upper.contains("API-KEY:")
             {
                 return Err(Error::Denied(format!(
-                    "技能文件 {} 命中疑似密钥",
-                    entry.path().display()
+                    "技能文件 {} 命中疑似密钥: {}",
+                    entry.path().display(),
+                    findings.join(", ")
                 )));
             }
         }
         Ok(())
     }
     walk(root)
+}
+
+static SOURCE_LOCKS: OnceLock<Mutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>> =
+    OnceLock::new();
+
+fn source_lock(source: &SkillSourceConfig) -> Arc<tokio::sync::Mutex<()>> {
+    let locks = SOURCE_LOCKS.get_or_init(|| Mutex::new(BTreeMap::new()));
+    let key = format!("{}\n{}", source.url, source.branch);
+    let mut locks = locks
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    locks
+        .entry(key)
+        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+        .clone()
+}
+
+pub fn validate_selection(
+    global: &GlobalConfig,
+    team: &TeamConfig,
+    member: &str,
+    selected: &[String],
+) -> Result<()> {
+    let (allowed, is_legacy) = if member == "superagent" {
+        (
+            &team.superagent.skill_sources,
+            global.skill_sources.is_empty(),
+        )
+    } else {
+        let member = team
+            .member(member)
+            .ok_or_else(|| Error::NotFound(member.into()))?;
+        (&member.skill_sources, global.skill_sources.is_empty())
+    };
+    let mut names = BTreeSet::new();
+    for value in selected {
+        if is_legacy {
+            if !valid_skill_name(value) {
+                return Err(Error::InvalidParams(format!("无效技能名 {value}")));
+            }
+            if !names.insert(value.as_str()) {
+                return Err(Error::InvalidParams(format!("Skill 名称重复: {value}")));
+            }
+            continue;
+        }
+        let (source, name) = parse_skill_ref(value)?;
+        if !global.skill_sources.contains_key(source) {
+            return Err(Error::Config(format!("不存在的 Skill 来源 {source}")));
+        }
+        if !allowed.iter().any(|item| item == source) {
+            return Err(Error::Denied(format!("Skill 来源 {source} 未授权")));
+        }
+        if !names.insert(name) {
+            return Err(Error::InvalidParams(format!("Skill 名称重复: {name}")));
+        }
+    }
+    Ok(())
 }
 
 fn copy_tree(source: &Path, target: &Path) -> Result<()> {
@@ -359,6 +419,45 @@ pub fn private_preload(root: &Path, names: &[String]) -> Result<Vec<LoadedSkill>
         .collect()
 }
 
+pub fn read_resource(
+    root: &Path,
+    skill_ref: &str,
+    relative: &str,
+) -> Result<(String, LoadedSkill)> {
+    let (source, name) = parse_skill_ref(skill_ref)?;
+    let version = read_manifest(root)?
+        .ok_or_else(|| Error::Config("成员技能 manifest 不存在".into()))?
+        .skills
+        .into_iter()
+        .find(|item| item.source == source && item.name == name)
+        .ok_or_else(|| Error::NotFound(skill_ref.into()))?;
+    let relative_path = Path::new(relative);
+    validate_relative(relative_path)?;
+    let base = root.canonicalize()?.join("current").join(name);
+    let path = base.join(relative_path);
+    let raw_metadata = std::fs::symlink_metadata(&path)?;
+    if !raw_metadata.is_file() {
+        return Err(Error::InvalidParams("Skill 资源必须是普通文件".into()));
+    }
+    let base = base.canonicalize()?;
+    let canonical = path.canonicalize()?;
+    if !canonical.starts_with(&base) {
+        return Err(Error::Denied("Skill 资源路径越界".into()));
+    }
+    let content = std::fs::read_to_string(&canonical)
+        .map_err(|e| Error::Config(format!("Skill 资源不是 UTF-8 文本: {e}")))?;
+    Ok((
+        relative.to_owned(),
+        LoadedSkill {
+            name: skill_ref.to_owned(),
+            content,
+            path: base,
+            digest: version.digest,
+            commit: version.commit,
+        },
+    ))
+}
+
 async fn git(cwd: &Path, args: &[&str]) -> Result<String> {
     let output = tokio::process::Command::new("git")
         .current_dir(cwd)
@@ -376,6 +475,8 @@ async fn git(cwd: &Path, args: &[&str]) -> Result<String> {
 }
 
 pub async fn ensure_source(source: &SkillSourceConfig, checkout: &Path) -> Result<String> {
+    let lock = source_lock(source);
+    let _source_guard = lock.lock().await;
     if !checkout.join(".git").exists() {
         if let Some(parent) = checkout.parent() {
             std::fs::create_dir_all(parent)?;
@@ -407,25 +508,36 @@ pub async fn ensure_source(source: &SkillSourceConfig, checkout: &Path) -> Resul
     if !git(checkout, &["status", "--porcelain"]).await?.is_empty() {
         return Err(Error::InvalidState("Skill 来源工作树有未提交修改".into()));
     }
+    let origin = git(checkout, &["config", "--get", "remote.origin.url"]).await?;
+    if origin != source.url {
+        return Err(Error::InvalidState(format!(
+            "Skill 来源 origin 已变更，配置为 {}，实际为 {}",
+            source.url, origin
+        )));
+    }
     // 只有工作树干净时才刷新，避免覆盖用户在内部 checkout 中留下的草稿。
     let fetched = tokio::process::Command::new("git")
         .current_dir(checkout)
         .args(["fetch", "--quiet", "origin", &source.branch])
         .output()
         .await?;
-    if fetched.status.success() {
-        let ff = tokio::process::Command::new("git")
-            .current_dir(checkout)
-            .args(["merge", "--ff-only", &format!("origin/{}", source.branch)])
-            .output()
-            .await?;
-        if !ff.status.success() {
-            return Err(Error::InvalidState(format!(
-                "Skill 来源无法快进到 {}: {}",
-                source.branch,
-                String::from_utf8_lossy(&ff.stderr)
-            )));
-        }
+    if !fetched.status.success() {
+        return Err(Error::Config(format!(
+            "刷新 Skill 来源失败: {}",
+            String::from_utf8_lossy(&fetched.stderr)
+        )));
+    }
+    let ff = tokio::process::Command::new("git")
+        .current_dir(checkout)
+        .args(["merge", "--ff-only", &format!("origin/{}", source.branch)])
+        .output()
+        .await?;
+    if !ff.status.success() {
+        return Err(Error::InvalidState(format!(
+            "Skill 来源无法快进到 {}: {}",
+            source.branch,
+            String::from_utf8_lossy(&ff.stderr)
+        )));
     }
     git(checkout, &["rev-parse", "HEAD"]).await
 }
@@ -433,6 +545,7 @@ pub async fn ensure_source(source: &SkillSourceConfig, checkout: &Path) -> Resul
 fn selected_from_sources(
     sources: &BTreeMap<String, SkillSourceConfig>,
     source_roots: &BTreeMap<String, PathBuf>,
+    source_commits: &BTreeMap<String, String>,
     refs: &[String],
     limits: &SkillsConfig,
 ) -> Result<Vec<LoadedSkill>> {
@@ -448,8 +561,7 @@ fn selected_from_sources(
             .join(&source_cfg.root)
             .join(name);
         let digest = validate_package(&root, name, limits)?;
-        let commit =
-            std::fs::read_to_string(source_roots[source].join(".git/HEAD")).unwrap_or_default();
+        let commit = source_commits.get(source).cloned().unwrap_or_default();
         result.push(LoadedSkill {
             name: full.clone(),
             content: std::fs::read_to_string(root.join("SKILL.md"))?,
@@ -469,6 +581,7 @@ pub(crate) async fn prepare_sync_from_sources(
     limits: &SkillsConfig,
 ) -> Result<PreparedSkills> {
     let mut roots = BTreeMap::new();
+    let mut commits = BTreeMap::new();
     for source_name in refs
         .iter()
         .map(|r| parse_skill_ref(r).map(|x| x.0.to_owned()))
@@ -479,10 +592,10 @@ pub(crate) async fn prepare_sync_from_sources(
             .ok_or_else(|| Error::Config(format!("不存在的 Skill 来源 {source_name}")))?;
         let checkout = source_base.join(&source_name);
         let commit = ensure_source(cfg, &checkout).await?;
+        commits.insert(source_name.clone(), commit);
         roots.insert(source_name, checkout);
-        let _ = commit;
     }
-    let loaded = selected_from_sources(sources, &roots, refs, limits)?;
+    let loaded = selected_from_sources(sources, &roots, &commits, refs, limits)?;
     std::fs::create_dir_all(root)?;
     let stage = tempfile::Builder::new()
         .prefix("version-")
@@ -495,11 +608,7 @@ pub(crate) async fn prepare_sync_from_sources(
             source: skill.name.split('/').next().unwrap().to_owned(),
             name: name.to_owned(),
             digest: skill.digest,
-            commit: git(
-                &roots[skill.name.split('/').next().unwrap()],
-                &["rev-parse", "HEAD"],
-            )
-            .await?,
+            commit: skill.commit,
         });
     }
     let manifest = Manifest {
@@ -705,9 +814,24 @@ pub fn catalog_from_sources(
             if !valid_skill_name(&name) {
                 continue;
             }
-            let _digest = validate_package(&entry.path(), &name, limits)?;
-            let content = std::fs::read_to_string(entry.path().join("SKILL.md"))?;
-            let meta = skill_metadata(&content)?;
+            if let Err(error) = validate_package(&entry.path(), &name, limits) {
+                tracing::warn!(source = %source, skill = %name, %error, "跳过无效 Skill 包");
+                continue;
+            }
+            let content = match std::fs::read_to_string(entry.path().join("SKILL.md")) {
+                Ok(content) => content,
+                Err(error) => {
+                    tracing::warn!(source = %source, skill = %name, %error, "跳过无法读取的 Skill");
+                    continue;
+                }
+            };
+            let meta = match skill_metadata(&content) {
+                Ok(meta) => meta,
+                Err(error) => {
+                    tracing::warn!(source = %source, skill = %name, %error, "跳过元数据无效的 Skill");
+                    continue;
+                }
+            };
             result.push(CatalogItem {
                 name: format!("{source}/{name}"),
                 description: meta

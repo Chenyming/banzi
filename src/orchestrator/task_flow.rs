@@ -466,15 +466,6 @@ impl Orchestrator {
             )
             .await?
         } else {
-            for source in sources {
-                let source_config = config
-                    .global
-                    .skill_sources
-                    .get(source)
-                    .ok_or_else(|| Error::Config(format!("不存在的 Skill 来源 {source}")))?;
-                crate::skills::ensure_source(source_config, &self.dirs.skill_source(source))
-                    .await?;
-            }
             crate::skills::catalog_from_sources(
                 &config.global.skill_sources,
                 &self.dirs.skill_sources(),
@@ -498,6 +489,7 @@ impl Orchestrator {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let config = self.config.current();
         let team = config.team(team)?;
+        crate::skills::validate_selection(&config.global, team, member.as_str(), selected)?;
         crate::skills::save_selection(&team.config_path, member.as_str(), previous, selected)
     }
 
