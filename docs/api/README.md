@@ -2,6 +2,8 @@
 
 协议版本 **33**。客户端与服务端使用相同版本。任务看板显示逐卡分派和待派请求，附件按分派与报告归档。[任务看板设计](../design/banzi-06-任务看板.md)说明交接过程，[fake 环境](06-fake.md)可用于联调。
 
+适配器设计统一收录在 [`docs/adapter/`](../adapter/README.md)。外置适配器与 banzi 的通用协议见[适配器协议](../adapter/protocol.md)，Pi、Codex、agy 和 external 的模型目录与会话控制约定也从该索引进入。
+
 ## 连接、身份和错误
 
 本机 Unix socket 每行一个 JSON-RPC 2.0 帧;WebSocket 每个文本帧一个 JSON。请求带 `id`,响应复用它;通知没有 `id`。全部字段统一采用 banzi 自研 schema(snake_case),不再嵌入 ACP `SessionUpdate` 或 `ContentBlock`(完整事件定义见[会话事件模型](../design/banzi-05-会话事件模型.md))。
@@ -63,7 +65,7 @@
 | `sessions/create` | `{team,member,title?}` | SessionInfo;仅直接对话,任务成员由 assign 创建 |
 | `sessions/get` | `{session}` | SessionInfo |
 | `sessions/history` | `{session,before?,limit?}` | `{entries:[SessionEvent],before}`;默认50,上限500,before=null为没有更早页 |
-| `sessions/models` | `{session}` | `{supported,set_model,set_thinking,models:[{id,label?,thinking_levels?}]}`，按会话所属成员和当前引擎配置查询。无枚举能力时返回 `supported=false` 和空列表 |
+| `sessions/models` | `{session}` | `{supported,set_model,set_thinking,models:[{id,label?,thinking_levels?,default_thinking?,context_window?,max_output_tokens?}]}`，按会话所属成员和当前引擎配置查询。`thinking_levels` 省略或为 `null` 表示未知，空数组表示明确不支持推理。无枚举能力时返回 `supported=false` 和空列表 |
 | `sessions/prompt` | `{session,content:[PromptBlock],allow_fresh?,expected_assignment?}`(banzi 自研文本/附件块,见[会话事件模型](../design/banzi-05-会话事件模型.md)) | `null`;接收/排队成功,不是模型完成 |
 | `sessions/cancel` | `{session}` | `null`;取消当前轮次 |
 | `sessions/close` | `{session}` | `SessionInfo`。仅直接对话可手动关闭。关闭后归档只读历史、推进 `generation` 并围栏旧投递。 |

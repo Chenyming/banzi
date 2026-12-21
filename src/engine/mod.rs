@@ -36,7 +36,7 @@
 //! (例如没有权限控制的引擎,不开发任何权限相关的功能),差异都由适配器盖住。
 //!
 //! 两种写法:内置(本目录下的 Rust 模块)和外置([`external`]:一个说 banzi 适配器协议的
-//! 独立程序,协议见 `docs/adapter-protocol.md`)。自研 agent 和各种边车走外置。
+//! 独立程序,协议见 `docs/adapter/protocol.md`)。自研 agent 和各种边车走外置。
 //!
 //! 内置适配器的步骤:
 //! 1. 新增一个私有子模块,实现 [`EngineAdapter`] / [`EngineSession`];引擎的类型不出模块。
@@ -413,6 +413,27 @@ pub fn auth_home(adapter: &dyn EngineAdapter, global: &GlobalConfig) -> PathBuf 
         AdapterKind::ClaudeHeadless => crate::paths::expand_tilde(&global.auth.claude_home),
         _ => PathBuf::new(),
     }
+}
+
+/// 解析某个 agent 定义的凭据目录。
+///
+/// 适配器特有的 `options` 只在适配器边界解释。Pi 的模型目录和凭据可以
+/// 通过 `options.auth_home` 独立于全局配置指定，因此会话模型查询和实际
+/// 会话启动必须使用同一来源。
+pub fn auth_home_for_agent(
+    adapter: &dyn EngineAdapter,
+    global: &GlobalConfig,
+    agent: &crate::config::AgentConfig,
+) -> PathBuf {
+    if adapter.kind() == AdapterKind::Pi
+        && let Some(path) = agent
+            .options
+            .get("auth_home")
+            .and_then(|value| value.as_str())
+    {
+        return crate::paths::expand_tilde(path);
+    }
+    auth_home(adapter, global)
 }
 
 /// 按已保存的引擎配置查询可用模型。调用方负责选择可信配置并设置超时。

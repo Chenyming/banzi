@@ -1,5 +1,5 @@
 //! 外置适配器的集成测试:`engine::external` 对着 `banzi fake-agent` 走完适配器协议的各条路径
-//! (`docs/adapter-protocol.md`)。这里不经过 daemon,只测适配器这一层。
+//! (`docs/adapter/protocol.md`)。这里不经过 daemon,只测适配器这一层。
 
 use banzi::config::EngineConfig;
 use banzi::engine::{self, EngineAdapter, EngineSession, SessionSpec, ToolDelivery, ToolSpec};

@@ -1,4 +1,4 @@
-//! `banzi fake-agent`:说 banzi 适配器协议的最小 agent 程序(`docs/adapter-protocol.md`)。
+//! `banzi fake-agent`:说 banzi 适配器协议的最小 agent 程序(`docs/adapter/protocol.md`)。
 //!
 //! 两个用途:
 //! - **参考实现**:写自研 agent 或边车时对照它看协议的另一半怎么写;

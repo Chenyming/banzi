@@ -27,7 +27,7 @@ impl Orchestrator {
         let adapter = engine::build_adapter_in(engine, Some(&self.dirs));
         let caps = adapter.capabilities().await?;
         let models = if caps.list_models {
-            let auth = engine::auth_home(adapter.as_ref(), &config.global);
+            let auth = engine::auth_home_for_agent(adapter.as_ref(), &config.global, agent);
             adapter
                 .list_models(&ModelQuery {
                     auth_home: (!auth.as_os_str().is_empty()).then_some(auth),

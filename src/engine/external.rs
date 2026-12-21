@@ -1,6 +1,6 @@
 //! 外置适配器:启动一个说 banzi 适配器协议的程序(R-ENG-8、R-ENG-13)。
 //!
-//! 协议定义在 `docs/adapter-protocol.md`。它就是本模块上层那几个类型的 JSON 形式:
+//! 协议定义在 `docs/adapter/protocol.md`。它就是本模块上层那几个类型的 JSON 形式:
 //! `SessionSpec` → `session/start`,`EngineSession` 的方法 → 同名请求,`EngineEvent` →
 //! `session/update` 通知和 `session/permission` / `session/question` / `session/tool_call` 请求。
 //! 所以这里没有翻译规则,只有帧的收发和请求 / 应答的对应。
@@ -41,7 +41,7 @@ use std::time::Duration;
 use tokio::io::BufReader;
 use tokio::sync::{mpsc, oneshot, watch};
 
-/// 本适配器说的协议版本,对应 `docs/adapter-protocol.md`。
+/// 本适配器说的协议版本,对应 `docs/adapter/protocol.md`。
 pub const ADAPTER_PROTOCOL_VERSION: u32 = 4;
 
 /// 握手要快:协议要求 `initialize` 里不做昂贵的事。
@@ -1043,7 +1043,7 @@ mod tests {
     use crate::event::ToolCallResult;
 
     /// 协议文档里的 JSON 就是这些类型的序列化结果。改类型的字段时这里会失败:
-    /// 同步改 `docs/adapter-protocol.md`,不兼容的变化要提升协议版本。
+    /// 同步改 `docs/adapter/protocol.md`,不兼容的变化要提升协议版本。
     #[test]
     fn wire_format_matches_the_protocol_document() {
         let capabilities: Capabilities = serde_json::from_value(json!({

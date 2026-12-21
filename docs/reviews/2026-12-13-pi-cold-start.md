@@ -23,7 +23,7 @@ TMPDIR="$PWD/tmp" TEMP="$PWD/tmp" TMP="$PWD/tmp" \
   bundled_pi_processes_share_a_cold_cache_without_node_on_path -- --exact --nocapture
 ```
 
-将最后一行换成 `bundled_pi_ -- --nocapture`，可同时运行退出信号和损坏缓存回归。真实 daemon 的验证步骤见 [Pi 适配器部署说明](../pi-adapter.md)。
+将最后一行换成 `bundled_pi_ -- --nocapture`，可同时运行退出信号和损坏缓存回归。真实 daemon 的验证步骤见 [Pi 适配器部署说明](../adapter/pi.md)。
 
 [双进程用例](../../tests/external_adapter.rs) 启动后中止一次安装，再在 `PATH` 中找不到系统 Node.js 的条件下，同时启动两个共享数据目录的进程。其中一个带 `--no-permissions`。两个进程分别报告开启和关闭权限能力，共享一份按新摘要发布的运行包，旧摘要目录仍可供旧实例使用。测试还验证了安装锁被持有时的热缓存复用。
 

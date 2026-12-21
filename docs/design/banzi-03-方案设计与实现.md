@@ -113,7 +113,7 @@ flowchart TB
 
 **边界:** 适配器是 banzi 与 agent 之间唯一的接口。编排、记录、客户端代码只看到统一的会话操作和 banzi 自研事件模型,不出现引擎特有的类型,也不引入 ACP 依赖。
 
-**模型与思考强度枚举（R-ENG-16，`sessions/models`）。** 由服务端根据会话解析适配器与凭据上下文，检查 `Capabilities.list_models` 后使用 `EngineAdapter::list_models`。外置适配器沿用[适配器协议](../adapter-protocol.md)的 `models/list`。客户端使用 `ModelInfo.id` 标识模型，优先显示 `label`，强度选项取所选模型的 `thinking_levels`。按 `set_model` 和 `set_thinking` 分别控制可编辑性。列表请求返回时核对会话和当前选择，丢弃过期响应。切换时保留仍有效的强度，否则请用户重新选择或使用适配器声明的默认值。只在空闲时通过会话控制通道更新，以服务端确认的设置为准。
+**模型与思考强度枚举（R-ENG-16，`sessions/models`）。** 由共享的 `ModelCatalog` 服务根据会话解析适配器、完整引擎配置指纹和凭据上下文，检查 `Capabilities.list_models` 后使用 `EngineAdapter::list_models`。`config/models` 与 `sessions/models` 共用 30 秒超时、请求合并、短 TTL 缓存和 daemon 重载失效。外置适配器沿用[适配器协议](../adapter/protocol.md)的 `models/list`。`thinking_levels` 省略或为 `null` 表示未提供目录，空数组表示明确不支持推理，非空数组才是可选级别。agy 的 effort 只在用户选中模型后按需探测，使用隔离空目录、禁用工具和 MCP，整个探测预算不超过 8 秒。客户端使用 `ModelInfo.id` 标识模型，优先显示 `label`，按 `set_model` 和 `set_thinking` 分别控制可编辑性。列表请求返回时核对会话和当前选择，丢弃过期响应。切换模型时，适配器必须在同一设置应答中返回有效的默认推理级别或 `thinking: null`，不能只清空前端。只在空闲时通过会话控制通道更新，以服务端确认的设置为准。
 
 **会话操作(trait):**
 
@@ -155,10 +155,10 @@ flowchart TB
 - **以后的引擎(R-ENG-11…13、15):** 接入前各自实测,在第 13 节加一列。
  - 三条原则:优先适配器直连,用不了的回退 MCP;每种引擎按实际情况定,没有的能力在能力声明里填否,不补做;差异由适配器覆盖,上游不变。
  - agy(Antigravity CLI,优先接入):先实测 `--input-format stream-json --output-format stream-json`,按实测结果定案取消、权限、工具投递和恢复能力,再选内置模块或外置适配器,直接输出 banzi 自研事件模型(不涉及 ACP)。
- - Pi：每个实例通过同一可执行文件的 `banzi pi` 子命令启动[内置 SDK 边车](../pi-adapter.md)，通过 SDK 的执行前钩子和内联扩展实现授权透传与内带工具，复用外置适配器协议 v4。
+ - Pi：每个实例通过同一可执行文件的 `banzi pi` 子命令启动[内置 SDK 边车](../adapter/pi.md)，通过 SDK 的执行前钩子和内联扩展实现授权透传与内带工具，复用外置适配器协议 v4。
  - opencode:`opencode serve` 的 HTTP 接口和事件流;权限请求是服务端事件,用 HTTP 回应;支持 MCP 配置,banzi 工具内带不了时走转接。
  - 自研 agent:直接实现适配器协议,权限请求、提问、banzi 工具都在协议里,全部内带。
-- **外置适配器与适配器协议(R-ENG-8):** 适配器有两种写法。内置适配器是 banzi 里的模块(Claude Code、Codex);外置适配器是一个独立程序,在 stdin / stdout 上说 banzi 适配器协议,banzi 里只有一个通用的 `external` 适配器负责启动和转发(`[engines.<名>] adapter = "external"`,`command`、`args`)。协议就是本节的会话操作、自研[会话事件模型](banzi-05-会话事件模型.md)和能力声明的 JSON 形式(JSON-RPC,一行一帧,一个进程一个会话),定义在 banzi 仓库的 `docs/adapter-protocol.md`(随自研事件模型同步更新;banzi 一侧和参考程序 `banzi fake-agent` 已实现)。自研 agent 直接实现它;其他引擎走内置还是写边车,接入时定。
+- **外置适配器与适配器协议(R-ENG-8):** 适配器有两种写法。内置适配器是 banzi 里的模块(Claude Code、Codex);外置适配器是一个独立程序,在 stdin / stdout 上说 banzi 适配器协议,banzi 里只有一个通用的 `external` 适配器负责启动和转发(`[engines.<名>] adapter = "external"`,`command`、`args`)。协议就是本节的会话操作、自研[会话事件模型](banzi-05-会话事件模型.md)和能力声明的 JSON 形式(JSON-RPC,一行一帧,一个进程一个会话),定义在 banzi 仓库的 `docs/adapter/protocol.md`(随自研事件模型同步更新;banzi 一侧和参考程序 `banzi fake-agent` 已实现)。自研 agent 直接实现它;其他引擎走内置还是写边车,接入时定。
 - **新增一种引擎的工作范围:** 一个适配器模块(翻译规则写成纯函数,用录制的真实输出做契约测试)、如实填写能力声明、配置里加一个适配器类型、第 13 节加一列。适配器以外的模块不改;需要改时说明统一模型缺东西,先补模型。
 
 **版本与自检:** 引擎版本写在配置中;适配器启动时检查版本和关键参数是否被接受,不满足时该引擎标红,不影响其他引擎。原始消息按适配器原生格式记录(第 8 节),不做二次翻译。
@@ -954,7 +954,7 @@ macOS arm64，Node.js 22.19.0 和 26.11.1，固定 Pi SDK 0.76.0。边车在同�
 
 - 真实 SDK 加确定性模拟供应商覆盖握手、文本与思考增量、用量、执行前审批、批准改参、拒绝、内带工具热更新、流与工具取消、技能隔离、附件、续接与分叉。
 - `banzi adapter-check` 通过握手/启动、对话、允许、拒绝、工具调用、取消和关闭。原生提问未声明，检查器按能力跳过。
-- 真实 Rust daemon 通过配置检查、直接会话审批、superagent 的禁写/禁命令与内带分派、worktree 内写入、规则文件拒绝、成员 `report` 完成分派。复测命令见 [Pi 适配器](../pi-adapter.md#6-构建部署和运行)。
+- 真实 Rust daemon 通过配置检查、直接会话审批、superagent 的禁写/禁命令与内带分派、worktree 内写入、规则文件拒绝、成员 `report` 完成分派。复测命令见 [Pi 适配器](../adapter/pi.md#6-构建部署和运行)。
 - 本机 Pi 缺少已配置凭据的供应商模型，真实模型轮次与脱敏录制待验收。
 
 ### 13.9 轻量调度角色启动验证（2026-12-12）

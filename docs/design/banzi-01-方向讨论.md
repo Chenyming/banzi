@@ -282,7 +282,7 @@ flowchart LR
 | v0.4.3 | 2026-11-12 | agent 侧改为引擎适配器直接对接官方接口(Claude Code headless / Agent SDK,Codex app-server);内部事件模型沿用 ACP 词汇;客户端侧仍为 ACP。实测清单重写为对官方接口的验证;通用 ACP 引擎适配器列入可加回功能 |
 | v0.4.4 | 2026-11-12 | 客户端侧改为 banzi 协议(JSON-RPC over WebSocket,App 和 CLI 共用;会话流事件复用 ACP `SessionUpdate` 类型;统一的待处理项、订阅游标);ACP 只作为 `banzi acp` 桥接给编辑器的投影(会话子集);第 5 节改为协议策略 |
 | v0.4.5 | 2026-11-13 | 对 agent 的控制全部走适配器的通道:Claude Code 的权限请求改为 stdout 上的控制请求(`--permission-prompt-tool stdio`),去掉 MCP 的 `permission` 工具;banzi 工具由适配器送达(默认内带,`banzi mcp` 转接只留给接收不了的引擎);适配器声明能力;引擎范围加入 pi、opencode、自研 agent(排在 Codex 之后) |
-| v0.4.6 | 2026-11-13 | 引擎接入的三条原则(第 6 节第 20 条);适配器协议草案 v0.1(banzi 仓库 `docs/adapter-protocol.md`),R-ENG-8 改为通用的外置适配器;没有权限控制的引擎不做权限相关功能 |
+| v0.4.6 | 2026-11-13 | 引擎接入的三条原则(第 6 节第 20 条);适配器协议草案 v0.1(banzi 仓库 `docs/adapter/protocol.md`),R-ENG-8 改为通用的外置适配器;没有权限控制的引擎不做权限相关功能 |
 | v0.4.7 | 2026-11-13 | 适配器协议确认(协议版本 1),banzi 一侧的外置适配器和参考程序 `banzi fake-agent` 已实现;agent 定义加 `thinking`(思考深度,可在会话中途修改)和 `options`(其余引擎特有的配置),R-ENG-1、R-ENG-10 相应调整,新增 R-ENG-14 |
 | v0.4.8 | 2026-11-13 | 组织方式:全局 `[agents.<名>]` 是独立的 agent 定义(原"配置档",并入技能和职责说明),项目组里 `[[members]]` 引用它并加项目绑定,`[superagent]` 位置有且只有一个、与成员同型;superagent 的禁写由系统按位置加;任务默认由我驱动,`tasks hand-over` 让 superagent 接入(原任务级接管并入驱动方切换,提前到阶段 2a);技能由适配器送达;指成员的参数统一叫 `member`(`list_members`、`--member`、`BANZI_MEMBER`) |
 | v0.4.9 | 2026-11-19 | 引入项目组共享能力目录与委派规则，编译作为首个场景 |

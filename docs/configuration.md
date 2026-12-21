@@ -138,8 +138,8 @@ Linux 和 macOS 使用相同的默认目录。全局选项可放在子命令前�
 | --- | --- |
 | Codex | 作为 app-server 的会话配置传入。角色工具限制和 banzi 的记忆隔离仍然生效。例如启用 `memory.isolate_native` 时，不能用 `options` 把原生记忆重新打开。 |
 | agy | 合入会话的 `settings.json`。例如 `options = { modelProvider = "gemini", permissions = { deny = ["command(*)"] } }`。`permissions.allow` 和 `permissions.deny` 均为字符串数组。角色限制也会合入。agy 的 `deny_tools` 可填命令类 `run_command`、`shell`、`bash`、`exec_command`，或编辑类 `write_to_file`、`replace_file_content`、`multi_replace_file_content`、`sed_file`、`edit`、`write`。 |
-| Pi（`pi`） | `auth_home` 指定凭据与模型配置的来源，默认取 `PI_CODING_AGENT_DIR` 或 `~/.pi/agent`。`auto_compaction = true`、`auto_retry = false`、`no_context_files = false` 分别为自动压缩、模型请求自动重试、跳过上下文文件的默认开关。`builtin_tools` 默认为 `["read","bash","edit","write","grep","find","ls"]`，可取其子集。Pi 会拒绝未知选项和外部 MCP 服务。 [Pi 边车安装与配置](pi-adapter.md) |
-| 其他外置适配器 | 整个 `options` 表作为 `session/start.options` 交给对应程序，允许的键由该程序定义。 [外置适配器协议](adapter-protocol.md) |
+| Pi（`pi`） | `auth_home` 指定凭据与模型配置的来源，默认取 `PI_CODING_AGENT_DIR` 或 `~/.pi/agent`。`auto_compaction = true`、`auto_retry = false`、`no_context_files = false` 分别为自动压缩、模型请求自动重试、跳过上下文文件的默认开关。`builtin_tools` 默认为 `["read","bash","edit","write","grep","find","ls"]`，可取其子集。Pi 会拒绝未知选项和外部 MCP 服务。 [Pi 边车安装与配置](adapter/pi.md) |
+| 其他外置适配器 | 整个 `options` 表作为 `session/start.options` 交给对应程序，允许的键由该程序定义。 [外置适配器协议](adapter/protocol.md) |
 
 例如，在最小示例的全局文件末尾追加以下两个表，再将项目成员的 `agent` 改为 `"developer"`，即可选用已安装、已登录的 Codex。普通成员在独立 worktree 中使用引擎；附加目录和显式配置的原生工具规则会进一步约束访问。
 

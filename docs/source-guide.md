@@ -338,7 +338,7 @@
 
 ## `adapters/banzi-pi/` Pi SDK 适配器
 
-`adapters/` 存放独立适配器工程。Pi 通过 `banzi pi` 子进程运行，与 Rust 的 `external.rs` 使用同一套外置适配器协议。详细配置见 [Pi 适配器说明](pi-adapter.md)。
+`adapters/` 存放独立适配器工程。Pi 通过 `banzi pi` 子进程运行，与 Rust 的 `external.rs` 使用同一套外置适配器协议。详细配置见 [Pi 适配器说明](adapter/pi.md)。
 
 | 文件 | 职责 |
 | --- | --- |
@@ -469,8 +469,8 @@
 | [`HANDOFF.md`](HANDOFF.md) | 开发交接、设计约定、分阶段范围、偏离记录和验收结果。 |
 | [`configuration.md`](configuration.md) | TOML 字段、默认值、配置示例与编辑器用法。 |
 | [`deployment.md`](deployment.md) | 服务部署、目录和进程托管方法。 |
-| [`adapter-protocol.md`](adapter-protocol.md) | 外置适配器 stdio 协议、能力、会话操作与事件格式。 |
-| [`pi-adapter.md`](pi-adapter.md) | Pi SDK 适配器的构建、配置、运行和能力说明。 |
+| [`adapter/protocol.md`](adapter/protocol.md) | 外置适配器 stdio 协议、能力、会话操作与事件格式。 |
+| [`adapter/pi.md`](adapter/pi.md) | Pi SDK 适配器的构建、配置、运行和能力说明。 |
 | [`web.md`](web.md) | 工作台访问、开发与浏览器联调。 |
 | [`web-backend.md`](web-backend.md) | Web 接入、代理、连接生命周期、协议同步和后端接口设计。 |
 | [`gui-spec.md`](gui-spec.md) | GUI 的使用场景、信息架构、交互和视觉规范。 |

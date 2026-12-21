@@ -1,0 +1,19 @@
+# Codex 适配器设计
+
+Codex 使用官方 app-server JSON-RPC over stdio，由 `src/engine/codex.rs` 翻译为 banzi 的 `EngineAdapter` 和 `EngineSession`。Codex 特有的请求、通知和类型只出现在该适配器内部，上游只依赖 `Capabilities`、`SessionSpec` 和统一事件。
+
+## 能力边界
+
+适配器通过 `initialize` 声明取消、换模型、换 reasoning、恢复和工具投递能力。权限请求与 dynamic tools 走 Codex 官方 app-server 通道。Codex 不支持的能力必须填 `false`，banzi 不在上游补做。
+
+## 模型目录
+
+模型目录使用 app-server 的 `model/list`。解析器保留模型 ID、展示名、`supportedReasoningEfforts` 和默认 reasoning effort。上下文长度和输出上限只有在 Codex 明确返回时才填，缺失表示未知。`thinking_levels` 采用[通用协议](protocol.md)的三态语义。
+
+`config/models` 与 `sessions/models` 共用 `ModelCatalog`。缓存键包含完整引擎配置指纹和解析后的 `auth_home`，daemon 重载配置后失效旧缓存。切换模型时，若当前 reasoning 不被新模型支持，适配器在 `session/set_model` 应答中返回默认 effort，或返回 `thinking: null`，确保 daemon 状态和界面一致。
+
+## 对话界面
+
+聊天界面使用模型和 reasoning 下拉列表。目录缺失时显示未知状态，不能按模型名称猜测上下文或 effort。当前模型不在目录时保留为不可用值，等待用户选择目录中的模型。
+
+详细字段和 JSON-RPC 方法见[通用适配器协议](protocol.md)。

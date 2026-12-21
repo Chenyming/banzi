@@ -194,7 +194,7 @@ pub enum AdapterKind {
     /// 随 banzi 打包的 Pi SDK，通过本程序的 pi 子命令启动。
     #[serde(rename = "pi")]
     Pi,
-    /// 外置适配器:启动一个说 banzi 适配器协议的程序(R-ENG-8;`docs/adapter-protocol.md`)。
+    /// 外置适配器:启动一个说 banzi 适配器协议的程序(R-ENG-8;`docs/adapter/protocol.md`)。
     /// 自研 agent 和各种边车用它。
     #[serde(rename = "external")]
     External,

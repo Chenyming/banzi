@@ -60,7 +60,7 @@ banzi fake-agent                              # 说适配器协议的参考程�
 | 开发计划 | [design/banzi-04-开发计划.md](design/banzi-04-开发计划.md) | 阶段划分和每阶段的验收 |
 | 本文 | `HANDOFF.md` | 设计要点、目录、分阶段指南和验证记录 |
 | 接口文档 | [api/README.md](api/README.md) | banzi 协议 v31，含方法目录与游标规则 |
-| 适配器协议 | [adapter-protocol.md](adapter-protocol.md) | 外置适配器（自研 agent、边车）与 banzi 之间的协议 v4，banzi 一侧已实现 |
+| 适配器协议 | [adapter/protocol.md](adapter/protocol.md) | 外置适配器（自研 agent、边车）与 banzi 之间的协议 v4，banzi 一侧已实现 |
 
 规则(来自方向讨论):下层文档与上层冲突时以上层为准。代码注释里的 `R-TASK-5` 指需求编号,"方案 4.3"指方案文档的章节。
 
@@ -335,11 +335,11 @@ acp-mux 用 smol,banzi 用 tokio;迁移的是逻辑,不是照搬代码。
 
 ### 之后:更多引擎
 
-[Pi SDK 边车](pi-adapter.md)已通过模拟模型联调。后续还有 opencode 和自研 agent（R-ENG-12、13）。三条已定的原则（2026-11-13）：
+[Pi SDK 边车](adapter/pi.md)已通过模拟模型联调。后续还有 opencode 和自研 agent（R-ENG-12、13）。三条已定的原则（2026-11-13）：
 
 1. **优先适配器直连,用不了的回退 MCP。** 控制一律直连;banzi 工具能内带就内带,引擎接收不了时才用 `banzi mcp` 转接。
 2. **每种引擎按实际情况声明能力。** Pi SDK 的执行前钩子接入现有授权流。Pi 缺少原生提问和外部 MCP，这两项能力声明为 `false`。
-3. **适配器协议先出文档再开发。** banzi 一侧已实现[外置适配器协议 v4](adapter-protocol.md)，并提供 `banzi fake-agent` 和 `banzi adapter-check` 用于联调。Rust 协议回归在 `tests/external_adapter.rs`，Pi 边车测试在 `adapters/banzi-pi/test/`。
+3. **适配器协议先出文档再开发。** banzi 一侧已实现[外置适配器协议 v4](adapter/protocol.md)，并提供 `banzi fake-agent` 和 `banzi adapter-check` 用于联调。Rust 协议回归在 `tests/external_adapter.rs`，Pi 边车测试在 `adapters/banzi-pi/test/`。
 
 接入方式有两种:内置适配器(`engine/` 下的一个私有子模块,步骤在 `engine/mod.rs` 开头)和外置适配器(独立程序说适配器协议;自研 agent 直接实现,其他引擎可以写边车)。两种方式的工作都限于适配器;如果发现要改 host 或 orchestrator,说明统一模型缺东西,先补模型(并在第 8 节登记)。
 
@@ -429,9 +429,9 @@ acp-mux 用 smol,banzi 用 tokio;迁移的是逻辑,不是照搬代码。
 
 2026-12-08：`adapter = "pi"` 启动当前 banzi 的 `pi` 子命令。Pi SDK、目标架构的 Node.js 和 Linux 所需的动态库随主程序分发，首次启动解包到数据目录。
 
-2026-12-08 起，外置适配器协议 v3 将设置校正值放在对应请求的应答中。连续切换时每次按请求顺序提交快照与会话覆盖。Pi 边车和 daemon 需要一起升级。[设置应答约定](adapter-protocol.md#58-sessionset_modelsessionset_modesessionset_thinking)
+2026-12-08 起，外置适配器协议 v3 将设置校正值放在对应请求的应答中。连续切换时每次按请求顺序提交快照与会话覆盖。Pi 边车和 daemon 需要一起升级。[设置应答约定](adapter/protocol.md#58-sessionset_modelsessionset_modesessionset_thinking)
 
-2026-12-03：Pi 从 RPC 方案改为 [Pi SDK 外置边车](pi-adapter.md)。默认通过 SDK 的执行前钩子接入现有授权流，内带工具通过适配器协议 v2 调用。`--no-permissions` 为显式退路。固定的 Pi 0.76.0 npm 包要求 Node.js ≥22.19.0，按实际依赖约束设置运行时。
+2026-12-03：Pi 从 RPC 方案改为 [Pi SDK 外置边车](adapter/pi.md)。默认通过 SDK 的执行前钩子接入现有授权流，内带工具通过适配器协议 v2 调用。`--no-permissions` 为显式退路。固定的 Pi 0.76.0 npm 包要求 Node.js ≥22.19.0，按实际依赖约束设置运行时。
 
 Web 首版遵循 `gui-spec.md` v0.15 的五标签与全宽 Agents 布局。`web-backend.md` 的旧四标签和会话分屏验收项以该布局为准。Web 使用现有 v9 协议，新建 worktree 的初始化命令和 Team 成员由 TOML 配置。回复级 Fork 需要补充协议入口；v9 的 `continue_of` 用于续接分派。
 
@@ -464,7 +464,7 @@ Web 首版遵循 `gui-spec.md` v0.15 的五标签与全宽 Agents 布局。`web-
 | 21 | 能力声明 | `engine::Capabilities`,上游按它降级,不按引擎名分支(R-ENG-10) | 要接 pi、opencode、自研 agent,各引擎能力差别大(pi 不发权限请求、不支持 MCP)。用户 2026-11-13 确认:按实际情况定,没有的能力不补做,由适配器覆盖 | 已定 |
 | 22 | 引擎工具名的归一 | 适配器把权限请求里的工具调用归一成 `event::ToolAction`,`policy::classify` 不再出现引擎的工具名 | 方案 4.7 本来就写"类别由引擎适配器映射";原骨架把映射放在 policy 里,引擎一多就要每种改一遍 | 实现细节 |
 | 23 | 模块名 | `mcp` 改名 `tools`(方案第 1 节的模块表已同步) | MCP 现在只是一种帧格式和一条退路,模块的内容是"给 agent 的工具" | 实现细节 |
-| 24 | 自研 agent 的接入方式 | 实现适配器协议(R-ENG-8 扩展为通用的外置适配器);协议在 `docs/adapter-protocol.md`,配置用 `adapter = "external"`、`command`、`args` | 一个通用适配器同时覆盖自研 agent 和各种边车。用户 2026-11-13 确认:先出文档再开发;同日确认协议草案,banzi 一侧和参考程序已实现 | 已定 |
+| 24 | 自研 agent 的接入方式 | 实现适配器协议(R-ENG-8 扩展为通用的外置适配器);协议在 `docs/adapter/protocol.md`,配置用 `adapter = "external"`、`command`、`args` | 一个通用适配器同时覆盖自研 agent 和各种边车。用户 2026-11-13 确认:先出文档再开发;同日确认协议草案,banzi 一侧和参考程序已实现 | 已定 |
 | 25 | 思考深度等 agent 配置 | agent 定义加 `thinking`(思考深度)和 `options`(其余引擎特有的配置,原样传给适配器);`SessionSpec` 带上它们;`EngineSession::set_thinking` 和能力 `set_thinking` 支持会话中途修改;协议补了 `sessions/set_thinking`;Claude Code 启动时映射为 `--effort`,会话中途的做法待实测 | 用户 2026-11-13 要求。取值和模型名、权限模式名一样不做归一,agent 定义写什么传什么 | 已定;线上格式有新增,接口文档第一版时写入 |
 | 26 | 一轮因引擎故障没有正常完成 | `EngineEvent::TurnEnded` 加了 `error` 字段;进程退出仍然是 `Exited` | 实现外置适配器时发现统一模型里没有地方表示"这一轮失败但会话还在"(接口报错、限流);Claude 适配器也会用到 | 实现细节 |
 | 27 | 适配器能力的获取 | `EngineAdapter::capabilities` 改为异步、可失败:内置适配器返回常量,外置适配器第一次调用时探测并缓存 | 外置适配器的能力来自握手,不启动程序就不知道 | 实现细节 |
@@ -820,7 +820,7 @@ fake 集成覆盖分派和代分派并发、驱动方切换、模板来源、历
 ### v0.5.0 增量登记(2026-11-30)
 
 1. **自研会话事件模型已落地**：
-   - 新增 `docs/design/banzi-05-会话事件模型.md`，并将 `banzi-01/02/03/04`、`docs/api/README.md`、`docs/api/06-fake.md`、`docs/adapter-protocol.md` 同步更新为完全自研协议与事件模型，ACP 仅保留在 `acp_bridge` 中做单向编辑器投影。
+   - 新增 `docs/design/banzi-05-会话事件模型.md`，并将 `banzi-01/02/03/04`、`docs/api/README.md`、`docs/api/06-fake.md`、`docs/adapter/protocol.md` 同步更新为完全自研协议与事件模型，ACP 仅保留在 `acp_bridge` 中做单向编辑器投影。
    - v0.5.0 的代码迁移已落地。SQLite v8 迁移和会话协议 v7 的升级行为见接口文档。
 2. **`agy-headless` 适配器已实测并实现**：
    - 基于 `agy 1.5.20`（Linux x86_64、`gemini-3.6-flash-low`）完成真实协议录制，脱敏 fixtures 位于 `tests/fixtures/agy/1.5.20/`，实测结论见 `banzi-03-方案设计与实现.md` 第 13.7 节。

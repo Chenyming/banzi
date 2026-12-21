@@ -1,7 +1,7 @@
 # banzi System Prompt 与约束注入设计方案
 
 > 文档定位：独立说明 banzi 如何向所有 Agent 注入角色定义、平台硬协议、项目组规则与任务动态上下文，明确“全收口到 `system_prompt`、不依赖仓库级统一 `AGENTS.md`、不污染 worktree”的分层注入与防衰减规范。
-> 实现锚点：`src/host/spec.rs`、`src/orchestrator/prompts.rs`、`src/engine/{codex,claude,agy,external}.rs`、`docs/pi-adapter.md`。
+> 实现锚点：`src/host/spec.rs`、`src/orchestrator/prompts.rs`、`src/engine/{codex,claude,agy,external}.rs`、`docs/adapter/pi.md`。
 > 上层文档：[记忆系统设计与演进方案](memory-system.md)、[Agent 技能接入设计与演进方案](skills-integration.md)、[Agent 间数据交换设计与演进方案](agent-data-exchange.md)。
 
 ---
@@ -24,7 +24,7 @@
 | **Codex**（`src/engine/codex.rs`） | `developerInstructions` | 直接进入 Developer 最高优先级通道，内存传递、抗压缩 |
 | **Claude Code**（`src/engine/claude.rs`） | `--append-system-prompt` | 追加至引擎系统提示词，内存传递 |
 | **Agy**（`src/engine/agy.rs`） | `<home>/runtime/.agents/rules/banzi-system.md`（`trigger: always_on`） | 适配器自动写入隔离运行目录，**不污染业务仓库** |
-| **Pi**（`docs/pi-adapter.md`） | `DefaultResourceLoader({ appendSystemPrompt })` | 追加系统提示词，且支持 `no_context_files: true` 关闭仓库 `AGENTS.md` 自动发现 |
+| **Pi**（`docs/adapter/pi.md`） | `DefaultResourceLoader({ appendSystemPrompt })` | 追加系统提示词，且支持 `no_context_files: true` 关闭仓库 `AGENTS.md` 自动发现 |
 | **外置适配器**（`src/engine/external.rs`） | `session/start` 标准字段 `system_prompt` | 由各外置适配器按引擎最权威通道映射 |
 
 ---

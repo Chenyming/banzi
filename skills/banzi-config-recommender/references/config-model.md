@@ -165,7 +165,7 @@ memory_blocks = ["release"]
 
 - `codex-app-server`、`agy-headless`、`pi` 和 `external` 的可用能力以本机 `teams check` 或适配器握手为准。
 - `pi` 不支持外部 MCP。它的 `options` 由 Pi 适配器定义，常见字段包括 `auth_home`、`auto_compaction`、`auto_retry`、`no_context_files` 和 `builtin_tools`。
-- `external` 必须有 `command`，并且外部程序实现适配器协议。协议细节可在 banzi 源码仓库的 `docs/adapter-protocol.md` 查阅，其他项目工作区不一定包含该文件。
+- `external` 必须有 `command`，并且外部程序实现适配器协议。协议细节可在 banzi 源码仓库的 `docs/adapter/protocol.md` 查阅，其他项目工作区不一定包含该文件。
 - `fake` 是测试引擎。省略脚本时可用作最小演示，但不代表生产执行能力。
 - 各引擎的 `mode` 取值必须按适配器选择：Codex 支持 `full-access`、`danger-full-access`、`workspace-write`、`read-only`，agy 支持 `full-access`、`accept-edits`、`auto`、`plan`，Pi 支持 `full-access`、`default`、`strict`、`read-only`。
 - `claude-headless` 在当前实现状态下不能按已验证生产引擎推荐。

@@ -5,7 +5,7 @@
 
 ## 1. 定位与边界
 
-- **单一真相源**：banzi 协议的会话流（`sessions/event`、`sessions/history`）、引擎适配器输出（`engine` 与 `docs/adapter-protocol.md`）、SQLite 会话快照（`snapshot_entries`）全部使用本模型，零 `agent-client-protocol-schema` 依赖。
+- **单一真相源**：banzi 协议的会话流（`sessions/event`、`sessions/history`）、引擎适配器输出（`engine` 与 `docs/adapter/protocol.md`）、SQLite 会话快照（`snapshot_entries`）全部使用本模型，零 `agent-client-protocol-schema` 依赖。
 - **单向边缘投影**：编辑器侧的 ACP v1（以及未来可能增加的 ACP v2）仅在 `acp_bridge`（`banzi acp`）中作为纯函数单向投影，不反向约束内核、存储或 App。
 - **与原始消息流分离**：引擎与适配器之间的原生消息（如 Codex app-server JSON-RPC、`agy` headless stream-json）继续原样写入 `records/sessions/<会话>.ndjson.zst`，用于排错和按需统计，不与本模型混用。
 
@@ -102,7 +102,7 @@
 
 ## 4. 适配器产出边界
 
-引擎适配器（Codex、agy、Claude Code、fake 及实现 `docs/adapter-protocol.md` 的外置适配器）只负责产出与引擎直接相关的事件，不感知编排卡片：
+引擎适配器（Codex、agy、Claude Code、fake 及实现 `docs/adapter/protocol.md` 的外置适配器）只负责产出与引擎直接相关的事件，不感知编排卡片：
 
 | 类别 | 适配器产出 | daemon（`orchestrator` / `router`）补充 |
 |---|---|---|

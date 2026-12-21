@@ -143,7 +143,7 @@ Web 随各步接入[记忆工作台](../gui-spec.md#7-记忆与任务记录)。�
 
 ### 阶段 4：核心验收后的适配器与后续功能
 
-先完成[核心验收](../HANDOFF.md#9-没做需要我决定的事)，并同步将内核、现有适配器（Codex / fake）、`acp_bridge` 与 `docs/adapter-protocol.md` 切换到自研[会话事件模型](banzi-05-会话事件模型.md)。下一批优先接入 Antigravity CLI（`agy`，R-ENG-15）。首测命令为 `agy --input-format stream-json --output-format stream-json`，覆盖多轮输入、流式输出、恢复和运行目录隔离。取消、权限和工具投递按实测能力确定，再选内置或外置适配器，直接按自研事件模型实现（不涉及 ACP）。
+先完成[核心验收](../HANDOFF.md#9-没做需要我决定的事)，并同步将内核、现有适配器（Codex / fake）、`acp_bridge` 与 `docs/adapter/protocol.md` 切换到自研[会话事件模型](banzi-05-会话事件模型.md)。下一批优先接入 Antigravity CLI（`agy`，R-ENG-15）。首测命令为 `agy --input-format stream-json --output-format stream-json`，覆盖多轮输入、流式输出、恢复和运行目录隔离。取消、权限和工具投递按实测能力确定，再选内置或外置适配器，直接按自研事件模型实现（不涉及 ACP）。
 
 Claude Code（R-ENG-2）排在 agy 之后。pi、opencode、自研 agent（R-ENG-11…13）仍在后续计划，顺序待定。外置适配器可复用同步更新后的协议、参考程序 `banzi fake-agent` 和 `banzi adapter-check`。
 
