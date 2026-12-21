@@ -130,6 +130,15 @@ pub const DAEMON_RESTART: &str = "daemon/restart";
 /// CLI 和已授权的 Web 客户端手动加载配置。
 pub const DAEMON_RELOAD: &str = "daemon/reload";
 
+// ---- 配置编辑 ----
+pub const CONFIG_INDEX: &str = "config/index";
+pub const CONFIG_SCHEMA: &str = "config/schema";
+pub const CONFIG_READ: &str = "config/read";
+pub const CONFIG_RENDER: &str = "config/render";
+pub const CONFIG_SAVE: &str = "config/save";
+pub const CONFIG_CHECK: &str = "config/check";
+pub const CONFIG_MODELS: &str = "config/models";
+
 // ---- [补] 工具转接(只允许 `banzi mcp` 转接程序调用;只承载 agent 对 banzi 工具的调用,方案 4.2)----
 /// params: `{ "message": <MCP JSON-RPC 帧> }` → result: `{ "message": <应答帧或 null> }`。
 pub const MCP_MESSAGE: &str = "mcp/message";
@@ -143,5 +152,6 @@ pub const N_ATTENTION_RESOLVED: &str = "attention/resolved";
 pub const N_BOARD_UPDATED: &str = "board/updated";
 /// [补] 任务树变化;订阅 `task:<id>` 后收到,客户端收到后按需 `tasks/get`。
 pub const N_TASKS_UPDATED: &str = "tasks/updated";
+pub const N_CONFIG_CHANGED: &str = "daemon/config_changed";
 pub const TASKS_CONTROL_CARD: &str = "tasks/control_card";
 pub const SESSIONS_MODELS: &str = "sessions/models";

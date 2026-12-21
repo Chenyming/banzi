@@ -8,14 +8,16 @@ import { MemoryPage } from './pages/memory'
 import { SessionPanel } from './components/session'
 import { Blank, Button, IconButton, Modal, Picker, Problem, Status } from './components/ui'
 import type { Task } from './protocol/types'
-import { loadDirect, retry, signOut, useData } from './store'
+import { loadDirect, retry, rpc, signOut, useData } from './store'
 import { BoardPage, FilesPage, TeamPage } from './pages/board'
 import { CreateSession, CreateTask } from './pages/forms'
 import { Brand, Login } from './pages/login'
 import { TaskPage, taskTabs } from './pages/task'
 import type { TaskTab } from './pages/task'
+import ConfigApp from './config/App'
+import type { ConfigTransport } from './config/App'
 
-type Page = 'board' | 'team' | 'task' | 'direct' | 'files' | 'memory' | 'nav'
+type Page = 'board' | 'team' | 'task' | 'direct' | 'files' | 'memory' | 'config' | 'nav'
 interface Route { page: Page; id?: string; tab?: TaskTab; detail?: string }
 type Theme = 'system' | 'light' | 'dark'
 const themes = [{ value: 'system', label: '跟随系统' }, { value: 'light', label: 'One Light' }, { value: 'dark', label: 'One Dark' }]
@@ -25,6 +27,7 @@ function readRoute(): Route {
     const [page, id, tab, detail] = location.hash.slice(1).split('/').filter(Boolean).map(decodeURIComponent)
     if (page === 'task' && id) return { page, id, tab: tab === 'files' ? 'agents' : taskTabs.find(([key]) => key === tab)?.[0] ?? 'summary', detail }
     if (page === 'memory') return { page, id, detail: tab }
+    if (page === 'config') return { page, id }
     if (page === 'team' && id || page === 'direct' || page === 'files' || page === 'nav') return { page, id }
   } catch { /* 无效的页面路径回到总览。 */ }
   return { page: 'board' }
@@ -107,6 +110,8 @@ function Sidebar({ route, go, newSession, settings, theme, setTheme, collapsed, 
           <FolderCode size={17} /><span>工作区文件</span></button>
         <button type="button" className="nav-row" aria-current={route.page === 'memory' ? 'page' : undefined} onClick={() => go({ page: 'memory' })}>
           <BookOpen size={17} /><span>记忆工作台</span></button>
+        <button type="button" className="nav-row" aria-current={route.page === 'config' ? 'page' : undefined} onClick={() => go({ page: 'config' })}>
+          <Settings size={17} /><span>配置</span></button>
       </nav>
       <section className="stack sidebar-section">
         <h2>项目组</h2>
@@ -161,6 +166,7 @@ function QuickSearch({ close, go }: { close: () => void; go: (route: Route) => v
     ...tasks.map(task => ({ label: task.title, sub: `${task.team} / ${task.id}`, route: { page: 'task', id: task.id, tab: 'summary' } as Route })),
     ...Object.values(direct).map(session => ({ label: session.title, sub: `${session.team} / ${session.member}`, route: { page: 'direct', id: session.id } as Route })),
     { label: '工作区文件', sub: '文件', route: { page: 'files' } },
+    { label: '配置', sub: '系统配置', route: { page: 'config' } },
   ]
   const matches = entries.filter(item => `${item.label} ${item.sub}`.toLowerCase().includes(query.trim().toLowerCase()))
   return <Modal title="快速切换" close={close}>
@@ -222,6 +228,11 @@ function Workbench({ theme, setTheme }: { theme: Theme; setTheme: (theme: Theme)
   const device = useData(s => s.connection.hello?.device)
   const teamError = useData(s => s.errors.teams)
   const directError = useData(s => s.errors.direct)
+  const configTransport = useMemo<ConfigTransport>(() => ({
+    request<T>(operation: string, params: Record<string, unknown> = {}) {
+      return rpc<T>(`config/${operation}`, params)
+    },
+  }), [])
 
   useEffect(() => {
     function shortcut(event: KeyboardEvent) {
@@ -261,7 +272,8 @@ function Workbench({ theme, setTheme }: { theme: Theme; setTheme: (theme: Theme)
       <ConnectionNotice settings={() => setSettings(true)} />
       {route.page === 'board' && <BoardPage memory={memory} nav={nav} actions={actions} teamPage={openTeam} taskPage={openTask} create={() => setCreateTask({})} />}
       {route.page === 'team' && (activeTeam ? <TeamPage memory={memory} key={activeTeam.name} team={activeTeam} nav={nav} back={() => go({ page: 'board' })}
-        actions={actions} taskPage={openTask} create={() => setCreateTask({ team: activeTeam.name })} files={() => go({ page: 'files', id: activeTeam.name })} />
+        actions={actions} taskPage={openTask} create={() => setCreateTask({ team: activeTeam.name })} files={() => go({ page: 'files', id: activeTeam.name })}
+        editConfig={() => go({ page: 'config', id: activeTeam.name })} />
         : <><header className="page-header"><div className="row">{nav}<h1>{route.id}</h1></div></header><div className="page-body">
           <Problem message={teamError} /><Blank>等待加载项目组配置，或该项目组已从配置中移除。</Blank></div></>)}
       {route.page === 'task' && <TaskPage key={route.id} id={route.id!} tab={route.tab ?? 'summary'}
@@ -270,6 +282,7 @@ function Workbench({ theme, setTheme }: { theme: Theme; setTheme: (theme: Theme)
         navigate={(tab, detail) => go({ page: 'task', id: route.id, tab, detail }, route.tab === tab)} />}
       {route.page === 'memory' && <MemoryPage nav={nav} teams={teams} current={route.id} tab={route.detail} choose={memory} />}
       {route.page === 'files' && <FilesPage teams={teams} current={route.id} choose={id => go({ page: 'files', id })} nav={nav} openFile={openFile} />}
+      {route.page === 'config' && <ConfigApp embedded transport={configTransport} initialFile={route.id ? `teams/${route.id}.toml` : undefined} />}
       {route.page === 'direct' && <>
         <header className="page-header"><div className="row">{nav}<h1>直接对话</h1></div>
           <Button disabled={!ready || !teams.some(team => team.ok && team.members.length)} onClick={() => setNewSession(true)}><Plus size={16} />新建对话</Button>

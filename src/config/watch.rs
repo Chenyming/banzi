@@ -14,6 +14,7 @@ pub struct ReloadOutcome {
     pub ok: bool,
     pub broken_teams: Vec<BrokenTeam>,
     pub error: Option<String>,
+    pub restart_required: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -27,6 +28,13 @@ pub struct ConfigHandle {
     dirs: Dirs,
     current: Arc<RwLock<Arc<Config>>>,
     changed: watch::Sender<u64>,
+    boot_gateway: Arc<GatewayBinding>,
+}
+
+#[derive(Debug, Clone)]
+struct GatewayBinding {
+    listen: String,
+    socket: String,
 }
 
 impl ConfigHandle {
@@ -38,11 +46,20 @@ impl ConfigHandle {
     /// 使用已经加载的配置创建首个快照。
     pub fn fixed(dirs: Dirs, config: Config) -> Self {
         let (changed, _) = watch::channel(0);
+        let boot_gateway = GatewayBinding {
+            listen: config.global.gateway.listen.clone(),
+            socket: config.global.gateway.socket.clone(),
+        };
         Self {
             dirs,
             current: Arc::new(RwLock::new(Arc::new(config))),
             changed,
+            boot_gateway: Arc::new(boot_gateway),
         }
+    }
+
+    pub fn dirs(&self) -> Dirs {
+        self.dirs.clone()
     }
 
     pub fn current(&self) -> Arc<Config> {
@@ -89,11 +106,28 @@ impl ConfigHandle {
                 _ => None,
             })
             .collect();
+        let restart_required = [
+            (
+                "gateway.listen",
+                current.global.gateway.listen.as_str(),
+                self.boot_gateway.listen.as_str(),
+            ),
+            (
+                "gateway.socket",
+                current.global.gateway.socket.as_str(),
+                self.boot_gateway.socket.as_str(),
+            ),
+        ]
+        .into_iter()
+        .filter(|(_, current, boot)| current != boot)
+        .map(|(field, _, _)| field.to_string())
+        .collect();
         ReloadOutcome {
             generation: *self.changed.borrow(),
             ok: error.is_none(),
             error,
             broken_teams,
+            restart_required,
         }
     }
 }

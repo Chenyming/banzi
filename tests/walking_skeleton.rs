@@ -126,6 +126,52 @@ async fn hello_and_teams_list_over_local_socket() {
 }
 
 #[tokio::test]
+async fn configuration_editor_methods_use_the_daemon_protocol() {
+    let harness = start().await;
+    let mut client = Client::connect(&harness.socket, "test", None)
+        .await
+        .unwrap();
+    let catalog: Value = client
+        .call(methods::CONFIG_INDEX, &json!({}))
+        .await
+        .unwrap();
+    assert!(
+        catalog["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|file| file == "config.toml")
+    );
+    let schema: Value = client
+        .call(methods::CONFIG_SCHEMA, &json!({}))
+        .await
+        .unwrap();
+    assert!(schema["global"].is_object());
+    let document: Value = client
+        .call(methods::CONFIG_READ, &json!({"file":"config.toml"}))
+        .await
+        .unwrap();
+    assert!(document["text"].as_str().unwrap().contains("engines.fake"));
+    let check: Value = client
+        .call(methods::CONFIG_CHECK, &json!({}))
+        .await
+        .unwrap();
+    assert_eq!(check["ok"], true);
+    let models: Value = client
+        .call(methods::CONFIG_MODELS, &json!({"engine_name":"fake"}))
+        .await
+        .unwrap();
+    assert_eq!(models["supported"], true);
+    assert!(
+        models["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|model| model["id"] == "test-model")
+    );
+}
+
+#[tokio::test]
 async fn protocol_version_mismatch_is_rejected() {
     let harness = start().await;
     let stream = tokio::net::UnixStream::connect(&harness.socket)

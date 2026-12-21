@@ -375,6 +375,31 @@ pub struct McpMessageParams {
     pub message: serde_json::Value,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConfigFileParams {
+    pub file: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConfigRenderParams {
+    pub text: String,
+    pub changes: Vec<crate::config::editor::Change>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConfigSaveParams {
+    pub file: String,
+    pub previous: Option<String>,
+    pub text: String,
+    pub changes: Vec<crate::config::editor::Change>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConfigModelsParams {
+    pub engine_name: String,
+    pub auth_home: Option<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

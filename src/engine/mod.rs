@@ -414,3 +414,16 @@ pub fn auth_home(adapter: &dyn EngineAdapter, global: &GlobalConfig) -> PathBuf 
         _ => PathBuf::new(),
     }
 }
+
+/// 按已保存的引擎配置查询可用模型。调用方负责选择可信配置并设置超时。
+pub async fn query_models(
+    config: &EngineConfig,
+    dirs: Option<&crate::paths::Dirs>,
+    auth_home: Option<std::path::PathBuf>,
+) -> Result<(bool, Vec<ModelInfo>)> {
+    let adapter = build_adapter_in(config, dirs);
+    let query = ModelQuery { auth_home };
+    let models = adapter.list_models(&query).await?;
+    let supported = adapter.capabilities().await?.list_models;
+    Ok((supported, models))
+}

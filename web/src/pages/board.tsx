@@ -125,10 +125,10 @@ export function BoardPage({ memory, actions, teamPage, taskPage, create, nav }: 
   </>
 }
 
-export function TeamPage({ memory, team, nav, back, actions, taskPage, create, files }: {
+export function TeamPage({ memory, team, nav, back, actions, taskPage, create, files, editConfig }: {
   memory: (team: string, tab?: string) => void
   team: Team; nav: React.ReactNode; back: () => void; actions: AttentionActions
-  taskPage: (task: string, session?: string) => void; create: () => void; files: () => void
+  taskPage: (task: string, session?: string) => void; create: () => void; files: () => void; editConfig: () => void
 }) {
   const drafts = useDraftCounts()
   const [history, setHistory] = useState<Task[]>([])
@@ -219,6 +219,7 @@ export function TeamPage({ memory, team, nav, back, actions, taskPage, create, f
         <Button onClick={() => { settings.current?.focus(); settings.current?.scrollIntoView({ block: 'start' }) }}>
           <Wrench size={16} />项目组配置
         </Button>
+        <Button onClick={editConfig}><Settings size={16} />编辑文件配置</Button>
         <Button onClick={files}><FolderCode size={16} /><span>工作区文件</span></Button>
         {team.ok && ready && <FormAdd onClick={create} label="新建任务" />}</div>
     </header>

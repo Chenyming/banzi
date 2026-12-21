@@ -121,6 +121,8 @@ pub enum Push {
     TaskUpdated { task: TaskId, seq: i64 },
     /// `board/updated`,资源 `board`;发送方负责限速到最多每秒一次。
     BoardUpdated { seq: i64 },
+    /// 配置快照已经发布,所有已认证用户连接都可刷新配置工作区。
+    ConfigChanged(Arc<crate::config::watch::ReloadOutcome>),
 }
 
 /// 一页历史(`sessions/history`)。

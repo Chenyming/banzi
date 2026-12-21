@@ -665,6 +665,7 @@ impl Orchestrator {
         )?;
         {
             let _migration_lock = self.skill_migrations.lock().await;
+            let _config_lock = crate::config::editor::lock(&self.dirs)?;
             let written = apply_migrations(&migrations)?;
             if !migrations.is_empty() {
                 let outcome = match self.reload_config() {
@@ -924,6 +925,7 @@ impl Orchestrator {
         }
         let migrations = data["migrations"].as_array().cloned().unwrap_or_default();
         let _migration_lock = self.skill_migrations.lock().await;
+        let _config_lock = crate::config::editor::lock(&self.dirs)?;
         let written = apply_migrations(&migrations)?;
         if !migrations.is_empty() {
             let outcome = match self.reload_config() {

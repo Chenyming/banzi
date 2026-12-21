@@ -1,11 +1,7 @@
 //! 独立配置编辑器。只读写磁盘文件，生命周期由前台 CLI 管理。
-mod document;
-mod files;
-
 use crate::{
     Error, Result,
-    config::{EngineConfig, GlobalConfig, TeamConfig, TemplateConfig},
-    engine::ModelQuery,
+    config::{EngineConfig, editor},
     paths::Dirs,
 };
 use serde::Deserialize;
@@ -32,57 +28,39 @@ enum Operation {
     },
     Render {
         text: String,
-        changes: Vec<document::Change>,
+        changes: Vec<editor::Change>,
     },
     Save {
         file: String,
         previous: Option<String>,
         text: String,
-        changes: Vec<document::Change>,
+        changes: Vec<editor::Change>,
     },
 }
 
 fn execute(dirs: &Dirs, runtime: &tokio::runtime::Handle, op: Operation) -> Result<Value> {
     match op {
-        Operation::Index => Ok(serde_json::to_value(files::index(dirs)?)?),
-        Operation::Schema => Ok(json!({
-            "global":schemars::schema_for!(GlobalConfig),
-            "team":schemars::schema_for!(TeamConfig),
-            "template":schemars::schema_for!(TemplateConfig)
-        })),
+        Operation::Index => Ok(serde_json::to_value(editor::index(dirs)?)?),
+        Operation::Schema => Ok(editor::schema()),
         Operation::Models { engine, auth_home } => {
-            let adapter = crate::engine::build_adapter_in(&engine, Some(dirs));
-            let query = ModelQuery {
-                auth_home: auth_home
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(crate::paths::expand_tilde),
-            };
-            let (supported, models) = runtime.block_on(async {
-                let models = adapter.list_models(&query).await?;
-                let supported = adapter.capabilities().await?.list_models;
-                Ok::<_, Error>((supported, models))
-            })?;
+            let auth_home = auth_home
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(crate::paths::expand_tilde);
+            let (supported, models) =
+                runtime.block_on(crate::engine::query_models(&engine, Some(dirs), auth_home))?;
             Ok(json!({ "supported": supported, "models": models }))
         }
-        Operation::Read { file } => files::read(dirs, &file),
-        Operation::Render { text, changes } => {
-            Ok(document::preview(document::render(&text, changes)?))
-        }
+        Operation::Read { file } => editor::read(dirs, &file),
+        Operation::Render { text, changes } => Ok(editor::render(&text, changes)?),
         Operation::Save {
             file,
             previous,
             text,
             changes,
-        } => {
-            let text = document::render(&text, changes)?;
-            files::save(dirs, &file, previous.as_deref(), &text)?;
-            let mut reply = document::preview(text);
-            reply["check"] = files::check(dirs);
-            Ok(reply)
-        }
-        Operation::Check => Ok(files::check(dirs)),
+        } => editor::save_rendered(dirs, &file, previous.as_deref(), &text, changes),
+        Operation::Check => Ok(editor::check(dirs)),
     }
 }
 

@@ -1,52 +1,51 @@
-.config-page-heading,
-.config-directory {
+.config-workspace .config-page-heading, .config-workspace .config-directory {
   gap: 2px;
   min-width: 0;
 }
-.config-directory code {
+.config-workspace .config-directory code {
   font-size: 12px;
   color: var(--secondary);
 }
-.nav-row .file-label {
+.config-workspace .nav-row .file-label {
   overflow-wrap: anywhere;
   min-width: 0;
 }
-.config-body {
+.config-workspace .config-body {
   max-width: 1080px;
   width: 100%;
 }
-.config-card {
+.config-workspace .config-card {
   gap: 14px;
 }
-.config-card-head {
+.config-workspace .config-card-head {
   padding-bottom: 10px;
   border-bottom: 1px solid var(--border);
 }
-.config-card-title {
+.config-workspace .config-card-title {
   gap: 3px;
   min-width: 0;
 }
-.config-item-card {
+.config-workspace .config-item-card {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--surface);
   min-width: 0;
 }
-.config-item-head {
+.config-workspace .config-item-head {
   padding: 11px 14px;
   border-bottom: 1px solid var(--border);
   background: color-mix(in srgb, var(--raised) 55%, var(--surface));
   border-radius: var(--radius) var(--radius) 0 0;
 }
-.config-item-body {
+.config-workspace .config-item-body {
   padding: 14px;
   gap: 12px;
 }
-.config-item-card.collapsed .config-item-head {
+.config-workspace .config-item-card.collapsed .config-item-head {
   border-bottom: 0;
   border-radius: var(--radius);
 }
-.config-item-summary {
+.config-workspace .config-item-summary {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -55,62 +54,59 @@
   text-align: left;
   min-height: var(--hit);
 }
-.form-grid {
+.config-workspace .form-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
   align-items: start;
 }
-.form-grid-3 {
+.config-workspace .form-grid-3 {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 12px;
   align-items: start;
 }
-.config-body .field,
-.dialog .field {
+.config-workspace .config-body .field, .config-workspace .dialog .field {
   grid-template-columns: minmax(0, 1fr);
   align-content: start;
 }
-.config-body .select-trigger,
-.dialog .select-trigger {
+.config-workspace .config-body .select-trigger, .config-workspace .dialog .select-trigger {
   min-width: 0;
 }
-.select-content {
+.config-workspace .select-content {
   overflow: auto;
 }
-.field-label {
+.config-workspace .field-label {
   font-size: 13px;
   font-weight: 580;
   color: var(--secondary);
 }
-.field-label.required::after {
+.config-workspace .field-label.required::after {
   content: " *";
   color: var(--danger);
 }
-.field-help {
+.config-workspace .field-help {
   color: var(--muted);
   font-size: 12px;
   line-height: 1.45;
   white-space: pre-wrap;
 }
-.field-error {
+.config-workspace .field-error {
   color: var(--danger);
   font-size: 12px;
 }
-.field input[aria-invalid="true"],
-.field textarea[aria-invalid="true"] {
+.config-workspace .field input[aria-invalid="true"], .config-workspace .field textarea[aria-invalid="true"] {
   border-color: var(--danger);
 }
-.reset-inline {
+.config-workspace .reset-inline {
   font-size: 12px;
   --hit: 26px;
   padding: 2px 6px;
 }
-.chip-list {
+.config-workspace .chip-list {
   gap: 6px;
 }
-.chip-toggle {
+.config-workspace .chip-toggle {
   display: inline-flex;
   align-items: center;
   min-height: 28px;
@@ -121,20 +117,20 @@
   color: var(--secondary);
   background: var(--canvas);
 }
-.chip-toggle:hover {
+.config-workspace .chip-toggle:hover {
   background: var(--hover);
   color: var(--text);
 }
-.chip-toggle.active {
+.config-workspace .chip-toggle.active {
   border-color: color-mix(in srgb, var(--brand) 48%, var(--border));
   background: color-mix(in srgb, var(--brand) 14%, var(--surface));
   color: var(--brand);
 }
-.chip-value {
+.config-workspace .chip-value {
   gap: 6px;
   padding-inline-end: 4px;
 }
-.chip-remove {
+.config-workspace .chip-remove {
   display: inline-grid;
   place-items: center;
   width: 18px;
@@ -142,31 +138,30 @@
   border-radius: 4px;
   color: var(--muted);
 }
-.chip-remove:hover {
+.config-workspace .chip-remove:hover {
   background: var(--hover);
   color: var(--danger);
 }
-.inline-add {
+.config-workspace .inline-add {
   gap: 8px;
   align-items: stretch;
 }
-.inline-add > input {
+.config-workspace .inline-add > input {
   flex: 1 1 180px;
 }
-.add-named-bar {
+.config-workspace .add-named-bar {
   max-width: 480px;
 }
-.kv-list {
+.config-workspace .kv-list {
   gap: 8px;
 }
-.kv-row,
-.kv-add {
+.config-workspace .kv-row, .config-workspace .kv-add {
   display: grid;
   grid-template-columns: minmax(110px, 0.7fr) minmax(0, 1.3fr) auto;
   gap: 8px;
   align-items: center;
 }
-.kv-key {
+.config-workspace .kv-key {
   font-size: 12px;
   padding: 6px 8px;
   border: 1px solid var(--border);
@@ -175,53 +170,51 @@
   color: var(--secondary);
   overflow-wrap: anywhere;
 }
-.raw-editor {
+.config-workspace .raw-editor {
   flex: 1;
   min-height: 360px;
   font-size: 13px;
   tab-size: 2;
 }
-.validation-banner {
+.config-workspace .validation-banner {
   white-space: pre-wrap;
   --tone: var(--success);
 }
-.validation-banner.failed {
+.config-workspace .validation-banner.failed {
   --tone: var(--warning);
 }
-.sub-card {
+.config-workspace .sub-card {
   padding: 12px;
   border: 1px solid var(--border);
   border-radius: 6px;
   background: color-mix(in srgb, var(--canvas) 60%, var(--surface));
 }
-.sub-card h3 {
+.config-workspace .sub-card h3 {
   font-size: 14px;
 }
-.config-tabs-bar {
+.config-workspace .config-tabs-bar {
   gap: 10px;
 }
 @media (max-width: 799px) {
-  .form-grid,
-  .form-grid-3 {
+  .config-workspace .form-grid, .config-workspace .form-grid-3 {
     grid-template-columns: minmax(0, 1fr);
   }
-  .kv-row,
-  .kv-add {
+  .config-workspace .kv-row, .config-workspace .kv-add {
     grid-template-columns: minmax(0, 1fr);
   }
 }
 @media (pointer: coarse) {
-  .chip-toggle {
+  .config-workspace .chip-toggle {
     min-height: 44px;
     padding: 4px 11px;
   }
-  .chip-remove {
+  .config-workspace .chip-remove {
     width: 44px;
     height: 44px;
   }
 }
 
-.member-dirs {
+.config-workspace .member-dirs {
   display: grid;
   gap: 8px;
   min-width: 0;
@@ -229,45 +222,45 @@
   border-radius: var(--radius);
   padding: 8px 12px 12px;
 }
-.member-dirs legend {
+.config-workspace .member-dirs legend {
   padding-inline: 4px;
 }
-.member-dir-row {
+.config-workspace .member-dir-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 12px;
 }
-.member-dir-row label {
+.config-workspace .member-dir-row label {
   display: flex;
   align-items: center;
   gap: 9px;
 }
-.member-dir-row label span {
+.config-workspace .member-dir-row label span {
   display: grid;
   overflow-wrap: anywhere;
 }
-.member-dir-row .select-trigger {
+.config-workspace .member-dir-row .select-trigger {
   min-width: 5.5rem;
 }
 
-.dirty-dot {
+.config-workspace .dirty-dot {
   width: 7px;
   height: 7px;
   border-radius: 50%;
   background: var(--warning);
 }
-.setup-guide {
+.config-workspace .setup-guide {
   justify-content: space-between;
   padding: 12px 16px;
   margin-bottom: 10px;
   border-inline-start: 3px solid var(--brand);
 }
-.team-links {
+.config-workspace .team-links {
   display: grid;
   grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
 }
-.team-links button {
+.config-workspace .team-links button {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
@@ -276,137 +269,145 @@
   text-align: left;
   border-radius: var(--radius);
 }
-.team-links button + button {
+.config-workspace .team-links button + button {
   border-inline-start: 1px solid var(--border);
 }
-.team-links button:hover {
+.config-workspace .team-links button:hover {
   background: var(--hover);
 }
-.team-links button > svg:first-child {
+.config-workspace .team-links button > svg:first-child {
   color: var(--brand);
 }
-.team-links button > svg:last-child {
+.config-workspace .team-links button > svg:last-child {
   color: var(--muted);
 }
-.team-links button > span > span {
+.config-workspace .team-links button > span > span {
   display: block;
   color: var(--secondary);
   font-size: 13px;
 }
-.team-links button > span > .missing {
+.config-workspace .team-links button > span > .missing {
   color: var(--warning);
 }
-.config-body .select-trigger {
+.config-workspace .config-body .select-trigger {
   width: 100%;
   justify-content: space-between;
   text-align: left;
 }
-.config-body .select-trigger > span,
-.config-item-summary,
-.config-body .field-label,
-.config-body .badge {
+.config-workspace .config-body .select-trigger > span, .config-workspace .config-item-summary, .config-workspace .config-body .field-label, .config-workspace .config-body .badge {
   overflow-wrap: anywhere;
 }
-.config-tabs-bar .tab-count {
+.config-workspace .config-tabs-bar .tab-count {
   margin-inline-start: 6px;
   font: 12px var(--mono);
   color: var(--muted);
 }
-.validation-banner {
+.config-workspace .validation-banner {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: start;
   gap: 10px;
   padding-block: 10px;
 }
-.validation-banner > svg {
+.config-workspace .validation-banner > svg {
   margin-top: 3px;
 }
-.validation-banner p {
+.config-workspace .validation-banner p {
   margin-top: 3px;
   font-size: 13px;
   color: var(--secondary);
 }
-.member-summary {
+.config-workspace .member-summary {
   display: grid;
   gap: 3px;
 }
-.member-summary > .ellipsis {
+.config-workspace .member-summary > .ellipsis {
   font-size: 13px;
 }
-.block-order li {
+.config-workspace .block-order li {
   padding-block: 4px;
   border-bottom: 1px solid var(--border);
 }
-.block-order .right {
+.config-workspace .block-order .right {
   gap: 2px;
 }
 @media (max-width: 799px) {
-  .config-header {
+  .config-workspace .config-header {
     flex-wrap: wrap;
     gap: 8px;
   }
-  .config-header > .row {
+  .config-workspace .config-header > .row {
     margin-inline-start: auto;
   }
-  .team-links {
+  .config-workspace .team-links {
     grid-template-columns: minmax(0, 1fr);
   }
-  .team-links button + button {
+  .config-workspace .team-links button + button {
     border-inline-start: 0;
     border-top: 1px solid var(--border);
   }
-  .team-links button {
+  .config-workspace .team-links button {
     padding: 9px 12px;
   }
-  .block-order li {
+  .config-workspace .block-order li {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr) auto;
     row-gap: 0;
   }
-  .block-order .small {
+  .config-workspace .block-order .small {
     grid-column: 2;
   }
-  .block-order .right {
+  .config-workspace .block-order .right {
     grid-column: 3;
     grid-row: 1 / 3;
   }
-  .config-item-head, .config-item-body {
+  .config-workspace .config-item-head, .config-workspace .config-item-body {
     padding: 10px;
   }
 }
 @media (max-width: 599px) {
-  .config-header {
+  .config-workspace .config-header {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
     align-items: center;
     padding-block: 8px;
   }
-  .config-header .button {
+  .config-workspace .config-header .button {
     width: 44px;
     height: 44px;
     padding: 0;
   }
-  .config-header .button span {
+  .config-workspace .config-header .button span {
     display: none;
   }
-  .config-header .button svg {
+  .config-workspace .config-header .button svg {
     width: 18px;
     height: 18px;
   }
-  .config-tabs-bar {
+  .config-workspace .config-tabs-bar {
     gap: 5px;
     padding-block: 6px;
   }
-  .config-tabs-bar .tab-count {
+  .config-workspace .config-tabs-bar .tab-count {
     display: none;
   }
-  .config-tabs-bar .tabs-list {
+  .config-workspace .config-tabs-bar .tabs-list {
     width: 100%;
     justify-content: space-between;
   }
-  .config-tabs-bar .tabs-list button {
+  .config-workspace .config-tabs-bar .tabs-list button {
     font-size: 13px;
     padding-inline: 5px;
   }
+}
+
+.config-workspace .config-shell { display: grid; grid-template-columns: var(--sidebar) minmax(0, 1fr); height: 100%; min-width: 0; min-height: 0; }
+.config-workspace .config-shell > .sidebar { display: flex; flex-direction: column; min-height: 0; }
+.config-workspace .config-shell > .stage { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+@media (max-width: 799px) {
+  .config-workspace .config-shell { display: block; height: 100%; }
+  .config-workspace .config-shell > .sidebar { display: none; }
+  .config-workspace .config-shell > .stage { height: 100%; }
+  .config-workspace .config-shell.show-nav > .stage { display: none; }
+  .config-workspace .config-shell.show-nav > .sidebar { display: flex; height: calc(100% - 57px); }
 }

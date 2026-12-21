@@ -567,6 +567,81 @@ pub async fn dispatch(
             }
             json(result)
         }
+        m::CONFIG_INDEX => {
+            let dirs = services.config.dirs();
+            let value = tokio::task::spawn_blocking(move || {
+                serde_json::to_value(crate::config::editor::index(&dirs)?)
+                    .map_err(crate::Error::from)
+            })
+            .await
+            .map_err(anyhow::Error::from)??;
+            Ok(value)
+        }
+        m::CONFIG_SCHEMA => Ok(crate::config::editor::schema()),
+        m::CONFIG_READ => {
+            let params: ConfigFileParams = parse(params)?;
+            let dirs = services.config.dirs();
+            tokio::task::spawn_blocking(move || crate::config::editor::read(&dirs, &params.file))
+                .await
+                .map_err(anyhow::Error::from)?
+        }
+        m::CONFIG_RENDER => {
+            let params: ConfigRenderParams = parse(params)?;
+            Ok(crate::config::editor::render(&params.text, params.changes)?)
+        }
+        m::CONFIG_SAVE => {
+            let params: ConfigSaveParams = parse(params)?;
+            let dirs = services.config.dirs();
+            tokio::task::spawn_blocking(move || {
+                crate::config::editor::save_rendered(
+                    &dirs,
+                    &params.file,
+                    params.previous.as_deref(),
+                    &params.text,
+                    params.changes,
+                )
+            })
+            .await
+            .map_err(anyhow::Error::from)?
+        }
+        m::CONFIG_CHECK => {
+            let dirs = services.config.dirs();
+            tokio::task::spawn_blocking(move || Ok(crate::config::editor::check(&dirs)))
+                .await
+                .map_err(anyhow::Error::from)?
+        }
+        m::CONFIG_MODELS => {
+            let params: ConfigModelsParams = parse(params)?;
+            let name = params.engine_name.trim().to_owned();
+            if name.is_empty() {
+                return Err(Error::InvalidParams(
+                    "请先保存 config.toml 后再查询模型".into(),
+                ));
+            }
+            let config = services.config.current();
+            let engine = config
+                .global
+                .engines
+                .get(&name)
+                .ok_or_else(|| {
+                    Error::InvalidParams(format!("未找到已保存的引擎 {name}，请先保存 config.toml"))
+                })?
+                .clone();
+            let auth_home = params
+                .auth_home
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(crate::paths::expand_tilde);
+            let dirs = services.config.dirs();
+            let result = tokio::time::timeout(
+                std::time::Duration::from_secs(30),
+                crate::engine::query_models(&engine, Some(&dirs), auth_home),
+            )
+            .await
+            .map_err(|_| Error::InvalidState("模型查询超时，适配器已停止等待".into()))??;
+            Ok(serde_json::json!({"supported": result.0, "models": result.1}))
+        }
         m::DAEMON_RESTART => {
             local_only()?;
             let params: DaemonRestartParams = parse(params)?;
@@ -747,6 +822,10 @@ pub fn notification_for(conn: &mut Conn, push: &Push) -> Option<Outgoing> {
         Push::BoardUpdated { seq } if subscribed(Resource::Board) => Some(Outgoing::notification(
             m::N_BOARD_UPDATED,
             serde_json::json!({ "cursor": seq }),
+        )),
+        Push::ConfigChanged(outcome) => Some(Outgoing::notification(
+            m::N_CONFIG_CHANGED,
+            to_json(outcome.as_ref()),
         )),
         _ => None,
     }

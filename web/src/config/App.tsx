@@ -47,6 +47,7 @@ import type {
 import { TeamForm } from './team-form'
 import type { TeamTab } from './team-form'
 import { TemplateForm } from './template-form'
+import { useData } from '../store'
 
 type Theme = 'system' | 'light' | 'dark'
 const THEMES = [
@@ -121,6 +122,14 @@ interface EditorDoc {
   dirty: boolean
 }
 
+interface ReloadOutcome {
+  generation: number
+  ok: boolean
+  broken_teams: { team: string; errors: string[] }[]
+  error?: string
+  restart_required?: string[]
+}
+
 function FileIcon({ kind }: { kind: FileKind }) {
   if (kind === 'global') return <SlidersHorizontal size={15} />
   if (kind === 'team') return <FolderKanban size={15} />
@@ -128,8 +137,20 @@ function FileIcon({ kind }: { kind: FileKind }) {
   return <FileText size={15} />
 }
 
-export default function ConfigApp() {
+export interface ConfigTransport {
+  request<T>(operation: string, params?: Record<string, unknown>): Promise<T>
+}
+
+interface ConfigAppProps {
+  embedded?: boolean
+  initialFile?: string
+  transport?: ConfigTransport
+}
+
+export default function ConfigApp({ embedded = false, initialFile, transport }: ConfigAppProps = {}) {
   const { theme, setTheme, resolved } = useTheme()
+  const request = transport?.request ?? api
+  const configGeneration = useData((state) => state.configGeneration)
   const [showNav, setShowNav] = useState(false)
   const [busy, setBusy] = useState(false)
   const [pending, setPending] = useState(false)
@@ -150,17 +171,33 @@ export default function ConfigApp() {
   const [teamTab, setTeamTab] = useState<TeamTab>('basic')
   const [error, setError] = useState<string>()
   const [checkResult, setCheckResult] = useState<CheckResult | null>(null)
+  const [reloadOutcome, setReloadOutcome] = useState<ReloadOutcome | null>(null)
   const [modelCache, setModelCache] = useState<Record<string, ModelCacheEntry>>({})
   const inFlightModels = useRef<Set<string>>(new Set())
 
   const fetchEngineModels = useCallback(
-    (engine: Record<string, unknown>, authHome?: string, force = false) => {
+    (engine: Record<string, unknown>, engineName?: string, authHome?: string, force = false) => {
       const adapter = typeof engine.adapter === 'string' ? engine.adapter : ''
       if (!ADAPTERS_WITH_MODEL_QUERY.has(adapter)) return
       if (adapter === 'external' && !(typeof engine.command === 'string' && engine.command.trim())) {
         return
       }
+      const savedEngines = asRecord(globalSnapshot.engines)
+      const savedEngine = engineName ? asRecord(savedEngines[engineName]) : {}
+      const saved = !!engineName && Object.keys(savedEngine).length > 0 && JSON.stringify(savedEngine) === JSON.stringify(engine)
       const key = modelCacheKey(engine, authHome)
+      if (embedded && !saved) {
+        setModelCache((prev) => ({
+          ...prev,
+          [key]: {
+            status: 'error',
+            supported: true,
+            models: prev[key]?.models ?? [],
+            error: '先保存 config.toml 后再查询模型',
+          },
+        }))
+        return
+      }
       if (!force && inFlightModels.current.has(key)) return
       inFlightModels.current.add(key)
       setModelCache((prev) => ({
@@ -171,10 +208,10 @@ export default function ConfigApp() {
           models: prev[key]?.models ?? [],
         },
       }))
-      void api<{ supported: boolean; models: ModelInfo[] }>('models', {
-        engine,
-        auth_home: authHome?.trim() || null,
-      })
+      const params = embedded
+        ? { engine_name: engineName, auth_home: authHome?.trim() || null }
+        : { engine, auth_home: authHome?.trim() || null }
+      void request<{ supported: boolean; models: ModelInfo[] }>(embedded ? 'models' : 'models', params)
         .then((res) => {
           setModelCache((prev) => ({
             ...prev,
@@ -201,7 +238,7 @@ export default function ConfigApp() {
           inFlightModels.current.delete(key)
         })
     },
-    [],
+    [embedded, globalSnapshot, request],
   )
 
   const [newOpen, setNewOpen] = useState(false)
@@ -242,12 +279,12 @@ export default function ConfigApp() {
   }, [])
 
   const loadIndex = useCallback(async () => {
-    const nextCatalog = await api<Catalog>('index')
+    const nextCatalog = await request<Catalog>('index')
     setCatalog(nextCatalog)
-    const globalDoc = await api<DocResponse>('read', { file: 'config.toml' })
+    const globalDoc = await request<DocResponse>('read', { file: 'config.toml' })
     setGlobalSnapshot(asRecord(globalDoc.data))
     return nextCatalog
-  }, [])
+  }, [request])
 
   const installDoc = useCallback(
     (file: string, previous: string | null, res: DocResponse, dirty: boolean) => {
@@ -269,13 +306,13 @@ export default function ConfigApp() {
 
   const openFile = useCallback(
     async (file: string, latestCatalog?: Catalog) => {
-      const res = await api<DocResponse>('read', { file })
+      const res = await request<DocResponse>('read', { file })
       const cat = latestCatalog ?? catalog
       if (typeOfFile(file) === 'template') {
         const owner = templateOwner(file)
         const teamFile = cat.team_files[owner]
         if (teamFile) {
-          const teamDoc = await api<DocResponse>('read', { file: teamFile })
+          const teamDoc = await request<DocResponse>('read', { file: teamFile })
           setParentTeamSnapshot(asRecord(teamDoc.data))
         } else {
           setParentTeamSnapshot({})
@@ -283,16 +320,25 @@ export default function ConfigApp() {
       }
       installDoc(file, res.exists ? res.text : null, res, false)
     },
-    [catalog, installDoc],
+    [catalog, installDoc, request],
   )
 
   useEffect(() => {
     void run(async () => {
       const cat = await loadIndex()
-      await openFile('config.toml', cat)
+      const preferred = initialFile && cat.files.includes(initialFile) ? initialFile : 'config.toml'
+      await openFile(preferred, cat)
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  }, [initialFile])
+
+  useEffect(() => {
+    if (!embedded || configGeneration === 0 || doc.dirty || pendingField()) return
+    void (async () => {
+      const cat = await loadIndex()
+      await openFile(doc.file, cat)
+    })()
+  }, [configGeneration, embedded, doc.dirty, doc.file, loadIndex, openFile])
 
   // “添加”输入框与无效的数字、JSON 暂时只存在于控件中，不能当成已经保存。
   function pendingField() {
@@ -376,7 +422,7 @@ export default function ConfigApp() {
   function switchToRaw() {
     if (doc.raw || !formInputsValid()) return
     void run(async () => {
-      const res = await api<DocResponse>('render', { text: doc.text, changes: doc.changes })
+      const res = await request<DocResponse>('render', { text: doc.text, changes: doc.changes })
       if (res.error) throw new Error(res.error)
       setDoc((cur) => ({ ...cur, text: res.text, changes: [], raw: true }))
       setError(undefined)
@@ -386,7 +432,7 @@ export default function ConfigApp() {
   function switchToForm() {
     if (!doc.raw) return
     void run(async () => {
-      const res = await api<DocResponse>('render', { text: doc.text, changes: [] })
+      const res = await request<DocResponse>('render', { text: doc.text, changes: [] })
       if (res.error) throw new Error(res.error)
       setDoc((cur) => ({
         ...cur,
@@ -399,36 +445,61 @@ export default function ConfigApp() {
     })
   }
 
-  function handleSave() {
-    if (!doc.raw && !formInputsValid()) return
+  async function saveCurrentFile(): Promise<boolean> {
+    if (!doc.raw && !formInputsValid()) return false
     if (!doc.raw && (kind === 'team' || kind === 'blueprint') && !String(asRecord(doc.data.repo).url ?? '').trim()) {
       setTeamTab('roots')
       setError('请先填写受管仓库地址。')
       requestAnimationFrame(() => formRef.current?.querySelector<HTMLInputElement>('input')?.focus())
+      return false
+    }
+    const res = await request<DocResponse>('save', {
+      file: doc.file,
+      previous: doc.previous,
+      text: doc.text,
+      changes: doc.changes,
+    })
+    const keepRaw = doc.raw
+    setDoc({
+      file: doc.file,
+      previous: res.text,
+      text: res.text,
+      data: asRecord(res.data),
+      changes: [],
+      raw: keepRaw,
+      dirty: false,
+    })
+    setError(undefined)
+    setCheckResult(res.check ?? null)
+    if (res.check && !res.check.ok) toast.warning('文件已写入，磁盘配置仍有错误')
+    else toast.success(`已保存 ${doc.file}`)
+    await loadIndex()
+    return true
+  }
+
+  function handleSave() {
+    void run(async () => { await saveCurrentFile() })
+  }
+
+  async function reloadSaved() {
+    const result = await request<ReloadOutcome>('daemon/reload')
+    setReloadOutcome(result)
+    await loadIndex()
+    if (result.ok) toast.success(`已重载配置 v${result.generation}`)
+    else toast.error(result.error ?? '配置重载失败')
+  }
+
+  function handleReload() {
+    if (doc.dirty || pending || pendingField()) {
+      toast.warning('请先保存当前文件，再重载已保存配置。')
       return
     }
+    void run(reloadSaved)
+  }
+
+  function handleSaveAndReload() {
     void run(async () => {
-      const res = await api<DocResponse>('save', {
-        file: doc.file,
-        previous: doc.previous,
-        text: doc.text,
-        changes: doc.changes,
-      })
-      const keepRaw = doc.raw
-      setDoc({
-        file: doc.file,
-        previous: res.text,
-        text: res.text,
-        data: asRecord(res.data),
-        changes: [],
-        raw: keepRaw,
-        dirty: false,
-      })
-      setError(undefined)
-      setCheckResult(res.check ?? null)
-      if (res.check && !res.check.ok) toast.warning('文件已写入，磁盘配置仍有错误')
-      else toast.success(`已保存 ${doc.file}`)
-      await loadIndex()
+      if (await saveCurrentFile()) await reloadSaved()
     })
   }
 
@@ -444,7 +515,7 @@ export default function ConfigApp() {
   function handleCheck() {
     void run(async () => {
       setError(undefined)
-      const res = await api<CheckResult>('check')
+      const res = await request<CheckResult>('check')
       setCheckResult(res)
       bodyRef.current?.scrollTo(0, 0)
     })
@@ -488,7 +559,7 @@ export default function ConfigApp() {
         base = `id = ${tomlLiteral(name)}\ntitle = ${tomlLiteral(newTitle.trim() || name)}\nprompt = ""\n`
         const teamFile = catalog.team_files[parent]
         if (teamFile) {
-          const teamDoc = await api<DocResponse>('read', { file: teamFile })
+          const teamDoc = await request<DocResponse>('read', { file: teamFile })
           setParentTeamSnapshot(asRecord(teamDoc.data))
         } else {
           setParentTeamSnapshot({})
@@ -496,7 +567,7 @@ export default function ConfigApp() {
       } else {
         const source = newSource === '__blank__' ? '' : newSource
         if (source) {
-          const srcDoc = await api<DocResponse>('read', { file: source })
+          const srcDoc = await request<DocResponse>('read', { file: source })
           if (!srcDoc.exists || srcDoc.error) throw new Error(srcDoc.error ?? '来源文件已被移除')
           base = srcDoc.text
           changes.push(...copiedMemoryChanges(asRecord(srcDoc.data), name))
@@ -504,7 +575,7 @@ export default function ConfigApp() {
             const prefix = `teams/${srcDoc.data.name}.templates.d/`
             let i = Array.isArray(srcDoc.data.templates) ? srcDoc.data.templates.length : 0
             for (const f of catalog.files.filter((item) => item.startsWith(prefix))) {
-              const tpl = await api<DocResponse>('read', { file: f })
+              const tpl = await request<DocResponse>('read', { file: f })
               if (!tpl.exists || tpl.error) throw new Error(tpl.error ?? '任务模板已被移除')
               changes.push({ path: ['templates', i++], literal: tomlLiteral(tpl.data) })
             }
@@ -512,7 +583,7 @@ export default function ConfigApp() {
         }
         changes.push({ path: ['name'], literal: tomlLiteral(name) })
       }
-      const rendered = await api<DocResponse>('render', { text: base, changes })
+      const rendered = await request<DocResponse>('render', { text: base, changes })
       if (rendered.error) throw new Error(rendered.error)
       setNewOpen(false)
       installDoc(file, null, rendered, true)
@@ -567,8 +638,8 @@ export default function ConfigApp() {
   const pageTitle = kind === 'global' ? '全局配置' : `${FILE_TYPE_NAMES[kind]} · ${fileStem(doc.file)}`
 
   return (
-    <>
-      <div id="shell" className={`app-shell ${showNav ? 'show-nav' : ''}`}>
+    <div className="config-workspace">
+      <div id="shell" className={`config-shell ${showNav ? 'show-nav' : ''}`}>
         <aside id="file-nav" className="sidebar" aria-label="配置导航">
         <div className="sidebar-brand row spread">
           <Brand />
@@ -675,8 +746,25 @@ export default function ConfigApp() {
             >
               <Save size={15} /> <span>保存文件</span>
             </Button>
+            {embedded && <Button variant="outline" onClick={handleReload} disabled={busy || doc.dirty || pending}>
+              <RefreshCw size={15} /> <span>重载已保存配置</span>
+            </Button>}
+            {embedded && <Button variant="primary" onClick={handleSaveAndReload} disabled={busy || (!doc.dirty && !pending && doc.previous !== null)}>
+              <Save size={15} /> <span>保存并热加载</span>
+            </Button>}
           </div>
         </header>
+
+        {embedded && reloadOutcome && <div className="page-body config-reload-state">
+          <div className={`notice validation-banner ${reloadOutcome.ok ? '' : 'failed'}`} role="status">
+            <div className="min-zero">
+              <strong>{reloadOutcome.ok ? `已加载配置 v${reloadOutcome.generation}` : '配置重载失败'}</strong>
+              {reloadOutcome.error && <p>{reloadOutcome.error}</p>}
+              {!!reloadOutcome.broken_teams.length && <p>有 {reloadOutcome.broken_teams.length} 个项目组配置需要修复。</p>}
+              {!!reloadOutcome.restart_required?.length && <p>修改了 {reloadOutcome.restart_required.join('、')}，需要重启 daemon。</p>}
+            </div>
+          </div>
+        </div>}
 
         <div className="tabs-bar row spread wrap config-tabs-bar">
           {!doc.raw && kind === 'global' && (
@@ -925,7 +1013,7 @@ export default function ConfigApp() {
         </Modal>
       )}
     </div>
-    <Toaster position="bottom-right" theme={resolved} closeButton />
-    </>
+    {!embedded && <Toaster position="bottom-right" theme={resolved} closeButton />}
+    </div>
   )
 }

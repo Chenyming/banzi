@@ -16,6 +16,7 @@ interface SessionView {
 interface RemoteData {
   connection: ConnectionStatus
   generation: number
+  configGeneration: number
   board?: Board
   teams: Team[]
   attention: Record<string, Attention>
@@ -29,10 +30,10 @@ interface RemoteData {
 }
 
 const emptyData = {
-  board: undefined, teams: [], attention: {}, visibleAttention: [], attentionLoaded: false, tasks: {}, sessions: {},
+  board: undefined, teams: [], attention: {}, visibleAttention: [], attentionLoaded: false, tasks: {}, sessions: {}, configGeneration: 0,
   direct: {}, moreDirect: false, errors: {},
 }
-export const useData = create<RemoteData>(() => ({ ...emptyData, generation: 0, connection: { phase: 'login' } }))
+export const useData = create<RemoteData>(() => ({ ...emptyData, generation: 0, configGeneration: 0, connection: { phase: 'login' } }))
 const set = useData.setState
 const get = useData.getState
 
@@ -389,7 +390,10 @@ function queueSession(id: string, sub: Subscription) {
 
 function notice(method: string, params: unknown) {
   if (!params || typeof params !== 'object') return
-  if (method === 'attention/added' || method === 'attention/resolved') {
+  if (method === 'daemon/config_changed') {
+    const generation = (params as { generation?: unknown }).generation
+    if (typeof generation === 'number') set({ configGeneration: generation })
+  } else if (method === 'attention/added' || method === 'attention/resolved') {
     const item = params as Attention & { cursor: number }
     const sub = subscriptions.get('attention')
     if (sub?.syncing) sub.attentionQueue.push(item)

@@ -4,6 +4,7 @@
 //! - 出错的项目组标红([`TeamEntry::Broken`]),不影响其他项目组(R-TEAM-4)。
 //! - 其他模块拿到的是 `Arc<Config>` 快照;热加载整体替换快照,只影响新的分派和工具请求(方案 3.3)。
 
+pub mod editor;
 mod global;
 mod team;
 mod validate;

@@ -1,6 +1,6 @@
 # banzi 协议接口文档
 
-协议版本 **32**。客户端与服务端使用相同版本。任务看板显示逐卡分派和待派请求，附件按分派与报告归档。[任务看板设计](../design/banzi-06-任务看板.md)说明交接过程，[fake 环境](06-fake.md)可用于联调。
+协议版本 **33**。客户端与服务端使用相同版本。任务看板显示逐卡分派和待派请求，附件按分派与报告归档。[任务看板设计](../design/banzi-06-任务看板.md)说明交接过程，[fake 环境](06-fake.md)可用于联调。
 
 ## 连接、身份和错误
 
@@ -249,7 +249,14 @@ TaskTree 为 `{task:TaskInfo,board:BoardPlan,eligible_members:[string],approvals
 | `memory/inbox_list`、`memory/inbox_read` | `{team}` 或 `{proposal}` | 分别列出项目组草稿、读取正文和标签。`inbox_read` 离线读取本地草稿，远端上次同步错误通过 `sync_error` 返回 |
 | `memory/inbox_archive`、`memory/inbox_discard` | `{proposal,content,tags?,layer?,path?}` 或 `{proposal}` | 返回 `{decided,archived,pushed,push_error?}`。仅新建可选层和相对路径。省略 tags 保留，[] 清空 |
 | `memory/extract` | `{task,block?}` | 在原终态任务板手动发布整理卡，返回 null。在途重复请求报错，重新发布保留历史。草稿须人工审核 |
-| `daemon/reload` | `{}` | 用户通过本机或已认证 WebSocket 手动重载，返回 `{generation, ok, error, broken_teams:[{team,errors}]}`。全局失败沿用原配置代数 |
+| `config/index` | `{}` | 配置目录索引 `{version,directory,files,team_files}` |
+| `config/schema` | `{}` | 全局配置、项目组配置和任务模板的 JSON Schema |
+| `config/read` | `{file}` | `{text,data?,exists?,error?}`；路径只能位于允许的配置文件范围 |
+| `config/render` | `{text,changes}` | `{text,data?,error?}`；只生成预览，不写磁盘 |
+| `config/save` | `{file,previous,text,changes}` | 渲染后的文档和磁盘检查结果；只允许 `Identity::Me`，使用 `previous` 做乐观并发检查 |
+| `config/check` | `{}` | `{ok,errors}`；只检查磁盘文件 |
+| `config/models` | `{engine_name,auth_home?}` | `{supported,models}`；`engine_name` 必须是已保存且通过校验的引擎名称，模型查询有超时限制 |
+| `daemon/reload` | `{}` | 用户通过本机或已认证 WebSocket 手动重载，返回 `{generation, ok, error, broken_teams:[{team,errors}], restart_required:[field]}`。全局失败沿用原配置代数 |
 | `daemon/restart` | `{drain?}` | `null`;仅本机,drain 默认false |
 | `mcp/message` | `{message:MCP帧}` | `{message:应答帧或null}`;仅已认证的转接会话 |
 
@@ -289,7 +296,7 @@ restart 令 daemon 退出,由服务管理器重启;drain 会拒绝新轮次,等�
 
 成员用 `memory_list {}` 和 `memory_describe {block}` 发现可用块，`memory_search {query,block?,tags?}` 检索。`memory_read {block,key}` 返回 `{block,key,version,commit,content}`，`path` 可作为 `key` 的别名。`items:[{block,key}]` 批量读取 1 至 5 项，按输入顺序返回，正文总量不超过 256 KiB。`memory_propose {block,key,content,evidence,scope?,version?,create?}` 修订传读取时的 `version`，新建传 `create:true`。内置层仍可用 `{layer,path}` 读取文本或用 `{layer,path?,content,evidence}` 提议。已绑定块的草稿不能改投其他层、分支或路径。
 
-业务事件 `config_changed.data` 为 `{generation,ok,error,broken_teams:[{team,errors}]}`;全局配置失败不替换快照,因此 generation 不变。成功重载影响后续分派/工具请求,进程级设置在空闲后重建实例;监听地址仍需重启。
+业务事件 `config_changed.data` 为 `{generation,ok,error,broken_teams:[{team,errors}],restart_required:[field]}`;全局配置失败不替换快照,因此 generation 不变。成功重载影响后续分派/工具请求,进程级设置在空闲后重建实例;监听地址仍需重启。配置快照发布后广播 `daemon/config_changed`，通知载荷与 `ReloadOutcome` 相同。
 
 用户通过 `tasks/cancel_tool` 或 `banzi tasks cancel-tool r_1` 取消命令请求。成员收到取消结果，其他排队请求继续执行。传 `c_1` 可取消委派请求。重复取消或已完成时返回状态错误。
 

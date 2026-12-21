@@ -208,6 +208,7 @@ const MODEL_UNSET = '__unset__'
 
 function AgentModelField({
   engine,
+  engineName,
   authHome,
   value,
   cacheEntry,
@@ -215,10 +216,11 @@ function AgentModelField({
   onChange,
 }: {
   engine: Record<string, unknown>
+  engineName?: string
   authHome?: string
   value: string | undefined
   cacheEntry?: ModelCacheEntry
-  onFetch: (engine: Record<string, unknown>, authHome?: string, force?: boolean) => void
+  onFetch: (engine: Record<string, unknown>, engineName?: string, authHome?: string, force?: boolean) => void
   onChange: (next: string | undefined) => void
 }) {
   const inputId = useId()
@@ -228,10 +230,10 @@ function AgentModelField({
 
   useEffect(() => {
     if (canQuery && !cacheEntry) {
-      onFetch(engine, authHome, false)
+      onFetch(engine, engineName, authHome, false)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [canQuery, key])
+  }, [canQuery, key, engineName])
 
   const models = cacheEntry?.models ?? []
   const loading = cacheEntry?.status === 'loading'
@@ -257,7 +259,7 @@ function AgentModelField({
             variant="ghost"
             className="reset-inline"
             disabled={loading}
-            onClick={() => onFetch(engine, authHome, true)}
+            onClick={() => onFetch(engine, engineName, authHome, true)}
           >
             <RefreshCw size={13} /> {loading ? '获取中…' : '刷新模型'}
           </Button>
@@ -306,7 +308,7 @@ export function GlobalForm({
   tab: GlobalTab
   data: Record<string, unknown>
   modelCache: Record<string, ModelCacheEntry>
-  onFetchModels: (engine: Record<string, unknown>, authHome?: string, force?: boolean) => void
+  onFetchModels: (engine: Record<string, unknown>, engineName?: string, authHome?: string, force?: boolean) => void
   onChange: ChangeFn
   onBatchChange: BatchChangeFn
 }) {
@@ -697,6 +699,7 @@ export function GlobalForm({
                       )}
                       <AgentModelField
                         engine={engineObj}
+                        engineName={engineName}
                         authHome={authHome}
                         value={typeof agent.model === 'string' ? agent.model : undefined}
                         cacheEntry={cacheEntry}

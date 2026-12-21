@@ -238,6 +238,10 @@ impl Orchestrator {
         );
         event.data = serde_json::to_value(&outcome)?;
         self.mutate(event, |_| Ok(()))?;
+        self.router
+            .push(crate::router::Push::ConfigChanged(Arc::new(
+                outcome.clone(),
+            )));
         Ok(outcome)
     }
 
