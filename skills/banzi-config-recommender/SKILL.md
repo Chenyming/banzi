@@ -5,7 +5,7 @@ description: 将用户描述的项目或工作流转换为推荐的 banzi 配置
 
 # 生成 banzi 配置推荐
 
-把用户已知的项目、团队分工或重复工作流翻译成 banzi 的配置模型。先阅读 [references/config-model.md](references/config-model.md) 了解当前字段，再在需要设计岗位和任务模板时阅读 [references/mapping-guide.md](references/mapping-guide.md)。仓库文档有冲突时，以 `docs/HANDOFF.md` 的当前说明、`docs/design/banzi-01-方向讨论.md` 的已定决策、`docs/design/banzi-02-需求设计.md` 的需求和 `docs/design/banzi-03-方案设计与实现.md` 的方案顺序为准。
+把用户已知的项目、团队分工或重复工作流翻译成 banzi 的配置模型。先阅读 [references/config-model.md](references/config-model.md) 了解当前字段，再在需要设计岗位和任务模板时阅读 [references/mapping-guide.md](references/mapping-guide.md)。仅当当前工作区是 banzi 源码仓库时，才核对 `docs/HANDOFF.md`、`docs/design/banzi-01-方向讨论.md`、`docs/design/banzi-02-需求设计.md` 和 `docs/design/banzi-03-方案设计与实现.md`。在其他项目中直接以本 skill 的 `references/` 为准。
 
 ## 适用范围
 
@@ -44,7 +44,7 @@ description: 将用户描述的项目或工作流转换为推荐的 banzi 配置
 先做岗位表，再写 TOML。岗位表至少说明成员 ID、职责边界、agent 定义、工作树读写范围、附加目录、命令工具、技能和是否允许投卡。
 
 - 需要修改受管仓库的岗位通常使用独立 worktree 和 `mode = "full-access"`，通过项目组登记的命令工具执行检查、测试或构建。
-- 审查、调查和资料读取岗位使用 `mode = "read-only"` 或只读 `add_dirs`，不配置写入型命令工具。
+- 审查、调查和资料读取岗位按引擎支持的模式选择只读或计划模式，并使用只读 `add_dirs`，不配置写入型命令工具。Codex 和 Pi 可使用 `mode = "read-only"`，agy 使用 `mode = "plan"`。
 - 构建、测试、格式化和部署等确定性步骤优先登记为 `[[tools]]`，由 `repo.commands` 中的键引用。不要把未提供的 shell 命令、脚本路径或参数凭空写入配置。
 - `tools` 只列成员实际需要的工具。命令工具必须有输入 schema、输出尾部限制和合理的调用上限，参数通过 `args_template` 传入并校验。
 - 成员之间不直接通信。需要协作时由成员投递协助请求，由用户或 superagent 选人，结果沿原请求回送。
@@ -75,7 +75,7 @@ description: 将用户描述的项目或工作流转换为推荐的 banzi 配置
 4. **项目组 TOML 草案**，包含仓库、目录、成员、工具和必要的模板。
 5. **配置决策**，解释引擎、模型、权限、技能、工具和模板的选择。
 6. **假设与待确认项**，逐项标明会影响可运行性或安全边界的未知信息。
-7. **校验与启用步骤**，通常包括 `banzi config check`、`banzi teams check`，以及用户确认后执行的 `banzi reload`、`banzi skills sync <team> [member]` 或 `banzi adapter-check`。
+7. **校验与启用步骤**，通常包括 `banzi config check`、`banzi teams check`，需要编辑文件时可用 `banzi config` 打开本地 Web 配置编辑器，以及用户确认后执行的 `banzi reload`、`banzi skills sync <team> [member]` 或 `banzi adapter-check`。
 
 已有配置时，先说明合并目标和会保留的内容，再给增量 TOML 或完整替换片段。对每个未确认的路径、命令、引擎能力、技能来源和模型 ID 使用占位符或省略字段，并明确说明不能直接运行。不要用“看起来合理”的默认值掩盖未知信息。
 

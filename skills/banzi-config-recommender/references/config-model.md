@@ -1,6 +1,6 @@
 # banzi 配置模型速查
 
-本参考只保留配置推荐需要的字段。字段含义以仓库中的 `docs/configuration.md`、`docs/skills-integration.md` 和方案设计为准。
+本参考只保留配置推荐需要的字段。仅当当前工作区是 banzi 源码仓库时，才核对 `docs/configuration.md`、`docs/skills-integration.md` 和方案设计。其他项目中直接以本参考和本 skill 的规则为准。
 
 ## 全局 `config.toml`
 
@@ -92,6 +92,12 @@ preload = ["common/<skill-name>"]
 add_dirs = { reference = "read" }
 allow_delegate = true
 
+[[members]]
+id = "reviewer"
+agent = "reviewer"
+description = "只读审查改动并报告风险"
+add_dirs = { reference = "read" }
+
 [[tools]]
 name = "check"
 description = "执行项目静态检查"
@@ -116,13 +122,50 @@ prompt = "审查 {target}，修复确认的问题并报告验证结果"
 - `add_dirs` 的键必须来自 `[roots.<name>]`，成员访问级别不能超过 `max_access`。
 - `preload` 中的 Skill 必须同时出现在同一位置的 `skills` 中，Skill 身份必须是 `source/name`。
 - 同一成员位置的 Skill 名称部分必须唯一。`superagent` 和 `memory_curator` 不配置 `allow_skill_propose`。
-- `mode = "read-only"` 的成员不要配置会产生写入的命令工具。
+- `mode = "read-only"` 的成员不要配置会产生写入的命令工具。agy 不接受 `read-only`，应使用 `mode = "plan"`。
 - 项目组使用的仓库必须是可定位的 Git 工作区。全新空目录先初始化并创建初始提交。
+
+## 高频字段与校验陷阱
+
+- 工具名称不能使用系统保留名，例如 `report_task`、`request_delegate`、`team_info`、`assign`、`assign_card`、`status`、`diff`、`cancel`、`finish_task`、`get_result`、`propose_merge` 和 `memory_*`。
+- agent 定义名称和成员 `id` 不能使用 `superagent`。外部目录名称 `@repo` 是受管仓库保留名，不能在 `[roots.<name>]` 中使用。`skill_sources` 名称只能包含小写 ASCII 字母、数字、`-` 和 `_`。
+- `repo.setup_hook` 是创建任务 worktree 时执行的一次性命令。成员的 `cache_env` 可使用 `{cache}`，例如 `CARGO_TARGET_DIR = "{cache}/target"`。`[superagent].extra_rules` 追加带队人提示词正文。
+- `members.allow_skill_propose` 默认关闭，只能出现在普通成员位置。superagent 和 `memory_curator` 不配置该字段。
+- 记忆块在全局配置中登记，项目组按顺序挂载，成员或 superagent 可用 `memory_blocks` 进一步收窄：
+
+```toml
+# 全局 config.toml
+[memory]
+isolate_native = true
+
+[memory.blocks.release]
+description = "已确认的发布约定"
+source = "directory"
+path = "reference/release"
+inject = "search_only"
+```
+
+```toml
+# teams/<team>.toml
+[memory]
+blocks = ["global", "release"]
+
+[superagent]
+memory_blocks = ["release"]
+
+[[members]]
+id = "developer"
+agent = "developer"
+memory_blocks = ["release"]
+```
+
+记忆块名称不能是 `global`，只能使用小写 ASCII 字母、数字、`-` 和 `_`。Git 记忆块需要同时提供合法的 `url`、`branch` 和 `source = "git"`，目录记忆块保持只读。
 
 ## 引擎能力提示
 
 - `codex-app-server`、`agy-headless`、`pi` 和 `external` 的可用能力以本机 `teams check` 或适配器握手为准。
 - `pi` 不支持外部 MCP。它的 `options` 由 Pi 适配器定义，常见字段包括 `auth_home`、`auto_compaction`、`auto_retry`、`no_context_files` 和 `builtin_tools`。
-- `external` 必须有 `command`，并且外部程序实现 `docs/adapter-protocol.md` 的适配器协议。
+- `external` 必须有 `command`，并且外部程序实现适配器协议。协议细节可在 banzi 源码仓库的 `docs/adapter-protocol.md` 查阅，其他项目工作区不一定包含该文件。
 - `fake` 是测试引擎。省略脚本时可用作最小演示，但不代表生产执行能力。
+- 各引擎的 `mode` 取值必须按适配器选择：Codex 支持 `full-access`、`danger-full-access`、`workspace-write`、`read-only`，agy 支持 `full-access`、`accept-edits`、`auto`、`plan`，Pi 支持 `full-access`、`default`、`strict`、`read-only`。
 - `claude-headless` 在当前实现状态下不能按已验证生产引擎推荐。
