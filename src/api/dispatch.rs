@@ -444,6 +444,32 @@ pub async fn dispatch(
             let params: SkillSyncParams = parse(params)?;
             json(orch.sync_skills(me(), &params.team, params.member).await?)
         }
+        m::SKILLS_PROPOSALS => {
+            let params: SkillProposalsParams = parse(params)?;
+            json(orch.skill_proposals(me(), params.team.as_ref(), params.member.as_ref())?)
+        }
+        m::SKILLS_DECIDE => {
+            let params: SkillDecideParams = parse(params)?;
+            json(
+                orch.decide_skill(
+                    me(),
+                    &params.team,
+                    &params.member,
+                    &params.id,
+                    params.accept,
+                    params.reason.as_deref(),
+                    params.push,
+                )
+                .await?,
+            )
+        }
+        m::SKILLS_PUSH => {
+            let params: SkillPushParams = parse(params)?;
+            json(
+                orch.push_skill(me(), &params.team, &params.member, &params.id)
+                    .await?,
+            )
+        }
         m::MEMORY_BLOCKS => orch.memory_blocks(parse(params)?).await,
         m::MEMORY_DESCRIBE => orch.memory_describe(parse(params)?).await,
         m::MEMORY_SEARCH | m::MEMORY_BROWSE => json(orch.memory_search(parse(params)?).await?),

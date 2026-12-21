@@ -227,6 +227,12 @@ impl Orchestrator {
                 }
                 continue;
             }
+            if kind == "skill_publish" {
+                if let Err(error) = self.reconcile_skill_publish_intent(intent, &data).await {
+                    tracing::warn!(intent,%error,"Skill 发布恢复未完成,保留意图");
+                }
+                continue;
+            }
             let Some(task_id) = data["task"].as_str() else {
                 continue;
             };

@@ -1,6 +1,6 @@
 # banzi 协议接口文档
 
-协议版本 **31**。客户端与服务端使用相同版本。任务看板显示逐卡分派和待派请求，附件按分派与报告归档。[任务看板设计](../design/banzi-06-任务看板.md)说明交接过程，[fake 环境](06-fake.md)可用于联调。
+协议版本 **32**。客户端与服务端使用相同版本。任务看板显示逐卡分派和待派请求，附件按分派与报告归档。[任务看板设计](../design/banzi-06-任务看板.md)说明交接过程，[fake 环境](06-fake.md)可用于联调。
 
 ## 连接、身份和错误
 
@@ -11,8 +11,8 @@
 连接后先调用 `hello`:
 
 ```json
-{"jsonrpc":"2.0","id":1,"method":"hello","params":{"protocol":31,"client":{"name":"banzi-android","version":"0.1.0"},"token":"设备令牌"}}
-{"jsonrpc":"2.0","id":1,"result":{"server_id":"服务端持久ID","version":"0.1.0","protocol":31,"device":"phone","capabilities":["teams","sessions","attention","tasks","board","memory","memory_blocks","files","breakers","skills","prompts"]}}
+{"jsonrpc":"2.0","id":1,"method":"hello","params":{"protocol":32,"client":{"name":"banzi-android","version":"0.1.0"},"token":"设备令牌"}}
+{"jsonrpc":"2.0","id":1,"result":{"server_id":"服务端持久ID","version":"0.1.0","protocol":32,"device":"phone","capabilities":["teams","sessions","attention","tasks","board","memory","memory_blocks","files","breakers","skills","prompts"]}}
 ```
 
 本机不需要 `token`,身份为 `local`;WebSocket 必填设备令牌。设备令牌只在创建时返回一次,服务端保存哈希。`server_id` 变更时客户端不能沿用旧游标。服务能力表示接口已接线,运行中会话的引擎能力见 `SessionInfo.capabilities`。转接程序在本机通过 `mcp:{session,token}` 握手,随后只能调用 `mcp/message`。
@@ -243,6 +243,9 @@ TaskTree 为 `{task:TaskInfo,board:BoardPlan,eligible_members:[string],approvals
 | `skills/catalog` | `{team,member}` | 返回已授权 Git 来源中的 `source/name` 技能目录、位置的 `skill_sources` 和 `selected`。同一位置的名称部分不能重复 |
 | `skills/save` | `{team,member,previous,selected}` | 原子保存位置级 `source/name` 技能选择，配置被外部修改时拒绝。随后手动重载配置并同步 |
 | `skills/sync` | `{team, member?}` | 从 `<data>/skill-sources/<source>/` 的 Git checkout 读取技能包，原子更新成员私有目录。返回包含 `source`、`name`、commit、摘要的 manifest，以及新增、更新和移除的完整身份。活跃成员返回 `skipped` |
+| `skills/proposals` | `{team?,member?}` | 列出待审核和已处理的 Skill 提议，省略筛选时返回全部项目组 |
+| `skills/decide` | `{team,member,id,accept,reason?,push?}` | 批准或驳回提议。批准会校验 baseline、写入来源 checkout 并创建本地 Git commit，重命名会原子迁移配置引用。`push:true` 同时尝试推送 |
+| `skills/push` | `{team,member,id}` | 推送已批准但尚未推送的本地 Skill commit |
 | `memory/inbox_list`、`memory/inbox_read` | `{team}` 或 `{proposal}` | 分别列出项目组草稿、读取正文和标签。`inbox_read` 离线读取本地草稿，远端上次同步错误通过 `sync_error` 返回 |
 | `memory/inbox_archive`、`memory/inbox_discard` | `{proposal,content,tags?,layer?,path?}` 或 `{proposal}` | 返回 `{decided,archived,pushed,push_error?}`。仅新建可选层和相对路径。省略 tags 保留，[] 清空 |
 | `memory/extract` | `{task,block?}` | 在原终态任务板手动发布整理卡，返回 null。在途重复请求报错，重新发布保留历史。草稿须人工审核 |

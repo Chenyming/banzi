@@ -16,6 +16,7 @@ use crate::engine::EngineHealth;
 use crate::error::{Error, Result};
 use crate::event::PromptBlock;
 use crate::ids::{AttentionId, MemberId, SessionId, TaskId, TeamId};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -172,6 +173,31 @@ pub struct SkillSaveParams {
 pub struct SkillSyncParams {
     pub team: TeamId,
     pub member: Option<MemberId>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct SkillProposalsParams {
+    pub team: Option<TeamId>,
+    pub member: Option<MemberId>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct SkillDecideParams {
+    pub team: TeamId,
+    pub member: MemberId,
+    pub id: String,
+    pub accept: bool,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub push: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct SkillPushParams {
+    pub team: TeamId,
+    pub member: MemberId,
+    pub id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

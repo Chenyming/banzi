@@ -302,6 +302,10 @@ fn source_lock(source: &SkillSourceConfig) -> Arc<tokio::sync::Mutex<()>> {
         .clone()
 }
 
+pub(crate) async fn lock_source(source: &SkillSourceConfig) -> tokio::sync::OwnedMutexGuard<()> {
+    source_lock(source).lock_owned().await
+}
+
 pub fn validate_selection(
     global: &GlobalConfig,
     team: &TeamConfig,
@@ -504,12 +508,14 @@ async fn git(cwd: &Path, args: &[&str]) -> Result<String> {
 }
 
 pub async fn ensure_source(source: &SkillSourceConfig, checkout: &Path) -> Result<String> {
-    let lock = source_lock(source);
-    let _source_guard = lock.lock().await;
+    let _source_guard = lock_source(source).await;
     ensure_source_locked(source, checkout).await
 }
 
-async fn ensure_source_locked(source: &SkillSourceConfig, checkout: &Path) -> Result<String> {
+pub(crate) async fn ensure_source_locked(
+    source: &SkillSourceConfig,
+    checkout: &Path,
+) -> Result<String> {
     if !checkout.join(".git").exists() {
         if let Some(parent) = checkout.parent() {
             std::fs::create_dir_all(parent)?;

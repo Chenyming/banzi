@@ -110,6 +110,9 @@ pub const PROMPTS_SAVE: &str = "prompts/save";
 pub const SKILLS_CATALOG: &str = "skills/catalog";
 pub const SKILLS_SAVE: &str = "skills/save";
 pub const SKILLS_SYNC: &str = "skills/sync";
+pub const SKILLS_PROPOSALS: &str = "skills/proposals";
+pub const SKILLS_DECIDE: &str = "skills/decide";
+pub const SKILLS_PUSH: &str = "skills/push";
 pub const MEMORY_DECIDE: &str = "memory/decide";
 
 // ---- 熔断 ----
