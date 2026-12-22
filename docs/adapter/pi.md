@@ -546,7 +546,7 @@ engine = "pi-local"
 options = { openai_compatible_base_url = "http://127.0.0.1:8001/v1" }
 ```
 
-省略 `model` 时使用服务返回的第一个模型。需要 API key 时增加 `openai_compatible_api_key`，多个兼容服务可用 `openai_compatible_provider` 指定 provider。请求有 5 秒超时，失败会把原因返回给模型目录调用方，不会回退到工作区内的命令执行。
+省略 `model` 时使用服务返回的第一个模型。需要 API key 时填写 `openai_compatible_api_key_env` 环境变量名，多个兼容服务可用 `openai_compatible_provider` 指定 provider。请求有 5 秒超时，失败会把原因返回给模型目录调用方，不会回退到工作区内的命令执行。
 
 ### 阶段 P1：核心骨架与纯函数测试（不依赖真实 LLM）
 

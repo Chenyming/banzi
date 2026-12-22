@@ -223,7 +223,7 @@ export default function ConfigApp({ embedded = false, initialFile, transport }: 
       }))
       const params = embedded
         ? { engine_name: engineName, auth_home: authHome?.trim() || null }
-        : { engine, auth_home: authHome?.trim() || null }
+        : { engine, engine_name: engineName, auth_home: authHome?.trim() || null }
       void request<{ supported: boolean; models: ModelInfo[] }>(embedded ? 'models' : 'models', params)
         .then((res) => {
           setModelCache((prev) => ({

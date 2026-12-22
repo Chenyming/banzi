@@ -21,6 +21,7 @@ enum Operation {
     Check,
     Models {
         engine: EngineConfig,
+        engine_name: Option<String>,
         auth_home: Option<String>,
     },
     Read {
@@ -42,14 +43,54 @@ fn execute(dirs: &Dirs, runtime: &tokio::runtime::Handle, op: Operation) -> Resu
     match op {
         Operation::Index => Ok(serde_json::to_value(editor::index(dirs)?)?),
         Operation::Schema => Ok(editor::schema()),
-        Operation::Models { engine, auth_home } => {
+        Operation::Models {
+            engine,
+            engine_name,
+            auth_home,
+        } => {
             let auth_home = auth_home
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(crate::paths::expand_tilde);
-            let (supported, models) =
-                runtime.block_on(crate::engine::query_models(&engine, Some(dirs), auth_home))?;
+            let discovery_options = std::fs::read_to_string(dirs.global_config())
+                .ok()
+                .and_then(|text| toml::from_str::<crate::config::GlobalConfig>(&text).ok())
+                .map(|global| {
+                    let name = engine_name
+                        .as_deref()
+                        .and_then(|name| {
+                            global.engines.contains_key(name).then_some(name.to_owned())
+                        })
+                        .or_else(|| {
+                            global
+                                .engines
+                                .iter()
+                                .find(|(_, saved)| {
+                                    serde_json::to_value(saved).ok()
+                                        == serde_json::to_value(&engine).ok()
+                                })
+                                .map(|(name, _)| name.clone())
+                        });
+                    name.map_or_else(Vec::new, |name| global.model_discovery_options(&name))
+                })
+                .filter(|options: &Vec<_>| !options.is_empty())
+                .unwrap_or_else(|| vec![std::collections::BTreeMap::new()]);
+            let mut supported = false;
+            let mut by_id = std::collections::BTreeMap::new();
+            for options in discovery_options {
+                let (available, entries) = runtime.block_on(crate::engine::query_models(
+                    &engine,
+                    Some(dirs),
+                    auth_home.clone(),
+                    options,
+                ))?;
+                supported |= available;
+                for model in entries {
+                    by_id.entry(model.id.clone()).or_insert(model);
+                }
+            }
+            let models = by_id.into_values().collect::<Vec<_>>();
             Ok(json!({ "supported": supported, "models": models }))
         }
         Operation::Read { file } => editor::read(dirs, &file),

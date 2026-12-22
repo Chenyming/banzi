@@ -70,7 +70,7 @@ export interface StartSpec {
 export interface Options {
   auth_home?: string
   openai_compatible_base_url?: string
-  openai_compatible_api_key?: string
+  openai_compatible_api_key_env?: string
   openai_compatible_provider?: string
   auto_compaction: boolean
   auto_retry: boolean

@@ -19,7 +19,7 @@ use crate::tools::ToolService;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use tokio::sync::Notify;
 
@@ -622,7 +622,7 @@ pub async fn dispatch(
             let read_dirs = dirs.clone();
             let requested_auth_home = params.auth_home;
             let name_for_error = name.clone();
-            let (engine, auth_home) = tokio::task::spawn_blocking(move || {
+            let (engine, auth_home, discovery_options) = tokio::task::spawn_blocking(move || {
                 let _config_lock = crate::config::editor::lock(&read_dirs)?;
                 let global: GlobalConfig = crate::config::read_toml(&read_dirs.global_config())?;
                 global.validate()?;
@@ -633,14 +633,29 @@ pub async fn dispatch(
                 })?;
                 let auth_home =
                     saved_model_auth_home(&global, &name, engine, requested_auth_home.as_deref())?;
-                Ok::<_, Error>((engine.clone(), auth_home))
+                let discovery_options = global.model_discovery_options(&name);
+                Ok::<_, Error>((engine.clone(), auth_home, discovery_options))
             })
             .await
             .map_err(anyhow::Error::from)??;
-            let result = tokio::time::timeout(
-                std::time::Duration::from_secs(30),
-                crate::engine::query_models(&engine, Some(&dirs), auth_home),
-            )
+            let result = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+                let mut supported = false;
+                let mut models = BTreeMap::new();
+                for options in discovery_options {
+                    let (available, entries) = crate::engine::query_models(
+                        &engine,
+                        Some(&dirs),
+                        auth_home.clone(),
+                        options,
+                    )
+                    .await?;
+                    supported |= available;
+                    for model in entries {
+                        models.entry(model.id.clone()).or_insert(model);
+                    }
+                }
+                Ok::<_, Error>((supported, models.into_values().collect::<Vec<_>>()))
+            })
             .await
             .map_err(|_| Error::InvalidState("模型查询超时，适配器已停止等待".into()))??;
             Ok(serde_json::json!({"supported": result.0, "models": result.1}))

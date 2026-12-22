@@ -14,6 +14,36 @@ export function stringField(value: unknown, field: string): string {
   return value
 }
 
+function openAIBaseUrl(value: unknown): string {
+  const text = stringField(value, 'openai_compatible_base_url').trim().replace(/\/+$/, '')
+  let url: URL
+  try {
+    url = new URL(text)
+  } catch {
+    throw new RpcError(codes.invalid, 'openai_compatible_base_url 必须是有效的 URL')
+  }
+  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.hash) {
+    throw new RpcError(codes.invalid, 'openai_compatible_base_url 只允许 http:// 或 https:// 地址')
+  }
+  return text
+}
+
+function environmentName(value: unknown): string {
+  const name = stringField(value, 'openai_compatible_api_key_env').trim()
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) {
+    throw new RpcError(codes.invalid, 'openai_compatible_api_key_env 必须是环境变量名')
+  }
+  return name
+}
+
+function providerName(value: unknown): string {
+  const name = stringField(value, 'openai_compatible_provider').trim()
+  if (!/^[A-Za-z0-9_.-]+$/.test(name)) {
+    throw new RpcError(codes.invalid, 'openai_compatible_provider 含有无效字符')
+  }
+  return name
+}
+
 function bool(value: unknown, field: string): boolean {
   if (typeof value !== 'boolean') throw new RpcError(codes.invalid, `${field} 必须是布尔值`)
   return value
@@ -44,9 +74,9 @@ export function parseOptions(value: unknown): Options {
   for (const [key, item] of Object.entries(supplied)) {
     switch (key) {
       case 'auth_home': options.auth_home = stringField(item, key); break
-      case 'openai_compatible_base_url': options.openai_compatible_base_url = stringField(item, key); break
-      case 'openai_compatible_api_key': options.openai_compatible_api_key = stringField(item, key); break
-      case 'openai_compatible_provider': options.openai_compatible_provider = stringField(item, key); break
+      case 'openai_compatible_base_url': options.openai_compatible_base_url = openAIBaseUrl(item); break
+      case 'openai_compatible_api_key_env': options.openai_compatible_api_key_env = environmentName(item); break
+      case 'openai_compatible_provider': options.openai_compatible_provider = providerName(item); break
       case 'auto_compaction':
       case 'auto_retry':
       case 'no_context_files': options[key] = bool(item, key); break

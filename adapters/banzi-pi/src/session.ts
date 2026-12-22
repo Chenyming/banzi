@@ -36,24 +36,37 @@ export interface ListedModel {
   max_output_tokens?: number
 }
 
-type DiscoveryOptions = Pick<Options, 'openai_compatible_base_url' | 'openai_compatible_api_key' | 'openai_compatible_provider'>
+type DiscoveryOptions = Pick<Options, 'openai_compatible_base_url' | 'openai_compatible_api_key_env' | 'openai_compatible_provider'>
+type DiscoveryResult = { ids: string[]; metadata: Map<string, { contextWindow?: number; maxTokens?: number }> }
 
-async function registerOpenAICompatibleModels(registry: ModelRegistry, options: DiscoveryOptions): Promise<string[]> {
+async function registerOpenAICompatibleModels(registry: ModelRegistry, options: DiscoveryOptions): Promise<DiscoveryResult> {
   const baseUrl = options.openai_compatible_base_url?.replace(/\/+$/, '')
-  if (!baseUrl) return []
+  if (!baseUrl) return { ids: [], metadata: new Map() }
+  const apiBaseUrl = baseUrl.endsWith('/v1') ? baseUrl : `${baseUrl}/v1`
   const provider = options.openai_compatible_provider || 'omlx'
-  const endpoint = baseUrl.endsWith('/v1') ? `${baseUrl}/models` : `${baseUrl}/v1/models`
+  const endpoint = `${apiBaseUrl}/models`
+  const apiKey = options.openai_compatible_api_key_env
+    ? process.env[options.openai_compatible_api_key_env]
+    : undefined
+  if (options.openai_compatible_api_key_env && !apiKey) {
+    throw new RpcError(codes.internal, `模型服务所需环境变量未设置：${options.openai_compatible_api_key_env}`)
+  }
   let response: Response
   try {
     response = await fetch(endpoint, {
-      headers: options.openai_compatible_api_key ? { Authorization: `Bearer ${options.openai_compatible_api_key}` } : {},
+      headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {},
       signal: AbortSignal.timeout(5000),
     })
   } catch (error) {
     throw new RpcError(codes.internal, `模型发现请求失败：${error instanceof Error ? error.message : String(error)}`)
   }
   if (!response.ok) throw new RpcError(codes.internal, `模型发现请求失败：HTTP ${response.status}`)
-  const payload = requireRecord(await response.json(), '模型发现响应')
+  let payload: Record<string, unknown>
+  try {
+    payload = requireRecord(await response.json(), '模型发现响应')
+  } catch (error) {
+    throw new RpcError(codes.internal, `模型发现响应不是有效 JSON：${error instanceof Error ? error.message : String(error)}`)
+  }
   const entries = Array.isArray(payload.data) ? payload.data : []
   const models = entries.flatMap(item => {
     const record = typeof item === 'string'
@@ -87,9 +100,25 @@ async function registerOpenAICompatibleModels(registry: ModelRegistry, options: 
     }]
   })
   registry.registerProvider(provider, {
-    baseUrl, api: 'openai-completions', apiKey: options.openai_compatible_api_key || 'local', models,
+    baseUrl: apiBaseUrl, api: 'openai-completions', apiKey: apiKey || 'local', models,
   })
-  return models.map(model => `${provider}/${model.id}`)
+  const metadata = new Map<string, { contextWindow?: number; maxTokens?: number }>()
+  for (const item of entries) {
+    const record = typeof item === 'string'
+      ? { id: item }
+      : item && typeof item === 'object' && !Array.isArray(item)
+        ? item as Record<string, unknown>
+        : undefined
+    if (!record || typeof record.id !== 'string' || !record.id.trim()) continue
+    const contextWindow = typeof record.context_window === 'number'
+      ? record.context_window
+      : typeof record.context_length === 'number' ? record.context_length : undefined
+    const maxTokens = typeof record.max_output_tokens === 'number'
+      ? record.max_output_tokens
+      : typeof record.max_tokens === 'number' ? record.max_tokens : undefined
+    metadata.set(`${provider}/${record.id}`, { contextWindow, maxTokens })
+  }
+  return { ids: models.map(model => `${provider}/${model.id}`), metadata }
 }
 
 export async function listPiModels(
@@ -105,7 +134,7 @@ export async function listPiModels(
   const authStorage = sdk.AuthStorage.create(join(authHome, 'auth.json'))
   const modelRegistry = sdk.ModelRegistry.create(authStorage, join(authHome, 'models.json'))
   configureRegistry?.(modelRegistry)
-  await registerOpenAICompatibleModels(modelRegistry, discoveryOptions)
+  const discovered = await registerOpenAICompatibleModels(modelRegistry, discoveryOptions)
   const seen = new Set<string>()
   const models: ListedModel[] = []
   for (const model of modelRegistry.getAll()) {
@@ -120,12 +149,17 @@ export async function listPiModels(
           return !map || map[level] !== null
         })
       : []
+    const dynamicMetadata = discovered.metadata.get(id)
     models.push({
       id,
       ...(label ? { label } : {}),
-      ...(levels.length ? { thinking_levels: [...levels] } : {}),
-      context_window: model.contextWindow,
-      max_output_tokens: model.maxTokens,
+      thinking_levels: model.reasoning ? [...levels] : [],
+      ...(dynamicMetadata
+        ? {
+            ...(dynamicMetadata.contextWindow === undefined ? {} : { context_window: dynamicMetadata.contextWindow }),
+            ...(dynamicMetadata.maxTokens === undefined ? {} : { max_output_tokens: dynamicMetadata.maxTokens }),
+          }
+        : { context_window: model.contextWindow, max_output_tokens: model.maxTokens }),
     })
   }
   models.sort((a, b) => a.id.localeCompare(b.id))
@@ -248,7 +282,7 @@ export class PiSession {
     const modelRegistry = sdk.ModelRegistry.create(authStorage, configFile('models.json'))
     configureRegistry?.(modelRegistry)
     const discovered = await registerOpenAICompatibleModels(modelRegistry, spec.options)
-    const requestedModel = spec.model || discovered[0]
+    const requestedModel = spec.model || discovered.ids[0]
     const model = requestedModel ? resolveModel(modelRegistry, requestedModel) : undefined
     const sessionManager = await openSession(sdk, spec, home)
     // 项目设置可改变 shell 前缀，从而使实际执行与已批准命令不同。设置只从实例目录加载。

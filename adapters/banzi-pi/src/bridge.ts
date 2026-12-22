@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { parsePrompt, parseStart, stringField } from './normalize.js'
+import { parseOptions, parsePrompt, parseStart, stringField } from './normalize.js'
 import { Peer } from './protocol.js'
 import { listPiModels, PiSession } from './session.js'
 import type { ConfigureRegistry } from './session.js'
@@ -71,7 +71,7 @@ export async function serve(permissions: boolean, configureRegistry?: ConfigureR
     if (method === 'models/list') {
       const input = params == null ? {} : requireRecord(params, 'models/list 参数')
       const authHome = input.auth_home == null ? undefined : stringField(input.auth_home, 'auth_home')
-      const options = input.options == null ? {} : requireRecord(input.options, 'models/list.options')
+      const options = parseOptions(input.options ?? {})
       const models = await listPiModels(authHome, options, configureRegistry)
       peer.result(id, { models })
       return

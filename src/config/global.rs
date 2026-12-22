@@ -4,7 +4,7 @@
 use crate::error::{Error, Result};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -46,6 +46,32 @@ pub struct GlobalConfig {
 }
 
 impl GlobalConfig {
+    /// 返回引用某个引擎的 agent 模型发现选项。相同选项只保留一次，未被 agent
+    /// 引用时仍返回一个空选项，确保普通引擎的模型查询行为不变。
+    pub fn model_discovery_options(
+        &self,
+        engine_name: &str,
+    ) -> Vec<BTreeMap<String, serde_json::Value>> {
+        let mut seen = BTreeSet::new();
+        let mut result = Vec::new();
+        for agent in self
+            .agents
+            .values()
+            .filter(|agent| agent.engine == engine_name)
+        {
+            let Ok(key) = serde_json::to_string(&agent.options) else {
+                continue;
+            };
+            if seen.insert(key) {
+                result.push(agent.options.clone());
+            }
+        }
+        if result.is_empty() {
+            result.push(BTreeMap::new());
+        }
+        result
+    }
+
     /// 全局层面的引用校验:agent 定义引用的引擎和 MCP 必须存在,默认的 superagent 必须存在。
     pub fn validate(&self) -> Result<()> {
         for (name, source) in &self.skill_sources {

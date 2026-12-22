@@ -449,12 +449,10 @@ pub async fn query_models(
     config: &EngineConfig,
     dirs: Option<&crate::paths::Dirs>,
     auth_home: Option<std::path::PathBuf>,
+    options: BTreeMap<String, serde_json::Value>,
 ) -> Result<(bool, Vec<ModelInfo>)> {
     let adapter = build_adapter_in(config, dirs);
-    let query = ModelQuery {
-        auth_home,
-        options: Default::default(),
-    };
+    let query = ModelQuery { auth_home, options };
     let models = adapter.list_models(&query).await?;
     let supported = adapter.capabilities().await?.list_models;
     Ok((supported, models))
