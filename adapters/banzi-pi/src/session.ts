@@ -256,7 +256,9 @@ export class PiSession {
           const canonical = this.session.model && registryName(this.session.model)
           // Pi 在换模型时会按新模型的 reasoning 能力回退 thinkingLevel。
           // 无论是否发生变化都返回最终值，让 daemon 保存同一份状态。
-          const thinking = this.session.thinkingLevel
+          const thinking = this.session.model && !this.session.model.reasoning
+            ? null
+            : this.session.thinkingLevel
           return { model: canonical, thinking }
         } else {
           const requested = thinking(input.thinking)

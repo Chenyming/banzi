@@ -270,9 +270,19 @@ impl Agent {
         match params.get(key) {
             Some(value) => {
                 let value = value.clone();
-                self.state().config.insert(key.to_owned(), value.clone());
+                let mut state = self.state();
+                state.config.insert(key.to_owned(), value.clone());
+                let thinking = if key == "model" {
+                    state.config.get("thinking").cloned().unwrap_or(Value::Null)
+                } else {
+                    Value::Null
+                };
+                drop(state);
                 let mut response = serde_json::Map::new();
                 response.insert(key.to_owned(), value);
+                if key == "model" {
+                    response.insert("thinking".into(), thinking);
+                }
                 self.reply(id, Value::Object(response));
             }
             None => self.fail(id, -32602, &format!("缺少 {key}")),

@@ -926,14 +926,45 @@ struct ExternalSession {
 
 /// `session/set_*` 的应答结构。适配器在切换模型时应同时返回最终的
 /// `model` 和 `thinking`，这样上游可以保存引擎实际采用的联动回退值。
-#[derive(Debug, Default, serde::Deserialize)]
+#[derive(Debug, Default)]
 struct SettingResponse {
-    #[serde(default)]
     model: Option<String>,
-    #[serde(default)]
     mode: Option<String>,
-    #[serde(default)]
-    thinking: Option<String>,
+    thinking: Option<Option<String>>,
+}
+
+impl<'de> serde::Deserialize<'de> for SettingResponse {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        let object = value
+            .as_object()
+            .ok_or_else(|| serde::de::Error::custom("设置应答必须是 JSON 对象"))?;
+        let model = object
+            .get("model")
+            .map(|value| serde_json::from_value(value.clone()))
+            .transpose()
+            .map_err(serde::de::Error::custom)?;
+        let mode = object
+            .get("mode")
+            .map(|value| serde_json::from_value(value.clone()))
+            .transpose()
+            .map_err(serde::de::Error::custom)?;
+        let thinking = match object.get("thinking") {
+            None => None,
+            Some(serde_json::Value::Null) => Some(None),
+            Some(value) => Some(Some(
+                serde_json::from_value(value.clone()).map_err(serde::de::Error::custom)?,
+            )),
+        };
+        Ok(Self {
+            model,
+            mode,
+            thinking,
+        })
+    }
 }
 
 impl From<SettingResponse> for Settings {
@@ -1138,7 +1169,7 @@ mod tests {
         .unwrap()
         .into();
         assert_eq!(settings.model.as_deref(), Some("provider/next"));
-        assert_eq!(settings.thinking.as_deref(), Some("medium"));
+        assert_eq!(settings.thinking.flatten().as_deref(), Some("medium"));
 
         let settings: Settings = serde_json::from_value::<SettingResponse>(json!({
             "model": "provider/no-reasoning",
@@ -1147,7 +1178,11 @@ mod tests {
         .unwrap()
         .into();
         assert_eq!(settings.model.as_deref(), Some("provider/no-reasoning"));
-        assert!(settings.thinking.is_none());
+        assert_eq!(settings.thinking, Some(None));
+        assert_eq!(
+            serde_json::to_value(&settings).unwrap(),
+            json!({ "model": "provider/no-reasoning", "thinking": null })
+        );
     }
 
     #[test]

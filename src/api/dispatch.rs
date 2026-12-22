@@ -385,7 +385,7 @@ pub async fn dispatch(
                     .set_config(
                         &params.session,
                         crate::event::Settings {
-                            thinking: Some(params.thinking),
+                            thinking: Some(Some(params.thinking)),
                             ..Default::default()
                         },
                     )

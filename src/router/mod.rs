@@ -585,10 +585,16 @@ impl Router {
         {
             return Err(Error::InvalidState("请等待当前轮次结束再切换设置".into()));
         }
-        if [&changes.model, &changes.mode, &changes.thinking]
+        let blank_thinking = changes
+            .thinking
+            .as_ref()
+            .and_then(|value| value.as_ref())
+            .is_some_and(|value| value.trim().is_empty());
+        if [&changes.model, &changes.mode]
             .into_iter()
             .flatten()
-            .any(|v| v.trim().is_empty())
+            .any(|value| value.trim().is_empty())
+            || blank_thinking
         {
             return Err(Error::InvalidParams("会话设置不能为空".into()));
         }

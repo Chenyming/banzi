@@ -168,8 +168,10 @@ pub struct Settings {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
+    /// 三态设置补丁。外层 `None` 表示省略，`Some(None)` 表示清除，
+    /// `Some(Some(value))` 表示设置为指定值。
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub thinking: Option<String>,
+    pub thinking: Option<Option<String>>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]

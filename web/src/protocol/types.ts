@@ -193,7 +193,7 @@ export interface Board {
   cursor: number
 }
 
-export interface Settings { model?: string; mode?: string; thinking?: string }
+export interface Settings { model?: string; mode?: string; thinking?: string | null }
 
 export interface Session {
   id: string

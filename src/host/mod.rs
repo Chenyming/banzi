@@ -307,7 +307,9 @@ impl Host {
             )?;
             let overrides: crate::event::Settings = serde_json::from_str(&saved)?;
             spec.model = overrides.model.or(spec.model);
-            spec.thinking = overrides.thinking.or(spec.thinking);
+            if let Some(thinking) = overrides.thinking {
+                spec.thinking = thinking;
+            }
         }
         let capabilities = adapter.capabilities().await?;
 
@@ -352,7 +354,7 @@ impl Host {
         let mut settings = crate::event::Settings {
             model: spec.model.clone(),
             mode: spec.permission_mode.clone(),
-            thinking: spec.thinking.clone(),
+            thinking: spec.thinking.clone().map(Some),
         };
         // 新上下文的适配器可能不返回原生标识，不能回退到上一代。
         let fresh = spec.resume.is_none();
@@ -519,13 +521,16 @@ impl Host {
                 }
                 session.set_mode(value).await?
             }
-            (None, None, Some(value)) => {
+            (None, None, Some(Some(value))) => {
                 if !caps.set_thinking {
                     return Err(Error::InvalidState(
                         "这种引擎不能在会话中途换思考强度".into(),
                     ));
                 }
                 session.set_thinking(value).await?
+            }
+            (None, None, Some(None)) => {
+                return Err(Error::InvalidParams("不能直接清除会话思考强度".into()));
             }
             _ => {
                 return Err(Error::InvalidParams("每次设置一个会话选项".into()));
