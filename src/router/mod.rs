@@ -606,6 +606,7 @@ impl Router {
         };
         let set_model = changes.model.is_some();
         let set_thinking = changes.thinking.is_some();
+        let thinking_adjusted_by_model = set_model && confirmed.thinking.is_some();
         let effective = Settings {
             model: confirmed.model.or(changes.model),
             mode: actual_mode
@@ -631,15 +632,24 @@ impl Router {
                     .model
                     .clone()
                     .filter(|_| set_model || previous.model.is_some()),
-                thinking: effective
-                    .thinking
-                    .clone()
-                    .filter(|_| set_thinking || previous.thinking.is_some()),
+                thinking: effective.thinking.clone().filter(|_| {
+                    set_thinking || previous.thinking.is_some() || thinking_adjusted_by_model
+                }),
                 mode: None,
             };
+            let mut setting_overrides: serde_json::Value = serde_json::from_str(&saved)?;
+            let object = setting_overrides
+                .as_object_mut()
+                .ok_or_else(|| Error::Config("会话设置覆盖不是 JSON 对象".into()))?;
+            if let Some(model) = overrides.model {
+                object.insert("model".into(), serde_json::Value::String(model));
+            }
+            if let Some(thinking) = overrides.thinking {
+                object.insert("thinking".into(), serde_json::to_value(thinking)?);
+            }
             tx.execute(
-                "UPDATE sessions SET setting_overrides=json_patch(setting_overrides,?) WHERE id=?",
-                params![serde_json::to_string(&overrides)?, id],
+                "UPDATE sessions SET setting_overrides=? WHERE id=?",
+                params![serde_json::to_string(&setting_overrides)?, id],
             )?;
             if let Some((_, reason)) = &actual_mode {
                 tx.execute(

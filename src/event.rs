@@ -170,8 +170,40 @@ pub struct Settings {
     pub mode: Option<String>,
     /// 三态设置补丁。外层 `None` 表示省略，`Some(None)` 表示清除，
     /// `Some(Some(value))` 表示设置为指定值。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_optional_optional_string"
+    )]
     pub thinking: Option<Option<String>>,
+}
+
+fn deserialize_optional_optional_string<'de, D>(
+    deserializer: D,
+) -> Result<Option<Option<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Some(Option::<String>::deserialize(deserializer)?))
+}
+
+#[cfg(test)]
+mod settings_tests {
+    use super::Settings;
+    use serde_json::json;
+
+    #[test]
+    fn settings_distinguish_omitted_and_cleared_thinking() {
+        let omitted: Settings = serde_json::from_value(json!({})).unwrap();
+        assert_eq!(omitted.thinking, None);
+
+        let cleared: Settings = serde_json::from_value(json!({ "thinking": null })).unwrap();
+        assert_eq!(cleared.thinking, Some(None));
+        assert_eq!(
+            serde_json::to_value(cleared).unwrap(),
+            json!({ "thinking": null })
+        );
+    }
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
