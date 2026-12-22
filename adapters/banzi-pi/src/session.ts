@@ -10,10 +10,11 @@ import { parseTools, mode, resolvePiPath, stringField, thinking } from './normal
 import { Peer } from './protocol.js'
 import { translate, usage } from './translate.js'
 import { codes, requireRecord, RpcError } from './types.js'
-import type { PromptBlock, PromptResult, SessionEvent, StartSpec } from './types.js'
+import type { PromptBlock, PromptResult, SessionEvent, StartSpec, Thinking } from './types.js'
 
 type Sdk = typeof import('@earendil-works/pi-coding-agent')
 export type ConfigureRegistry = (registry: ModelRegistry) => void
+type SettingResult = { model?: string; thinking?: Thinking | null }
 interface Turn extends ToolTurn {
   count: number
   cost?: number
@@ -242,19 +243,20 @@ export class PiSession {
     return model || thinking ? { type: 'settings_changed', model, thinking } : undefined
   }
 
-  async control(method: string, value: unknown): Promise<Pick<StartSpec, 'model' | 'thinking'> | void> {
+  async control(method: string, value: unknown): Promise<SettingResult | void> {
     const input = requireRecord(value, `${method} 参数`)
     if (method === 'session/set_tools') this.tools.applyTools(parseTools(input.tools))
     if (method === 'session/set_mode') this.tools.setMode(mode(input.mode))
     if (method === 'session/set_model' || method === 'session/set_thinking') {
-      const before = this.session.thinkingLevel
       this.explicitSettings++
       try {
         if (method === 'session/set_model') {
           const requested = stringField(input.model, 'model')
           await this.session.setModel(resolveModel(this.session.modelRegistry, requested))
           const canonical = this.session.model && registryName(this.session.model)
-          const thinking = before !== this.session.thinkingLevel ? this.session.thinkingLevel : undefined
+          // Pi 在换模型时会按新模型的 reasoning 能力回退 thinkingLevel。
+          // 无论是否发生变化都返回最终值，让 daemon 保存同一份状态。
+          const thinking = this.session.thinkingLevel
           return { model: canonical, thinking }
         } else {
           const requested = thinking(input.thinking)

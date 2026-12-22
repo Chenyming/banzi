@@ -237,7 +237,9 @@ async fn model_mode_and_thinking_reach_the_agent() {
     turn_ends(&mut events, StopReason::EndTurn).await;
 
     session.set_thinking("low").await.unwrap();
-    session.set_model("small").await.unwrap();
+    let confirmed = session.set_model("small").await.unwrap();
+    assert_eq!(confirmed.model.as_deref(), Some("small"));
+    assert_eq!(confirmed.thinking.as_deref(), Some("low"));
     session.set_mode("plan").await.unwrap();
     prompt(&mut session, "/config").await;
     let config: serde_json::Value = serde_json::from_str(&said(&mut events).await).unwrap();

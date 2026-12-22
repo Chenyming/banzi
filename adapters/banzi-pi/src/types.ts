@@ -47,7 +47,7 @@ export type SessionEvent =
   | { type: 'tool_call_updated'; call_id: string; status: ToolStatus; title?: string; output_delta?: string;
       diff?: { path: string; patch: string }[]; result_summary?: string; log_path?: string; exit_code?: number }
   | { type: 'usage_updated'; turn: Usage; total: Usage }
-  | { type: 'settings_changed'; model?: string; thinking?: Thinking }
+  | { type: 'settings_changed'; model?: string; thinking?: Thinking | null }
 
 export interface StartSpec {
   cwd: string

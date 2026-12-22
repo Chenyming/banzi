@@ -269,8 +269,11 @@ impl Agent {
     fn set_config(&self, id: Value, key: &str, params: &Value) {
         match params.get(key) {
             Some(value) => {
+                let value = value.clone();
                 self.state().config.insert(key.to_owned(), value.clone());
-                self.reply(id, json!({}));
+                let mut response = serde_json::Map::new();
+                response.insert(key.to_owned(), value);
+                self.reply(id, Value::Object(response));
             }
             None => self.fail(id, -32602, &format!("缺少 {key}")),
         }

@@ -430,6 +430,8 @@ pub fn auth_home_for_agent(
             .options
             .get("auth_home")
             .and_then(|value| value.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
     {
         return crate::paths::expand_tilde(path);
     }

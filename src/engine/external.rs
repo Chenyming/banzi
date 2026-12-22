@@ -924,6 +924,28 @@ struct ExternalSession {
     exit: watch::Receiver<Option<Option<i32>>>,
 }
 
+/// `session/set_*` 的应答结构。适配器在切换模型时应同时返回最终的
+/// `model` 和 `thinking`，这样上游可以保存引擎实际采用的联动回退值。
+#[derive(Debug, Default, serde::Deserialize)]
+struct SettingResponse {
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    mode: Option<String>,
+    #[serde(default)]
+    thinking: Option<String>,
+}
+
+impl From<SettingResponse> for Settings {
+    fn from(response: SettingResponse) -> Self {
+        Self {
+            model: response.model,
+            mode: response.mode,
+            thinking: response.thinking,
+        }
+    }
+}
+
 impl ExternalSession {
     /// 发一个控制请求。agent 程序没有声明对应能力时不发,直接报错。
     async fn control(&self, supported: bool, method: &str, params: Value) -> Result<Value> {
@@ -936,9 +958,10 @@ impl ExternalSession {
     }
     async fn setting(&self, supported: bool, method: &str, params: Value) -> Result<Settings> {
         let result = self.control(supported, method, params).await?;
-        serde_json::from_value(result).map_err(|error| {
+        let response: SettingResponse = serde_json::from_value(result).map_err(|error| {
             Error::Config(format!("适配器 {method} 应答中的会话设置无效: {error}"))
-        })
+        })?;
+        Ok(response.into())
     }
 }
 
@@ -1104,6 +1127,27 @@ mod tests {
         )
         .unwrap();
         assert_eq!(tool.name, "report");
+    }
+
+    #[test]
+    fn setting_response_keeps_model_and_thinking_correction() {
+        let settings: Settings = serde_json::from_value::<SettingResponse>(json!({
+            "model": "provider/next",
+            "thinking": "medium"
+        }))
+        .unwrap()
+        .into();
+        assert_eq!(settings.model.as_deref(), Some("provider/next"));
+        assert_eq!(settings.thinking.as_deref(), Some("medium"));
+
+        let settings: Settings = serde_json::from_value::<SettingResponse>(json!({
+            "model": "provider/no-reasoning",
+            "thinking": null
+        }))
+        .unwrap()
+        .into();
+        assert_eq!(settings.model.as_deref(), Some("provider/no-reasoning"));
+        assert!(settings.thinking.is_none());
     }
 
     #[test]
