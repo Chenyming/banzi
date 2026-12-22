@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { test } from 'node:test'
@@ -84,6 +85,30 @@ async function until(fn) {
 const events = (client, type) => client.notices.filter(event => event.type === type)
 const lastText = client => events(client, 'assistant_delta').at(-1)?.text
 
+test('模型目录区分未知、不支持和可选思考强度', options, async t => {
+  const { spec } = await fixture(t)
+  const server = createServer((req, res) => {
+    if (req.url !== '/v1/models') { res.writeHead(404).end(); return }
+    res.end(JSON.stringify({ data: [
+      'unknown', { id: 'nullable', thinking_levels: null }, { id: 'plain', reasoning: false },
+      { id: 'empty', thinking_levels: [] }, { id: 'choices', thinking_levels: ['low', 'high'] },
+    ] }))
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => server.close())
+  const client = peer(t)
+  await client.init()
+  const { models } = await client.call('models/list', {
+    auth_home: spec.options.auth_home,
+    options: { openai_compatible_base_url: `http://127.0.0.1:${server.address().port}` },
+  })
+  const byId = new Map(models.map(model => [model.id, model]))
+  for (const id of ['omlx/unknown', 'omlx/nullable']) assert.deepEqual(byId.get(id), { id })
+  for (const id of ['omlx/plain', 'omlx/empty', 'offline/plain']) assert.deepEqual(byId.get(id).thinking_levels, [])
+  assert.deepEqual(byId.get('omlx/choices').thinking_levels, ['low', 'high'])
+  await client.call('shutdown')
+})
+
 test('真实 SDK 的协议校验、模型设置、用量、技能和图片', options, async t => {
   const { spec, dir, cwd } = await fixture(t)
   const client = peer(t)
@@ -117,7 +142,7 @@ test('真实 SDK 的协议校验、模型设置、用量、技能和图片', opt
   await client.prompt('images', [{ type: 'attachment', kind: 'image', name: '图', path: 'image.png' }])
   assert.equal(lastText(client), '图片：1')
   const before = events(client, 'settings_changed').length
-  assert.deepEqual(await client.call('session/set_model', { model: 'plain' }), { model: 'offline/plain', thinking: 'off' })
+  assert.deepEqual(await client.call('session/set_model', { model: 'plain' }), { model: 'offline/plain', thinking: null })
   assert.deepEqual(await client.call('session/set_thinking', { thinking: 'high' }), { thinking: 'off' })
   assert.equal(events(client, 'settings_changed').length, before)
   await assert.rejects(client.prompt('rate-limit'), { code: -32603, message: '429 Too Many Requests' })

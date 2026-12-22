@@ -193,6 +193,14 @@ export interface Board {
   cursor: number
 }
 
+export interface ModelInfo {
+  id: string
+  label?: string
+  thinking_levels?: string[] | null
+  context_window?: number
+  max_output_tokens?: number
+}
+
 export interface Settings { model?: string; mode?: string; thinking?: string | null }
 
 export interface Session {

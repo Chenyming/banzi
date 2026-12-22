@@ -41,9 +41,11 @@ try {
   ).json()
   assert.equal(listed.supported, true)
   assert.deepEqual(
-    listed.models.map((m) => m.id),
-    ['fake-small', 'fake-large'],
+    listed.models.map((m) => m.id).sort(),
+    ['fake-large', 'fake-plain', 'fake-small', 'fake-unknown'],
   )
+  assert.deepEqual(listed.models.find(m => m.id === 'fake-plain').thinking_levels, [])
+  assert.equal(listed.models.find(m => m.id === 'fake-unknown').thinking_levels, undefined)
 
   browser = await chromium.launch({ executablePath: process.env.BANZI_WEB_CHROMIUM || undefined })
   const page = await browser.newPage()
@@ -56,7 +58,7 @@ try {
   // 0. 桌面布局断言：侧栏居左、主舞台居右且占据剩余宽度
   const layout = await page.evaluate(() => {
     const sidebar = document.querySelector('#file-nav')?.getBoundingClientRect()
-    const stage = document.querySelector('main.stage')?.getBoundingClientRect()
+    const stage = document.querySelector('.config-shell .stage')?.getBoundingClientRect()
     return { sidebar, stage }
   })
   assert.ok(layout.sidebar && layout.stage)
@@ -96,7 +98,14 @@ try {
   await page.getByRole('combobox', { name: '引擎 · engine', exact: true }).last().click()
   await page.getByRole('option', { name: /ext/ }).click()
   await page.getByRole('combobox', { name: '选择模型 · model', exact: true }).waitFor()
+  const thinking = page.getByLabel('思考强度 · thinking', { exact: true }).last()
+  await pickOption('选择模型 · model', /fake-plain/)
+  assert(await thinking.isDisabled())
+  await pickOption('选择模型 · model', /fake-unknown/)
+  assert(await thinking.isEnabled())
+  await page.getByText('适配器暂未提供思考强度列表。').waitFor()
   await pickOption('选择模型 · model', /fake-large/)
+  await page.getByRole('group', { name: '思考强度 · thinking 候选项' }).getByText('high').waitFor()
   assert.equal(await page.getByLabel('模型 · model', { exact: true }).last().inputValue(), 'fake-large')
   const leadSkill = page.getByLabel('自带技能 · skills', { exact: true }).first()
   await leadSkill.fill('guide')

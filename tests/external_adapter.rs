@@ -247,6 +247,8 @@ async fn model_mode_and_thinking_reach_the_agent() {
     assert_eq!(config["model"], "small");
     assert_eq!(config["mode"], "plan");
     turn_ends(&mut events, StopReason::EndTurn).await;
+    let plain = session.set_model("fake-plain").await.unwrap();
+    assert_eq!(plain.thinking, Some(None));
 }
 
 #[tokio::test]
@@ -653,8 +655,13 @@ async fn lists_models_via_adapter_protocol() {
         .list_models(&engine::ModelQuery::default())
         .await
         .unwrap();
-    assert_eq!(models.len(), 2);
-    assert_eq!(models[0].id, "fake-small");
-    assert_eq!(models[1].id, "fake-large");
-    assert_eq!(models[1].thinking_levels, vec!["low", "medium", "high"]);
+    assert_eq!(
+        json!(models),
+        json!([
+            {"id":"fake-small","label":"Fake Small","thinking_levels":["low","medium"]},
+            {"id":"fake-large","label":"Fake Large","thinking_levels":["low","medium","high"]},
+            {"id":"fake-plain","thinking_levels":[]},
+            {"id":"fake-unknown"}
+        ])
+    );
 }

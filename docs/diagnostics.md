@@ -1,6 +1,6 @@
 # banzi 运行诊断
 
-出现问题时先记下发生时间、项目组和任务或会话 ID。在重启、重发、重载或重置熔断之前先保留现场。排障操作见 [banzi-debug](skills/banzi-debug/SKILL.md)。
+出现问题时先记下发生时间、项目组和任务或会话 ID。在重启、重发、重载或重置熔断之前先保留现场。排障操作见 [banzi-debug](../skills/banzi-debug/SKILL.md)。
 
 ## 日志在哪里
 

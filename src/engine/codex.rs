@@ -577,13 +577,16 @@ fn parse_model_list(value: &Value) -> (Vec<ModelInfo>, Option<String>) {
             let thinking_levels = item
                 .get("supportedReasoningEfforts")
                 .and_then(Value::as_array)
-                .map(|arr| {
-                    arr.iter()
+                .and_then(|arr| {
+                    let levels: Vec<_> = arr
+                        .iter()
                         .filter_map(|e| e.get("reasoningEffort").and_then(Value::as_str))
+                        .filter(|level| !level.trim().is_empty())
                         .map(str::to_owned)
-                        .collect()
-                })
-                .unwrap_or_default();
+                        .collect();
+                    // 只有原始空数组才能确认模型不支持推理。
+                    (arr.is_empty() || !levels.is_empty()).then_some(levels)
+                });
             models.push(ModelInfo {
                 id: id.to_owned(),
                 label,
@@ -647,6 +650,22 @@ mod version_tests {
     }
 
     #[test]
+    fn distinguishes_empty_and_unknown_efforts() {
+        let (models, _) = parse_model_list(&json!({"data":[
+            {"id":"missing"}, {"id":"null","supportedReasoningEfforts":null},
+            {"id":"invalid","supportedReasoningEfforts":[{}]},
+            {"id":"plain","supportedReasoningEfforts":[]}
+        ]}));
+        assert_eq!(
+            models
+                .into_iter()
+                .map(|m| m.thinking_levels)
+                .collect::<Vec<_>>(),
+            vec![None, None, None, Some(vec![])]
+        );
+    }
+
+    #[test]
     fn parses_codex_model_list_response() {
         let resp = json!({
             "data": [
@@ -677,7 +696,7 @@ mod version_tests {
             vec![ModelInfo {
                 id: "gpt-5.6-luna".into(),
                 label: Some("GPT-5.6 Luna".into()),
-                thinking_levels: vec!["low".into(), "high".into()],
+                thinking_levels: Some(vec!["low".into(), "high".into()]),
                 context_window: None,
                 max_output_tokens: None,
             }]

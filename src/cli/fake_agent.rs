@@ -97,6 +97,8 @@ pub async fn run() -> Result<()> {
                     "models": [
                         { "id": "fake-small", "label": "Fake Small", "thinking_levels": ["low", "medium"] },
                         { "id": "fake-large", "label": "Fake Large", "thinking_levels": ["low", "medium", "high"] },
+                        { "id": "fake-plain", "thinking_levels": [] },
+                        { "id": "fake-unknown", "thinking_levels": null },
                     ]
                 }),
             ),
@@ -272,6 +274,9 @@ impl Agent {
                 let value = value.clone();
                 let mut state = self.state();
                 state.config.insert(key.to_owned(), value.clone());
+                if key == "model" && value == "fake-plain" {
+                    state.config.remove("thinking");
+                }
                 let thinking = if key == "model" {
                     state.config.get("thinking").cloned().unwrap_or(Value::Null)
                 } else {

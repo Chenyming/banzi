@@ -61,20 +61,23 @@ impl EngineAdapter for FakeAdapter {
         })
     }
     async fn list_models(&self, _query: &super::ModelQuery) -> Result<Vec<super::ModelInfo>> {
-        Ok(["test-model", "fake-reasoning"]
-            .into_iter()
-            .map(|id| super::ModelInfo {
-                id: id.into(),
-                label: None,
-                thinking_levels: if id == "test-model" {
-                    vec!["low".into(), "medium".into()]
-                } else {
-                    vec!["medium".into(), "high".into()]
-                },
-                context_window: None,
-                max_output_tokens: None,
-            })
-            .collect())
+        Ok(
+            ["test-model", "fake-reasoning", "fake-plain", "fake-unknown"]
+                .into_iter()
+                .map(|id| super::ModelInfo {
+                    id: id.into(),
+                    label: None,
+                    thinking_levels: match id {
+                        "test-model" => Some(vec!["low".into(), "medium".into()]),
+                        "fake-reasoning" => Some(vec!["medium".into(), "high".into()]),
+                        "fake-plain" => Some(vec![]),
+                        _ => None,
+                    },
+                    context_window: None,
+                    max_output_tokens: None,
+                })
+                .collect(),
+        )
     }
     async fn self_check(&self) -> EngineHealth {
         let problems = self
@@ -236,9 +239,12 @@ impl EngineSession for FakeSession {
         Ok(())
     }
     // fake 不调用模型,这些控制只模拟成功应答,不会影响脚本或消费轮次。
-    async fn set_model(&mut self, _model: &str) -> Result<Settings> {
+    async fn set_model(&mut self, model: &str) -> Result<Settings> {
         self.alive().await?;
-        Ok(Settings::default())
+        Ok(Settings {
+            thinking: (model == "fake-plain").then_some(None),
+            ..Settings::default()
+        })
     }
     async fn set_mode(&mut self, _mode: &str) -> Result<Settings> {
         self.alive().await?;

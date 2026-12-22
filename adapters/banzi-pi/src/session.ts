@@ -37,7 +37,7 @@ export interface ListedModel {
 }
 
 type DiscoveryOptions = Pick<Options, 'openai_compatible_base_url' | 'openai_compatible_api_key_env' | 'openai_compatible_provider'>
-type DiscoveryResult = { ids: string[]; metadata: Map<string, { contextWindow?: number; maxTokens?: number }> }
+type DiscoveryResult = { ids: string[]; metadata: Map<string, Omit<ListedModel, 'id' | 'label'>> }
 
 async function registerOpenAICompatibleModels(registry: ModelRegistry, options: DiscoveryOptions): Promise<DiscoveryResult> {
   const baseUrl = options.openai_compatible_base_url?.replace(/\/+$/, '')
@@ -68,6 +68,7 @@ async function registerOpenAICompatibleModels(registry: ModelRegistry, options: 
     throw new RpcError(codes.internal, `模型发现响应不是有效 JSON：${error instanceof Error ? error.message : String(error)}`)
   }
   const entries = Array.isArray(payload.data) ? payload.data : []
+  const metadata: DiscoveryResult['metadata'] = new Map()
   const models = entries.flatMap(item => {
     const record = typeof item === 'string'
       ? { id: item }
@@ -77,15 +78,20 @@ async function registerOpenAICompatibleModels(registry: ModelRegistry, options: 
     if (!record || typeof record.id !== 'string' || !record.id.trim()) return []
     const contextWindow = typeof record.context_window === 'number'
       ? record.context_window
-      : typeof record.context_length === 'number' ? record.context_length : 32768
+      : typeof record.context_length === 'number' ? record.context_length : undefined
     const maxTokens = typeof record.max_output_tokens === 'number'
       ? record.max_output_tokens
-      : typeof record.max_tokens === 'number' ? record.max_tokens : 4096
-    const levels = Array.isArray(record.thinking_levels)
-      ? record.thinking_levels.filter((level): level is string => typeof level === 'string')
-      : []
-    const reasoning = record.reasoning === true || levels.length > 0
-    const thinkingLevelMap = levels.length
+      : typeof record.max_tokens === 'number' ? record.max_tokens : undefined
+    // SDK 需要布尔值和容量兜底，目录只公布服务明确提供的信息。
+    const rawLevels = record.thinking_levels
+    const supported = Array.isArray(rawLevels) ? PI_THINKING_LEVELS.filter(level => rawLevels.includes(level)) : []
+    const levels = record.reasoning === false || (Array.isArray(rawLevels) && !rawLevels.length)
+      ? [] : supported.length ? supported : undefined
+    metadata.set(`${provider}/${record.id}`, {
+      thinking_levels: levels, context_window: contextWindow, max_output_tokens: maxTokens,
+    })
+    const reasoning = levels ? levels.length > 0 : record.reasoning === true
+    const thinkingLevelMap = levels?.length
       ? Object.fromEntries(PI_THINKING_LEVELS.map(level => [level, levels.includes(level) ? level : null]))
       : undefined
     return [{
@@ -95,29 +101,13 @@ async function registerOpenAICompatibleModels(registry: ModelRegistry, options: 
       ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
       input: ['text' as const],
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-      contextWindow,
-      maxTokens,
+      contextWindow: contextWindow ?? 32768,
+      maxTokens: maxTokens ?? 4096,
     }]
   })
   registry.registerProvider(provider, {
     baseUrl: apiBaseUrl, api: 'openai-completions', apiKey: apiKey || 'local', models,
   })
-  const metadata = new Map<string, { contextWindow?: number; maxTokens?: number }>()
-  for (const item of entries) {
-    const record = typeof item === 'string'
-      ? { id: item }
-      : item && typeof item === 'object' && !Array.isArray(item)
-        ? item as Record<string, unknown>
-        : undefined
-    if (!record || typeof record.id !== 'string' || !record.id.trim()) continue
-    const contextWindow = typeof record.context_window === 'number'
-      ? record.context_window
-      : typeof record.context_length === 'number' ? record.context_length : undefined
-    const maxTokens = typeof record.max_output_tokens === 'number'
-      ? record.max_output_tokens
-      : typeof record.max_tokens === 'number' ? record.max_tokens : undefined
-    metadata.set(`${provider}/${record.id}`, { contextWindow, maxTokens })
-  }
   return { ids: models.map(model => `${provider}/${model.id}`), metadata }
 }
 
@@ -153,13 +143,9 @@ export async function listPiModels(
     models.push({
       id,
       ...(label ? { label } : {}),
-      thinking_levels: model.reasoning ? [...levels] : [],
-      ...(dynamicMetadata
-        ? {
-            ...(dynamicMetadata.contextWindow === undefined ? {} : { context_window: dynamicMetadata.contextWindow }),
-            ...(dynamicMetadata.maxTokens === undefined ? {} : { max_output_tokens: dynamicMetadata.maxTokens }),
-          }
-        : { context_window: model.contextWindow, max_output_tokens: model.maxTokens }),
+      ...(dynamicMetadata ?? {
+        thinking_levels: levels, context_window: model.contextWindow, max_output_tokens: model.maxTokens,
+      }),
     })
   }
   models.sort((a, b) => a.id.localeCompare(b.id))

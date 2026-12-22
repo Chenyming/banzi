@@ -1,6 +1,6 @@
 # banzi 协议接口文档
 
-协议版本 **33**。客户端与服务端使用相同版本。任务看板显示逐卡分派和待派请求，附件按分派与报告归档。[任务看板设计](../design/banzi-06-任务看板.md)说明交接过程，[fake 环境](06-fake.md)可用于联调。
+协议版本 **34**。客户端与服务端使用相同版本。任务看板显示逐卡分派和待派请求，附件按分派与报告归档。[任务看板设计](../design/banzi-06-任务看板.md)说明交接过程，[fake 环境](06-fake.md)可用于联调。
 
 适配器设计统一收录在 [`docs/adapter/`](../adapter/README.md)。外置适配器与 banzi 的通用协议见[适配器协议](../adapter/protocol.md)，Pi、Codex、agy 和 external 的模型目录与会话控制约定也从该索引进入。
 
@@ -13,8 +13,8 @@
 连接后先调用 `hello`:
 
 ```json
-{"jsonrpc":"2.0","id":1,"method":"hello","params":{"protocol":32,"client":{"name":"banzi-android","version":"0.1.0"},"token":"设备令牌"}}
-{"jsonrpc":"2.0","id":1,"result":{"server_id":"服务端持久ID","version":"0.1.0","protocol":32,"device":"phone","capabilities":["teams","sessions","attention","tasks","board","memory","memory_blocks","files","breakers","skills","prompts"]}}
+{"jsonrpc":"2.0","id":1,"method":"hello","params":{"protocol":34,"client":{"name":"banzi-android","version":"0.1.0"},"token":"设备令牌"}}
+{"jsonrpc":"2.0","id":1,"result":{"server_id":"服务端持久ID","version":"0.1.0","protocol":34,"device":"phone","capabilities":["teams","sessions","attention","tasks","board","memory","memory_blocks","files","breakers","skills","prompts"]}}
 ```
 
 本机不需要 `token`,身份为 `local`;WebSocket 必填设备令牌。设备令牌只在创建时返回一次,服务端保存哈希。`server_id` 变更时客户端不能沿用旧游标。服务能力表示接口已接线,运行中会话的引擎能力见 `SessionInfo.capabilities`。转接程序在本机通过 `mcp:{session,token}` 握手,随后只能调用 `mcp/message`。
@@ -65,7 +65,7 @@
 | `sessions/create` | `{team,member,title?}` | SessionInfo;仅直接对话,任务成员由 assign 创建 |
 | `sessions/get` | `{session}` | SessionInfo |
 | `sessions/history` | `{session,before?,limit?}` | `{entries:[SessionEvent],before}`;默认50,上限500,before=null为没有更早页 |
-| `sessions/models` | `{session}` | `{supported,set_model,set_thinking,models:[{id,label?,thinking_levels?,default_thinking?,context_window?,max_output_tokens?}]}`，按会话所属成员和当前引擎配置查询。`thinking_levels` 省略或为 `null` 表示未知，空数组表示明确不支持推理。无枚举能力时返回 `supported=false` 和空列表 |
+| `sessions/models` | `{session}` | `{supported,set_model,set_thinking,models:[{id,label?,thinking_levels?,default_thinking?,context_window?,max_output_tokens?}]}`，按会话所属成员和当前引擎配置查询。`thinking_levels` 省略或为 `null` 表示未知，`[]` 表示明确不支持推理级别，非空数组列出可选值。无枚举能力时返回 `supported=false` 和空列表 |
 | `sessions/prompt` | `{session,content:[PromptBlock],allow_fresh?,expected_assignment?}`(banzi 自研文本/附件块,见[会话事件模型](../design/banzi-05-会话事件模型.md)) | `null`;接收/排队成功,不是模型完成 |
 | `sessions/cancel` | `{session}` | `null`;取消当前轮次 |
 | `sessions/close` | `{session}` | `SessionInfo`。仅直接对话可手动关闭。关闭后归档只读历史、推进 `generation` 并围栏旧投递。 |
@@ -257,7 +257,7 @@ TaskTree 为 `{task:TaskInfo,board:BoardPlan,eligible_members:[string],approvals
 | `config/render` | `{text,changes}` | `{text,data?,error?}`；只生成预览，不写磁盘 |
 | `config/save` | `{file,previous,text,changes}` | 渲染后的文档和磁盘检查结果；只允许 `Identity::Me`，使用 `previous` 做乐观并发检查 |
 | `config/check` | `{}` | `{ok,errors}`；只检查磁盘文件 |
-| `config/models` | `{engine_name,auth_home?}` | `{supported,models}`；服务端在配置目录锁内从磁盘读取并校验 `config.toml`，`engine_name` 必须是已保存且通过校验的引擎名称。`auth_home` 只能使用已保存配置中的认证目录，模型查询有超时限制 |
+| `config/models` | `{engine_name,auth_home?}` | `{supported,models}`，模型项与 `sessions/models` 相同，保留 `thinking_levels: []`。服务端在配置目录锁内从磁盘读取并校验 `config.toml`，`engine_name` 必须是已保存且通过校验的引擎名称。`auth_home` 只能使用已保存配置中的认证目录，模型查询有超时限制 |
 | `daemon/reload` | `{}` | 用户通过本机或已认证 WebSocket 手动重载，返回 `{generation, ok, error, broken_teams:[{team,errors}], restart_required:[field]}`。全局失败沿用原配置代数 |
 | `daemon/restart` | `{drain?}` | `null`;仅本机,drain 默认false |
 | `mcp/message` | `{message:MCP帧}` | `{message:应答帧或null}`;仅已认证的转接会话 |

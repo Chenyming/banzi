@@ -125,6 +125,17 @@ async fn hello_and_teams_list_over_local_socket() {
     assert_eq!(teams[0].superagent.as_deref(), Some("fake-dev"));
 }
 
+fn assert_thinking_catalog(response: &Value) {
+    let models = response["models"].as_array().unwrap();
+    let find = |id: &str| models.iter().find(|model| model["id"] == id).unwrap();
+    assert_eq!(
+        find("test-model")["thinking_levels"],
+        json!(["low", "medium"])
+    );
+    assert_eq!(find("fake-plain")["thinking_levels"], json!([]));
+    assert!(find("fake-unknown").get("thinking_levels").is_none());
+}
+
 #[tokio::test]
 async fn configuration_editor_methods_use_the_daemon_protocol() {
     let harness = start().await;
@@ -162,13 +173,7 @@ async fn configuration_editor_methods_use_the_daemon_protocol() {
         .await
         .unwrap();
     assert_eq!(models["supported"], true);
-    assert!(
-        models["models"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|model| model["id"] == "test-model")
-    );
+    assert_thinking_catalog(&models);
 
     // 保存到磁盘但尚未重载时，模型查询也必须读取已保存的引擎配置。
     let config_path = harness.dir.path().join("config/config.toml");
@@ -624,6 +629,11 @@ async fn session_metadata_matches_launch_changes_and_offline_history() {
     assert_eq!(notice["method"], methods::N_SESSIONS_CHANGED);
     assert_eq!(notice["params"], session);
     let id = session["id"].as_str().unwrap();
+    let catalog = h
+        .rpc(methods::SESSIONS_MODELS, json!({"session":id}))
+        .await
+        .unwrap();
+    assert_thinking_catalog(&catalog);
     for (method, field, value) in [
         (methods::SESSIONS_SET_MODEL, "model", "new-model"),
         (methods::SESSIONS_SET_MODE, "mode", "strict"),

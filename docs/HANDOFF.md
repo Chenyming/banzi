@@ -54,7 +54,7 @@ banzi fake-agent                              # 说适配器协议的参考程�
 | 方案设计与实现 | [design/banzi-03-方案设计与实现.md](design/banzi-03-方案设计与实现.md) | 配置、机制、协议、实测清单 |
 | 记忆块 | [使用指南](memory/README.md)、[创建 Skill](memory/banzi-create-memory-block/SKILL.md) | 组织资料、生成 `MEMORY.md`、挂载和试读 |
 | Web 交互 | [UI 规范](gui-spec.md)、[项目组概览](prototypes/memory-desk.html#team)、[记忆工作台](prototypes/memory-desk.html) | 查看目标布局与离线原型。已上线操作见 [Web 使用说明](web.md) |
-| 运行诊断 | [诊断字段与等待原因](diagnostics.md)、[banzi-debug](skills/banzi-debug/SKILL.md) | 按启动、任务、分派、投递、会话和轮次排障 |
+| 运行诊断 | [诊断字段与等待原因](diagnostics.md)、[banzi-debug](../skills/banzi-debug/SKILL.md) | 按启动、任务、分派、投递、会话和轮次排障 |
 | 任务看板 | [看板设计](design/banzi-06-任务看板.md) · [数据交换](agent-data-exchange.md) | 逐卡派发、结果回送与恢复 |
 | 历史复评 | [恢复与成果管理跟踪表](reviews/2026-12-13-orchestration-tracker.md) | 旧版实测记录。派发与回送规则以上一行的看板设计为准 |
 | 开发计划 | [design/banzi-04-开发计划.md](design/banzi-04-开发计划.md) | 阶段划分和每阶段的验收 |
@@ -541,6 +541,10 @@ Web 首版遵循 `gui-spec.md` v0.15 的五标签与全宽 Agents 布局。`web-
 - ACP v1 的用量更新要求同时提供上下文占用量与容量。引擎提供这两个数时投影为 `usage_update`，仅提供 token 统计时投影为文本并保留结构化元数据。文件补丁在工具输出中显示，结构化 diff 保存在 `rawOutput`。
 - Linux 上用启动 UUID 和内核启动 tick 核验 PID。配置签名改为进程配置的 SHA-256，首次跨版本启动会使旧的 resume 签名失效。
 
+### 模型目录的推理级别（R-ENG-16）
+
+原实现将缺失的 `thinking_levels` 和空数组都转成空向量并在转发时省略。按适配器协议第 5.1b 节修正后，banzi 协议 v34 只省略未知目录，保留明确不支持推理的空数组。此约定适用于配置和会话的模型查询。
+
 ## 9. 没做、需要我决定的事
 
 2026-11-23 调整顺序。先完成核心验收，随后接入 Antigravity CLI（`agy`）。Claude 适配器排在 agy 之后。
@@ -632,7 +636,7 @@ App 是独立开发线。pi/opencode/自研 agent 仍属后续阶段。按来源
 `cargo test --offline -- --test-threads=2` 通过 274 项、默认忽略 14 项。补充首个引擎更新的来源约束和回归后，复跑库测试 97 项及真实 daemon 退出专项，均通过。Clippy、格式、模块分层和差异空白检查通过。
 
 - 真实 daemon 配合 fake 引擎，核对本机请求、投递、审批、首段回复、轮次结束及退出日志的关联，检查输入和输出正文未写入文件。另验证轮转、半行清理、权限、调度原因去重和工具耗时配对。
-- 隔离目录中连续两次配置加载失败，核对启动 ID 与错误阶段，用 [banzi-debug](skills/banzi-debug/SKILL.md) 中的离线命令查询。文件不可用时确认标准错误仍可输出。未做日志队列持续过载和真实供应商长时间运行测试。
+- 隔离目录中连续两次配置加载失败，核对启动 ID 与错误阶段，用 [banzi-debug](../skills/banzi-debug/SKILL.md) 中的离线命令查询。文件不可用时确认标准错误仍可输出。未做日志队列持续过载和真实供应商长时间运行测试。
 
 ### 2026-12-14 内置 Pi 冷启动
 

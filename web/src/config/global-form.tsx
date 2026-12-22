@@ -28,7 +28,6 @@ import {
   modelCacheKey,
   PI_BUILTIN_TOOLS,
   POLICY_CATEGORIES,
-  THINKING_SUGGESTIONS,
   tomlLiteral,
 } from './model'
 import type { BatchChangeFn, ChangeFn, ModelCacheEntry, PathPart } from './model'
@@ -629,12 +628,8 @@ export function GlobalForm({
               typeof agent.model === 'string'
                 ? cacheEntry?.models.find((m) => m.id === agent.model)
                 : undefined
-            const thinkingSuggestions =
-              selectedModelInfo?.thinking_levels?.length
-                ? selectedModelInfo.thinking_levels
-                : adapter === 'pi'
-                  ? THINKING_SUGGESTIONS.pi
-                  : THINKING_SUGGESTIONS.default
+            const levels = selectedModelInfo?.thinking_levels
+            const noThinking = levels?.length === 0
             const hasAdvanced =
               asStringArray(agent.allow_tools).length > 0 ||
               asStringArray(agent.deny_tools).length > 0 ||
@@ -723,8 +718,11 @@ export function GlobalForm({
                         label="思考强度 · thinking"
                         value={typeof agent.thinking === 'string' ? agent.thinking : undefined}
                         monospace
-                        suggestions={thinkingSuggestions}
-                        placeholder="例如 low / medium / high"
+                        suggestions={levels ?? undefined}
+                        disabled={noThinking && !agent.thinking}
+                        placeholder={noThinking ? '该模型不支持思考强度' : '使用引擎默认值'}
+                        help={noThinking && agent.thinking ? '该模型不支持思考强度，请清空原值。'
+                          : selectedModelInfo && levels == null ? '适配器暂未提供思考强度列表。' : undefined}
                         onChange={(v) =>
                           onChange(['agents', name, 'thinking'], v, v === undefined ? null : tomlLiteral(v))
                         }

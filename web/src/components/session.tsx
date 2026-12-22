@@ -7,7 +7,7 @@ import { Bot, ChevronDown, GitBranch, Maximize2, Minimize2, Pencil, Send, Square
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import type { Row } from '../protocol/transcript'
-import type { Assignment, Attention, Session, Settings, Task } from '../protocol/types'
+import type { Assignment, Attention, ModelInfo, Session, Settings, Task } from '../protocol/types'
 import { openResource, olderHistory, refreshSession, reloadResource, rpc, useData } from '../store'
 import { AttentionCard } from './attention'
 import type { AttentionActions } from './attention'
@@ -220,7 +220,7 @@ export const SessionPanel = memo(function SessionPanel({ id, title, assignment, 
   const anchor = useRef<{ key: string; offset: number } | undefined>(undefined)
   const [fresh, setFresh] = useState<string>()
   const [sending, setSending] = useState(false)
-  type Catalog = { supported: boolean; models: {id:string; label?:string; thinking_levels?:string[]}[]; set_model:boolean; set_thinking:boolean }
+  type Catalog = { supported: boolean; models: ModelInfo[]; set_model:boolean; set_thinking:boolean }
   const [catalog, setCatalog] = useState<Catalog>()
   // 工作区会保留折叠和隐藏的会话，首次可见时才请求适配器。
   const panel = useRef<HTMLElement>(null)
@@ -235,8 +235,8 @@ export const SessionPanel = memo(function SessionPanel({ id, title, assignment, 
   }, [collapsed, seen])
   const [catalogError, setCatalogError] = useState('')
   const currentModel = info?.settings.model
-  const levels = catalog?.models.find(m => m.id === currentModel)?.thinking_levels ?? []
-  const invalidLevel = !!info?.capabilities?.set_thinking && !!info?.settings.thinking && !!levels.length && !levels.includes(info.settings.thinking)
+  const levels = catalog?.models.find(m => m.id === currentModel)?.thinking_levels
+  const invalidLevel = !!info?.capabilities?.set_thinking && !!info?.settings.thinking && !!levels?.length && !levels.includes(info.settings.thinking)
   useEffect(() => {
     setCatalog(undefined)
     setCatalogError('')
@@ -386,7 +386,14 @@ export const SessionPanel = memo(function SessionPanel({ id, title, assignment, 
   function setting(k: keyof Settings) {
     const current = info?.settings[k]
     if (k !== 'mode') {
-      const options = k === 'model' ? (catalog?.models ?? []).map(m => ({value:m.id, label:m.label || m.id})) : levels.map(value => ({value, label:value}))
+      if (k === 'thinking' && !levels?.length) {
+        const hint = levels ? '该模型不支持思考强度' : '暂未提供思考强度列表'
+        return <span key={k} title={catalogError || hint}>
+          <Picker label={settingsLabels[k]} disabled value="" options={[]} change={() => {}}
+            placeholder={levels ? '不支持思考强度' : current || (catalog ? '暂未提供列表' : settingsLabels[k])} />
+        </span>
+      }
+      const options = k === 'model' ? (catalog?.models ?? []).map(m => ({value:m.id, label:m.label || m.id})) : (levels ?? []).map(value => ({value, label:value}))
       const unsupported = !options.length
       if (current && !options.some(o => o.value === current) && !(k === 'thinking' && invalidLevel)) options.unshift({value:current, label:current})
       const disabled = !connected || busy || info?.turn !== 'idle' || !info?.capabilities?.[`set_${k}`] || unsupported || !catalog?.[`set_${k}`]

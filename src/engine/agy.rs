@@ -586,7 +586,7 @@ fn parse_models_output(stdout: &str) -> Vec<ModelInfo> {
         models.push(ModelInfo {
             id: id.to_owned(),
             label: (!label.is_empty() && label != id).then(|| label.to_owned()),
-            thinking_levels: Vec::new(),
+            thinking_levels: None,
             context_window: None,
             max_output_tokens: None,
         });
@@ -717,14 +717,14 @@ mod tests {
                 ModelInfo {
                     id: "gemini-4-neon-high".into(),
                     label: Some("Gemini 4 Neon (High)".into()),
-                    thinking_levels: vec![],
+                    thinking_levels: None,
                     context_window: None,
                     max_output_tokens: None,
                 },
                 ModelInfo {
                     id: "claude-sonnet-5-5-medium".into(),
                     label: Some("Claude Sonnet 5.5 (Medium)".into()),
-                    thinking_levels: vec![],
+                    thinking_levels: None,
                     context_window: None,
                     max_output_tokens: None,
                 },

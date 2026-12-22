@@ -46,6 +46,7 @@ export function TextField({
   optional = true,
   monospace = false,
   suggestions,
+  disabled,
 }: {
   label: string
   value: string | undefined
@@ -56,6 +57,7 @@ export function TextField({
   optional?: boolean
   monospace?: boolean
   suggestions?: string[]
+  disabled?: boolean
 }) {
   const inputId = useId()
   return (
@@ -68,6 +70,7 @@ export function TextField({
         className={monospace ? 'mono' : undefined}
         value={value ?? ''}
         required={required}
+        disabled={disabled}
         placeholder={placeholder}
         onChange={(e) => {
           const next = e.target.value

@@ -1,3 +1,5 @@
+import type { ModelInfo } from '../protocol/types'
+
 export type PathPart = string | number
 
 export interface ConfigChange {
@@ -17,12 +19,6 @@ export interface Catalog {
 export interface CheckResult {
   ok: boolean
   errors: string[]
-}
-
-export interface ModelInfo {
-  id: string
-  label?: string
-  thinking_levels?: string[]
 }
 
 export interface ModelCacheEntry {
@@ -77,11 +73,6 @@ export const MODE_SUGGESTIONS: Record<string, string[]> = {
   pi: ['full-access', 'default', 'strict', 'read-only'],
   'agy-headless': ['full-access', 'accept-edits', 'auto', 'plan'],
   'codex-app-server': ['full-access', 'workspace-write', 'read-only'],
-}
-
-export const THINKING_SUGGESTIONS: Record<string, string[]> = {
-  pi: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh'],
-  default: ['low', 'medium', 'high', 'xhigh', 'max'],
 }
 
 export const PI_BUILTIN_TOOLS = ['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls']

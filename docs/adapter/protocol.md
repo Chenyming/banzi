@@ -139,7 +139,7 @@ agent 程序不支持 banzi 给的版本时,返回错误 `-32001`,`data` 里带�
 - `params.auth_home` 可选，表示此次查询参考的凭据/模型目录。
 - `params.options` 可选，由 banzi 从已保存的 agent 配置传入适配器专属的模型发现选项。Pi 支持 `openai_compatible_base_url`、`openai_compatible_api_key_env` 和 `openai_compatible_provider`，其中密钥通过 daemon 环境变量读取，用于从 OpenAI 兼容服务的 `/v1/models` 动态发现模型。客户端不能借此传入未保存的引擎命令、明文密钥或任意凭据路径。
 - `models` 数组中每项含必填 `id`，以及可选 `label`、`thinking_levels`、`default_thinking`、`context_window` 和 `max_output_tokens`。
-- `thinking_levels` 使用三态语义。省略或 `null` 表示未提供目录，空数组表示明确不支持推理级别，非空数组表示可选级别。客户端不得把这三种情况混为一谈。
+- `thinking_levels` 使用三态语义。省略或 `null` 表示未提供目录，空数组表示明确不支持推理级别，非空数组表示可选级别。banzi 转发时省略未知字段，保留空数组和非空数组。客户端不得把这三种情况混为一谈。
 - 上下文或输出上限缺失时保持省略或 `null`，客户端不得根据模型名称猜测数值。
 - `auth_home` 只能由 banzi 根据已保存的引擎和 agent 配置推导。外置适配器不得把客户端提供的任意目录当作授权凭据来源。
 

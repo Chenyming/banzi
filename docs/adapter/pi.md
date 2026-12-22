@@ -535,7 +535,7 @@ x86_64 Linux 发布文件已在 Alpine 3.25、Debian 12 和仅放入 `banzi` 的
 
 ### oMLX 等 OpenAI 兼容服务的动态模型发现
 
-Pi 不要求在 `config.toml` 里维护固定的模型清单。把服务的 OpenAI 兼容根地址写入 agent 的 `options`，边车会在 `models/list` 和 `session/start` 时请求 `<base>/models`（地址没有 `/v1` 时自动补成 `<base>/v1/models`），并把响应中的模型注册到 Pi。`data` 中的模型项可以提供 `context_window`、`context_length` 和 `max_tokens`，这些值会随模型目录返回给聊天界面。oMLX 只返回模型 ID 时，Pi 使用 `32768` 的上下文窗口和 `4096` 的输出上限作为 SDK 的兼容默认值。
+Pi 不要求在 `config.toml` 里维护固定的模型清单。把服务的 OpenAI 兼容根地址写入 agent 的 `options`，边车会在 `models/list` 和 `session/start` 时请求 `<base>/models`（地址没有 `/v1` 时自动补成 `<base>/v1/models`），并把响应中的模型注册到 Pi。`data` 中的模型项可以提供 `context_window`、`context_length` 和 `max_tokens`，这些值会随模型目录返回给聊天界面。服务仅返回模型 ID 或未提供级别时，动态目录省略 `thinking_levels`。明确返回 `reasoning: false` 或 `thinking_levels: []` 时保留空数组。oMLX 只返回模型 ID 时，Pi 在内部使用 `32768` 的上下文窗口和 `4096` 的输出上限作为 SDK 的兼容默认值。
 
 ```toml
 [engines.pi-local]

@@ -41,12 +41,12 @@ import type {
   DraftEdit,
   FileKind,
   ModelCacheEntry,
-  ModelInfo,
   PathPart,
 } from './model'
 import { TeamForm } from './team-form'
 import type { TeamTab } from './team-form'
 import { TemplateForm } from './template-form'
+import type { ModelInfo } from '../protocol/types'
 import { useData } from '../store'
 
 type Theme = 'system' | 'light' | 'dark'

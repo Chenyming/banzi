@@ -564,12 +564,21 @@ role = "memory_curator"
     await composer.fill(text)
     await page.getByRole('button', { name: '发送', exact: true }).click()
   }
-  for (const [field, value] of [['模型', 'fake-reasoning'], ['思考强度', 'high']]) {
-    const select=page.getByRole('combobox',{name:field,exact:true})
+  async function selectSetting(field, value) {
+    const select = page.getByRole('combobox', { name: field, exact: true })
     await select.click()
-    await page.getByRole('option',{name:value,exact:true}).click()
-    await select.filter({hasText:value}).waitFor()
+    await page.getByRole('option', { name: value, exact: true }).click()
+    await select.filter({ hasText: value }).waitFor()
   }
+  const strength = page.getByRole('combobox', { name: '思考强度', exact: true })
+  await selectSetting('模型', 'fake-plain')
+  await strength.filter({ hasText: '不支持思考强度' }).waitFor()
+  assert(await strength.isDisabled())
+  await selectSetting('模型', 'fake-unknown')
+  await strength.filter({ hasText: '暂未提供列表' }).waitFor()
+  assert(await strength.isDisabled())
+  await selectSetting('模型', 'fake-reasoning')
+  await selectSetting('思考强度', 'high')
   await send('演示')
   const activity = page.locator('.turn-activity')
   const thought = page.locator('.event-detail.thought')

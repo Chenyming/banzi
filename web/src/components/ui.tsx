@@ -18,7 +18,8 @@ export function IconButton({ label, ...props }: Omit<Parameters<typeof Button>[0
   return <Button {...props} variant={props.variant ?? 'ghost'} aria-label={label} title={label} className={`icon-button ${props.className ?? ''}`} />
 }
 
-export function Picker({ label, value, options, change, disabled }: {
+export function Picker({ label, value, options, change, disabled, placeholder }: {
+  placeholder?: string
   label: string; value: string; options: { value: string; label: string; disabled?: boolean }[]
   change: (value: string) => void; disabled?: boolean
 }) {
@@ -38,7 +39,7 @@ export function Picker({ label, value, options, change, disabled }: {
   }, [open])
   return <Select.Root value={value} onValueChange={change} disabled={disabled} open={open} onOpenChange={setOpen}>
     <Select.Trigger ref={trigger} className="button button-outline select-trigger" aria-label={label}>
-      <Select.Value placeholder={label} /><Select.Icon asChild><ChevronDown size={15} /></Select.Icon>
+      <Select.Value placeholder={placeholder ?? label} /><Select.Icon asChild><ChevronDown size={15} /></Select.Icon>
     </Select.Trigger>
     <Select.Portal><Select.Content ref={popup} position="popper" sideOffset={5} className="select-content">
       <Select.Viewport>
