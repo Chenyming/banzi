@@ -533,6 +533,21 @@ x86_64 Linux 发布文件已在 Alpine 3.25、Debian 12 和仅放入 `banzi` 的
 
 ## 7. 分阶段实现与验收计划
 
+### oMLX 等 OpenAI 兼容服务的动态模型发现
+
+Pi 不要求在 `config.toml` 里维护固定的模型清单。把服务的 OpenAI 兼容根地址写入 agent 的 `options`，边车会在 `models/list` 和 `session/start` 时请求 `<base>/models`（地址没有 `/v1` 时自动补成 `<base>/v1/models`），并把响应中的模型注册到 Pi。`data` 中的模型项可以提供 `context_window`、`context_length` 和 `max_tokens`，这些值会随模型目录返回给聊天界面。oMLX 只返回模型 ID 时，Pi 使用 `32768` 的上下文窗口和 `4096` 的输出上限作为 SDK 的兼容默认值。
+
+```toml
+[engines.pi-local]
+adapter = "pi"
+
+[agents.pi-local]
+engine = "pi-local"
+options = { openai_compatible_base_url = "http://127.0.0.1:8001/v1" }
+```
+
+省略 `model` 时使用服务返回的第一个模型。需要 API key 时增加 `openai_compatible_api_key`，多个兼容服务可用 `openai_compatible_provider` 指定 provider。请求有 5 秒超时，失败会把原因返回给模型目录调用方，不会回退到工作区内的命令执行。
+
 ### 阶段 P1：核心骨架与纯函数测试（不依赖真实 LLM）
 
 1. 搭建 `adapters/banzi-pi/` 工程与严格 TypeScript 类型（与 `docs/adapter/protocol.md`、`src/event.rs` 字段逐一锁定）。

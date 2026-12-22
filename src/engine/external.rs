@@ -667,6 +667,9 @@ impl EngineAdapter for External {
             if let Some(auth_home) = &query.auth_home {
                 params.insert("auth_home".into(), json!(auth_home));
             }
+            if !query.options.is_empty() {
+                params.insert("options".into(), json!(query.options));
+            }
             let reply = process
                 .link
                 .request("models/list", Value::Object(params), CONTROL_TIMEOUT)

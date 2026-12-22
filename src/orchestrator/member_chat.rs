@@ -31,6 +31,7 @@ impl Orchestrator {
             adapter
                 .list_models(&ModelQuery {
                     auth_home: (!auth.as_os_str().is_empty()).then_some(auth),
+                    options: agent.options.clone(),
                 })
                 .await?
         } else {

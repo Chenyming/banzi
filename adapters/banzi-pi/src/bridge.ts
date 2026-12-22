@@ -71,7 +71,8 @@ export async function serve(permissions: boolean, configureRegistry?: ConfigureR
     if (method === 'models/list') {
       const input = params == null ? {} : requireRecord(params, 'models/list 参数')
       const authHome = input.auth_home == null ? undefined : stringField(input.auth_home, 'auth_home')
-      const models = await listPiModels(authHome, configureRegistry)
+      const options = input.options == null ? {} : requireRecord(input.options, 'models/list.options')
+      const models = await listPiModels(authHome, options, configureRegistry)
       peer.result(id, { models })
       return
     }

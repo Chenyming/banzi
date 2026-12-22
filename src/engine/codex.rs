@@ -588,6 +588,8 @@ fn parse_model_list(value: &Value) -> (Vec<ModelInfo>, Option<String>) {
                 id: id.to_owned(),
                 label,
                 thinking_levels,
+                context_window: None,
+                max_output_tokens: None,
             });
         }
     }
@@ -676,6 +678,8 @@ mod version_tests {
                 id: "gpt-5.6-luna".into(),
                 label: Some("GPT-5.6 Luna".into()),
                 thinking_levels: vec!["low".into(), "high".into()],
+                context_window: None,
+                max_output_tokens: None,
             }]
         );
     }

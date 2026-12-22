@@ -10,7 +10,7 @@ import { parseTools, mode, resolvePiPath, stringField, thinking } from './normal
 import { Peer } from './protocol.js'
 import { translate, usage } from './translate.js'
 import { codes, requireRecord, RpcError } from './types.js'
-import type { PromptBlock, PromptResult, SessionEvent, StartSpec, Thinking } from './types.js'
+import type { Options, PromptBlock, PromptResult, SessionEvent, StartSpec, Thinking } from './types.js'
 
 type Sdk = typeof import('@earendil-works/pi-coding-agent')
 export type ConfigureRegistry = (registry: ModelRegistry) => void
@@ -32,10 +32,69 @@ export interface ListedModel {
   id: string
   label?: string
   thinking_levels?: string[]
+  context_window?: number
+  max_output_tokens?: number
+}
+
+type DiscoveryOptions = Pick<Options, 'openai_compatible_base_url' | 'openai_compatible_api_key' | 'openai_compatible_provider'>
+
+async function registerOpenAICompatibleModels(registry: ModelRegistry, options: DiscoveryOptions): Promise<string[]> {
+  const baseUrl = options.openai_compatible_base_url?.replace(/\/+$/, '')
+  if (!baseUrl) return []
+  const provider = options.openai_compatible_provider || 'omlx'
+  const endpoint = baseUrl.endsWith('/v1') ? `${baseUrl}/models` : `${baseUrl}/v1/models`
+  let response: Response
+  try {
+    response = await fetch(endpoint, {
+      headers: options.openai_compatible_api_key ? { Authorization: `Bearer ${options.openai_compatible_api_key}` } : {},
+      signal: AbortSignal.timeout(5000),
+    })
+  } catch (error) {
+    throw new RpcError(codes.internal, `模型发现请求失败：${error instanceof Error ? error.message : String(error)}`)
+  }
+  if (!response.ok) throw new RpcError(codes.internal, `模型发现请求失败：HTTP ${response.status}`)
+  const payload = requireRecord(await response.json(), '模型发现响应')
+  const entries = Array.isArray(payload.data) ? payload.data : []
+  const models = entries.flatMap(item => {
+    const record = typeof item === 'string'
+      ? { id: item }
+      : item && typeof item === 'object' && !Array.isArray(item)
+        ? item as Record<string, unknown>
+        : undefined
+    if (!record || typeof record.id !== 'string' || !record.id.trim()) return []
+    const contextWindow = typeof record.context_window === 'number'
+      ? record.context_window
+      : typeof record.context_length === 'number' ? record.context_length : 32768
+    const maxTokens = typeof record.max_output_tokens === 'number'
+      ? record.max_output_tokens
+      : typeof record.max_tokens === 'number' ? record.max_tokens : 4096
+    const levels = Array.isArray(record.thinking_levels)
+      ? record.thinking_levels.filter((level): level is string => typeof level === 'string')
+      : []
+    const reasoning = record.reasoning === true || levels.length > 0
+    const thinkingLevelMap = levels.length
+      ? Object.fromEntries(PI_THINKING_LEVELS.map(level => [level, levels.includes(level) ? level : null]))
+      : undefined
+    return [{
+      id: record.id,
+      name: typeof record.name === 'string' && record.name.trim() ? record.name : record.id,
+      reasoning,
+      ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
+      input: ['text' as const],
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      contextWindow,
+      maxTokens,
+    }]
+  })
+  registry.registerProvider(provider, {
+    baseUrl, api: 'openai-completions', apiKey: options.openai_compatible_api_key || 'local', models,
+  })
+  return models.map(model => `${provider}/${model.id}`)
 }
 
 export async function listPiModels(
   authHomeParam?: string,
+  discoveryOptions: DiscoveryOptions = {},
   configureRegistry?: ConfigureRegistry,
 ): Promise<ListedModel[]> {
   const sdk = await import('@earendil-works/pi-coding-agent')
@@ -46,6 +105,7 @@ export async function listPiModels(
   const authStorage = sdk.AuthStorage.create(join(authHome, 'auth.json'))
   const modelRegistry = sdk.ModelRegistry.create(authStorage, join(authHome, 'models.json'))
   configureRegistry?.(modelRegistry)
+  await registerOpenAICompatibleModels(modelRegistry, discoveryOptions)
   const seen = new Set<string>()
   const models: ListedModel[] = []
   for (const model of modelRegistry.getAll()) {
@@ -64,6 +124,8 @@ export async function listPiModels(
       id,
       ...(label ? { label } : {}),
       ...(levels.length ? { thinking_levels: [...levels] } : {}),
+      context_window: model.contextWindow,
+      max_output_tokens: model.maxTokens,
     })
   }
   models.sort((a, b) => a.id.localeCompare(b.id))
@@ -185,7 +247,9 @@ export class PiSession {
     const authStorage = sdk.AuthStorage.create(configFile('auth.json'))
     const modelRegistry = sdk.ModelRegistry.create(authStorage, configFile('models.json'))
     configureRegistry?.(modelRegistry)
-    const model = spec.model ? resolveModel(modelRegistry, spec.model) : undefined
+    const discovered = await registerOpenAICompatibleModels(modelRegistry, spec.options)
+    const requestedModel = spec.model || discovered[0]
+    const model = requestedModel ? resolveModel(modelRegistry, requestedModel) : undefined
     const sessionManager = await openSession(sdk, spec, home)
     // 项目设置可改变 shell 前缀，从而使实际执行与已批准命令不同。设置只从实例目录加载。
     const defaults = sdk.SettingsManager.create(home, home)

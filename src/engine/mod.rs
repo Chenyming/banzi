@@ -221,6 +221,10 @@ pub struct ModelInfo {
     pub label: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub thinking_levels: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_output_tokens: Option<u64>,
 }
 
 /// 枚举可用模型时的上下文参数。
@@ -228,6 +232,8 @@ pub struct ModelInfo {
 pub struct ModelQuery {
     /// 可选凭据目录(如 Codex 的 `auth.codex_home`、Pi 的 `options.auth_home`)。
     pub auth_home: Option<PathBuf>,
+    /// 适配器特有的模型发现选项。外置适配器只接收已保存配置中的值。
+    pub options: BTreeMap<String, serde_json::Value>,
 }
 
 #[derive(Debug, Clone)]
@@ -445,7 +451,10 @@ pub async fn query_models(
     auth_home: Option<std::path::PathBuf>,
 ) -> Result<(bool, Vec<ModelInfo>)> {
     let adapter = build_adapter_in(config, dirs);
-    let query = ModelQuery { auth_home };
+    let query = ModelQuery {
+        auth_home,
+        options: Default::default(),
+    };
     let models = adapter.list_models(&query).await?;
     let supported = adapter.capabilities().await?.list_models;
     Ok((supported, models))

@@ -44,6 +44,9 @@ export function parseOptions(value: unknown): Options {
   for (const [key, item] of Object.entries(supplied)) {
     switch (key) {
       case 'auth_home': options.auth_home = stringField(item, key); break
+      case 'openai_compatible_base_url': options.openai_compatible_base_url = stringField(item, key); break
+      case 'openai_compatible_api_key': options.openai_compatible_api_key = stringField(item, key); break
+      case 'openai_compatible_provider': options.openai_compatible_provider = stringField(item, key); break
       case 'auto_compaction':
       case 'auto_retry':
       case 'no_context_files': options[key] = bool(item, key); break

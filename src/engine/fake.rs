@@ -71,6 +71,8 @@ impl EngineAdapter for FakeAdapter {
                 } else {
                     vec!["medium".into(), "high".into()]
                 },
+                context_window: None,
+                max_output_tokens: None,
             })
             .collect())
     }

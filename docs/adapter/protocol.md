@@ -129,7 +129,7 @@ agent 程序不支持 banzi 给的版本时,返回错误 `-32001`,`data` 里带�
 ### 5.1b `models/list`（需要 `list_models = true`）
 
 ```json
-→ {"id":2,"method":"models/list","params":{"auth_home":"/path/to/auth"}}
+→ {"id":2,"method":"models/list","params":{"auth_home":"/path/to/auth","options":{"openai_compatible_base_url":"http://127.0.0.1:8001/v1"}}}
 ← {"id":2,"result":{"models":[
      {"id":"openai/gpt-5","label":"GPT-5","thinking_levels":["low","medium","high"],
       "default_thinking":"medium","context_window":200000,"max_output_tokens":16384}]}}
@@ -137,6 +137,7 @@ agent 程序不支持 banzi 给的版本时,返回错误 `-32001`,`data` 里带�
 
 - 可在 `initialize` 之后直接调用（不需要先建立会话），用于配置编辑器或客户端获取可用模型下拉候选。
 - `params.auth_home` 可选，表示此次查询参考的凭据/模型目录。
+- `params.options` 可选，由 banzi 从已保存的 agent 配置传入适配器专属的模型发现选项。Pi 支持 `openai_compatible_base_url`、`openai_compatible_api_key` 和 `openai_compatible_provider`，用于从 OpenAI 兼容服务的 `/v1/models` 动态发现模型。客户端不能借此传入未保存的引擎命令或任意凭据路径。
 - `models` 数组中每项含必填 `id`，以及可选 `label`、`thinking_levels`、`default_thinking`、`context_window` 和 `max_output_tokens`。
 - `thinking_levels` 使用三态语义。省略或 `null` 表示未提供目录，空数组表示明确不支持推理级别，非空数组表示可选级别。客户端不得把这三种情况混为一谈。
 - 上下文或输出上限缺失时保持省略或 `null`，客户端不得根据模型名称猜测数值。
