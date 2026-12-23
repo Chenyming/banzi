@@ -1,6 +1,6 @@
 # banzi 源码说明
 
-本文对应客户端协议 v34 与 SQLite v23 的源码结构，按仓库目录逐项说明文件职责。运行数据目录见[工作区布局](../architecture/workspace-and-records.md)，系统总览见[设计总览](../README.md)。
+本文对应客户端协议 v35 与 SQLite v23 的源码结构，按仓库目录逐项说明文件职责。运行数据目录见[工作区布局](../architecture/workspace-and-records.md)，系统总览见[设计总览](../README.md)。
 
 ## 仓库入口
 
@@ -475,7 +475,7 @@
 - [`architecture/`](../architecture/orchestration.md)：任务看板与编排、会话与提示词注入、工作区与运行记录、配置与共享技能源、核心需求索引。
 - [`adapter/`](../adapter/README.md)：外置适配器协议 v4 与内置适配器说明。
 - [`memory/`](../memory/README.md)：Memory Block 分治、Git 分支源、整理与来源复核。
-- [`api/`](../api/README.md)：banzi 客户端协议 v34、会话事件模型与 fake 脚本格式。
+- [`api/`](../api/README.md)：banzi 客户端协议 v35、会话事件模型与 fake 脚本格式。
 - [`ui/`](../ui/README.md)：GUI 规范、Web 使用与后端接入及交互原型。
 - [`ops/`](configuration.md)：TOML 配置手册、部署、运行诊断与源码说明。
 - [`playbook/`](../playbook/README.md)：常用配置套路、任务模板与项目组模板实战手册。

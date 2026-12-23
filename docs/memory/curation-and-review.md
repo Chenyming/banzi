@@ -18,7 +18,7 @@
 |---|---|
 | `memory_list` | 列出本次会话有效挂载的块、简介、后端与可写能力 |
 | `memory_describe` | 读取指定块的完整规则与说明（优先读取 `MEMORY.md`） |
-| `memory_search` | 在可见范围内检索 `{query, block?, tags?}`；`tags` 要求全部命中；空查询按更新时间倒序返回最多 50 条 |
+| `memory_search` | 在可见范围内检索 `{query, block?, tags?}`；`query` 支持内联 `#<tag>` 或 `tag:<tag>` 词法提取并与 `tags` 数组合并（要求全部命中）；空查询（无关键词且无标签条件）按更新时间倒序返回当前有效挂载范围内的全部有效记忆（最多 50 条，自动跳过未写入实质内容的系统初始空白 `_index.md` 占位文件） |
 | `memory_read` | 按 `{block, key}`（兼容 `path`）读取正文、`version` 与 `commit`；支持 `items: [{block, key}]` 批量顺序读取 1–5 项（总上限 256 KiB） |
 | `memory_propose` | 向可写块提交草稿 `{block, key, content, evidence, scope?, version?, create?}`；新建传 `create: true`，修订必须附带读取时的 `version`；正文上限 64 KiB，命中疑似密钥直接拒绝 |
 

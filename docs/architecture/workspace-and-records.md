@@ -63,11 +63,12 @@ Linux 与 macOS 使用一致的默认路径，解析优先级为：**命令行�
 ### 2.2 客户端文件 API 白名单
 
 `src/api/files.rs` 对客户端开放的 `workspace/browse` 与 `files/read` 接口执行 `canonicalize` 路径校验，仅允许访问：
-1. 当前有效项目组已登记的 `roots.<名>.path`；
-2. `teams/<组>/direct-worktrees/`；
-3. `teams/<组>/tasks/`（含 `artifacts/`、`worktrees/`、`records/`）。
+1. 当前有效项目组受管业务仓库的本地检出目录 `teams/<组>/repo/`（仅限只读浏览业务基准分支代码）；
+2. 当前有效项目组已登记的外部目录 `roots.<名>.path`；
+3. `teams/<组>/direct-worktrees/`；
+4. `teams/<组>/tasks/`（含 `artifacts/`、`worktrees/`、`records/`）。
 
-配置目录、`state.sqlite`、记忆仓库、`homes/`、`cache/`、`logs/` 与 `tmp/` 均不在通用文件接口白名单中。`workspace/browse` 至多返回前 2000 项及 `truncated` 标志；`files/read` 默认分段 64 KiB，在 UTF-8 字符边界安全回退并返回 `next_offset`。
+配置目录、`state.sqlite`、`teams/<组>/meta/`（项目规则与项目记忆走专用 `prompts/*`、`teams/meta_changes` 与 `memory/*` 接口）、全局与外部记忆仓库、`skill-sources/`、`homes/`、`cache/`、`logs/` 与 `tmp/` 均不在通用文件接口白名单中。`workspace/browse` 至多返回前 2000 项及 `truncated` 标志；`files/read` 默认分段 64 KiB，在 UTF-8 字符边界安全回退并返回 `next_offset`。
 
 ---
 

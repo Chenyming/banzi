@@ -1,6 +1,6 @@
 # banzi 协议接口文档
 
-协议版本 **34**（`src/api/mod.rs::PROTOCOL_VERSION`）。客户端与服务端使用相同版本。相关设计：[会话事件模型](event-model.md) · [任务看板与编排](../architecture/orchestration.md) · [适配器文档](../adapter/README.md) · [fake 测试环境](06-fake.md)。
+协议版本 **35**（`src/api/mod.rs::PROTOCOL_VERSION`）。客户端与服务端使用相同版本。相关设计：[会话事件模型](event-model.md) · [任务看板与编排](../architecture/orchestration.md) · [适配器文档](../adapter/README.md) · [fake 测试环境](06-fake.md)。
 
 ## 连接、身份和错误
 
@@ -11,8 +11,8 @@
 连接后先调用 `hello`:
 
 ```json
-{"jsonrpc":"2.0","id":1,"method":"hello","params":{"protocol":34,"client":{"name":"banzi-android","version":"0.1.0"},"token":"设备令牌"}}
-{"jsonrpc":"2.0","id":1,"result":{"server_id":"服务端持久ID","version":"0.1.0","protocol":34,"device":"phone","capabilities":["teams","sessions","attention","tasks","board","memory","memory_blocks","files","breakers","skills","prompts"]}}
+{"jsonrpc":"2.0","id":1,"method":"hello","params":{"protocol":35,"client":{"name":"banzi-android","version":"0.1.0"},"token":"设备令牌"}}
+{"jsonrpc":"2.0","id":1,"result":{"server_id":"服务端持久ID","version":"0.1.0","protocol":35,"device":"phone","capabilities":["teams","sessions","attention","tasks","board","memory","memory_blocks","files","breakers","skills","prompts"]}}
 ```
 
 本机不需要 `token`,身份为 `local`;WebSocket 必填设备令牌。设备令牌只在创建时返回一次,服务端保存哈希。`server_id` 变更时客户端不能沿用旧游标。服务能力表示接口已接线,运行中会话的引擎能力见 `SessionInfo.capabilities`。转接程序在本机通过 `mcp:{session,token}` 握手,随后只能调用 `mcp/message`。
@@ -127,7 +127,7 @@ SessionInfo 字段: `id,team,member,task,assignment,role,status,input_blocked,re
 | `tasks/fail` | `{task,reason}` | TaskInfo |
 | `board/get` | `{}` | `{agents_running,running,queued,recent,teams,direct_sessions,cursor}` |
 
-TeamSummary 的 `roots` 是登记根目录数组，每项包含 `name` 和展开 `~` 后的 `path`，配置损坏的项目组返回空数组。`repo` 返回受管仓库的 `url`、`branch`、`meta_branch`、`commands` 和可选 `setup_hook`，配置损坏时为 null。每个 `members[]` 条目返回 `allow_delegate`、`add_dirs`（目录名到 `read` 或 `write` 的映射）和 `role`（普通成员为 `null`，记忆管理员为 `memory_curator`）。直接对话与新分派自动使用 Git worktree，分派记录用 `workdir: "@repo"` 标识受管仓库。任务创建后即可使用 `task_dir` 浏览工作区与产物目录。
+TeamSummary 的 `roots` 是登记外部根目录数组，每项包含 `name`、`path`（展开 `~` 后的宿主机路径）与 `max_access`（`read` 或 `write`），配置损坏的项目组返回空数组。`repo` 返回受管业务仓库的本地只读检出目录 `path`（服务端 `<数据目录>/teams/<组>/repo` 的规范路径）以及配置中的 `url`、`branch`、`meta_branch`、`commands` 和可选 `setup_hook`，配置损坏时为 null；客户端在「工作区文件」与任务「工作台」中默认挂载 `repo.path`（标识为 `@repo · <branch>`）供用户只读浏览业务基准代码。每个 `members[]` 条目返回 `allow_delegate`、`add_dirs`（目录名到 `read` 或 `write` 的映射）和 `role`（普通成员为 `null`，记忆管理员为 `memory_curator`）。直接对话与新分派自动使用 Git worktree，分派记录用 `workdir: "@repo"` 标识受管仓库。任务创建后即可使用 `task_dir` 浏览工作区与产物目录。
 
 `BoardPlan` 含 `revision,published,history,hold,reason,edit_blocked,paused,controls,preparing,phases`。`published` 是已派发卡片和记忆整理卡。待分派委派从 `TaskTree.delegations` 的 `pending` 项读取。修改排队卡时须提供读取时的版本。
 
@@ -218,7 +218,7 @@ TaskTree 为 `{task:TaskInfo,board:BoardPlan,eligible_members:[string],approvals
 | `files/read` | `{path,offset?,limit?}` | `{path,content,offset,next_offset,size,truncated}`;UTF-8 文本，字节数默认 64 KiB，限制在 4 B 至 1 MiB |
 | `memory/blocks` | `{team,member?,task?}` | `{blocks,mounted,available,drafts,revision,global_revision}`。有效块按挂载顺序返回，含后端、共享组、可写状态和分支同步信息。两个修订号分别用于项目组和全局配置 |
 | `memory/describe` | `{team,block,member?,task?}` | 单个块及 `rules`，优先读取 `MEMORY.md` |
-| `memory/browse`、`memory/search` | `{team,member?,task?,block?,query?,tags?}` | 至多 50 条，含 `block,key,path,branch,commit,updated_at,title,snippet,scope,layer`。空查询按更新时间倒序 |
+| `memory/browse`、`memory/search` | `{team,member?,task?,block?,query?,tags?}` | 至多 50 条，含 `block,key,path,branch,commit,updated_at,title,snippet,scope,tags,layer`。`query` 支持内联 `#<tag>` 或 `tag:<tag>` 语法提取并与 `tags` 数组合并（要求全部命中），其余词项做全文/标题/键名匹配；空查询（无关键词且无标签条件）按更新时间倒序返回当前挂载范围内的全部有效记忆（自动跳过未写入实质内容的系统初始空白 `_index.md`） |
 | `memory/read`、`memory/history` | `{team,member?,task?,block,key,commit?}` | 前者返回当前正文、元数据、版本摘要 `version`、共享范围和最近 30 条提交。后者须指定该分支历史内的完整 `commit`，返回对应版本全文 |
 | `memory/write`、`memory/delete` | `{team,block,key,scope,evidence,content?,version?,create?,draft?,session?,messages?,binding?,shared?}` | 新建传 `create:true`，修订和废弃传 `version`。写入须含正文。`draft:true` 留待人工审核。选取本组会话的 1 至 20 个消息序号强制生成草稿。`binding` 与 `shared` 传预览时的分支与共享组，变化时拒绝保存。废弃保留历史。返回提议，直接维护同时完成本地归档 |
 | `memory/branches` | `{team,url}` | 用户主动查询 Git 远端分支名，不创建或检出分支 |
@@ -258,7 +258,7 @@ TaskTree 为 `{task:TaskInfo,board:BoardPlan,eligible_members:[string],approvals
 | `daemon/restart` | `{drain?}` | `null`;仅本机,drain 默认false |
 | `mcp/message` | `{message:MCP帧}` | `{message:应答帧或null}`;仅已认证的转接会话 |
 
-文件接口允许读取登记目录和任务目录（含 `worktrees/`），符号链接按解析后的路径检查。`workspace/browse` 只给普通文件返回字节数 `size`。目录至多返回文件系统枚举到的前 2000 项，按名称排序；只有发现第 2001 项才返回 `truncated: true`。读取元数据时已经消失的条目会被跳过，仍计入扫描上限。其他 I/O 错误照常返回。
+文件接口允许只读读取有效项目组的受管业务仓库本地检出目录（`teams/<组>/repo/`）、登记外部目录（`roots`）以及任务与直接对话目录（`tasks/` 含 `worktrees/`、`direct-worktrees/`），符号链接按解析后的规范路径检查；`teams/<组>/meta/` 与记忆仓库不经通用文件接口暴露。`workspace/browse` 只给普通文件返回字节数 `size`。目录至多返回文件系统枚举到的前 2000 项，按名称排序；只有发现第 2001 项才返回 `truncated: true`。读取元数据时已经消失的条目会被跳过，仍计入扫描上限。其他 I/O 错误照常返回。
 
 `files/read` 从字节 `offset` 开始，遇跨段 UTF-8 字符时保留给下一页。按响应的 `next_offset` 续读，直到 `truncated: false`。从字符中间起读、非法 UTF-8、文件末尾残缺字符或包含 NUL 的分段返回 `-32602`。
 
