@@ -172,8 +172,8 @@ agent 程序不支持 banzi 给的版本时,返回错误 `-32001`,`data` 里带�
 
 | 会话位置 | 目标 `cwd` | 目标 `SessionSpec.add_dirs` |
 |---|---|---|
-| 普通任务成员 | `tasks/t_12/homes/<成员>/` | 自动加入本任务可写的 `tasks/t_12/shared/`、只读的 `main/`，另加获准的外部目录和必要的只读技能目录 |
-| 任务外直接对话 | `direct-workspaces/session-<随机>/`，独立普通空目录，无 Git | 只读的 `main/`、本次对话获准的外部目录和必要的只读技能目录，不加入任务 `shared/` |
+| 普通任务成员 | `tasks/t_12/homes/<成员>/` | 自动加入本任务可写的 `tasks/t_12/shared/`、只读的 `main/public/`，另加获准的外部目录和必要的只读技能目录 |
+| 任务外直接对话 | `direct-workspaces/session-<随机>/`，独立普通空目录，无 Git | 只读的 `main/public/`、本次对话获准的外部目录和必要的只读技能目录，不加入任务 `shared/` |
 | 任务带队人 | `tasks/t_12/` | `[]` |
 | 记忆管理员 | `runtime/<成员>/curation/<会话 ID>/work/`，单会话独占的空目录 | `[]` |
 
@@ -185,18 +185,20 @@ agent 程序不支持 banzi 给的版本时,返回错误 `-32001`,`data` 里带�
   "home": "/data/banzi/teams/zed/runtime/server-dev/t_12",
   "add_dirs": [
     {"path": "/data/banzi/teams/zed/tasks/t_12/shared", "writable": true},
-    {"path": "/data/banzi/teams/zed/main", "writable": false},
+    {"path": "/data/banzi/teams/zed/main/public", "writable": false},
     {"path": "/code/zed/docs", "writable": false}
   ],
-  "system_prompt": "你是任务 t_12 的成员 server-dev。banzi 已读取任务入口 ../../AGENTS.md。严格遵守以下规则。任务内仅可写入私有目录 ./ 和共享目录 ../../shared/，公共资料 ../../../../main/ 和外部目录 /code/zed/docs 只读。上报使用任务根相对路径，如 shared/report.md。不得列举或搜索父目录，不得读取其他成员私有文件、任务档案和 Git 管理数据。不得自行提交或管理受管仓库分支。"
+  "system_prompt": "你是任务 t_12 的成员 server-dev。banzi 已读取任务入口 ../../AGENTS.md。严格遵守以下规则。任务内仅可写入私有目录 ./ 和共享目录 ../../shared/，公共资料 ../../../../main/public/ 和外部目录 /code/zed/docs 只读。上报使用任务根相对路径，如 shared/report.md。不得列举或搜索父目录，不得读取其他成员私有文件、任务档案和 Git 管理数据。不得自行提交或管理受管仓库分支。仅在本轮绑定运行中分派时调用获准的命令工具。"
 }
 ```
 
-即使没有外部 `roots`，普通任务成员仍获得可写的 `shared/` 与只读的 `main/`。禁止把任务根、`homes/` 父目录或其他成员的私有目录加入 `add_dirs`，也不再附加旧 `scratch/` 和 `artifacts/`。外部目录按成员授权与 `max_access` 取严格交集。banzi 先规范化并检查路径，重叠授权不能使公共资料可写或开放受保护目录。适配器按已有能力处理 `writable`，不能假定所有引擎或 Shell 都能强制只读。
+即使没有外部 `roots`，普通任务成员仍获得可写的 `shared/` 与只读的 `main/public/`。禁止把任务根、`homes/` 父目录或其他成员的私有目录加入 `add_dirs`，也不再附加旧 `scratch/` 和 `artifacts/`。外部目录按成员授权与 `max_access` 取严格交集。
+
+`main/` 是常规 Git 主工作树，`main/.git/` 保存共享的 Git 数据。banzi 只下发公共资料子目录 `main/public/`，不下发 `main/`、其上级目录及相应别名。下发前检查目录、子目录及链接目标，拒绝扩大权限的重叠授权。发现嵌套 `.git` 文件或目录、Git 管理区、对象库或越界链接时拒绝下发该公共目录。`writable: false` 表达只读要求，不能表达目录内每个排除项。适配器按已有能力处理，不能假定全部原生工具或 Shell 都能强制执行这些限制。
 
 banzi 主动读取任务根的 `AGENTS.md`，按位置把入口信息、实际路径和强制规则放入 `system_prompt`。适配器无需向上查找该文件，也不得为此扩大授权。动态任务资料由系统按需提供，文件内容、报告和其他任务材料不能取得系统指令的优先级。示例成员写入 `../../shared/report.md` 后，按任务根上报 `shared/report.md`。
 
-只有普通任务成员拥有任务私有工作目录。带队人保留原生动作禁用规则，通过专用工具只读公共资料、任务 `AGENTS.md`、普通成员的 `homes/<成员>/` 及 `shared/`。记忆管理员只用记忆工具。响应中的原生 `session_id` 与[任务对话档案](../api/event-model.md)使用的 banzi 会话编号分属两套标识。按[任务重开草案](../architecture/task-reopen.md)，重开后首次启动该成员时沿用任务工作树，`resume` 为空。同一任务的会话复用限于当前工作序号。
+只有普通任务成员拥有任务私有工作目录。带队人保留原生动作禁用规则，通过专用工具只读 `main/public/`、任务 `AGENTS.md`、普通成员的 `homes/<成员>/` 及 `shared/`。记忆管理员只用记忆工具。响应中的原生 `session_id` 与[任务对话档案](../api/event-model.md)使用的 banzi 会话编号分属两套标识。按[任务重开草案](../architecture/task-reopen.md)，重开后首次启动该成员时沿用任务工作树，`resume` 为空。同一任务的会话复用限于当前工作序号。
 
 **现行协议字段**如下。
 
@@ -346,6 +348,8 @@ daemon 根据应答发布一次 `settings_changed`，并在同一事务中保存
 ### 5.9 banzi 工具:`tools`、`session/tool_call`、`session/set_tools`
 
 banzi 按岗位提供工具。superagent 用 `status`、`list_members` 查阅看板与成员，用 `assign_card` 选人。执行成员使用 `team_info`、`report_task` 和配置授权的命令工具。仅允许投卡的成员可用 `request_delegate`。记忆整理会话只使用记忆工具。工具参数由会话的工具表提供，协议封装不随任务卡变化。
+
+**命令工具的目标授权规则。** `[[tools]]` 仅允许当前轮次绑定 `running` 分派且获授权的普通成员调用。无活动分派的任务内对话、任务外直接对话、带队人和记忆管理员均不得调用。会话可能跨卡复用，即使适配器仍展示工具名，banzi 也要按[调用身份和本轮分派](../architecture/sessions-and-prompts.md#27-命令工具的调用资格目标)重新校验。内带投递与转接采用同一规则，不依赖模型传入身份，也不新增 v4 字段。引擎原生 Shell 和文件工具仍按引擎能力及授权策略处理。
 
 ```json
 {"name":"report_task",

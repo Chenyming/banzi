@@ -359,7 +359,7 @@ add_dirs = { source = "read" }
 | `input_schema` | `{ type = "object", properties = {} }` | 用 TOML 表表达 JSON Schema，顶层须为 `object`。`required` 指定必填参数，`additionalProperties = false` 拒绝多余参数。 |
 | `args_template` | 省略 | 在命令末尾追加参数。例如 `"-- {path}"`。占位符须单独成词并在 `properties` 声明。值逐个做 shell 转义，支持字符串、数字、布尔值。缺失或为 null 的项会跳过。 |
 | `tail_lines` | `200` | 返回给调用方的输出尾部行数。完整输出写入任务日志。 |
-| `max_calls_per_task` | `20` | 同一任务内对这个命令工具的调用总上限。 |
+| `max_calls_per_task` | `20` | 按任务 ID 和工具名累计已入队请求。同一任务内不同成员共用该工具的次数，已入队后失败或取消的请求也计入。 |
 | `timeout_minutes` | 省略，不限时 | 单次命令执行的超时分钟数，例如 `5`。 |
 
 **给示例项目增加文件检查工具**
@@ -434,6 +434,8 @@ banzi tasks create --team demo --template inspect-path --arg path=src
 | `banzi --config-dir /srv/banzi/config --json config check` | 检查指定配置目录并输出 JSON。`ok` 表示整体结果，`teams` 列出项目组及各自的错误。项目组模板的结构错误列入 `blueprint_errors`。全局加载失败时，`error` 给出原因，`teams` 为空。 |
 | `banzi teams check` | 执行相同的磁盘校验，连得上 daemon 时还会检查当前引擎。可加 `--json`，检查失败时命令返回非零。 |
 | `banzi reload` 或 Web 的「重载配置」 | 保存文件后手动执行。全局配置无效时保留上一份。单个项目组有错会列入 `broken_teams`，其他有效项目组可用。 |
+| 修改任务卡上限 | 修改模板或全局 `max_cards` 仅影响新任务。用户通过 `tasks/settings` 单独调整尚未结束任务的 `max_cards`。 |
+| 修改工具调用上限 | 修改 `teams/<项目组>.toml` 中对应 `[[tools]]` 的 `max_calls_per_task` 并显式重载。项目组配置生效后，已有任务的下一次工具请求也按新值校验，计数保留。`tasks/settings` 无此字段。 |
 | 修改提示词、角色、成员或 roots | 新分派按已生效配置执行，新启动的会话读取新提示词。源码目录原地的文件变化直接可见。已建 worktree 保留原分支与基准，无需为登记路径做 Git rebase。新增外部目录可用于后续分派。 |
 | 修改技能清单或技能内容 | 若改了配置，先 `banzi reload`，再用 `banzi skills sync demo reviewer` 发布成员副本。省略成员可同步整组（含带队人）。忙碌成员会跳过，空闲后可再同步。 |
 | 修改监听端口、socket 或 daemon 进程环境 | 重启 `banzi serve`。可用 `banzi restart --drain` 等活动轮次结束，进程退出后再启动。仅更新 `gateway.public_url` 时手动重载即可，之后生成的设备链接使用新地址。 |
@@ -482,4 +484,8 @@ workdir = "root:source"
 
 迁移时需逐个核对既有工具的相对路径和写入位置。遇到旧钩子或依赖原工作树根的命令时，应提示用户明确迁移选择，避免在新目录静默执行旧脚本。
 
-示例只给 `dev` 启用两个工具，外部目录与成员两处均授权读写。只读审查者不能在该目录启动命令工具。成员在 TOML 的 `add_dirs` 中仅选择外部 `roots`。banzi 自动将本任务可写的 `shared/`、组内只读的 `main/`、获准的外部路径和必要的只读技能目录加入会话的 `add_dirs`，不附加整个任务根或 `homes/` 父目录。任务外直接对话不附加任务的 `shared/`。公共目录不作为命令执行位置。
+示例只给 `dev` 启用两个工具，外部目录与成员两处均授权读写。只读审查者不能在该目录启动命令工具。普通成员发起调用的轮次必须绑定一个 `running` 分派，且该分派属于当前工作序号和当前会话。无活动分派的对话、任务外 `Direct`、带队人和记忆整理或复核会话均不能调用项目命令工具。引擎原生工具按各自的权限策略处理。
+
+成员在 TOML 的 `add_dirs` 中仅选择外部 `roots`。banzi 自动将本任务可写的 `shared/`、组内只读的 `main/public/`、获准的外部路径和必要的只读技能目录加入会话的 `add_dirs`。任务外直接对话不附加任务的 `shared/`。公共资料与发布成果只存放在 Git 主工作树的 `public/` 下，不能用作命令执行目录。不得附加 `main/` 或其父目录、整个任务根或 `homes/` 父目录。会暴露 `main/.git/` 或扩大公共目录写权限的重叠授权也应拒绝。
+
+[重开任务](../architecture/task-reopen.md)仍沿用原任务 ID，卡片数和工具请求数继续累计。若 `check_source` 已调用 20 次，重开后将项目组中该工具的 `max_calls_per_task` 改为 `25` 并显式重载，则本任务还能调用 5 次。提高 `tasks/settings` 的 `max_cards` 只增加卡片额度。

@@ -72,12 +72,16 @@ banzi tasks cleanup-worktrees t_1
 以下按[独立任务工作区设计](../architecture/workspace-and-records.md)说明同一项开发任务将如何交接。第 3 节按成员提交和合并的命令只适用于当前版本。
 
 1. **登记源码。** 将代码项目作为[外部目录](../ops/configuration.md#外部目录-roots目录名)登记。给开发成员读写权限，给审查成员只读权限。若两个任务使用同一源码路径，需要协调写入，两个任务的分支无法隔离外部文件。
-2. **核对任务与资料。** 开发成员 `dev` 与审查成员 `reviewer` 共用 `tasks/t_1/` 工作树，分别在 `homes/dev/`、`homes/reviewer/` 启动。banzi 读取任务根的 `AGENTS.md` 并注入规则和入口信息，成员无需向上查找。banzi 自动提供可写的任务共享目录和只读的组内公共资料目录。
-3. **交接文件。** 从 `dev` 的会话 `cwd` 看，`./` 存放个人草稿，`../../../../main/docs/product.md` 是公共规格书，`../../shared/report.md` 是写给审查成员的报告。上报和后续分派统一用任务根相对路径 `shared/report.md`。审查成员从自己的目录访问 `../../shared/report.md`，将复核结果写入 `../../shared/review.md`。带队人通过专用只读工具核对材料。正式报告是否另存不可变附件仍待确定。
-4. **用户决定提交。** 任务成员上报和用户结束任务都不会自动提交任务分支。用户可以在检查 `shared/`、`homes/`、`AGENTS.md` 与 `.banzi/` 后决定是否提交。外部代码库中的改动需要在该库中另行处理。
+2. **核对任务与资料。** 开发成员 `dev` 与审查成员 `reviewer` 共用 `tasks/t_1/` 工作树，分别在 `homes/dev/`、`homes/reviewer/` 启动。banzi 读取任务根的 `AGENTS.md` 并注入规则和入口信息，成员无需向上查找。banzi 自动提供可写的任务共享目录和只读的公共资料目录 `main/public/`，不附加整个 Git 主工作树或其父目录。
+3. **交接文件。** 从 `dev` 的会话 `cwd` 看，`./` 存放个人草稿，`../../../../main/public/docs/product.md` 是公共规格书，`../../shared/report.md` 是写给审查成员的报告。上报和后续分派统一用任务根相对路径 `shared/report.md`。审查成员从自己的目录访问 `../../shared/report.md`，将复核结果写入 `../../shared/review.md`。带队人通过专用只读工具核对材料。正式报告是否另存不可变附件仍待确定。
+4. **用户决定提交。** 任务成员上报和用户结束任务都不会自动提交任务分支。用户可以在检查 `shared/`、`homes/`、`AGENTS.md` 与 `.banzi/` 后决定是否提交。若要发布正式成果，目标在 `main/public/` 下，例如 `main/public/reports/report.md`。外部代码库中的改动需要在该库中另行处理。
 
 ### 构建与校验的交接（目标设计）
 
 按已确认、尚未实现的[命令工具迁移设计](../ops/configuration.md#命令工具迁移示例目标设计)，开发成员按需显式调用准备和检查工具。`workdir = "root:source"` 只让命令子进程在外部代码目录执行，`dev` 的会话 `cwd` 仍为 `tasks/t_1/homes/dev/`。若工具使用默认的 `workdir = "home"`，命令从该成员的私有目录启动。
 
 只读审查成员可查阅源码和说明。如需重新构建，通过看板交由获准写入源码且已启用工具的成员执行。不同任务共用同一份外部源码时，不在每次任务启动时通过 `repo.setup_hook` 重复初始化，也不依赖任务结束或成果发布自动执行 `check`。
+
+例如任务重开后，与 `dev` 讨论上次的结果并不会获得 `check_source` 的调用资格。需给 `dev` 派卡，在当前工作序号和会话中，由绑定该 `running` 分派的轮次调用。这个限制针对项目命令工具，引擎原生工具另受对应策略约束。
+
+重开不会清零计数。若卡片数已满，用户可通过 `tasks/settings` 调高 `max_cards`。若是 `check_source` 的调用次数已满，则要调整项目组对应 `[[tools]]` 的 `max_calls_per_task` 并[显式重载](../ops/configuration.md#检查与重载)。

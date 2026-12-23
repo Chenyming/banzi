@@ -91,7 +91,7 @@ v36 的会话快照增加可选 `permission_modes: string[]`，表示当前运�
 
 ## 项目组、任务与看板
 
-> **版本范围**　以下方法对应 [v36 的成员工作树](../architecture/workspace-current.md)。[独立任务工作区](../architecture/workspace-and-records.md) 属于后续设计。现有 `tasks/create` 没有 `independent` 参数，按分派预览、按成员提交与合并的接口也不能用于向 `main/` 发布独立任务成果。客户端应使用服务端返回的路径和标识，避免根据目标目录布局自行拼接。
+> **版本范围**　以下方法对应 [v36 的成员工作树](../architecture/workspace-current.md)。[独立任务工作区](../architecture/workspace-and-records.md) 属于后续设计。现有 `tasks/create` 没有 `independent` 参数，按分派预览、按成员提交与合并的接口也不能用于向 `main/public/` 发布独立任务成果。客户端应使用服务端返回的路径和标识，避免根据目标目录布局自行拼接。
 
 接口复用 `src/orchestrator/ops.rs` 的参数类型,工具和 API 共用同一编排实现。API 带 task,agent 工具由所属会话填入 task。所有任务操作都可能因状态/归属/限额被拒绝。
 
@@ -188,10 +188,15 @@ TaskTree 为 `{task:TaskInfo,board:BoardPlan,eligible_members:[string],approvals
 v36 的 `tasks/recover` 处理任务恢复事项，`sessions/reopen` 仅用于直接对话，两者都不能将已完成任务改回运行中。[重开设计](../architecture/task-reopen.md) 提议由用户显式调用 `tasks/reopen`，入参为 `{task,expected_cycle,reason?}`，成功返回更新后的 `TaskInfo`。方法及轮次字段均待后续协议修订。
 
 - `task` 指向本地已有任务。`expected_cycle` 取用户确认时已完成的 `TaskInfo.cycle`（初始为 1），区别于会话轮次和看板版本。`reason` 仅供记录，不投递给 Agent。
+- **确认前预览。** 提议在 `tasks/get` 中为可重开的任务返回 `reopen_preview`，包括历史待核查投递数量、卡片和按工具名列出的已用数、当前上限与剩余数。计数由服务端按任务全量统计，客户端不从当前页卡片或会话估算。余量为零或已关闭会话有 `uncertain` 记录均不阻止重开。预览不预留额度。
 - 服务端以 SQLite 为准，排除记忆整理、归档或工作区变更等在途操作，按 `state = done` 且 `cycle = expected_cycle` 条件更新。成功后同一任务进入 `running`，`cycle` 加一，保留原驱动和暂停状态，不自动唤醒。拒绝重复或过期请求。客户端遇到冲突或响应丢失时重新查询任务，不能自动改用新轮次重试。
 - 原工作区就地保留，包括未提交改动和未跟踪文件。工作区缺失时报告原因。重开保留旧卡和历史，不启动模型、不重派或重发、不提交 Git。
+- **历史投递。** `tasks/review_delivery` 可在重开前后对原 `delivery_id` 核查。原会话已关闭或所属 `cycle` 已结束时，`delivered` 记为 `acknowledged`，`undelivered` 记为 `fenced`，两者均保持 `retry_allowed = false`。服务端对旧投递的 `retry` 返回状态错误，禁止改投。详见[历史投递核查](../architecture/task-reopen.md#历史投递只核查不重发)。
+- **限额调整。** 重开后允许用户通过 `tasks/settings` 更新 `max_cards`。工具次数上限来自项目组 `[[tools]].max_calls_per_task`，调整后显式重载配置。两者都不重置已用数，不自动重试被拒操作。详见[限额与调整入口](../architecture/task-reopen.md#达到限额时如何继续)。
 - 旧会话只读。重开时不探测或续接原会话。新轮次首次需要某个成员或带队人执行动作时，直接为其新建 banzi 会话和引擎原生上下文，无需另行确认或传 `allow_fresh`。这项约定仅适用于跨任务轮次重开，轮次内休眠唤醒与故障恢复仍遵循原规则。
-- 后续协议中，`tasks/finish`、`tasks/fail`、`tasks/cancel` 及新一轮的首次对话或派发请求也需校验预期 `cycle`。过期操作不得落入下一轮。新会话按任务、工作序号和位置定位，不能用旧会话 ID 调用 `sessions/prompt` 开始新一轮。首次对话的具体接口待定。
+- 后续协议中，`tasks/finish`、`tasks/fail`、`tasks/cancel` 及新一轮的补充需求、首次对话或派发请求也需校验预期 `cycle`。仅保存补充需求不产生投递或自动唤醒。过期操作不得落入下一轮。
+
+**首次对话入口待定。** 候选方案是用户调用 `tasks/prompt_member`，传入 `{task, expected_cycle, member, content, idempotency_key}`，带队人使用 `member = "superagent"`。服务端按当前配置、会话位置和任务状态校验，按任务、工作序号、成员协调首次建会话与派卡，返回本轮会话和投递 ID。重复提交同一请求不得重复投递。禁止用旧 ID 调用 `sessions/prompt` 跨轮开启会话。具体方法、参数及并发处理须在[实施前定稿](../architecture/task-reopen.md#6-实施和验收)，v36 尚无此方法。
 
 ## 待处理项
 
@@ -290,8 +295,8 @@ restart 令 daemon 退出,由服务管理器重启;drain 会拒绝新轮次,等�
 
 目标设计中，用户客户端的 `workspace/browse` 与 `files/read` 共用以下服务端规则。这里不改变 v36 的方法签名。
 
-- **允许根**　仅开放项目公共资料 `main/`、对应的 `tasks/<任务>/`、直接对话的 `direct-workspaces/session-<随机>/` 及已登记外部 `roots`。直接对话从独立空目录开始，不创建 Git 仓库或工作树。只开放对应工作目录，不将 `tasks/` 或 `direct-workspaces/` 父目录整体授权。
-- **排除优先**　所有根一律排除 `.git` 文件、目录、Git 管理区和对象库，以及 banzi 的 `meta/`、`runtime/`、`cache/` 等私有区域。对请求路径、列表项和解析后的实际目标都执行检查。任意路径分量为 `.git` 时拒绝，包含任务工作树的指针文件和 `main/.git/` 中的资料分支对象。别名、符号链接或覆盖私有区域的外部父根不得扩大范围。列举父目录时先过滤受限项，再计算可见列表和截断标志。直接请求受限文件或目录时拒绝读取或列举。
+- **允许根**　仅开放项目公共资料 `main/public/`、对应的 `tasks/<任务>/`、直接对话的 `direct-workspaces/session-<随机>/` 及已登记外部 `roots`。直接对话从独立空目录开始，不创建 Git 仓库或工作树。只开放对应工作目录，不将 `main/`、`tasks/` 或 `direct-workspaces/` 父目录整体授权。
+- **排除优先**　所有根一律排除 `.git` 文件、目录、Git 管理区和对象库，以及 banzi 的 `meta/`、`runtime/`、`cache/` 等私有区域。对请求路径、列表项和解析后的实际目标都执行检查。任意路径分量为 `.git` 时拒绝，包含任务工作树的指针文件和 `main/.git/` 中的资料分支对象。别名、符号链接或重叠的外部父根不得扩大范围。即使外部根包含 `main/`，主工作树中也只允许访问 `public/` 下的公开资料。列举父目录时先过滤受限项，再计算可见列表和截断标志。直接请求受限文件或目录时拒绝读取或列举。
 - **任务档案**　用户可查阅对应任务的 `.banzi/`。终态后记忆整理、成果发布仍可能更新任务档案并留下未提交改动，不会自动重开任务或提交 Git。
 - **带队人**　专用只读工具按会话所属项目组和任务单独校验，只允许公共资料、当前任务的 `AGENTS.md`、`homes/` 和 `shared/`。同样排除 Git 管理数据和私有区域，并禁止读取 `.banzi/` 或其他任务。工具不能直接沿用用户客户端白名单。
 
