@@ -1,6 +1,3 @@
-.team-work { display: grid; grid-template-columns: minmax(0, 2fr) minmax(205px, 1fr); gap: 16px; align-items: start; }
-.team-agents > div { padding: 12px; overflow-wrap: anywhere; }
-.team-agents > div + div { border-top: 1px solid var(--border); }
 .memory-shortcuts { white-space: nowrap; }
 .memory-tabs { padding: 0 var(--pad); border-bottom: 1px solid var(--border); background: var(--surface); }
 .memory-tabs button:not(.icon-button) { padding: 12px 7px; color: var(--muted); border-bottom: 2px solid transparent; }
@@ -26,7 +23,6 @@
 .mem-link[data-selected=true], .mem-link[aria-pressed=true] { color: var(--brand); background: color-mix(in srgb, var(--brand) 8%, var(--surface)); border-color: color-mix(in srgb, var(--brand) 45%, var(--border)); }
 .mem-link span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-size: 13px; color: var(--secondary); }
 @media (max-width: 1023px) {
-  .team-work { grid-template-columns: minmax(0,1fr); }
   .memory-grid { display: flex; flex-direction: column; }
   .memory-grid > aside { flex: none; flex-direction: row; align-items: center; padding: 6px 12px; white-space: nowrap; }
   .memory-grid aside label { max-width: 135px; }

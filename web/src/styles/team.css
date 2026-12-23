@@ -1,0 +1,69 @@
+.team-header .team-more { display: none; }
+.team-header h1 { white-space: normal; overflow-wrap: anywhere; }
+.team-tabs {
+  display: flex; flex: none; padding: 12px var(--pad);
+  background: var(--surface); border-bottom: 1px solid var(--border);
+}
+.team-panel { container-type: inline-size; overflow-wrap: anywhere; }
+.team-panel > * { flex: none; }
+.team-panel .section-title > svg { color: var(--brand); }
+.team-stats { gap: 4px 16px; }
+.team-panel .task-list-item { padding: 6px 8px; }
+.team-panel .pulse { padding: 0 8px 6px; }
+.task-list-more { border-top: 1px solid var(--border); padding: 6px; justify-content: center; }
+.team-agents > li {
+  display: grid; grid-template-columns: 17px minmax(0, 1fr); column-gap: 8px; padding: 13px 16px;
+}
+.team-agents > li + li { border-top: 1px solid var(--border); }
+.team-agents > li > svg { margin-top: 3px; color: var(--muted); }
+.team-agents > li > :not(svg) { grid-column: 2; }
+.team-agents > li .row { row-gap: 3px; }
+.team-agents > li > p { margin: 3px 0 0; color: var(--secondary); font-size: 13px; }
+.team-agents > li > .button {
+  justify-self: start; margin-top: 5px; max-width: 100%; padding-inline-start: 0;
+  color: var(--brand); text-align: start; white-space: normal;
+}
+
+.ops-section { --inset: 18px; }
+.ops-section > * { margin: 0 var(--inset); }
+.ops-head { padding-block: 16px; gap: 12px; }
+.ops-head > div:first-child { flex: 1 1 260px; min-width: 0; }
+.ops-head p { margin-top: 4px; color: var(--muted); font-size: 13px; }
+.ops-section > :is([role="status"], [role="alert"], .button, .ops-results) { margin-bottom: 14px; }
+.ops-section > [role="status"], .ops-results {
+  padding: 10px 12px; background: var(--canvas); border-radius: 6px; font-size: 13px;
+}
+.ops-section > details { border-top: 1px solid var(--border); gap: 0; }
+.ops-section > details > summary {
+  display: flex; align-items: center; padding-block: 10px; font-weight: 550;
+  min-height: max(44px, var(--hit)); color: var(--secondary);
+}
+.ops-section > details > summary .badge { margin-inline-start: 8px; }
+.ops-section > details > summary:hover, .ops-section > details[open] > summary { color: var(--brand); }
+.ops-section > details[open] { padding-bottom: 16px; }
+.ops-section > details[open] > :not(summary) + * { margin-top: 10px; }
+.ops-section > details > .button { align-self: flex-start; }
+.ops-section > details > .row { flex-wrap: wrap; }
+.ops-section .config-entry { padding: 12px; gap: 8px; }
+.ops-section details pre { max-width: 100%; overflow: auto; }
+.operation-field { align-items: flex-end; gap: 8px; }
+.operation-field > label { display: grid; gap: 4px; min-width: 0; max-width: 100%; }
+.operation-field .select-trigger { max-width: 100%; }
+
+@container (max-width: 580px) {
+  .ops-section { --inset: 12px; }
+  .ops-head > div:first-child { flex-basis: 100%; }
+  .team-panel .task-list-button { flex-direction: column; gap: 4px; align-items: start; }
+  .team-panel .task-list-button .right { margin-inline-start: 0; flex-direction: row; align-items: center; }
+  .team-panel .task-list-button .right svg { display: none; }
+  .team-agents > li { padding-inline: 12px; }
+}
+@media (max-width: 1079px) {
+  .team-header .team-secondary { display: none; }
+  .team-header .team-more, .team-header .row .badge { display: inline-flex; }
+}
+@media (max-width: 599px) {
+  .team-tabs { padding-block: 8px; }
+  .team-tabs .tabs-list { width: 100%; }
+  .team-tabs .tabs-list button { flex: 1; }
+}

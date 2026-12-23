@@ -1,7 +1,18 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import type { TaskTree } from '../src/protocol/types'
-import { rowsFor, columnOf, shortTitle } from '../src/protocol/task-desk'
+import type { Task, TaskTree } from '../src/protocol/types'
+import { rowsFor, columnOf, projectTasks, shortTitle } from '../src/protocol/task-desk'
+
+test('项目组任务折叠时保留全部运行和排队任务，跨页重复项采用实时记录', () => {
+  const task = (id: string, state = 'done') => ({ id, state } as Task)
+  const current = Array.from({ length: 7 }, (_, i) => task(String(i), i < 4 ? 'running' : 'new'))
+  const history = [task('0'), task('7'), task('8'), task('8'), task('9'), task('10')]
+  const busy = projectTasks(current, history)
+  assert.deepEqual(busy.list.slice(0, busy.previewCount), current)
+  assert.deepEqual(busy.list.slice(busy.previewCount).map(t => t.id), ['7', '8', '9', '10'])
+  const quiet = projectTasks(current.slice(0, 2), history)
+  assert.deepEqual(quiet.list.slice(0, quiet.previewCount).map(t => t.id), ['0', '1', '7', '8', '9'])
+})
 
 const at = (minutes: number) => new Date(minutes * 60000).toISOString()
 function example() {

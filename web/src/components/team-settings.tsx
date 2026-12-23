@@ -63,7 +63,7 @@ export function PromptFiles({ team, ready, revision }: { team: Team; ready: bool
   }
   const agents = [...new Set([...team.members.map(m => m.agent), ...(team.superagent ? [team.superagent] : [])])]
   const dirty = file && text !== file.previous
-  return <details className="card padded stack"><summary>编辑提示词与项目规则</summary>
+  return <details className="stack"><summary>编辑提示词与项目规则{dirty && <span className="badge warning">未保存</span>}</summary>
     <div className="row wrap"><Button disabled={!ready || busy || !!dirty} onClick={() => open('team', team.name)}>项目组规则</Button>
       {agents.map(agent => <Button key={agent} disabled={!ready || busy || !!dirty} onClick={() => open('agent', agent)}>{agent}</Button>)}</div>
     {file && <label className="stack">{file.target}<textarea rows={10} readOnly={busy} value={text} onChange={e => { setText(e.target.value); setStatus('') }} /></label>}
@@ -123,7 +123,7 @@ export function SkillPicker({ team, ready, revision }: { team: Team; ready: bool
   const changed = new Set(selected).size !== saved.size || selected.some(name => !saved.has(name))
   const filtered = names.filter(name => [name, items.get(name)?.description ?? '', ...(items.get(name)?.tags ?? [])]
     .some(v => v.toLowerCase().includes(query.trim().toLowerCase())))
-  return <details className="card padded stack"><summary>选配成员技能</summary>
+  return <details className="stack"><summary>选配成员技能{changed && <span className="badge warning">未保存</span>}</summary>
     <div className="row wrap operation-field"><label>成员 <Picker label="成员" value={member} disabled={!ready || busy} change={value => void load(value)}
       options={namedOptions(['superagent', ...team.members.map(m => m.id)])} /></label>
       <Button disabled={!ready || busy} onClick={() => load(member)}>读取技能清单</Button></div>
@@ -272,7 +272,7 @@ export function SkillProposals({ team, ready }: { team: string; ready: boolean }
     finally { setBusy(false) }
   }
   useEffect(() => { if (ready) void refresh() }, [ready, team])
-  return <details className="card padded stack">
+  return <details className="stack">
     <summary>技能提议 · 待审 {records.filter(p => p.status === 'pending').length}</summary>
     <Button disabled={!ready || busy} onClick={() => refresh()}>刷新提议</Button>
     {error && <p role="alert">{error}</p>}

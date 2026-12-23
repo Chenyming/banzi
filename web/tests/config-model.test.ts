@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   sharedCurators,
+  worktreePolicy, setPolicyChecked, POLICY_CATEGORIES,
   applyDraftBatch,
   copiedMemoryChanges, teamRoles, skillChoices,
   applyDraftEdit,
@@ -97,4 +98,23 @@ test('共享记忆块只允许所有挂载组共同的记忆管理员', () => {
   assert.deepEqual(sharedCurators([first, second]), ['b'])
   assert.deepEqual(sharedCurators([first, second, { name: 'third', members: [curator('a')] }]), [])
   assert.deepEqual(sharedCurators([]), [])
+})
+
+test('工作树授权只在省略整张表时使用默认类别', () => {
+  assert.equal(new Set(POLICY_CATEGORIES).size, 8)
+  assert.deepEqual(worktreePolicy(undefined), {
+    allow: ['read', 'search', 'edit', 'registered_commands'],
+    ask: ['git push', 'network_write', 'delete_outside_workdir'],
+  })
+  assert.deepEqual(worktreePolicy({}), { allow: [], ask: [] })
+  assert.deepEqual(worktreePolicy({ ask: ['read'] }), { allow: [], ask: ['read'] })
+})
+
+test('勾选授权分类不丢手写值，不联动另一组或修改默认数组', () => {
+  const custom = worktreePolicy({ allow: ['custom', 'edit'], ask: ['edit'] })
+  assert.deepEqual(setPolicyChecked(custom.allow, 'read', true), ['custom', 'edit', 'read'])
+  assert.deepEqual(setPolicyChecked(custom.allow, 'edit', true), ['custom', 'edit'])
+  assert.deepEqual(setPolicyChecked(custom.allow, 'edit', false), ['custom'])
+  assert.deepEqual(setPolicyChecked(custom.ask, 'edit', false), [])
+  assert.deepEqual(custom, { allow: ['custom', 'edit'], ask: ['edit'] })
 })

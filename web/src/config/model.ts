@@ -77,20 +77,32 @@ export const MODE_SUGGESTIONS: Record<string, string[]> = {
 
 export const PI_BUILTIN_TOOLS = ['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls']
 
-export const POLICY_CATEGORIES = [
-  'read',
-  'search',
-  'edit',
-  'registered_commands',
-  'git push',
-  'network_write',
-  'delete_outside_workdir',
-  'other',
-]
+export const POLICY_LABELS = {
+  read: '读取文件',
+  search: '搜索与列出目录',
+  edit: '编辑工作目录内的文件',
+  registered_commands: '执行已登记的命令',
+  'git push': '推送 Git 提交',
+  network_write: '网络写入',
+  delete_outside_workdir: '写入或删除工作目录外的文件',
+  other: '其他操作',
+}
+export const POLICY_CATEGORIES = Object.keys(POLICY_LABELS)
 
 export const DEFAULT_WORKTREE_POLICY = {
   allow: ['read', 'search', 'edit', 'registered_commands'],
   ask: ['git push', 'network_write', 'delete_outside_workdir'],
+}
+
+// 仅在整张策略表缺省时应用默认值。显式表内缺少的数组为空，保留手写类别。
+export function worktreePolicy(value: unknown) {
+  if (!isRecord(value)) return DEFAULT_WORKTREE_POLICY
+  return { allow: asStringArray(value.allow), ask: asStringArray(value.ask) }
+}
+
+export function setPolicyChecked(values: string[], category: string, checked: boolean) {
+  if (!checked) return values.filter(value => value !== category)
+  return values.includes(category) ? values : [...values, category]
 }
 
 export const DEFAULT_BREAKERS = {
@@ -287,7 +299,7 @@ export function configFile(id?: string) {
 }
 
 export const globalPages = {
-  basic: '基础与服务', engines: '引擎', agents: 'Agent 与带队人',
+  basic: '基础与服务', engines: '引擎', agents: 'Agent',
   skills: '技能', mcp: 'MCP', memory: '记忆', limits: '限额与策略',
 }
 export type GlobalTab = keyof typeof globalPages

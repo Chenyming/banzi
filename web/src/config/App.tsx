@@ -159,6 +159,50 @@ interface ConfigAppProps {
   transport?: ConfigTransport
 }
 
+interface ConfigTab<Key extends string> {
+  id: Key
+  label: string
+  count?: number
+  changed?: boolean
+  errors?: number
+}
+
+function ConfigTabs<Key extends string>({ scope, items, selected, disabled, select }: {
+  scope: 'global' | 'team'
+  items: ConfigTab<Key>[]
+  selected: Key
+  disabled: boolean
+  select: (tab: Key) => boolean
+}) {
+  return <div className="tabs-list" role="tablist" data-scope={scope} aria-label={scope === 'global' ? '全局配置分组' : '项目组配置分组'}>
+    {items.map((item, index) => (
+      <button key={item.id} type="button" role="tab" id={`${scope}-tab-${item.id}`}
+        aria-controls="fields" tabIndex={selected === item.id ? 0 : -1} disabled={disabled}
+        aria-selected={selected === item.id} data-state={selected === item.id ? 'active' : 'inactive'}
+        onClick={() => select(item.id)}
+        onKeyDown={event => {
+          const count = items.length
+          const next = { ArrowLeft: (index + count - 1) % count, ArrowRight: (index + 1) % count,
+            Home: 0, End: count - 1 }[event.key]
+          if (next === undefined) return
+          event.preventDefault()
+          const tab = items[next].id
+          if (select(tab)) document.getElementById(`${scope}-tab-${tab}`)?.focus()
+        }}>
+        {item.label}
+        {item.count !== undefined && <span className="tab-count">{item.count}</span>}
+        {item.changed && <span className="tab-dirty" aria-label="已修改">●</span>}
+        {!!item.errors && <span className="text-danger"> {item.errors} 错误</span>}
+      </button>
+    ))}
+  </div>
+}
+
+function errorPage(message: string) {
+  const key = message.match(/agents|superagent|engines|skill_sources|skills|mcp|memory|limits|policies|breakers/)?.[0]
+  return key && pageFor(key)
+}
+
 export default function ConfigApp({ nav, embedded = false, route, transport, navigate }: ConfigAppProps = {}) {
   const { theme, setTheme, resolved } = useTheme(!embedded)
   const request = transport?.request ?? api
@@ -462,8 +506,8 @@ export default function ConfigApp({ nav, embedded = false, route, transport, nav
       bodyRef.current?.querySelector('textarea')?.focus()
       return
     }
-    const key = message.match(/agents|superagent|engines|skill_sources|skills|mcp|memory|limits|policies|breakers/)?.[0]
-    if (kind === 'global' && key) setGlobalTab(pageFor(key))
+    const page = errorPage(message)
+    if (kind === 'global' && page) setGlobalTab(page)
     if (kind === 'team' || kind === 'blueprint') {
       const group = message.match(/members|tools|roots|templates/)?.[0]
       const tab = teamTabItems.find(item => item.id === group)
@@ -719,17 +763,19 @@ export default function ConfigApp({ nav, embedded = false, route, transport, nav
     [catalog.files],
   )
 
-  const globalTabItems: { id: GlobalTab; label: string; count?: number }[] = [
-    { id: 'basic', label: '基础与服务' },
-    { id: 'engines', label: '引擎', count: Object.keys(asRecord(doc.data.engines)).length },
-    { id: 'agents', label: 'Agent 与带队人', count: Object.keys(asRecord(doc.data.agents)).length },
-    { id: 'skills', label: '技能', count: Object.keys(asRecord(doc.data.skill_sources)).length },
-    { id: 'mcp', label: 'MCP', count: Object.keys(asRecord(doc.data.mcp)).length },
-    { id: 'memory', label: '记忆', count: Object.keys(asRecord(asRecord(doc.data.memory).blocks)).length },
-    { id: 'limits', label: '限额与策略' },
-  ]
-
-  const teamTabItems: { id: TeamTab; label: string; count?: number }[] = [
+  const counts: Partial<Record<GlobalTab, number>> = {
+    engines: Object.keys(asRecord(doc.data.engines)).length,
+    agents: Object.keys(asRecord(doc.data.agents)).length,
+    skills: Object.keys(asRecord(doc.data.skill_sources)).length,
+    mcp: Object.keys(asRecord(doc.data.mcp)).length,
+    memory: Object.keys(asRecord(asRecord(doc.data.memory).blocks)).length,
+  }
+  const globalTabItems = (Object.keys(globalPages) as GlobalTab[]).map(id => ({
+    id, label: globalPages[id], count: counts[id],
+    changed: doc.changes.some(change => pageFor(String(change.path[0])) === id),
+    errors: checkResult?.errors.filter(message => errorPage(message) === id).length,
+  }))
+  const teamTabItems: ConfigTab<TeamTab>[] = [
     { id: 'basic', label: '基本与角色' },
     { id: 'roots', label: '仓库与外部目录', count: Object.keys(asRecord(doc.data.roots)).length },
     { id: 'members', label: '成员', count: Array.isArray(doc.data.members) ? doc.data.members.length : 0 },
@@ -769,18 +815,6 @@ export default function ConfigApp({ nav, embedded = false, route, transport, nav
             return (
               <div key={groupKind} className="sidebar-section stack">
                 <h2>{FILE_TYPE_NAMES[groupKind]}</h2>
-                {groupKind === 'global' && kind === 'global' && <nav className="stack config-subpages" aria-label="全局配置分组">
-                  {globalTabItems.map(item => {
-                    const changed = doc.changes.some(c => pageFor(String(c.path[0])) === item.id)
-                    const errors = checkResult?.errors.filter(e => pageFor(e.match(/agents|engines|skill_sources|skills|mcp|memory|limits|policies|breakers/)?.[0] ?? '') === item.id)
-                    return <button type="button" key={item.id} className="nav-row" disabled={busy}
-                      aria-current={globalTab === item.id ? 'page' : undefined}
-                      onClick={() => { if (formInputsValid()) { setGlobalTab(item.id); setShowNav(false) } }}>
-                      <span>{item.label}</span>{item.count != null && <small>{item.count}</small>}
-                      {changed && <span aria-label="已修改">●</span>}{!!errors?.length && <small className="danger">{errors.length} 错误</small>}
-                    </button>
-                  })}
-                </nav>}
                 {files.map((file) => (
                   <button
                     key={file}
@@ -883,40 +917,21 @@ export default function ConfigApp({ nav, embedded = false, route, transport, nav
         </div>}
 
         <div className="tabs-bar row spread wrap config-tabs-bar">
-          {kind === 'global' && <strong>{globalPages[globalTab]}</strong>}
+          {!doc.raw && kind === 'global' && (
+            <ConfigTabs scope="global" items={globalTabItems} selected={globalTab} disabled={busy}
+              select={tab => {
+                if (!formInputsValid()) return false
+                setGlobalTab(tab)
+                return true
+              }} />
+          )}
           {!doc.raw && (kind === 'team' || kind === 'blueprint') && (
-            <div className="tabs-list" role="tablist" aria-label="项目组配置分组">
-              {teamTabItems.map((item, index) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  role="tab"
-                  id={`team-tab-${item.id}`}
-                  aria-controls="fields"
-                  tabIndex={teamTab === item.id ? 0 : -1}
-                  onKeyDown={event => {
-                    const count = teamTabItems.length
-                    const next = { ArrowLeft: (index + count - 1) % count, ArrowRight: (index + 1) % count,
-                      Home: 0, End: count - 1 }[event.key]
-                    if (next === undefined) return
-                    event.preventDefault()
-                    if (!formInputsValid()) return
-                    const tab = teamTabItems[next].id
-                    setTeamTab(tab)
-                    document.getElementById(`team-tab-${tab}`)?.focus()
-                  }}
-                  disabled={busy}
-                  aria-selected={teamTab === item.id}
-                  data-state={teamTab === item.id ? 'active' : 'inactive'}
-                  onClick={() => {
-                    if (formInputsValid()) setTeamTab(item.id)
-                  }}
-                >
-                  {item.label}
-                  {item.count !== undefined && <span className="tab-count">{item.count}</span>}
-                </button>
-              ))}
-            </div>
+            <ConfigTabs scope="team" items={teamTabItems} selected={teamTab} disabled={busy}
+              select={tab => {
+                if (!formInputsValid()) return false
+                setTeamTab(tab)
+                return true
+              }} />
           )}
           {!doc.raw && kind === 'template' && (
             <span className="muted small">独立任务模板表单</span>
@@ -974,8 +989,8 @@ export default function ConfigApp({ nav, embedded = false, route, transport, nav
               />
             ) : (
               <div id="fields" ref={formRef} key={readVersion} inert={busy}
-                role={kind === 'team' || kind === 'blueprint' ? 'tabpanel' : undefined}
-                aria-labelledby={kind === 'team' || kind === 'blueprint' ? `team-tab-${teamTab}` : undefined}
+                role={kind === 'template' ? undefined : 'tabpanel'}
+                aria-labelledby={kind === 'global' ? `global-tab-${globalTab}` : kind === 'template' ? undefined : `team-tab-${teamTab}`}
                 onInput={() => { setCheckResult(null); queueMicrotask(() => setPending(!!pendingField())) }}
                 onClickCapture={event => {
                   if ((event.target as Element).closest('.config-item-summary[aria-expanded=true], [data-collapse-all=true]') && pendingField() && !formInputsValid()) {

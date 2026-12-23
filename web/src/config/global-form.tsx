@@ -21,13 +21,15 @@ import {
   asStringArray,
   DEFAULT_BREAKERS,
   DEFAULT_LIMITS,
-  DEFAULT_WORKTREE_POLICY,
   hasOwnPath,
   isRecord,
   MODE_SUGGESTIONS,
   modelCacheKey,
   PI_BUILTIN_TOOLS,
   POLICY_CATEGORIES,
+  POLICY_LABELS,
+  setPolicyChecked,
+  worktreePolicy,
   tomlLiteral,
 } from './model'
 import type { BatchChangeFn, ChangeFn, ModelCacheEntry, PathPart } from './model'
@@ -340,7 +342,7 @@ export function GlobalForm({
   const blockNames = Object.keys(memoryBlocks)
 
   const toggleCollapse = (key: string) =>
-    setCollapsed((prev) => ({ ...prev, [key]: !prev[key] }))
+    setCollapsed((prev) => ({ ...prev, [key]: prev[key] === false }))
 
   if (tab === 'basic') {
     return (
@@ -448,7 +450,7 @@ export function GlobalForm({
             const engine = asRecord(engines[name])
             const adapter = asString(engine.adapter)
             const key = `engine:${name}`
-            const isCollapsed = !!collapsed[key]
+            const isCollapsed = collapsed[key] ?? true
             return (
               <div key={name} className={`config-item-card ${isCollapsed ? 'collapsed' : ''}`}>
                 <div className="row spread config-item-head">
@@ -601,7 +603,7 @@ export function GlobalForm({
             const engineObj = asRecord(engines[engineName])
             const adapter = asString(engineObj.adapter)
             const key = `agent:${name}`
-            const isCollapsed = !!collapsed[key]
+            const isCollapsed = collapsed[key] ?? true
             const modeSuggestions = MODE_SUGGESTIONS[adapter] ?? []
             const options = asRecord(agent.options)
             const authHome =
@@ -749,8 +751,8 @@ export function GlobalForm({
                         }
                       />
                     </div>
-                    <details className="detail" open={hasAdvanced}>
-                      <summary>高级设置</summary>
+                    <details className="detail">
+                      <summary>高级设置{hasAdvanced && <small className="muted"> · 已配置</small>}</summary>
                       <div className="stack">
                         <div className="form-grid">
                           <StringListField
@@ -818,17 +820,18 @@ export function GlobalForm({
           {sourceNames.map(name => {
             const source = asRecord(sources[name])
             const key = 'source:' + name
-            return <div key={name} className="config-item-card">
+            const isCollapsed = collapsed[key] ?? true
+            return <div key={name} className={`config-item-card ${isCollapsed ? 'collapsed' : ''}`}>
               <div className="row spread config-item-head">
-                <button className="config-item-summary" type="button" aria-expanded={!collapsed[key]} onClick={() => toggleCollapse(key)}>
-                  {collapsed[key] ? <ChevronRight size={16} /> : <ChevronDown size={16} />}
+                <button className="config-item-summary" type="button" aria-expanded={!isCollapsed} onClick={() => toggleCollapse(key)}>
+                  {isCollapsed ? <ChevronRight size={16} /> : <ChevronDown size={16} />}
                   <strong>{name}</strong><small className="ellipsis">{asString(source.url)}</small>
                 </button>
                 <IconButton label={'删除技能源 ' + name} variant="danger" onClick={() => onChange(['skill_sources', name], undefined, null)}>
                   <Trash2 size={15} />
                 </IconButton>
               </div>
-              {!collapsed[key] && <div className="form-grid-3 config-item-body">
+              {!isCollapsed && <div className="form-grid-3 config-item-body">
                 <TextField label="仓库地址" value={asString(source.url)} required optional={false}
                   onChange={value => onChange(['skill_sources', name, 'url'], value, tomlLiteral(value))} />
                 {['branch', 'root'].map(field => <TextField key={field} label={field === 'branch' ? '分支' : '技能包根目录'}
@@ -864,7 +867,7 @@ export function GlobalForm({
               if (typeof v === 'string') envMap[k] = v
             }
             const key = `mcp:${name}`
-            const isCollapsed = !!collapsed[key]
+            const isCollapsed = collapsed[key] ?? true
             return (
               <div key={name} className={`config-item-card ${isCollapsed ? 'collapsed' : ''}`}>
                 <div className="row spread config-item-head">
@@ -951,16 +954,18 @@ export function GlobalForm({
             onAdd={(name) => {
               const init = { description: '' }
               onChange(['memory', 'blocks', name], init, tomlLiteral(init))
+              setCollapsed(prev => ({ ...prev, ['block:' + name]: false }))
             }}
           />
           {blockNames.map((name) => {
             const block = asRecord(memoryBlocks[name])
             const key = 'block:' + name
+              const isCollapsed = collapsed[key] ?? true
             return (
-              <div key={name} className="config-item-card">
+              <div key={name} className={`config-item-card ${isCollapsed ? 'collapsed' : ''}`}>
                 <div className="row spread config-item-head">
-                  <button className="config-item-summary" type="button" aria-expanded={!collapsed[key]} onClick={() => toggleCollapse(key)}>
-                    {collapsed[key] ? <ChevronRight size={16} /> : <ChevronDown size={16} />}
+                  <button className="config-item-summary" type="button" aria-expanded={!isCollapsed} onClick={() => toggleCollapse(key)}>
+                    {isCollapsed ? <ChevronRight size={16} /> : <ChevronDown size={16} />}
                     <strong className="mono">{name}</strong>
                   </button>
                   <IconButton
@@ -971,7 +976,7 @@ export function GlobalForm({
                     <Trash2 size={15} />
                   </IconButton>
                 </div>
-                {!collapsed[key] && <div className="form-grid-3 config-item-body">
+                {!isCollapsed && <div className="form-grid-3 config-item-body">
                   <TextField
                     label="简介"
                     value={asString(block.description)}
@@ -1066,13 +1071,14 @@ export function GlobalForm({
   }
 
   const customPolicy = isRecord(policies.worktree) ? policies.worktree : undefined
-  const worktreePolicy = customPolicy ?? DEFAULT_WORKTREE_POLICY
+  const policy = worktreePolicy(customPolicy)
+  const conflicts = policy.allow.filter(name => policy.ask.includes(name))
   const updatePolicy = (field: 'allow' | 'ask', next: string[]) => {
     if (customPolicy) {
       onChange(['policies', 'worktree', field], next, tomlLiteral(next))
     } else {
-      const policy = { ...DEFAULT_WORKTREE_POLICY, [field]: next }
-      onChange(['policies', 'worktree'], policy, tomlLiteral(policy))
+      const initial = { ...policy, [field]: next }
+      onChange(['policies', 'worktree'], initial, tomlLiteral(initial))
     }
   }
 
@@ -1151,7 +1157,7 @@ export function GlobalForm({
 
       <SectionCard
         title="工作树授权策略"
-        subtitle="仅处理引擎上报的请求。全权限模式下直接执行的工具不会触发审批。ask 不会覆盖 allow。"
+        subtitle="仅处理引擎上报的请求。未获自动放行的操作由你审批，成员单独配置的放行规则仍生效。"
         actions={customPolicy && (
           <Button
             variant="ghost"
@@ -1162,22 +1168,23 @@ export function GlobalForm({
           </Button>
         )}
       >
-        <div className="form-grid">
-          <StringListField
-            label="自动放行类别"
-            values={asStringArray(worktreePolicy.allow)}
-            suggestions={POLICY_CATEGORIES}
-            keepEmpty
-            onChange={(next) => updatePolicy('allow', next)}
-          />
-          <StringListField
-            label="需审批类别"
-            values={asStringArray(worktreePolicy.ask)}
-            suggestions={POLICY_CATEGORIES}
-            keepEmpty
-            onChange={(next) => updatePolicy('ask', next)}
-          />
-        </div>
+        {conflicts.length > 0 && <p className="notice warning" role="status">
+          {conflicts.join('、')} 同时选入两组，自动放行优先。如需审批，请取消相应的自动放行。
+        </p>}
+        {(['allow', 'ask'] as const).map(field => {
+          const values = policy[field]
+          const categories = [...new Set([...POLICY_CATEGORIES, ...values])]
+          return <fieldset className="policy-list" key={field}>
+            <legend>{field === 'allow' ? '自动放行类别' : '需审批类别'}</legend>
+            {field === 'ask' && <p className="small muted">勾选用于明确标记审批意图。取消勾选不会自动放行。</p>}
+            {categories.map(category => <label key={category} className="check-line">
+              <input type="checkbox" value={category} checked={values.includes(category)}
+                onChange={event => updatePolicy(field, setPolicyChecked(values, category, event.target.checked))} />
+              <span>{Object.hasOwn(POLICY_LABELS, category) ? POLICY_LABELS[category as keyof typeof POLICY_LABELS] : '其他已配置类别'}</span>
+              <code className="muted small">{category}</code>
+            </label>)}
+          </fieldset>
+        })}
       </SectionCard>
     </div>
   )

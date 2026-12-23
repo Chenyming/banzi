@@ -41,10 +41,10 @@ async function until(check, label) {
   }
   throw new Error(`等待超时：${label}\n${logs.slice(-4000)}`)
 }
-async function shot(page, filename) {
+async function shot(page, filename, target = page) {
   if (!screenshotDir) return
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
-  await page.screenshot({ path: join(screenshotDir, filename) })
+  await target.screenshot({ path: join(screenshotDir, filename) })
 }
 
 try {
@@ -236,7 +236,35 @@ role = "memory_curator"
   await page.getByRole('button', { name: '重载配置' }).click()
   await page.getByRole('status').filter({ hasText: '第 2 版' }).waitFor()
   await page.getByRole('button', { name: '项目组面板' }).click()
+  for (const width of [1920, 1440, 1024, 375, 320, 1440]) {
+    await page.setViewportSize({width, height:940})
+    const layout = await page.locator('#members-panel').evaluate(panel => {
+      const tasks = panel.querySelector('[aria-labelledby=project-tasks]').getBoundingClientRect()
+      const members = panel.querySelector('[aria-labelledby=project-members]').getBoundingClientRect()
+      const tabs = document.querySelector('.team-tabs').getBoundingClientRect()
+      const buttons = document.querySelector('.team-tabs .tabs-list').getBoundingClientRect()
+      return {
+        vertical: members.top >= tasks.bottom + 12 && tasks.left === members.left && tasks.width === members.width,
+        padded: buttons.top - tabs.top >= 8 && tabs.bottom - buttons.bottom >= 8,
+        fits: panel.scrollWidth <= panel.clientWidth && document.querySelector('.team-header').scrollWidth <= document.querySelector('.team-header').clientWidth,
+      }
+    })
+    assert.deepEqual(layout, {vertical:true, padded:true, fits:true}, `项目组布局 ${width}`)
+  }
   await page.getByRole('tab', { name: '项目运维' }).click()
+  await shot(page, 'project-operations.png')
+  const ops = page.getByRole('tabpanel', { name: '项目运维' })
+  await page.setViewportSize({width: 375, height: 812})
+  assert.ok(await ops.evaluate(panel => [...panel.querySelectorAll('.ops-head')].every(head => {
+    const [title, actions] = [...head.children].map(el => el.getBoundingClientRect())
+    return actions.top >= title.bottom + 8 && actions.left === title.left
+  })))
+  await shot(page, 'project-operations-phone.png')
+  await page.setViewportSize({width: 1440, height: 940})
+  for (const [group, actions] of [['配置与引擎', ['检查配置与引擎', '重载配置']], ['成员技能', ['同步技能']], ['项目资料', ['提交项目资料']]]) {
+    const region = ops.getByRole('region', {name:group, exact:true})
+    for (const name of actions) await region.getByRole('button', { name }).waitFor()
+  }
   await page.getByRole('button', { name: '检查配置与引擎' }).click()
   await page.getByRole('region', { name: '引擎检查结果' }).getByText('manager', { exact: true }).waitFor()
   await page.getByText('编辑提示词与项目规则').click()
@@ -254,13 +282,13 @@ role = "memory_curator"
   await page.getByText('选配成员技能').click()
   for (const width of [1440, 375, 320, 1440]) {
     await page.setViewportSize({ width, height: 940 })
+    assert.ok(await ops.evaluate(el => el.scrollWidth <= el.clientWidth), `项目运维溢出 ${width}`)
     const layoutErrors = await page.locator('.ops-actions, .operation-field').evaluateAll(groups => {
       const errors = []
       if (groups.length !== 3) errors.push('运维工具组数量异常')
       for (const group of groups) {
-        const actions = group.classList.contains('ops-actions')
         const buttons = [...group.querySelectorAll('button')].map(b => b.getBoundingClientRect())
-        if (buttons.length !== (actions ? 4 : 2)) errors.push('控件数量异常')
+        if (buttons.length !== 2) errors.push('控件数量异常')
         for (const [i, rect] of buttons.entries()) {
           const prev = buttons[i-1]
           if (prev && rect.top < prev.bottom) {
@@ -331,8 +359,17 @@ role = "memory_curator"
   await navigate('配置')
   await navigate('展开侧边栏')
   const configPanel = page.locator('.config-shell')
-  await configPanel.getByRole('button', { name: /^引擎/ }).click()
-  await configPanel.getByRole('button', { name: '全部收起' }).click()
+  await configPanel.getByRole('tab', { name: /^Agent/ }).click()
+  await configPanel.locator('.config-item-summary[aria-expanded=false]').first().waitFor()
+  assert.equal(await configPanel.locator('.config-item-summary[aria-expanded=true]').count(), 0)
+  await shot(page, 'global-agent.png', configPanel.locator(':scope > .stage'))
+  await configPanel.getByRole('tab', { name: '限额与策略' }).click()
+  const worktree = configPanel.locator('.config-card').filter({ hasText: '工作树授权策略' })
+  assert.equal(await worktree.getByRole('checkbox').count(), 16)
+  await shot(page, 'worktree-policy.png', worktree)
+  await configPanel.getByRole('tab', { name: /^引擎/ }).click()
+  assert.ok(await configPanel.locator('.config-item-summary[aria-expanded=false]').count() > 0)
+  assert.equal(await configPanel.locator('.config-item-summary[aria-expanded=true]').count(), 0)
   await configPanel.getByRole('button', { name: '全部展开' }).click()
   await shot(page, 'config-engines.png')
   const formBody = configPanel.locator('.page-body')
@@ -341,7 +378,7 @@ role = "memory_curator"
     return el.scrollTop > 0 && el.scrollWidth <= el.clientWidth &&
       el.querySelector('.config-body').getBoundingClientRect().bottom <= innerHeight
   }))
-  await configPanel.getByRole('button', { name: '基础与服务' }).click()
+  await configPanel.getByRole('tab', { name: '基础与服务' }).click()
   const retention = configPanel.getByLabel('原始记录保留天数')
   await retention.fill('21')
   await page.setViewportSize({ width: 375, height: 812 })
@@ -824,7 +861,16 @@ role = "memory_curator"
   await until(() => cli('memory', 'list').some(draft => draft.task === completed.id), '只读整理会话生成草稿')
   await page.getByRole('main').getByRole('button', { name: 'banzi', exact: true }).click()
   await page.getByRole('main').getByRole('button', { name: '待审 1', exact: true }).waitFor()
+  const project = page.getByRole('tabpanel', { name: '任务与成员' })
+  await project.getByRole('button', { name: /自动分派流程.*已取消/ }).waitFor()
+  await project.getByText('带队人', { exact: true }).waitFor()
+  if (screenshotDir) await page.getByText('记忆提炼已排队').waitFor({state:'hidden'})
+  await shot(page, 'project-members.png', page.getByRole('main'))
   await shot(page, 'memory-team.png')
+  await page.setViewportSize({width: 375, height: 812})
+  assert.ok(await project.evaluate(panel => panel.scrollWidth <= panel.clientWidth))
+  await shot(page, 'project-members-phone.png')
+  await page.setViewportSize({width: 1440, height: 940})
   await page.getByRole('main').getByRole('button', { name: '待审 1', exact: true }).click()
   await page.getByRole('heading', { name: '记忆工作台' }).waitFor()
   await page.getByRole('button', { name: /浏览器验收记录/ }).click()

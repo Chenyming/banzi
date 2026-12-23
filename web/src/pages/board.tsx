@@ -1,6 +1,9 @@
 import { BatchCommit } from '../components/changes'
 import { ReloadConfig, PromptFiles, SkillPicker, SkillProposals } from '../components/team-settings'
-import { BookOpen, Settings, Activity, ArrowLeft, ChevronRight, FolderCode, LayoutGrid, Wrench } from 'lucide-react'
+import {
+  Activity, ArrowLeft, BookOpen, Bot, ChevronRight, FolderCode, GitBranch, LayoutGrid,
+  ListTodo, Puzzle, Settings, Users, Wrench,
+} from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AttentionList } from '../components/attention'
 import type { AttentionActions } from '../components/attention'
@@ -8,6 +11,7 @@ import { Blank, Button, dollars, elapsed, explain, Modal, PageHeader, Picker, Pr
 import type { EngineHealth, Session, Task, TaskTree, Team } from '../protocol/types'
 import { pendingPermission, openResource, refreshTeams, reloadResource, rpc, useData } from '../store'
 import { WorkspaceFiles } from '../components/files'
+import { projectTasks } from '../protocol/task-desk'
 import { resolveFile, teamRoots } from '../protocol/workspace'
 
 export function Pulse({ tree, open }: { tree: TaskTree; open: (session: string) => void }) {
@@ -97,8 +101,10 @@ export function BoardPage({ memory, actions, teamPage, taskPage, create, nav }: 
         <div className="team-grid">
           {teams.map(team => {
             const active = running.filter(value => value.task.team === team.name)
-            const tasks = [...active.map(tree => tree.task), ...queued.filter(task => task.team === team.name), ...recent.filter(task => task.team === team.name)]
-              .filter((task, index, list) => list.findIndex(other => other.id === task.id) === index)
+            const { list: tasks } = projectTasks(
+              [...active.map(tree => tree.task), ...queued.filter(task => task.team === team.name)],
+              recent.filter(task => task.team === team.name),
+            )
             const count = pending.filter(item => item.team === team.name).length
             return <section className="card padded stack team-card" key={team.name}>
               <div className="row spread wrap">
@@ -138,46 +144,9 @@ export function TeamPage({ memory, team, nav, back, actions, taskPage, create, f
   const loadedOlder = useRef(false)
   const [error, setError] = useState<string>()
   const [busy, setBusy] = useState(false)
-  const [feedback, setFeedback] = useState('')
+  const [allTasks, setAllTasks] = useState(false)
   const [moreOpen, showMore] = useState(false)
   const [operations, setOperations] = useState(false)
-  const [revision, setRevision] = useState(0)
-  const [health, setHealth] = useState<Record<string, EngineHealth>>()
-  const [checking, setChecking] = useState(false)
-  const [checkError, setCheckError] = useState<string>()
-  async function checkConfig() {
-    setChecking(true)
-    setHealth(undefined)
-    setCheckError(undefined)
-    try {
-      const data = await rpc<{ engines: Record<string, EngineHealth> }>('teams/check')
-      setHealth(data.engines)
-      await refreshTeams()
-    } catch (error) { setCheckError(explain(error)) }
-    finally { setChecking(false) }
-  }
-  const [metaCommit, setMetaCommit] = useState(false)
-  const [syncing, setSyncing] = useState(false)
-  const [syncResult, setSyncResult] = useState('')
-  async function syncSkills() {
-    setSyncing(true)
-    setSyncResult('')
-    try {
-      const results = await rpc<{ member: string; status: string; changes?: { added: string[]; updated: string[]; removed: string[] }; error?: string; active?: { task?: string; session: string }[] }[]>('skills/sync', { team: team.name })
-      setSyncResult(results.map(item => {
-        if (item.status === 'skipped') return item.member + '：有活跃会话，已跳过 ' + item.active?.map(s => s.task ?? s.session).join('、')
-        if (item.status === 'failed') return item.member + '：' + item.error
-        const changes = item.changes
-        const details = changes && [
-          changes.added.length && '新增 ' + changes.added.join('、'),
-          changes.updated.length && '更新 ' + changes.updated.join('、'),
-          changes.removed.length && '移除 ' + changes.removed.join('、'),
-        ].filter(Boolean).join('，')
-        return item.member + '：已同步' + (details ? '（' + details + '）' : '')
-      }).join('。'))
-    } catch (error) { setSyncResult(explain(error)) }
-    finally { setSyncing(false) }
-  }
   const board = useData(s => s.board)
   const ready = useData(s => s.connection.phase === 'ready')
   const running = board?.running.filter(tree => tree.task.team === team.name) ?? []
@@ -197,8 +166,19 @@ export function TeamPage({ memory, team, nav, back, actions, taskPage, create, f
     return () => { mounted = false }
   }, [team.name, ready, board?.cursor])
 
-  const list = [...running.map(item => item.task), ...queued, ...firstPage, ...history]
-    .filter((task, index, all) => index === all.findIndex(item => item.id === task.id))
+  const { list, previewCount } = projectTasks([...running.map(item => item.task), ...queued], [...firstPage, ...history])
+  const visibleTasks = allTasks ? list : list.slice(0, previewCount)
+  const memberCount = team.members.length + Number(!!team.superagent)
+  const sessions = new Map<string, { task: Task; session: string }[]>()
+  for (const { task, assignments } of running) {
+    for (const { member, session, ended_at } of assignments) {
+      if (!session || ended_at) continue
+      const active = sessions.get(member) ?? []
+      active.push({ task, session })
+      sessions.set(member, active)
+    }
+  }
+
   async function moreTasks() {
     if (!before || busy) return
     setBusy(true)
@@ -230,7 +210,7 @@ export function TeamPage({ memory, team, nav, back, actions, taskPage, create, f
         </div></Modal>}
       </div>
     </PageHeader>
-    <div className="row wrap team-tabs">
+    <div className="team-tabs">
       <div role="tablist" className="tabs-list" aria-label="项目组视图" onKeyDown={e => {
         if (!['ArrowLeft','ArrowRight','Home','End'].includes(e.key)) return
         e.preventDefault()
@@ -241,77 +221,170 @@ export function TeamPage({ memory, team, nav, back, actions, taskPage, create, f
         <button role="tab" id="members-tab" aria-controls="members-panel" tabIndex={operations ? -1 : 0} data-state={!operations ? 'active' : 'inactive'} aria-selected={!operations} onClick={() => setOperations(false)}>任务与成员</button>
         <button role="tab" id="ops-tab" aria-controls="ops-panel" tabIndex={!operations ? -1 : 0} data-state={operations ? 'active' : 'inactive'} aria-selected={operations} onClick={() => setOperations(true)}>项目运维</button>
       </div>
-      <div className="row wrap muted small">
-        <span>运行任务 {running.length}</span><span>排队 {queued.length}</span>
-        <span>执行成员 {new Set(running.flatMap(item => item.assignments.filter(a => a.session && !a.ended_at).map(a => a.member))).size}</span>
-        <span>已加载任务费用 {dollars(list.reduce((sum, task) => sum + task.cost_usd, 0))}</span>
-      </div>
     </div>
-    <div className="page-body stack" role="tabpanel" id="members-panel" aria-labelledby="members-tab" hidden={operations}>
-      <AttentionList empty={false} items={visibleAttention.filter(i => i.team === team.name && i.kind === 'breaker_opened' && !i.resolution)} actions={actions}/>
+    <div className="page-body stack team-panel" role="tabpanel" id="members-panel" aria-labelledby="members-tab" hidden={operations}>
       {!!items.length && <section className="stack"><h2 className="section-title">权限审批 <span className="count">{items.length}</span></h2>
         <AttentionList items={items} actions={actions} /></section>}
-      <div className="team-work">
-      <section className="stack">
-        <h2 className="section-title">任务</h2><Problem message={error} />
-        {list.length ? <div className="card task-list">{list.map(task => <TaskRow key={task.id} task={task} tree={running.find(tree => tree.task.id === task.id)}
-          open={() => taskPage(task.id)} openAgent={session => taskPage(task.id, session)} />)}</div> : <Blank>此项目组尚无任务。</Blank>}
-        {before && <Button onClick={() => void moreTasks()} disabled={!ready || busy}>加载更早的任务</Button>}
-      </section>
-      <section className="stack">
-        <h2 className="section-title">Agent <span className="count">{team.members.length + Number(!!team.superagent)}</span></h2>
-        <div className="card team-agents">
-          {team.superagent && <div className="row spread"><strong>superagent</strong><code>{team.superagent}</code></div>}
-          {team.members.map(m => {
-            const active = running.flatMap(t => t.assignments.filter(a => a.member === m.id && a.session && !a.ended_at).map(a => ({ task: t.task, session: a.session })))
-            return <div className="stack" key={m.id}>
-              <div className="row spread"><strong className="mono">{m.id}</strong><small className="muted">{m.role === 'memory_curator' ? '记忆管理员' : m.agent}</small></div>
-              <div className="row wrap"><span className="badge muted">{m.engine}</span><small>{m.description}</small></div>
-              {active.map(a => <Button variant="ghost" key={a.session} onClick={() => taskPage(a.task.id, a.session!)}><Activity size={14} /><span className="ellipsis">{a.task.title}</span></Button>)}
-            </div>
-          })}
-          {!team.members.length && !team.superagent && <Blank>尚未配置成员</Blank>}
+      <AttentionList empty={false} items={visibleAttention.filter(i => i.team === team.name && i.kind === 'breaker_opened' && !i.resolution)} actions={actions}/>
+      <section className="stack" aria-labelledby="project-tasks">
+        <div className="row spread wrap">
+          <h2 id="project-tasks" className="section-title"><ListTodo size={17} />任务</h2>
+          <div className="row wrap team-stats small muted">
+            <span>运行任务 {running.length}</span><span>排队 {queued.length}</span>
+            <span>已加载任务费用 {dollars(list.reduce((sum, task) => sum + task.cost_usd, 0))}</span>
+          </div>
         </div>
+        <Problem message={error} />
+        {list.length ? <div className="card task-list">
+          {visibleTasks.map(task => <TaskRow key={task.id} task={task} tree={running.find(tree => tree.task.id === task.id)}
+            open={() => taskPage(task.id)} openAgent={session => taskPage(task.id, session)} />)}
+          {(list.length > previewCount || before) && <div className="row wrap task-list-more">
+            {list.length > previewCount && <Button variant="ghost" aria-expanded={allTasks} onClick={() => setAllTasks(!allTasks)}>
+              {allTasks ? '收起历史任务' : `展开其余 ${list.length - previewCount} 个任务`}
+            </Button>}
+            {before && visibleTasks.length === list.length && <Button variant="ghost" onClick={() => void moreTasks()} disabled={!ready || busy}>
+              {busy ? '加载中' : '加载更早的任务'}
+            </Button>}
+          </div>}
+        </div> : !error && <Blank>此项目组尚无任务。</Blank>}
       </section>
-      </div>
+      <section className="stack" aria-labelledby="project-members">
+        <div className="row spread wrap">
+          <h2 id="project-members" className="section-title"><Users size={17} />成员 <span className="count">{memberCount}</span></h2>
+          <span className="muted small">执行成员 {sessions.size}</span>
+        </div>
+        {memberCount > 0 ? <ul className="card team-agents">
+          {team.superagent && <li>
+            <Bot size={17} />
+            <div className="row wrap"><strong className="mono">superagent</strong>
+              <span className="badge brand">带队人</span><span className="muted small">Agent · {team.superagent}</span>
+            </div>
+          </li>}
+          {team.members.map(member => {
+            const active = sessions.get(member.id)
+            return <li key={member.id}>
+              {member.role === 'memory_curator' ? <BookOpen size={17} /> : <Bot size={17} />}
+              <div className="row wrap">
+                <strong className="mono">{member.id}</strong>
+                {member.role === 'memory_curator' && <span className="badge">记忆管理员</span>}
+                <span className="row wrap muted small">
+                  <span>Agent · {member.agent}</span>
+                  <span>引擎 · {member.engine}</span>
+                </span>
+              </div>
+              {member.description && <p>{member.description}</p>}
+              {active?.map(({task, session}) => <Button key={session} variant="ghost" onClick={() => taskPage(task.id, session)}>
+                <Activity size={14} />{task.title}<ChevronRight size={14} />
+              </Button>)}
+            </li>
+          })}
+        </ul> : <Blank>尚未配置成员</Blank>}
+      </section>
     </div>
-    <div className="page-body stack" role="tabpanel" id="ops-panel" aria-labelledby="ops-tab" hidden={!operations}>
-      <section className="stack" aria-label="项目运维">
-        <div className="row spread wrap ops-bar">
-          <h2 className="section-title"><Wrench size={17} />项目运维</h2>
-          <div className="row wrap ops-actions">
-          {team.ok && <Button disabled={!ready} onClick={() => setMetaCommit(true)}>提交项目资料</Button>}
-          {metaCommit && <BatchCommit key={team.name} team={team.name} close={() => setMetaCommit(false)} />}
+    <div className="page-body stack team-panel" role="tabpanel" id="ops-panel" aria-labelledby="ops-tab" hidden={!operations}>
+      <TeamOperations team={team} ready={ready} visible={operations} editConfig={editConfig} />
+    </div>
+  </>
+}
+
+function TeamOperations({ team, ready, visible, editConfig }: {
+  team: Team; ready: boolean; visible: boolean; editConfig: () => void
+}) {
+  const [feedback, setFeedback] = useState('')
+  const [revision, setRevision] = useState(0)
+  const [health, setHealth] = useState<Record<string, EngineHealth>>()
+  const [checking, setChecking] = useState(false)
+  const [checkError, setCheckError] = useState<string>()
+  async function checkConfig() {
+    setChecking(true)
+    setHealth(undefined)
+    setCheckError(undefined)
+    try {
+      const data = await rpc<{ engines: Record<string, EngineHealth> }>('teams/check')
+      setHealth(data.engines)
+      await refreshTeams()
+    } catch (error) { setCheckError(explain(error)) }
+    finally { setChecking(false) }
+  }
+  const [metaCommit, setMetaCommit] = useState(false)
+  const [syncing, setSyncing] = useState(false)
+  const [syncResult, setSyncResult] = useState<string[]>([])
+  async function syncSkills() {
+    setSyncing(true)
+    setSyncResult([])
+    try {
+      const results = await rpc<{ member: string; status: string; changes?: { added: string[]; updated: string[]; removed: string[] }; error?: string; active?: { task?: string; session: string }[] }[]>('skills/sync', { team: team.name })
+      setSyncResult(results.map(item => {
+        if (item.status === 'skipped') return item.member + '：有活跃会话，已跳过 ' + item.active?.map(s => s.task ?? s.session).join('、')
+        if (item.status === 'failed') return item.member + '：' + item.error
+        const changes = item.changes
+        const details = changes && [
+          changes.added.length && '新增 ' + changes.added.join('、'),
+          changes.updated.length && '更新 ' + changes.updated.join('、'),
+          changes.removed.length && '移除 ' + changes.removed.join('、'),
+        ].filter(Boolean).join('，')
+        return item.member + '：已同步' + (details ? '（' + details + '）' : '')
+      }))
+    } catch (error) { setSyncResult([explain(error)]) }
+    finally { setSyncing(false) }
+  }
+
+  return <>
+    <section className="card ops-section" aria-labelledby="ops-config-title">
+      <div className="ops-head row spread wrap">
+        <div>
+          <h2 id="ops-config-title" className="section-title"><Wrench size={17} />配置与引擎</h2>
+          <p>检查服务已加载的引擎。重载配置会应用所有项目组已保存的修改。</p>
+        </div>
+        <div className="row wrap ops-actions">
+          <Button disabled={!ready || checking} onClick={checkConfig}>{checking ? '正在检查…' : '检查配置与引擎'}</Button>
           <ReloadConfig feedback={setFeedback} onReload={() => {
             setRevision(value => value + 1)
             setHealth(undefined)
             setCheckError(undefined)
-            setSyncResult('')
+            setSyncResult([])
           }} />
-            <Button disabled={!ready || syncing || !team.ok} onClick={syncSkills}>{syncing ? '正在同步…' : '同步技能'}</Button>
-            <Button disabled={!ready || checking} onClick={checkConfig}>{checking ? '正在检查…' : '检查配置与引擎'}</Button>
-          </div>
         </div>
-        {feedback && <p role="status">{feedback}</p>}
-        {syncResult && <p role="status">{syncResult}</p>}
-        {team.errors.map((error, index) => <Problem key={index} message={error} />)}
-        <Problem message={checkError} />
-        {health && <section className="card padded stack" aria-label="引擎检查结果">
-          <h3>服务已加载的引擎</h3>
-          {!Object.keys(health).length && <span className="muted">当前没有已登记的引擎。</span>}
-          {Object.entries(health).map(([name, result]) => <div key={name} className="row wrap">
-            <span className={`badge ${result.ok ? 'success' : 'danger'}`}>{result.ok ? '通过' : '异常'}</span>
-            <code>{name}</code><small className="muted">{result.version}</small>
-            {result.problems.map((issue, i) => <span className="text-danger" key={i}>{issue}</span>)}
-          </div>)}
-        </section>}
-        {team.ok && <>
-          <SkillPicker key={'SkillPicker-' + team.name} team={team} ready={ready} revision={revision} />
-          <SkillProposals key={team.name} team={team.name} ready={ready && operations} />
-          <PromptFiles key={'PromptFiles-' + team.name} team={team} ready={ready} revision={revision} />
-        </>}
+      </div>
+      {feedback && <p role="status">{feedback}</p>}
+      {team.errors.map((error, index) => <Problem key={index} message={error} />)}
+      {!team.ok && <Button onClick={editConfig}>修复项目组配置</Button>}
+      <Problem message={checkError} />
+      {health && <section className="ops-results stack" aria-label="引擎检查结果">
+        <h3>服务已加载的引擎</h3>
+        {!Object.keys(health).length && <span className="muted">当前没有已登记的引擎。</span>}
+        {Object.entries(health).map(([name, result]) => <div key={name} className="row wrap">
+          <span className={`badge ${result.ok ? 'success' : 'danger'}`}>{result.ok ? '通过' : '异常'}</span>
+          <code>{name}</code><small className="muted">{result.version}</small>
+          {result.problems.map((issue, i) => <span className="text-danger" key={i}>{issue}</span>)}
+        </div>)}
+      </section>}
+    </section>
+    {team.ok && <>
+      <section className="card ops-section" aria-labelledby="ops-skills-title">
+        <div className="ops-head row spread wrap">
+          <div>
+            <h2 id="ops-skills-title" className="section-title"><Puzzle size={17} />成员技能</h2>
+            <p>保存技能选择后，先重载配置，再同步到成员。同步会跳过有活跃会话的成员。</p>
+          </div>
+          <Button disabled={!ready || syncing} onClick={syncSkills}>{syncing ? '正在同步…' : '同步技能'}</Button>
+        </div>
+        {!!syncResult.length && <div role="status">{syncResult.map((message, index) => <p key={index}>{message}</p>)}</div>}
+        <SkillPicker team={team} ready={ready} revision={revision} />
+        <SkillProposals team={team.name} ready={ready && visible} />
       </section>
-    </div>
+      <section className="card ops-section" aria-labelledby="ops-meta-title">
+        <div className="ops-head row spread wrap">
+          <div>
+            <h2 id="ops-meta-title" className="section-title"><GitBranch size={17} />项目资料</h2>
+            <p>编辑规则、预览提示词。提交时只包含资料分支中选中的文件。</p>
+          </div>
+          <Button disabled={!ready} onClick={() => setMetaCommit(true)}>提交项目资料</Button>
+        </div>
+        {metaCommit && <BatchCommit key={team.name} team={team.name} close={() => setMetaCommit(false)} />}
+        <PromptFiles team={team} ready={ready} revision={revision} />
+      </section>
+    </>}
   </>
 }
 

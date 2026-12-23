@@ -547,7 +547,6 @@ button.kanban-row:hover, button.kanban-row:focus-visible { background: var(--rai
 }
 
 .page-body[hidden] { display: none; }
-.team-tabs { flex: none; padding: 0 var(--pad); border-bottom: 1px solid var(--border); justify-content: space-between; }
 .properties > div { display: grid; grid-template-columns: minmax(70px, 22%) minmax(0, 1fr); gap: 12px; overflow-wrap: anywhere; }
 .properties dt { color: var(--muted); }
 .properties dd { margin: 0; white-space: pre-wrap; }
@@ -565,16 +564,5 @@ details[open] > summary::before { transform: rotate(135deg); }
 @media (pointer: coarse) { .comment-trigger { min-width: 44px; min-height: 44px; } }
 @media (max-width: 599px) { .segmented.diff-toggle { display: none; } }
 
-.operation-field { align-items: flex-end; gap: 8px; }
-.operation-field > label { display: grid; gap: 4px; min-width: 0; max-width: 100%; }
-.ops-actions { gap: 8px; justify-content: flex-end; }
-.team-header .team-more { display: none; }
-.team-header h1 { white-space: normal; overflow-wrap: anywhere; }
 summary { min-height: 24px; }
-@media (max-width: 799px) {
-  .ops-bar > h2 { width: 100%; }
-  .ops-actions { justify-content: flex-start; }
-  .team-header .team-secondary { display: none; }
-  .team-header .team-more, .team-header .row .badge { display: inline-flex; }
-}
 @media (pointer: coarse) { summary, .memory-tags button { min-height: 44px; min-width: 44px; } }

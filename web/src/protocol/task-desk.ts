@@ -1,4 +1,13 @@
-import type { Assignment, Delegation, TaskTree } from './types'
+import type { Assignment, Delegation, Task, TaskTree } from './types'
+
+// 实时数据优先于分页快照。折叠时保留所有运行和排队任务，空位用最近的历史补足。
+export function projectTasks(current: Task[], history: Task[]) {
+  const tasks = new Map<string, Task>()
+  for (const task of current) if (!tasks.has(task.id)) tasks.set(task.id, task)
+  const previewCount = Math.max(5, tasks.size)
+  for (const task of history) if (!tasks.has(task.id)) tasks.set(task.id, task)
+  return { list: [...tasks.values()], previewCount }
+}
 
 export interface Row {
   start?: string | null
