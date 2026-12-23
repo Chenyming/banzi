@@ -4,6 +4,8 @@ Web 前端位于同仓 `web/`（React 19 + TypeScript + Zustand），构建产�
 
 相关规范：[GUI 设计规范](gui-spec.md) · [客户端协议 v36](../api/README.md) · [会话事件模型](../api/event-model.md)
 
+本手册说明现行 Web 的成员工作树、文件根与分支提交操作。[独立任务工作区的界面设计](gui-spec.md#independent-workspace) 尚未接入，当前路由与根标识仍按下文解析。
+
 ---
 
 ## 1. 启动、访问与反向代理

@@ -47,6 +47,21 @@
 
 **任务内无活动分派轮次归属**：有活动分派时，用户插话沿用该分派的 `assignment`；无活动分派时，消息、工具、审批和用量事件保留任务与会话归属，省略 `assignment`，且以接收消息时确定的归属贯穿整轮（含迟到事件与历史回放），不从最近卡片补齐。上下文恢复或确认切换新上下文后，原 `session` 不变，`seq` 继续递增。
 
+### 任务对话档案与线上信封的对应关系（目标设计）
+
+[独立任务工作区](../architecture/workspace-and-records.md) 中，banzi 将任务会话的统一事件按写入顺序追加到 `.banzi/conversations/<member>.ndjson`。每个任务中每位成员各一份，带队人使用 `superagent.ndjson`。任务外的直接对话不归入该文件。
+
+每行保存一个事件。档案顶层的 `session_id` 取自线上信封的 `session`，其余字段沿用上表，保留 `event.type` 和对应的载荷。线上协议 v36、适配器输出与 SQLite 快照的字段名不变。下例展示同一成员的两个 banzi 会话如何共用一份文件。
+
+```jsonl
+{"session_id":"s_2","seq":38,"ts":"2026-12-24T02:30:00.000Z","source":"agent","assignment":"a_7","turn_id":"t_19","event":{"type":"turn_completed","reason":"completed"}}
+{"session_id":"s_4","seq":1,"ts":"2026-12-24T03:00:00.000Z","source":"me","event":{"type":"user_message","text":"继续检查报告中的引用。"}}
+```
+
+- 读取时按 `(session_id, seq)` 识别事件。切换模型、分派或原生上下文不自行分配新的 banzi 会话 ID。出现新 ID 时仍向同一个文件追加，不能按 `seq` 对整份文件重新排序。
+- 逐条事件以 SQLite `session_events` 为准。`snapshot_entries` 和 `sessions/history` 已经合并文本与工具更新，不能据此反推增量。引擎原生帧用于诊断，任务业务事件另写入 `.banzi/events.ndjson`。
+- 文件由系统维护，写入档案不触发 Git 提交。客户端在线读取会话仍遵循 [v36 订阅与断线续传](README.md#订阅与断线续传)，不能将档案行号当成订阅游标。
+
 ---
 
 ## 3. 事件类型全集

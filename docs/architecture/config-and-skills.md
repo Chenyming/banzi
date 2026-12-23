@@ -29,6 +29,21 @@ banzi 提供两个共享同一后端逻辑（`src/config/editor.rs`）的配置�
 | 正在执行的任务限额设置 | 已有任务保留创建时写入的设置，需修改时使用 `tasks/settings` |
 | `gateway.listen` 与 `gateway.socket` | **需重启 daemon**；重载结果在 `restart_required` 字段中持续提示 |
 
+### 1.3 受管数据、任务工作树与外部源码（目标设计）
+
+项目组仍用 `[repo]` 标识受管仓库，`main/` 是本地公共资料的目录名。内置目录均相对于 `<数据目录>/teams/<项目组>/`，无需在 TOML 中再次登记。
+
+| 位置 | 数据归属与访问约定 |
+|---|---|
+| `main/`、`meta/` | 受管库保存 banzi 的公共资料、正式成果、项目规则与记忆。所有任务成员从 `main/` 只读查阅最新文件，`meta/` 沿用规则加载和记忆工具 |
+| `tasks/<任务>/` | 仅采用 `independent`，同一任务的所有成员共用一个 orphan 分支和工作树。任务不检出公共资料副本，`AGENTS.md`、`homes/`、`shared/`、`.banzi/` 都属于任务版本管理范围。用户决定是否及何时提交 |
+| `runtime/`、`cache/` | 引擎运行环境、同步到成员的技能副本与缓存独立于任务档案。任务的 `homes/<成员>/` 只存个人工作文件 |
+| `[roots.<名>]` | 外部代码库或其他宿主目录。用 `max_access` 限定上限，由成员位置的 `add_dirs` 选择实际访问范围。无需外部资源的任务可以完全省略 `roots` |
+
+代码任务在获授权的外部路径操作源码。多个任务选择同一个外部目录时看到同一份文件，任务分支的隔离仅覆盖 banzi 受管库。提交或恢复任务档案不会提交或回滚外部代码。命令、模板及技能若依赖源码位置，应区分任务 `cwd` 与外部源码目录。
+
+以上属于[独立任务工作区设计](workspace-and-records.md)。`independent` 是设计名称，无需添加模式配置项。当前 daemon 的目录及调用方式见[现行工作区](workspace-current.md)和[配置手册](../ops/configuration.md)。
+
 ---
 
 ## 2. 共享 Git 技能源与原生加载
@@ -82,6 +97,7 @@ allow_skill_propose = true
    - 用户在技能工作台审核批准时，系统按固定锁序 `branch_lock -> repo_lock` 获取来源锁，并在 SQLite `intents` 写入 `skill_publish` 意图后提交来源 Git。
    - 删除仍被任何成员引用的 Skill 时阻止发布；重命名操作会校验所有受影响项目组 TOML 的基线哈希，提交来源后逐个原子替换 TOML 引用并直接刷新 daemon 内存配置（崩溃重启时由恢复流程继续核对 `skill_publish` 意图完成迁移）。
    - 本地提交与远端推送分离（`skills/decide` 可选同时 `push`，也可后续调用 `skills/push`）。
-3. **原子同步到成员私有目录**：
-   - 用户通过 `banzi skills sync <team> [member]` 或 Web 手动同步，将完整 Skill 包拷贝至 `teams/<项目组>/homes/<成员>/synced-skills/` 并写入 `.manifest.json`（记录 `source`、`name`、`commit` 与 SHA-256 摘要），执行原子目录切换。
+3. **原子同步到成员运行环境**：
+   - 用户通过 `banzi skills sync <team> [member]` 或 Web 手动同步。当前实现将完整 Skill 包拷贝至 `teams/<项目组>/homes/<成员>/synced-skills/` 并写入 `.manifest.json`（记录 `source`、`name`、`commit` 与 SHA-256 摘要），执行原子目录切换。
+   - 目标布局将该位置迁至 `teams/<项目组>/runtime/<成员>/synced-skills/`，同一成员跨任务复用已同步的技能，避免把技能和引擎文件写进任务分支。
    - 存在活跃会话的成员会跳过同步并返回提示，待其空闲后再同步。

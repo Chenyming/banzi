@@ -13,7 +13,10 @@
 | `logs/banzi.log` | 启动、RPC、调度、进程、投递与轮次时间关系 | 单份 20 MiB × 5 份轮转，权限 `0600` |
 | `teams/<组>/logs/agents/<成员>-<会话 ID>.log` | 成员进程 stderr 原始输出 | 单份 10 MiB × 4 份轮转，权限 `0600` |
 | `state.sqlite` | 业务事件、会话历史、投递账本与恢复依据 | `banzi tasks trace` / `tasks status` / `sessions log` |
-| 原始消息与命令输出 | 引擎原生帧与登记命令日志 | 归档 `*.ndjson.zst` 默认保留 90 天 |
+| `teams/<组>/tasks/<任务>/records/sessions/<会话>.ndjson[.zst]` | 当前实现的任务内引擎原始协议帧 | 压缩后的原始协议日志默认保留 90 天，由 `[records].raw_retention_days` 控制 |
+| `teams/<组>/tasks/<任务>/records/tools/` | 当前实现的登记命令和工作树初始化日志 | 按请求 ID 或分派 ID 定位 |
+
+> **目标布局与当前诊断日志的区别**　[独立任务工作区](../architecture/workspace-and-records.md)计划按成员将 banzi 统一会话事件追加至 `tasks/<任务>/.banzi/conversations/<成员>.ndjson`，按会话标识区分上下文。任务档案随任务保留，原始协议日志的 90 天策略不适用于它。额外诊断材料的保存范围仍待确定。
 
 - 启动前设置 `BANZI_LOG=debug` 可输出详细请求与握手诊断（仅启动时读取）。
 - 日志写入使用独立线程与 2048 条有界队列；队列满时丢弃新行并在恢复后记录 `log.dropped.skipped`。

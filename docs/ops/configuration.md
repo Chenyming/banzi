@@ -2,6 +2,8 @@
 
 在全局 `config.toml` 里定义可复用的引擎和 agent，在 `teams/<项目组>.toml` 里决定谁带队、谁在哪个目录工作、可以调用哪些工具。两个文件都采用 TOML。首次配置可直接使用下面的最小示例。
 
+> 本手册对应[现行工作区](../architecture/workspace-current.md)。[独立任务工作区设计](../architecture/workspace-and-records.md)中的 `main/`、`runtime/` 和任务内共享工作树尚未实现。请保留现有目录名和 `[repo]` 配置键，不要手动迁移 Git 工作树或添加 `independent` 配置项。
+
 [独立配置编辑器](#独立配置编辑器) · [最小示例](#最小示例) · [目录与启动参数](#目录与启动参数) · [全局配置](#全局配置) · [项目组配置](#项目组配置) · [任务模板](#任务模板) · [检查与重载](#检查与重载)
 
 ## 独立配置编辑器
@@ -55,15 +57,12 @@ agent = "lead"
 name = "demo"
 repo.url = "~/src/banzi-demo"
 
-[roots.source]
-path = "~/src/banzi-demo"
-max_access = "read"
-
 [[members]]
 id = "reviewer"
 agent = "worker"
-add_dirs = { source = "read" }
 ```
+
+本例只配置受管仓库。如需查阅另一份源码，可按[外部目录](#外部目录-roots目录名)示例给 `reviewer` 单独授权。
 
 执行 `banzi config check` 应显示项目组 `demo` 有 1 个成员。执行 `banzi serve` 后，在另一终端运行 `banzi teams list`，或打开 `http://127.0.0.1:8765/`，用下面的命令为浏览器生成设备链接。
 
@@ -298,6 +297,24 @@ inject = "search_only"
 
 ### 外部目录 `[roots.<目录名>]`
 
+例如项目组将资料保存在 `~/src/banzi-demo`，代码项目位于宿主机已有的 `~/src/my-app`。下例可替换上面的最小项目组文件，让 `reviewer` 只读查阅源码。
+
+```toml
+name = "demo"
+repo.url = "~/src/banzi-demo"
+
+[roots.source]
+path = "~/src/my-app"
+max_access = "read"
+
+[[members]]
+id = "reviewer"
+agent = "worker"
+add_dirs = { source = "read" }
+```
+
+如需写入源码，给对应目录设置 `max_access = "write"`，并仅给需要写入的成员设置 `add_dirs = { source = "write" }`。多个任务使用同一外部路径时会直接看到彼此的文件变化。任务工作树的提交和恢复均不包含这些文件。
+
 | 字段 | 默认值 | 用法与示例 |
 | --- | --- | --- |
 | `path` | 必填 | 宿主机已有目录，使用绝对路径或 `~/`，如 `"~/src/my-app"`。配置目录、记忆目录应放在成员可写范围之外。 |
@@ -323,7 +340,7 @@ inject = "search_only"
 | `auto_approve` | `[]` | 在模式策略之外自动放行的类别名，例如 `["registered_commands"]`。可选类别见“限额、授权、熔断和恢复”。 |
 | `auto_approve_commands` | `[]` | 在模式策略之外放行的命令前缀，如 `["cargo check"]`。按整条命令或带参数边界的前缀匹配，追加的复杂 shell 表达式不能靠普通前缀放行。 |
 
-普通成员的工作目录由 banzi 分配。任务分派使用任务 worktree，直接对话使用单独的 detached worktree。在 `banzi config` 的项目组「成员」页，已登记的外部目录全部列出。勾选后默认只读，右侧下拉框可调整权限。取消勾选会从该成员的 `add_dirs` 中移除该目录。读写授权只影响外部目录，其中的改动由宿主目录持有，不进入任务 worktree 的自动提交。
+普通成员的工作目录由 banzi 分配。当前任务分派使用成员独立 worktree，直接对话使用单独的 detached worktree。在 `banzi config` 的项目组「成员」页，已登记的外部目录全部列出。勾选后默认只读，右侧下拉框可调整权限。取消勾选会从该成员的 `add_dirs` 中移除该目录。附加外部目录不会改变会话的 `cwd`。
 
 `add_dirs` 会传给引擎。Codex 仅在使用工作区写入沙箱时将可写附加目录加入写入范围，只读附加目录本身不会收紧全权限模式，agy 为文件工具配置目录规则，Pi 在内置编辑工具中检查附加目录权限。任意 Shell、外部 MCP 和第三方适配器的文件访问还取决于各自的沙箱与宿主账户权限。
 

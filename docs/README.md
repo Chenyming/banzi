@@ -2,13 +2,15 @@
 
 banzi 是面向单用户的自托管多智能体协作管理系统。服务端（daemon）、CLI、Web 指挥台、ACP 编辑器桥接与内置 Pi 运行环境打包在同一个 `banzi` 二进制中。它将现成的编码智能体（Codex、Antigravity CLI、Pi、外置自定义 Agent 等）组织为可复用的**项目组**，围绕**任务看板**、**工作树隔离**、**统一授权**与**分治记忆**展开可控协作。
 
+> **工作区设计正在调整。** 设计评审请看[工作区与任务档案](architecture/workspace-and-records.md)和[待确认事项](architecture/workspace-and-records.md#7-待确认的实施细节)。部署、排障与核对现有数据请看[现行工作区](architecture/workspace-current.md)。本文的协议版本与运行链路仍对应当前实现。
+
 ---
 
 ## 1. 文档导航（人与 AI 快速索引）
 
 | 目录 / 文档 | 定位 | 适用读者 |
 |---|---|---|
-| **[architecture/](architecture/orchestration.md)** | **系统核心机制**：[编排与任务看板](architecture/orchestration.md)、[会话与提示词注入](architecture/sessions-and-prompts.md)、[工作区与运行记录](architecture/workspace-and-records.md)、[配置与共享技能源](architecture/config-and-skills.md)、[核心需求索引](architecture/requirements.md) | 架构师、后端开发、AI 编程助手 |
+| **[architecture/](architecture/orchestration.md)** | **系统核心机制**：[编排与任务看板](architecture/orchestration.md)、[会话与提示词注入](architecture/sessions-and-prompts.md)、[工作区与任务档案](architecture/workspace-and-records.md)、[现行目录与恢复](architecture/workspace-current.md)、[配置与共享技能源](architecture/config-and-skills.md)、[核心需求索引](architecture/requirements.md) | 架构师、后端开发、AI 编程助手 |
 | **[adapter/](adapter/README.md)** | **引擎适配层**：[适配器总览](adapter/README.md)、[外置适配器协议 v4](adapter/protocol.md)、[Codex](adapter/codex.md)、[agy](adapter/agy.md)、[Pi](adapter/pi.md)、[Claude](adapter/claude.md)、[external](adapter/external.md)、[fake](adapter/fake.md) | 引擎接入、边车开发 |
 | **[memory/](memory/README.md)** | **知识与记忆系统**：[记忆总览](memory/README.md)、[Memory Block 与 Git 分支隔离](memory/blocks-and-git.md)、[提炼、审阅与来源复核](memory/curation-and-review.md)、[创建 Skill](memory/banzi-create-memory-block/SKILL.md) | 知识库维护、记忆功能开发 |
 | **[api/](api/README.md)** | **协议与事件模型**：[客户端协议 v36](api/README.md)、[会话事件模型](api/event-model.md)、[fake 测试脚本 v2](api/06-fake.md) | Web/App 客户端、CLI、测试开发 |
@@ -39,6 +41,18 @@ banzi 是面向单用户的自托管多智能体协作管理系统。服务端�
 6. **待处理项分离登记与生效**：`router::attention` 只负责登记、先到者生效与推送广播；回答生效后的业务动作（放行工具、合并分支、恢复任务等）由 `Orchestrator::answer_attention` 统一执行。
 7. **上游按能力降级，不认引擎名（`R-ENG-10`）**：引擎特有类型和工具名只允许存在于 `src/engine/<adapter>/` 内部。适配器通过 `engine::Capabilities` 如实声明能力；`host` 与 `orchestrator` 仅按能力字段降级，缺失的能力不伪造、不补做。
 8. **定义与位置分离；`superagent` 是一个位置（`R-TEAM-8`、`R-TEAM-9`）**：全局 `[agents.<名>]` 描述 Agent 能力配置（引擎、模型、思考强度、系统提示词、MCP）；项目组中的 `[superagent]` 与 `[[members]]` 是位置，负责引用 Agent 定义并绑定项目级目录权限、命令工具、委派开关和技能清单。`superagent` 与 `memory_curator` 的工具限制与 `deny_actions` 由系统按位置强制执行，不写入 Agent 定义。
+
+### 2.3 工作区的设计方向
+
+项目组只用一个受管 Git 仓库保存 banzi 数据。任务只支持 `independent`，每个任务有自己的 orphan 分支和工作树。同任务成员共享工作文件，通过位置、工具校验与目录约定划分逻辑边界。用户决定何时提交，结束任务保留未提交现场。
+
+| 范围 | 当前实现 | 目标设计 |
+|---|---|---|
+| 项目资料与源码 | `repo/` 的业务分支派生成员工作树 | `main/` 存公共资料和正式成果，Agent 只读同一份最新资料。源码一律经 `roots` 接入 |
+| 规则与记忆 | `meta/` 独立资料分支 | 保留 `meta/`，按规则和记忆工具边界访问 |
+| 任务与分派 | `tasks/t_1/worktrees/<成员>/`，成员分支逐个合并 | `tasks/t_1/` 即 `task/t_1` 工作树。成员写自己的 `homes/<成员>/` 和 `shared/`，用户选择正式成果发布到 `main/` |
+| 任务档案 | 分派附件及 `records/`，引擎原始帧按会话存放 | `AGENTS.md` 为任务入口，`.banzi/` 保存任务快照、业务事件、按成员追加的统一会话事件和命令日志，均纳入版本管理 |
+| 引擎环境 | 项目组级 `homes/` | 迁至项目组级 `runtime/`，与任务私有工作文件分开 |
 
 ---
 
@@ -86,7 +100,7 @@ flowchart LR
     router -. "Push" .-> gw
 ```
 
-### 3.2 三条核心运行链路
+### 3.2 三条核心运行链路（当前实现）
 
 1. **用户发送消息**：
    `gateway` 接收 JSON-RPC `sessions/prompt` → `api::dispatch` → `Orchestrator::user_prompt` → `Router::prompt`（写消息并处理忙时排队与投递账本）→ `Host::prompt` → `EngineSession::prompt`。
@@ -126,8 +140,8 @@ flowchart LR
 | **引擎 (`[engines.<名>]`)** | 对接底层 Agent 运行时的适配器配置（`codex-app-server`、`agy-headless`、`pi`、`external`、`fake`、`claude-headless`）。 |
 | **Agent 定义 (`[agents.<名>]`)** | 全局可复用的能力模板：绑定引擎、默认模型、权限模式、思考深度、`options`、系统提示词文件与外部 MCP。不含项目特定路径与技能。 |
 | **项目组 (`teams/<组>.toml`)** | 协作单元：绑定唯一受管 Git 仓库 `[repo]`、外部可读/写目录 `[roots]`、1 个 `[superagent]` 位置、多个 `[[members]]` 位置、命令工具 `[[tools]]` 与任务模板 `[[templates]]`。 |
-| **受管仓库双轨分支** | 业务分支（如 `main`）拉出各成员的隔离 `worktree`；资料分支 `banzi/meta` 检出到 `meta/` 存放项目规则 `rules.md` 与项目记忆 `memory/`，两者物理隔离。 |
-| **任务 (`t_<n>`)** | 一次完整需求及其看板、委派记录、成员独立 `worktree`、按任务隔离的实例运行目录与交付归档。 |
+| **受管仓库** | 由 `[repo]` 标识。当前分支布局与目标数据仓库的差异见第 2.3 节。外部目录的 Git 历史由其所属仓库管理。 |
+| **任务 (`t_<n>`)** | 一次完整需求及其看板、分派与委派、成员会话、工作文件、交付材料和执行记录。 |
 | **分派 (`a_<n>`)** | 任务内向某位成员发出的一次具体工作指派（包括续接）。同任务内同一成员复用一个会话且串行执行卡片。 |
 | **委派 (`c_<n>`)** | 成员通过 `request_delegate` 提交的后续卡片，支持 `assist`（等报告返回后继续）和 `handoff`（独立移交，来源可先完成）。 |
 | **驱动方式 (`driver`)** | `me`（默认手动，常驻 `superagent` 仅响应直接对话）、`collab`（自动唤醒 `superagent` 并同步用户操作摘要）、`superagent`（由带队人自动接管派发）。 |

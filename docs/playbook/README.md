@@ -31,6 +31,8 @@
 
 ## 2. 命令工具 `[[tools]]` 执行路径与工作树交接
 
+下方交接方式和第 3 节命令适用于[当前实现](../architecture/workspace-current.md)。
+
 1. **执行工作目录（`cwd`）**：成员调用配置的命令工具时，banzi 通过 `sh -c "<命令行>"` 在**当前分派所属会话的私有 worktree** 执行：
    `<数据目录>/teams/<项目组>/tasks/<任务 ID>/worktrees/<成员 ID>/`
    命令模板从 `[repo.commands]` 查找，并自动注入成员 `cache_env`（`{cache}` 指向 `cache/<成员>/<任务 ID>/`）与 `BANZI_PORT_BASE`。完整输出写入 `records/tools/<请求 ID>.log`。
@@ -64,3 +66,12 @@ banzi tasks finish t_1 --summary "功能已完成并通过验证"
 banzi memory extract t_1
 banzi tasks cleanup-worktrees t_1
 ```
+
+## 4. 独立任务工作区的协作示例（目标设计）
+
+以下按[独立任务工作区设计](../architecture/workspace-and-records.md)说明同一项开发任务将如何交接。第 3 节按成员提交和合并的命令只适用于当前版本。
+
+1. **登记源码。** 将代码项目作为[外部目录](../ops/configuration.md#外部目录-roots目录名)登记。给开发成员读写权限，给审查成员只读权限。若两个任务使用同一源码路径，需要协调写入，两个任务的分支无法隔离外部文件。
+2. **核对任务与资料。** 两位成员在 `tasks/t_1/` 共同工作，查阅任务的 `AGENTS.md`。需要公共规格书时只读访问 `../../main/docs/product.md`。构建命令要明确指向获授权的源码路径，避免将任务目录当作源码根目录。
+3. **交接文件。** 开发成员在 `homes/developer/` 写草稿，将待审说明放在 `shared/change.md`。上报和后续分派可以指向同一文件。审查成员将复核结果写入 `shared/review.md`。带队人通过专用只读工具核对材料。正式报告是否另存不可变附件仍待确定。
+4. **用户决定提交。** 任务成员上报和用户结束任务都不会自动提交任务分支。用户可以在检查 `shared/`、`homes/`、`AGENTS.md` 与 `.banzi/` 后决定是否提交。外部代码库中的改动需要在该库中另行处理。

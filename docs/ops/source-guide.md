@@ -1,6 +1,6 @@
 # banzi 源码说明
 
-本文对应客户端协议 v36 与 SQLite v23 的源码结构，按仓库目录逐项说明文件职责。运行数据目录见[工作区布局](../architecture/workspace-and-records.md)，系统总览见[设计总览](../README.md)。
+本文对应客户端协议 v36 与 SQLite v23 的源码结构，按仓库目录逐项说明文件职责。运行数据目录见[现行工作区布局](../architecture/workspace-current.md)，后续调整见[独立任务工作区设计](../architecture/workspace-and-records.md)，系统总览见[设计总览](../README.md)。
 
 ## 仓库入口
 

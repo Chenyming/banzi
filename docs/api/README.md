@@ -91,6 +91,8 @@ v36 的会话快照增加可选 `permission_modes: string[]`，表示当前运�
 
 ## 项目组、任务与看板
 
+> **版本范围**　以下方法对应 [v36 的成员工作树](../architecture/workspace-current.md)。[独立任务工作区](../architecture/workspace-and-records.md) 属于后续设计。现有 `tasks/create` 没有 `independent` 参数，按分派预览、按成员提交与合并的接口也不能用于向 `main/` 发布独立任务成果。客户端应使用服务端返回的路径和标识，避免根据目标目录布局自行拼接。
+
 接口复用 `src/orchestrator/ops.rs` 的参数类型,工具和 API 共用同一编排实现。API 带 task,agent 工具由所属会话填入 task。所有任务操作都可能因状态/归属/限额被拒绝。
 
 | 方法 | params | result |
@@ -263,6 +265,8 @@ TaskTree 为 `{task:TaskInfo,board:BoardPlan,eligible_members:[string],approvals
 文件接口允许只读读取有效项目组的受管业务仓库本地检出目录（`teams/<组>/repo/`）、登记外部目录（`roots`）以及任务与直接对话目录（`tasks/` 含 `worktrees/`、`direct-worktrees/`），符号链接按解析后的规范路径检查；`teams/<组>/meta/` 与记忆仓库不经通用文件接口暴露。`workspace/browse` 只给普通文件返回字节数 `size`。目录至多返回文件系统枚举到的前 2000 项，按名称排序；只有发现第 2001 项才返回 `truncated: true`。读取元数据时已经消失的条目会被跳过，仍计入扫描上限。其他 I/O 错误照常返回。
 
 `files/read` 从字节 `offset` 开始，遇跨段 UTF-8 字符时保留给下一页。按响应的 `next_offset` 续读，直到 `truncated: false`。从字符中间起读、非法 UTF-8、文件末尾残缺字符或包含 NUL 的分段返回 `-32602`。
+
+**用户与 Agent 的读取范围**　上面的接口供用户客户端浏览。目标设计中，用户能查阅任务档案不代表 Agent 可以读取 `.banzi/`。带队人的专用只读工具须按会话所属项目组与任务重新校验规范路径，只允许公共资料、当前任务的 `AGENTS.md`、`homes/` 和 `shared/`。不能直接复用覆盖全部项目组的用户白名单，也不能通过符号链接进入其他任务、`.git/`、`.banzi/` 或引擎运行目录。工具名称与参数不属于本版协议。
 
 restart 令 daemon 退出,由服务管理器重启;drain 会拒绝新轮次,等待活动会话空闲,期间仍可回答待处理项。设备链接为 `banzi://add?url=…&token=…`,url 使用标准查询参数编码。接受 ws/wss/http/https,后两者规范化为 ws/wss;拒绝缺少主机、含用户名密码或 fragment 的地址。校验失败不创建设备。
 

@@ -143,10 +143,13 @@ agent 程序不支持 banzi 给的版本时,返回错误 `-32001`,`data` 里带�
 
 ### 5.2 `session/start`
 
+下例按[当前实现](../architecture/workspace-current.md)展示普通成员的路径。引擎应使用会话传入的路径，不能从 `cwd` 的最后一级目录推断成员或拼接 `home`。
+
 ```json
 → {"id":2,"method":"session/start","params":{
-     "cwd":"/data/banzi/teams/zed/worktrees/t_12/server-dev-1",
-     "add_dirs":[{"path":"/data/banzi/teams/zed/tasks/t_12","writable":true},
+     "cwd":"/data/banzi/teams/zed/tasks/t_12/worktrees/server-dev",
+     "add_dirs":[{"path":"/data/banzi/teams/zed/tasks/t_12/artifacts","writable":false},
+                 {"path":"/data/banzi/teams/zed/tasks/t_12/scratch/server-dev","writable":true},
                  {"path":"/code/zed/docs","writable":false}],
      "system_prompt":"你是 zed 项目组的 server-dev……",
      "allow_tools":[],
@@ -157,13 +160,15 @@ agent 程序不支持 banzi 给的版本时,返回错误 `-32001`,`data` 里带�
      "thinking":"high",
      "options":{"verbosity":"low"},
      "max_turns":50,
-     "home":"/data/banzi/teams/zed/homes/server-dev",
+     "home":"/data/banzi/teams/zed/homes/server-dev/t_12",
      "mcp_servers":{"docs":{"command":"docs-mcp","args":["--stdio"],"env":{}}},
      "skill_dirs":[],
      "tools":[{"name":"report_task","description":"上报进展或结果……","input_schema":{"type":"object","properties":{}}}],
      "resume":null}}
 ← {"id":2,"result":{"session_id":"7f3c…","permission_modes":["default","strict","plan"]}}
 ```
+
+在[目标布局](../architecture/workspace-and-records.md)中，同任务成员共用 `cwd = …/teams/zed/tasks/t_12`。示例成员的 `home` 指向引擎环境 `…/teams/zed/runtime/server-dev/t_12`，工作文件放在 `cwd` 下的 `homes/server-dev/` 和 `shared/`。位置专用的只读工具不要求适配器放开被禁用的原生动作。以上路径调整不改变适配器协议 v4。响应中的原生 `session_id` 与[任务对话档案](../api/event-model.md)使用的 banzi 会话编号分属两套标识。
 
 | 字段 | 含义 |
 |---|---|
