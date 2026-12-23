@@ -22,7 +22,6 @@ function eventKey({ turn_id, event, seq }: SessionEvent) {
     case 'tool_call_started':
     case 'tool_call_updated': return JSON.stringify(['tool', turn_id, event.call_id])
     case 'attention_ref': return `attention:${event.attention_id}`
-    case 'delivery_state_changed': return `delivery:${event.delivery_id}`
     case 'delegate_envelope_updated': return `request:${event.request_id}`
     case 'plan_updated': return 'plan'
     default: return String(seq)
@@ -74,7 +73,8 @@ export function applyFrames(base: Transcript, frames: SessionEvent[], snapshot =
       }
       continue
     }
-    if (event.type === 'settings_changed') {
+    // 投递状态只推进游标，异常操作入口由任务的 deliveries 提供。
+    if (event.type === 'settings_changed' || event.type === 'delivery_state_changed') {
       if (canExtendText) next.textTailAt = frame.seq
       continue
     }

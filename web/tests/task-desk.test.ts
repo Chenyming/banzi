@@ -1,7 +1,16 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { Task, TaskTree } from '../src/protocol/types'
-import { rowsFor, columnOf, projectTasks, shortTitle } from '../src/protocol/task-desk'
+import { rowsFor, columnOf, formatCardTime, projectTasks, shortTitle } from '../src/protocol/task-desk'
+
+test('任务卡始终显示本地年月日和时分，缺失时间不补值', () => {
+  const local = new Date(2026, 0, 2, 0, 5, 30)
+  assert.equal(formatCardTime(local.toISOString()), '2026-01-02 00:05')
+  assert.equal(formatCardTime(local.toISOString(), true), local.toLocaleString())
+  assert.equal(formatCardTime(null), '—')
+  assert.equal(formatCardTime(undefined), '—')
+  assert.equal(formatCardTime('invalid'), '—')
+})
 
 test('项目组任务折叠时保留全部运行和排队任务，跨页重复项采用实时记录', () => {
   const task = (id: string, state = 'done') => ({ id, state } as Task)

@@ -27,6 +27,15 @@ export interface Row {
   reason?: string | null
 }
 
+export function formatCardTime(value?: string | null, full = false) {
+  if (!value) return '—'
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return '—'
+  if (full) return date.toLocaleString()
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
 export function shortTitle(text: string) {
   const [first, ...rest] = text.trim().split(/\r?\n/)
   return rest.length ? first.trim() : first.split(/[。！？!?；;]|\.\s/u)[0].trim() || first

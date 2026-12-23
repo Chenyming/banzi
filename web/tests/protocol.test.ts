@@ -99,6 +99,23 @@ test('快照游标过滤快照已覆盖的文本，续传增量只追加一次',
   assert.equal(next.cursor, 6)
 })
 
+test('实时、快照和翻页均隐藏投递记录，保留游标和连续正文', () => {
+  const delivery = { type: 'delivery_state_changed', delivery_id: 'dl_1', session_id: 's_1',
+    generation: 1, preview: '内部任务材料', retry_allowed: false } as const
+  const frames = [
+    frame(1, { ...delivery, state: 'queued' }),
+    frame(2, { type: 'assistant_delta', text: '甲' }),
+    frame(3, { ...delivery, state: 'in_flight' }),
+    frame(4, { type: 'assistant_delta', text: '乙' }),
+    frame(5, { ...delivery, state: 'acknowledged' }),
+  ]
+  const live = applyFrames(applyFrames(emptyTranscript, frames.slice(0, 3)), frames.slice(3))
+  assert.equal(live.cursor, 5)
+  assert.deepEqual(live.rows.map(row => row.frame.event), [{ type: 'assistant_delta', text: '甲乙' }])
+  assert.deepEqual(applyFrames(emptyTranscript, frames, true).rows, live.rows)
+  assert.deepEqual(prependHistory(live, [frame(0, { ...delivery, state: 'uncertain' })]).rows, live.rows)
+})
+
 test('合并跨批次元数据的流式文本，保留可见事件、缺帧和轮次边界', () => {
   const first = frame(1, { type: 'assistant_delta', text: '甲' })
   const usage = frame(2, { type: 'usage_updated', turn: { input_tokens: 1, output_tokens: 0 } })

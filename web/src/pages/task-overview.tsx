@@ -2,22 +2,17 @@ import { useState } from 'react'
 import { Blank, Button, Status, statusLabel } from '../components/ui'
 import type { TaskTree, Team } from '../protocol/types'
 import { useData } from '../store'
-import { columns, columnOf, type Row } from '../protocol/task-desk'
+import { columns, columnOf, formatCardTime, type Row } from '../protocol/task-desk'
 
 export function Parties({ row }: { row: Row }) {
   return <span className="flow">来源 {row.origin} → 执行者 <span className={row.member ? 'executor' : 'warning'}>{row.member ?? '待选择'}</span></span>
 }
 
 export function Times({ row, full = false }: { row: Row; full?: boolean }) {
-  const dates = [row.start, row.end].map(t => t ? new Date(t) : null)
-  const crossDay = dates[0]?.toDateString() !== (dates[1] ?? new Date()).toDateString()
-  function format(date: Date | null) {
-    if (!date) return '—'
-    if (full) return date.toLocaleString()
-    const pad = (n: number) => String(n).padStart(2, '0')
-    return (crossDay ? pad(date.getMonth()+1)+'-'+pad(date.getDate())+' ' : '') + pad(date.getHours())+':'+pad(date.getMinutes())
-  }
-  return <small className="muted">开始 {format(dates[0])} · {row.state === 'done' ? '完成' : '结束'} {format(dates[1])}</small>
+  return <small className="muted card-times">
+    <span>开始 {formatCardTime(row.start, full)}</span>
+    <span>{row.state === 'done' ? '完成' : '结束'} {formatCardTime(row.end, full)}</span>
+  </small>
 }
 
 export function CardTitle({ row, select }: { row: Row; select: (id: string) => void }) {

@@ -516,7 +516,7 @@ button.pulse-chip:hover { background: var(--hover); color: var(--text); }
 .kanban-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(90px, 14%) minmax(90px, 14%) minmax(98px, 12%) 18px; align-items: center; gap: 14px; padding: 12px 15px; text-align: left; width: 100%; }
 .kanban-row + .kanban-row { border-top: 1px solid var(--border); }
 button.kanban-row:hover, button.kanban-row:focus-visible { background: var(--raised); }
-.kanban-heading, .kanban-meta dt { color: var(--muted); font-size: .85rem; }
+.kanban-meta dt { color: var(--muted); font-size: .85rem; }
 .kanban-summary { overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
 .kanban-party { overflow-wrap: anywhere; }
 .kanban-detail section { border-top: 1px solid var(--border); padding-top: 12px; min-width: 0; }

@@ -14,15 +14,22 @@
 .desk-column > .row { padding-bottom: 7px; border-bottom: 1px solid var(--border); }
 .desk-tile strong, .desk-title { overflow-wrap: anywhere; }
 .desk-tile .row { min-width: 0; gap: 6px; }
-.party { display: inline-block; max-width: 100%; width: fit-content; min-width: 0; padding: 3px 0; border-radius: 8px; color: var(--secondary); background: var(--raised); font-size: .87rem; overflow-wrap: anywhere; }
+.card-times { display: flex; flex-wrap: wrap; gap: 2px 14px; min-width: 0; }
+.party { display: inline-block; max-width: 100%; width: fit-content; min-width: 0; padding: 3px 8px; border-radius: 8px; color: var(--secondary); background: var(--raised); font-size: .87rem; overflow-wrap: anywhere; }
 .party.executor, .party.unassigned { color: var(--brand); background: color-mix(in srgb,currentColor 12%,transparent); }
 .party.unassigned { color: var(--warning); }
 .compact-states { display: none; }
 .desk-row { display: grid; grid-template-columns: minmax(0,1fr) 98px repeat(2, minmax(96px,12%)) 216px; align-items: center; gap: 12px; min-height: 56px; padding: 8px 16px; }
 .desk-row + .desk-row { border-top: 1px solid var(--border); }
-.desk-row .state { justify-self: start; }
-.desk-row.kanban-heading { min-height: 40px; }
-.desk-row.kanban-heading > :last-child { text-align: center; }
+@container (width > 735px) {
+  .desk-row.kanban-heading {
+    min-height: 44px; border-radius: var(--radius) var(--radius) 0 0;
+    background: var(--hover); color: var(--text); font-size: 1rem; font-weight: 650;
+  }
+  .kanban-heading + .desk-row { border-top-color: color-mix(in srgb, var(--strong-border) 50%, var(--border)); }
+  .desk-row > :not(:first-child) { text-align: center; }
+  .desk-row > .party { justify-self: center; }
+}
 .desk-actions { gap: 8px; justify-content: center; }
 .desk-actions .button { width: 104px; white-space: nowrap; padding-inline: 5px; }
 .desk-title { text-align: left; font-weight: 550; }
@@ -67,6 +74,5 @@
 .desk-tile { grid-template-columns: minmax(0,1fr); overflow-wrap: anywhere; }
 .desk-title, .brief-toggle { min-height: 24px; text-align: left; }
 .full-brief { white-space: pre-wrap; overflow-wrap: anywhere; }
-.desk-row .badge, .desk-row .status { padding-inline-start: 0; border-inline-start: 0; }
 .kanban-detail .kanban-meta { flex-direction: column; gap: 8px; }
 @media (pointer: coarse) { .desk-title, .brief-toggle, .desk-filters button { min-height: 44px; } }

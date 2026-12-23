@@ -592,6 +592,34 @@ role = "memory_curator"
   const work = page.locator('.kanban-list')
   // 等待继续操作的新看板版本，避免拿暂停时的旧版本打开编辑器。
   await work.getByRole('button', { name: '暂停 等待构建', exact: true }).waitFor()
+  // 用表头文字的实际位置核对各行，避免只比较占满整列的网格单元格。
+  const alignment = await work.evaluate(table => {
+    const headers = [...table.querySelectorAll('[role="columnheader"]')].map(header => {
+      const range = document.createRange()
+      range.selectNodeContents(header)
+      return range.getBoundingClientRect()
+    })
+    const center = rect => rect.left + rect.width / 2
+    return [...table.querySelectorAll('.desk-row:not(.kanban-heading)')].map(row => {
+      const tags = [...row.querySelectorAll('.state, .party')]
+      const buttons = row.querySelectorAll('.desk-actions button')
+      const actions = (buttons[0].getBoundingClientRect().left + buttons[buttons.length - 1].getBoundingClientRect().right) / 2
+      return {
+        offsets: [row.querySelector('.desk-title').getBoundingClientRect().left - headers[0].left,
+          ...tags.map((tag, i) => center(tag.getBoundingClientRect()) - center(headers[i + 1])), actions - center(headers[4])],
+        padded: tags.every(tag => {
+          const style = getComputedStyle(tag)
+          return parseFloat(style.paddingLeft) > 0 && style.paddingLeft === style.paddingRight
+        }),
+      }
+    })
+  })
+  assert.ok(alignment.length > 0)
+  for (const { offsets, padded } of alignment) {
+    assert.equal(offsets.length, 5)
+    assert.ok(offsets.every(offset => Math.abs(offset) < 1), JSON.stringify(offsets))
+    assert.ok(padded)
+  }
   await work.getByRole('button', { name: /^等待构建/ }).click()
   const detail = page.getByRole('dialog', { name: '任务卡详情' })
   await detail.getByRole('button', { name: '编辑发给 Agent 的说明' }).click()
@@ -628,6 +656,9 @@ role = "memory_curator"
   await page.getByRole('button', { name: '发送', exact: true }).click()
   await page.getByText('测试改动完成', { exact: true }).waitFor()
   await page.getByText(/可修改当前工作树，不会自动建卡/).waitFor()
+  const focusedChat = page.locator('.workspace-chats.focused .workspace-chat:visible')
+  assert.equal(await focusedChat.getByRole('log').getByText(/消息送达|delivery_state_changed/).count(), 0)
+  assert.equal(await focusedChat.locator(':scope > details').count(), 0)
   await page.getByRole('tab',{name:'任务看板'}).click()
   await work.getByRole('button',{name:/^准备验证合并的工作树/}).click()
   assert.equal(await detail.getByText(/消息送达/).count(),0)
