@@ -494,16 +494,28 @@ export default function ConfigApp({ nav, embedded = false, route, transport, nav
     if (global) setGlobalTab(global.page)
     if (team) setTeamTab(team.page)
     const name = global?.name ?? team?.name ?? (kind === 'template' ? message.match(/示例 #\d+/)?.[0] : undefined)
+    const index = team?.index
+    const targetLabel = global?.label ?? team?.label
     requestAnimationFrame(() => {
       const cards = [...formRef.current?.querySelectorAll<HTMLElement>('.config-item-card') ?? []]
-      const card = name ? cards.find(c => c.querySelector('.config-item-summary strong')?.textContent === name) : undefined
-      if (name && !card) return
-      card?.querySelector<HTMLButtonElement>('.config-item-summary[aria-expanded=false]')?.click()
+      const card = cards.find(c => {
+        if (index !== undefined) return c.dataset.configIndex === String(index)
+        const id = c.dataset.configName ?? c.querySelector('.config-item-summary strong')?.textContent
+        return name !== undefined && id === name
+      })
+      if ((index !== undefined || name !== undefined) && !card) {
+        // 磁盘校验结果可能来自不同版本的草稿。目标已不存在时回到对应页签。
+        const tab = formRef.current?.getAttribute('aria-labelledby')
+        if (tab) document.getElementById(tab)?.focus()
+        return
+      }
+      const summary = card?.querySelector<HTMLButtonElement>('.config-item-summary')
+      if (summary?.getAttribute('aria-expanded') === 'false') summary.click()
       requestAnimationFrame(() => {
         const container = card ?? formRef.current
         const field = [...container?.querySelectorAll<HTMLElement>('.field') ?? []].find(field => {
           const label = field.querySelector('.field-label')?.textContent
-          return label && (global?.label ? label === global.label : message.includes(label))
+          return label && (targetLabel ? label === targetLabel : message.includes(label))
         })
         const input = (field ?? container)?.querySelector<HTMLElement>('input:enabled,textarea:enabled,[role=combobox]:enabled')
         input?.closest('details')?.setAttribute('open', '')

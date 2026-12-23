@@ -420,7 +420,8 @@ export function TeamForm({
               asStringArray(member.auto_approve_commands).length > 0
 
             return (
-              <div key={idx} id={`member-${idx}`} className={`config-item-card ${isCollapsed ? 'collapsed' : ''}`}>
+              <div key={idx} id={`member-${idx}`} data-config-index={idx} data-config-name={id}
+                className={`config-item-card ${isCollapsed ? 'collapsed' : ''}`}>
                 <div className="row spread config-item-head">
                   <button
                     type="button"
@@ -669,7 +670,8 @@ export function TeamForm({
             const key = `tool:${idx}`
             const isCollapsed = !!collapsed[key]
             return (
-              <div key={idx} className={`config-item-card ${isCollapsed ? 'collapsed' : ''}`}>
+              <div key={idx} data-config-index={idx} data-config-name={name}
+                className={`config-item-card ${isCollapsed ? 'collapsed' : ''}`}>
                 <div className="row spread config-item-head">
                   <button
                     type="button"
@@ -810,7 +812,8 @@ export function TeamForm({
           const key = `tpl:${idx}`
           const isCollapsed = !!collapsed[key]
           return (
-            <div key={idx} className={`config-item-card ${isCollapsed ? 'collapsed' : ''}`}>
+            <div key={idx} data-config-index={idx} data-config-name={id}
+              className={`config-item-card ${isCollapsed ? 'collapsed' : ''}`}>
               <div className="row spread config-item-head">
                 <button
                   type="button"

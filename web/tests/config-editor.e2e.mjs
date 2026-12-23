@@ -403,6 +403,48 @@ workdir = "spec"
     assert.ok(await page.locator('.page-body').evaluate(el => el.scrollWidth <= el.clientWidth), String(name))
   }
 
+  // 校验项目组路径。第二个成员名为 0，不能把 members[0] 定位到该成员。
+  await page.setViewportSize({width: 1280, height: 840})
+  const secondPath = join(config, 'teams/second.toml')
+  const invalidTeam = [
+    'name = "second"', 'repo.url = ' + JSON.stringify(repo),
+    'repo.commands.build = "echo build"',
+    ...['reviewer', '0', 'bad id'].map(id =>
+      '[[members]]\nid = ' + JSON.stringify(id) + '\nagent = "worker"\ndescription = "检查"'),
+    '[[tools]]\nname = "compile"\ncommand = "build"\ndescription = "构建"',
+    '[[templates]]\nid = "review"\ntitle = "复核"\nprompt = "检查材料"',
+  ].join('\n')
+  await writeFile(secondPath, invalidTeam)
+  await page.getByRole('button', { name: '重读' }).click()
+  await page.getByRole('tab', { name: /^成员/ }).locator('.tab-count').filter({ hasText: '3' }).waitFor()
+  await checkDisk.click()
+  const locateIssue = async (text, index, label) => {
+    await page.locator('#validation p').filter({hasText: text}).getByRole('button', { name: '定位错误' }).click()
+    await page.waitForFunction(([index, label]) => {
+      const active = document.activeElement
+      return active?.closest('[data-config-index]')?.dataset.configIndex === String(index)
+        && active.closest('.field')?.querySelector('.field-label')?.textContent === label
+    }, [index, label])
+  }
+  await locateIssue('成员 ID 无效:bad id', 2, '成员 ID')
+  // 不同 TOML 解析器的诊断格式不同，固定三组带下标的路径检验定位和聚焦。
+  const paths = ['members[0].agent', 'tools[0].command', 'templates[0].title']
+  const checkPaths = route => route.request().postDataJSON().op === 'check'
+    ? route.fulfill({ json: { ok: false, errors: paths } }) : route.continue()
+  await page.route('**/api', checkPaths)
+  await checkDisk.click()
+  await locateIssue(paths[0], 0, 'Agent 定义')
+  await locateIssue(paths[1], 0, '引用命令键')
+  await locateIssue(paths[2], 0, '模板标题')
+  await page.unroute('**/api', checkPaths)
+  // 空 ID 展开后会触发必填校验，单独重读并验证回退标题对应的原始 ID。
+  await writeFile(secondPath, invalidTeam.replace('id = "bad id"', 'id = ""'))
+  await page.getByRole('button', { name: '重读' }).click()
+  await page.locator('#validation').waitFor({ state: 'hidden' })
+  await checkDisk.click()
+  await locateIssue(/成员 ID 无效:\s*定位错误/, 2, '成员 ID')
+  await writeFile(secondPath, copied)
+
   // 8. 破损项目组模板校验与零写入 data 目录
   await writeFile(join(config, 'team-templates/bad.toml'), 'name = [')
   const diskCheck = await (await api('check')).json()

@@ -37,3 +37,18 @@ test('后端中文错误归属到发出引用的条目', () => {
   assert.deepEqual(teamErrorTarget('demo · 成员 reviewer 引用了不存在的 agent 定义 a'), { page: 'members', name: 'reviewer' })
   assert.deepEqual(teamErrorTarget('roots.project.path'), { page: 'roots', name: 'project' })
 })
+
+test('项目组数组用从零开始的下标定位，带引号的数字和目录键仍按名称匹配', () => {
+  assert.deepEqual(teamErrorTarget('members[0].agent'), { page: 'members', index: 0, label: 'Agent 定义' })
+  assert.deepEqual(teamErrorTarget('tools[2].command'), { page: 'tools', index: 2, label: '引用命令键' })
+  assert.deepEqual(teamErrorTarget('templates[1].title'), { page: 'templates', index: 1, label: '模板标题' })
+  assert.deepEqual(teamErrorTarget('members["0"].agent'), { page: 'members', name: '0' })
+  assert.deepEqual(teamErrorTarget('roots[0].path'), { page: 'roots', name: '0' })
+  assert.equal(teamErrorTarget('成员 0 引用了不存在的 agent 定义 a')?.name, '0')
+})
+
+test('无效成员 ID 使用原始值定位，不将 ID 或值内的配置路径视为目标', () => {
+  for (const id of ['bad id', '', ':', ' tools[0].name ', 'a/b']) {
+    assert.deepEqual(teamErrorTarget('demo · 成员 ID 无效:' + id), { page: 'members', name: id, label: '成员 ID' })
+  }
+})

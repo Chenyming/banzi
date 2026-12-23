@@ -4,6 +4,7 @@ import type { TeamTab } from './team-form'
 interface ErrorTarget<T> {
   page: T
   name?: string
+  index?: number
   label?: string
 }
 
@@ -42,10 +43,29 @@ export function globalErrorTarget(message: string): ErrorTarget<GlobalTab> {
   return { page, label: basicFields.get(section + '.' + key) }
 }
 
+const itemFields = new Map([
+  ['members.id', '成员 ID'], ['members.agent', 'Agent 定义'], ['members.role', '特殊岗位'],
+  ['members.description', '职责说明'], ['tools.name', '工具名'], ['tools.command', '引用命令键'],
+  ['tools.description', '用途说明'], ['tools.input_schema', '参数 Schema（JSON）'],
+  ['templates.id', '模板标识'], ['templates.title', '模板标题'], ['templates.prompt', '任务提示词'],
+])
+
 export function teamErrorTarget(message: string): ErrorTarget<TeamTab> | undefined {
+  // 无效 ID 本身可能为空或包含空格、冒号和配置路径，保留冒号后的原始值。
+  const invalid = message.match(/成员\s+ID\s+无效\s*[:：]([^\r\n]*)/)
+  if (invalid) return { page: 'members', name: invalid[1], label: '成员 ID' }
   const path = /(?:^|[^\w./-])(members|tools|roots|templates)(?![\w-])/.exec(message)
   if (path) {
-    return { page: path[1] as TeamTab, name: pathKey(message.slice(path.index + path[0].length)) }
+    const page = path[1] as TeamTab
+    const rest = message.slice(path.index + path[0].length)
+    // roots 是按名称索引的表。其余三组的 [0] 是数组下标，["0"] 仍是名称。
+    const indexed = page !== 'roots' && rest.match(/^\[(\d+)\](?:\.(\w+))?/)
+    if (indexed) {
+      const index = Number(indexed[1])
+      if (!Number.isSafeInteger(index)) return { page }
+      return { page, index, label: itemFields.get(page + '.' + indexed[2]) }
+    }
+    return { page, name: pathKey(rest) }
   }
   const labels = { 成员: 'members', 工具: 'tools', 外部目录: 'roots', 模板: 'templates' } as const
   const subject = message.match(/(成员|工具|外部目录|模板)\s+([^\s:：]+)/)
