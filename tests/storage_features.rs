@@ -102,6 +102,8 @@ async fn memory_updates_require_review_detect_conflicts_and_preserve_index() {
     support::init_repo(&dirs.team_meta(&"demo".into()));
     let memory = Memory::new(dirs.clone());
     let team = "demo".into();
+    memory.ensure_repos(Some(&team)).await.unwrap();
+    assert!(memory.search(&team, "").await.unwrap().is_empty());
     let propose = |path, content: &str| ProposeParams {
         layer: Layer::Team,
         path,

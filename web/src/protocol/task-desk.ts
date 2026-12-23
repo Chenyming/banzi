@@ -1,6 +1,8 @@
 import type { Assignment, Delegation, TaskTree } from './types'
 
 export interface Row {
+  start?: string | null
+  end?: string | null
   changed?: string
   frozen?: boolean
   id: string
@@ -17,35 +19,54 @@ export interface Row {
 }
 
 export function shortTitle(text: string) {
-  const first = text.trim().split(/[。！？!?；;\n]/u)[0] || text.trim()
-  const chars = Array.from(first)
-  return chars.length > 10 ? chars.slice(0, 9).join('') + '…' : first
+  const [first, ...rest] = text.trim().split(/\r?\n/)
+  return rest.length ? first.trim() : first.split(/[。！？!?；;]|\.\s/u)[0].trim() || first
+}
+
+export const columns = [
+  { title: '未开始', states: ['queued', 'paused', 'pending', 'awaiting_dispatch'] },
+  { title: '执行中', states: ['approval', 'blocked', 'unreported', 'waiting', 'preparing', 'starting', 'running'] },
+  { title: '已完成', states: ['done', 'failed', 'cancelled', 'interrupted', 'declined'] },
+]
+const terminal = columns[2].states
+export function columnOf(state: string) {
+  return columns.findIndex(column => column.states.includes(state))
 }
 
 export function rowsFor(tree: TaskTree): Row[] {
   const assignments = new Map(tree.assignments.map((a) => [a.id, a]))
   const requests = new Map(tree.delegations.map((r) => [r.id, r]))
   const represented = new Set<string>()
-  const rows: Row[] = tree.board.published.map(({ card, assignment, curation_state, curation_session, issue }) => {
+  const latest = new Map<string, TaskTree['board']['published'][number]>()
+  for (const entry of tree.board.published) {
+    const key = entry.card.request_id || entry.card.key
+    if ((latest.get(key)?.version ?? -1) <= (entry.version ?? 0)) latest.set(key, entry)
+  }
+  const rows: Row[] = [...latest.values()].map(({ card, assignment, curation_state, curation_session, issue }) => {
     const a = assignment ? assignments.get(assignment) : undefined
     const request = card.request_id ? requests.get(card.request_id) : undefined
     if (request) represented.add(request.id)
+    const phases = curation_state ? tree.board.phases.filter(p => p.card === card.key) : []
+    const current = phases.slice(Math.max(0, phases.map(p => p.state).lastIndexOf('queued')))
+    const state = curation_state ?? a?.state ?? request?.state ?? 'awaiting_dispatch'
     return {
       id: card.key,
       summary: request?.envelope.summary ?? card.brief,
       brief: card.brief,
       criteria: card.done_criteria,
       origin: request
-        ? (assignments.get(request.requester)?.member ?? request.requester)
+        ? (assignments.get(request.requester)?.member ?? "来源成员未知")
         : a?.created_by === 'superagent'
           ? 'superagent'
           : '用户',
       member: a?.member ?? card.member,
-      state: a?.unreported ? 'unreported' : (curation_state ?? a?.state ?? request?.state ?? 'awaiting_dispatch'),
+      state: terminal.includes(state) ? state : a?.unreported ? 'unreported' : state,
+      start: a ? a.started_at : current.find(p => ['starting', 'running'].includes(p.state))?.at,
+      end: a ? a.ended_at : current.find(p => terminal.includes(p.state))?.at,
       assignment: a,
       request,
       session: a?.session ?? curation_session,
-      reason: issue ?? request?.reason ?? a?.wait_reason,
+      reason: issue ?? a?.wait_reason ?? request?.reason ?? (state === "failed" ? a?.report?.summary : null),
     }
   })
   for (const request of tree.delegations) {
@@ -55,7 +76,7 @@ export function rowsFor(tree: TaskTree): Row[] {
       summary: request.envelope.summary,
       brief: request.envelope.brief,
       criteria: request.envelope.done_criteria ?? '',
-      origin: assignments.get(request.requester)?.member ?? request.requester,
+      origin: assignments.get(request.requester)?.member ?? "来源成员未知",
       member: null,
       state: request.state === 'pending' ? 'awaiting_dispatch' : request.state,
       assignment: undefined,
@@ -68,52 +89,23 @@ export function rowsFor(tree: TaskTree): Row[] {
   for (const row of rows) {
     const control = controls.get(row.id)
     row.changed = control?.changed_at
-    row.summary = shortTitle(row.summary || row.brief)
-    if (!row.assignment && control?.brief) {
+    if (control?.brief) {
       row.brief = control.brief
       row.criteria = control.done_criteria
     }
-    row.frozen = tree.board.preparing.includes(row.id) || !!row.assignment?.session || !!row.assignment?.started_at
-    if (row.state === 'queued' && row.frozen) row.state = 'preparing'
+    row.summary = control?.brief ? shortTitle(row.brief) : row.request?.envelope.summary || shortTitle(row.brief)
+    if (terminal.includes(row.state)) continue
+    const preparing = tree.board.preparing.includes(row.id)
+    // 恢复重排可沿用旧会话，绑定会话只限制编辑，不表示本轮已经开始。
+    row.frozen = preparing || !!row.assignment?.session || !!row.assignment?.started_at
+    if (row.state === 'queued' && preparing) row.state = 'preparing'
     if (
       ['queued', 'awaiting_dispatch'].includes(row.state) &&
       (control?.paused || (tree.board.paused && !control?.released))
     )
       row.state = 'paused'
-    if (row.assignment && tree.approvals.some((a) => a.assignment === row.assignment?.id && !a.resolution))
+    if (row.assignment && tree.approvals.some((a) => a.kind === 'permission' && a.assignment === row.assignment?.id && !a.resolution))
       row.state = 'approval'
   }
   return rows
-}
-
-export type Segment = { start: number; end: number; state: string }
-const terminal = ['cancelled', 'done', 'failed', 'interrupted', 'declined']
-export function segments(tree: TaskTree, row: Row, now: number): Segment[] {
-  const steps = tree.board.phases.filter((p) => p.card === row.id)
-  const taskEnd = tree.task.ended_at ? Date.parse(tree.task.ended_at) : now
-  const waits = tree.approvals
-    .filter((a) => a.assignment && a.assignment === row.assignment?.id)
-    .map((a) => ({ start: Date.parse(a.created_at), end: a.resolution ? Date.parse(a.resolution.at) : now }))
-  const pieces: Segment[] = []
-  steps.forEach((step, i) => {
-    if (terminal.includes(step.state)) return
-    const start = Date.parse(step.at)
-    const end = steps[i + 1] ? Date.parse(steps[i + 1].at) : taskEnd
-    if (!(end > start)) return
-    const bounds = [
-      start,
-      ...waits
-        .flatMap((a) => [a.start, a.end])
-        .filter((t) => t > start && t < end)
-        .sort((a, b) => a - b),
-      end,
-    ]
-    for (let j = 1; j < bounds.length; j++) {
-      const t = bounds[j - 1]
-      if (t === bounds[j]) continue
-      const state = waits.some((a) => a.start <= t && a.end > t) ? 'approval' : step.state
-      pieces.push({ start: t, end: bounds[j], state })
-    }
-  })
-  return pieces
 }

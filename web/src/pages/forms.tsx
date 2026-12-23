@@ -33,7 +33,7 @@ export function FormDialog<T>({ title, description, close, submit, complete, chi
       {children}
       <Problem message={error} />
       <div className="row actions wrap">
-        <Button disabled={busy} onClick={close}>取消</Button>
+        <Button data-return={danger} disabled={busy} onClick={close}>{danger ? '返回' : '取消'}</Button>
         <Button type="submit" variant={danger ? 'danger' : 'primary'} disabled={!ready || busy || disabled}>{busy ? '处理中…' : label}</Button>
       </div>
     </form>
@@ -64,17 +64,14 @@ function useTaskSettings(task?: Task) {
   const values = { memory, max_turns: turns ? Number(turns) : undefined, max_cards: cards ? Number(cards) : undefined,
     hint_dispatch: hint === '' ? undefined : hint === 'true' }
   const fields = <div className="stack">
-    <div className="form-grid">
+    <div className="stack">
       <label>每次分派轮数上限<input type="number" min={1} required={!!task} placeholder="沿用模板或全局设置" value={turns} onChange={e => setTurns(e.target.value)} /></label>
       <label>任务卡上限<input type="number" min={1} required={!!task} placeholder="沿用模板或全局设置" value={cards} onChange={e => setCards(e.target.value)} /></label>
     </div>
-    <label>按来源建议自动派发<select value={hint} onChange={e => setHint(e.target.value)}>
-      {!task && <option value="">沿用模板或全局设置</option>}
-      <option value="false">关闭</option><option value="true">开启</option>
-    </select></label>
-    <label>任务记忆范围<select value={mode} onChange={e => setMode(e.target.value)}>
-      <option value="inherit">{task || refs.trim() ? '沿用项目组挂载' : '沿用模板或项目组挂载'}</option><option value="custom">限定记忆块</option>
-    </select></label>
+    <label>按来源建议自动派发<Picker label="按来源建议自动派发" value={hint} change={setHint}
+      options={[...task ? [] : [{ value: '', label: '沿用模板或全局设置' }], { value: 'false', label: '关闭' }, { value: 'true', label: '开启' }]} /></label>
+    <label>任务记忆范围<Picker label="任务记忆范围" value={mode} change={setMode}
+      options={[{ value: 'inherit', label: task || refs.trim() ? '沿用项目组挂载' : '沿用模板或项目组挂载' }, { value: 'custom', label: '限定记忆块' }]} /></label>
     {mode === 'custom' && <label>允许的记忆块<input placeholder="块名用逗号分隔，留空禁用全部" value={names} onChange={e => setNames(e.target.value)} /></label>}
     <References value={refs} change={setRefs} />
     <small className="muted">开启后，手动驱动的任务也会按新请求中有效的成员建议自动派发。已有卡片保持原状。</small>
@@ -119,7 +116,7 @@ export function CreateTask({ teams, preferred, close, complete }: {
         driver: driver === 'template' ? undefined : driver, template: template || undefined, args: parsed,
       })
     }}>
-    <div className="fields-two">
+    <div className="stack">
       <div className="field"><span>项目组</span><Picker label="选择项目组" value={name} options={enabled.map(team => ({ value: team.name, label: team.name }))}
         change={value => { setTeam(value); setTemplate(''); setArgs(''); if (driver === 'template') setDriver('me') }} /></div>
       {!!team?.templates.length && <div className="field"><span>任务模板</span>
@@ -128,6 +125,7 @@ export function CreateTask({ teams, preferred, close, complete }: {
     </div>
     <label>任务标题<input placeholder="可选，默认使用任务目标" value={title} onChange={e => setTitle(e.target.value)} /></label>
     <label>任务目标<textarea placeholder={template ? '留空使用模板提示词，填写后将覆盖模板提示词' : '描述目标、范围和完成标准'} value={goal} rows={4} onChange={e => setGoal(e.target.value)} required={!template} /></label>
+    {template && <small>{goal.trim() ? "已用任务目标覆盖模板提示词" : "将使用模板提示词"}</small>}
     {template && <label>模板参数（JSON）<textarea value={args} rows={2} className="mono" placeholder='{"target":"web"}' onChange={e => setArgs(e.target.value)} /></label>}
     <fieldset className="driver-options">
       <legend>任务驱动</legend>
@@ -187,7 +185,7 @@ export function AssignDialog({ tree, team, request, continuation, close }: {
     <div className="field"><span>成员</span><Picker label="选择成员" value={member} options={members.map(item => ({ value: item.id, label: item.id }))}
       change={value => { setMember(value); setContinue('') }} /></div>
     {team && !members.length && <p className="notice warning">当前没有可承接此任务的成员。请检查项目组成员配置。</p>}
-    <label>任务说明<textarea value={brief} onChange={e => setBrief(e.target.value)} rows={4} required /></label>
+    <label>任务说明<textarea value={brief} onChange={e => setBrief(e.target.value)} rows={4} required /><small>首行用一句话概括动作与交付物（建议 12–28 字），次行起写详细说明。</small></label>
     <References value={refs} change={setRefs} />
     <label>完成标准<input value={criteria} placeholder="可选" onChange={e => setCriteria(e.target.value)} /></label>
   </FormDialog>

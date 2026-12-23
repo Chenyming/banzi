@@ -847,14 +847,12 @@ pub async fn catalog_from_sources(
         let _source_lock = lock_source(cfg).await;
         let checkout = source_base.join(source);
         let root = checkout.join(&cfg.root);
-        let commit = std::process::Command::new("git")
-            .current_dir(&checkout)
-            .args(["rev-parse", "HEAD"])
-            .output()
-            .ok()
-            .filter(|output| output.status.success())
-            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
-            .unwrap_or_default();
+        // 首次选配时还没有同步过任何技能，先准备授权来源的本地副本。
+        let commit = if checkout.join(".git").exists() {
+            git(&checkout, &["rev-parse", "HEAD"]).await?
+        } else {
+            ensure_source_locked(cfg, &checkout).await?
+        };
         let Ok(entries) = std::fs::read_dir(root) else {
             continue;
         };

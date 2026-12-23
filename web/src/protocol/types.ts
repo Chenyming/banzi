@@ -35,8 +35,8 @@ export interface Team {
   superagent: string | null
   members: Member[]
   templates: string[]
-  repo?: { url: string; branch: string; meta_branch: string; setup_hook?: string; commands: Record<string,string> } | null
-  roots: Root[]
+  repo?: { path: string; url: string; branch: string; meta_branch: string; setup_hook?: string; commands: Record<string,string> } | null
+  roots: (Root & { max_access: 'read' | 'write' })[]
 }
 
 export type Driver = 'me' | 'collab' | 'superagent'

@@ -1,10 +1,11 @@
-import { ArrowLeft, ArrowUp, BookOpen, GitBranch, Plus, RefreshCw, Search } from 'lucide-react'
+import { CuratorPicker } from '../components/curator'
+import { ArrowLeft, ArrowUp, BookOpen, GitBranch, Plus, RefreshCw, Search, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { toast } from 'sonner'
 import { MemoryInbox } from '../components/team-settings'
-import { Blank, Button, IconButton, Modal, Picker, Problem, explain } from '../components/ui'
+import { Blank, Button, IconButton, Modal, PageHeader, Picker, namedOptions, Problem, explain } from '../components/ui'
 import type { History, Session, Team } from '../protocol/types'
 import { rpc, useData } from '../store'
 import '../styles/memory.css'
@@ -18,8 +19,8 @@ interface Block {
 interface Catalog {
   blocks: Block[]; mounted: string[]; available: string[]; revision: string; global_revision: string; drafts: number
 }
-interface Entry { scope?: string; commit?: string; block: string; key: string; branch?: string; title: string; snippet: string; updated_at: string }
-interface Doc extends Entry {
+interface Entry { tags: string[]; scope?: string; commit?: string; block: string; key: string; branch?: string; title: string; snippet: string; updated_at: string }
+interface Doc extends Pick<Entry, 'block' | 'key' | 'branch' | 'commit'> {
   version: string; content: string; metadata?: Record<string, unknown>; history: string[]; writable: boolean
 }
 interface Review { block: string; key: string; status: string; reason: string; checked: string; verified?: string; before?: object; after?: object; proposal?: string }
@@ -48,8 +49,8 @@ export function MemoryPage({ nav, teams, current, tab, choose }: {
   const team = current ? teams.find(t => t.name === current) : teams.find(t => t.ok)
   const [query, search] = useState('')
   return <>
-    <header className="page-header"><div className="row">{nav}<BookOpen size={19} /><h1>记忆工作台</h1></div>
-      {!!teams.length && <Picker label="按项目组筛选" value={team?.name ?? ''} options={teams.map(t => ({ value: t.name, label: t.name }))} change={name => choose(name, tab)} />}</header>
+    <PageHeader><div className="row">{nav}<BookOpen size={19} /><h1>记忆工作台</h1></div>
+      {!!teams.length && <Picker label="按项目组筛选" value={team?.name ?? ''} options={teams.map(t => ({ value: t.name, label: t.name }))} change={name => choose(name, tab)} />}</PageHeader>
     {team ? <Desk key={team.name} team={team} tab={tab ?? 'browse'} navigate={id => choose(team.name, id)} query={query} search={search} />
       : <Blank>请选择可用的项目组。</Blank>}
   </>
@@ -66,7 +67,6 @@ function Desk({ team, tab, navigate, query, search }: {
   const [task, setTask] = useState('')
   const [block, filter] = useState('')
   const [reviewBlock, pickReview] = useState('')
-  const [tags, tag] = useState('')
   const [selected, select] = useState<Entry>()
   const [edit, setEdit] = useState<{ doc?: Doc; remove?: boolean }>()
   const browse = !['manage', 'review', 'inbox'].includes(tab)
@@ -77,8 +77,19 @@ function Desk({ team, tab, navigate, query, search }: {
     const timeout = setTimeout(() => settle(query), 220)
     return () => clearTimeout(timeout)
   }, [query])
-  const hits = useQuery<Entry[]>('memory/search', browse && query === term ? { ...scope, query: term, tags: split(tags), block: block || undefined } : undefined, revision)
-  const results = hits.data?.filter(hit => hit.key !== '_index.md' || query.includes('_index') || block === hit.block)
+  const hits = useQuery<Entry[]>('memory/search', browse && query === term ? { ...scope, query: term, block: block || undefined } : undefined, revision)
+  const results = hits.data
+  const filtered = !!(split(query).length || task || member || block)
+  function changeQuery(value: string) {
+    search(value)
+    select(undefined)
+  }
+  function toggleTag(tag: string) {
+    const terms = split(query)
+    const other = terms.filter(word => word !== '#' + tag && word !== 'tag:' + tag)
+    if (terms.length === other.length) other.push('#' + tag)
+    changeQuery(other.join(' '))
+  }
   const item = useQuery<Doc>('memory/read', browse && selected ? { ...scope, block: selected.block, key: selected.key } : undefined, revision)
   const tasks = useQuery<{ id: string; title: string }[]>('tasks/list', browse ? { team: team.name, all: true, limit: 100 } : undefined, 0)
   const reload = () => refresh(v => v + 1)
@@ -103,7 +114,7 @@ function Desk({ team, tab, navigate, query, search }: {
       <IconButton className="right" label="刷新工作台" disabled={!ready || busy} onClick={reload}><RefreshCw size={15} /></IconButton>
     </div>
     <Problem message={problem || error} />
-    {tab === 'inbox' && <div className="page-body stack"><MemoryInbox team={team.name} ready={ready} standalone changed={reload} /></div>}
+    {tab === 'inbox' && <MemoryInbox team={team.name} ready={ready} changed={reload} />}
     {data && tab === 'manage' && <Manage {...{ team, data, action, busy, revision }} />}
     {data && tab === 'review' && <Reviews block={reviewBlock || data.blocks[0]?.block || ''} set={pickReview} {...{ team, data, action, busy, revision, navigate }} />}
     {browse && <div className="memory-grid" data-detail={!!selected}>
@@ -112,30 +123,44 @@ function Desk({ team, tab, navigate, query, search }: {
         {[{ block: '', description: '全部挂载' }, ...data?.blocks ?? []].map(b =>
           <button type="button" className="mem-link" key={b.block} aria-pressed={block === b.block} title={b.description}
             onClick={() => { filter(b.block); select(undefined) }}>{b.block || '全部挂载'}
-            {'branch' in b && !!b.branch && <small><GitBranch size={12} /> {String(b.branch)}</small>}</button>)}
-        <label>成员范围<select value={member} onChange={e => { reset(); setMember(e.target.value) }}>
-          <option value="">项目组</option>{team.superagent && <option>superagent</option>}{team.members.map(m => <option key={m.id}>{m.id}</option>)}</select></label>
-        <label>任务范围<select value={task} onChange={e => { reset(); setTask(e.target.value) }}>
-          <option value="">不限任务</option>{tasks.data?.map(t => <option value={t.id} key={t.id}>{t.id} · {t.title}</option>)}</select></label>
+            {'branch' in b && !!b.branch && <small><GitBranch size={12} /> {String(b.branch)}</small>}
+            {'writable' in b && <small>{b.writable ? '可维护' : '只读'}{(b.error || b.sync?.error) && ' · 同步异常'}</small>}</button>)}
+        <label>成员范围<Picker label="成员范围" value={member} change={value => { reset(); setMember(value) }}
+          options={[{ value: '', label: '整个项目组' }, ...namedOptions([...(team.superagent ? ['superagent'] : []), ...team.members.map(m => m.id)])]} /></label>
+        <label>任务范围<Picker label="任务范围" value={task} change={value => { reset(); setTask(value) }}
+          options={[{ value: '', label: '不限任务' }, ...(tasks.data ?? []).map(t => ({ value: t.id, label: t.title }))]} /></label>
       </aside>
       <section className="stack memory-results">
-        <div className="row"><Search size={16} /><input aria-label="检索记忆" placeholder="关键词或 Ticket 编号" value={query} onChange={e => { search(e.target.value); select(undefined) }} />
+        <div className="row"><Search size={16} /><input aria-label="检索记忆" placeholder="关键词、路径或 #标签" value={query} onChange={e => changeQuery(e.target.value)} />
+          {query && <IconButton label="清空搜索" onClick={() => changeQuery('')}><X size={15} /></IconButton>}
           <IconButton label="新建记忆" disabled={!writable.some(b => !block || b.block === block)} onClick={() => setEdit({})}><Plus size={17} /></IconButton></div>
-        <input aria-label="筛选记忆标签" placeholder="按标签筛选，逗号分隔" value={tags} onChange={e => { tag(e.target.value); select(undefined) }} />
         <Problem message={hits.error} />
         {data?.blocks.filter(b => (!block || b.block === block) && (b.error || b.sync?.error)).map(b => <Problem key={b.block} message={`${b.block} · ${b.error || b.sync?.error}`} />)}
-        {results?.map(hit => <button type="button" key={JSON.stringify([hit.block, hit.key])} className="mem-link stack"
-          aria-pressed={hit.key === selected?.key && hit.block === selected?.block} onClick={() => select(hit)}>
+        {results?.map(hit => <div key={JSON.stringify([hit.block, hit.key])} className="mem-link stack"
+          data-selected={hit.key === selected?.key && hit.block === selected?.block}>
+          <button type="button" className="stack" onClick={() => select(hit)}>
           <small>{hit.block} {hit.branch && `· ${hit.branch}`}</small><strong>{hit.title || hit.key}</strong><small>{hit.key}{hit.commit && ` · ${hit.commit.slice(0, 8)}`}</small>
           {hit.scope && <small>适用 · {hit.scope}</small>}
-          {hit.snippet !== hit.title && <span>{hit.snippet}</span>}</button>)}
-        {!hits.error && !results?.length && <Blank>{hits.data ? '没有符合条件的记忆' : '正在检索…'}</Blank>}
-        {hits.data?.length === 50 && <small>仅显示最近 50 条，请缩小检索范围。</small>}
+          {hit.snippet !== hit.title && <span>{hit.snippet}</span>}</button>
+          <Tags tags={hit.tags} toggle={toggleTag} />
+        </div>)}
+        {!hits.error && !problem && !results?.length && <Blank>
+          {!results || !data ? '正在检索…' : filtered ? <div className="stack">
+            没有符合条件的记忆
+            <Button onClick={() => { reset(); setMember(''); setTask(''); search('') }}>清除检索条件</Button>
+          </div> : <div className="stack">
+            <strong>当前范围尚无记忆条目</strong>
+            {data.drafts ? <Button onClick={() => navigate('inbox')}>收件箱中有 {data.drafts} 项待审草稿，审核归档后将在此显示</Button>
+              : <span>归档后的记忆会按最近更新时间排列。</span>}
+            {!!writable.length && <Button onClick={() => setEdit({})}>＋ 新建记忆</Button>}
+          </div>}
+        </Blank>}
+        {hits.data?.length === 50 && <small>仅显示前 50 条，请缩小检索范围。</small>}
       </section>
       <article className="stack">
         {selected ? <><Button className="memory-back" onClick={() => select(undefined)}><ArrowLeft size={15} />返回列表</Button>
           <Problem message={item.error} />
-          {item.data && <Detail key={JSON.stringify(selected)} doc={item.data} scope={scope} edit={setEdit} revision={revision} />}</>
+          {item.data && <Detail toggle={toggleTag} key={JSON.stringify(selected)} doc={item.data} scope={scope} edit={setEdit} revision={revision} />}</>
           : <Blank>从列表选择一条记忆，查看正文、来源与历史。</Blank>}
       </article>
     </div>}
@@ -143,7 +168,12 @@ function Desk({ team, tab, navigate, query, search }: {
   </>
 }
 
-function Detail({ doc, scope, edit, revision }: { doc: Doc; scope: object; edit: (v: { doc: Doc; remove?: boolean }) => void; revision: number }) {
+function Tags({ tags, toggle }: { tags: string[]; toggle: (tag: string) => void }) {
+  return !!tags.length && <div className="row wrap memory-tags">{tags.map(tag =>
+    <button type="button" key={tag} onClick={() => toggle(tag)}>#{tag}</button>)}</div>
+}
+
+function Detail({ doc, scope, edit, revision, toggle }: { toggle: (tag: string) => void; doc: Doc; scope: object; edit: (v: { doc: Doc; remove?: boolean }) => void; revision: number }) {
   const [commit, set] = useState('')
   const history = useQuery<{ content: string }>('memory/history', commit ? { ...scope, block: doc.block, key: doc.key, commit } : undefined, revision)
   return <>
@@ -152,13 +182,14 @@ function Detail({ doc, scope, edit, revision }: { doc: Doc; scope: object; edit:
       <Button onClick={() => edit({ doc })}>编辑或补充</Button><Button variant="ghost" onClick={() => edit({ doc, remove: true })}>废弃</Button></> : <small>只读</small>}
       <Button onClick={() => void navigator.clipboard.writeText(`${doc.block}/${doc.key}`).then(() => toast.success('已复制记忆引用')).catch(() => toast.error('复制失败'))}>复制引用</Button>
     </div>
+    {Array.isArray(doc.metadata?.tags) && <Tags tags={doc.metadata.tags.filter(t => typeof t === 'string')} toggle={toggle} />}
     {doc.metadata && <div className="mem-source">
       {typeof doc.metadata.evidence === 'string' && <p>原始依据 · {doc.metadata.evidence}</p>}
       {typeof doc.metadata.scope === 'string' && <p>适用范围 · {doc.metadata.scope}</p>}
       {doc.commit && <p>当前提交 · {doc.commit.slice(0, 10)}</p>}
-      <details><summary>完整来源与适用范围</summary><pre className="payload">{JSON.stringify(doc.metadata, null, 2)}</pre></details></div>}
-    {!!doc.history.length && <label>历史版本<select value={commit} onChange={e => set(e.target.value)}>
-      <option value="">当前版本</option>{doc.history.map(line => <option key={line} value={line.split(' ')[0]}>{line.slice(0, 9)} · {line.slice(41)}</option>)}</select></label>}
+      <details><summary>查看原始元数据</summary><pre className="payload">{JSON.stringify(doc.metadata, null, 2)}</pre></details></div>}
+    {!!doc.history.length && <label>历史版本<Picker label="历史版本" value={commit} change={set}
+      options={[{ value: '', label: '当前版本' }, ...doc.history.map(line => ({ value: line.split(' ')[0], label: line.slice(0, 9) + ' · ' + line.slice(41) }))]} /></label>}
     <Problem message={history.error} />
     {commit ? <pre className="payload">{history.data?.content}</pre> : <div className="markdown"><ReactMarkdown remarkPlugins={[remarkGfm]} skipHtml disallowedElements={['img']}>{doc.content}</ReactMarkdown></div>}
   </>
@@ -197,18 +228,18 @@ function Editor({ team, blocks, initial, doc, remove, action, busy, close }: {
   }
   return <Modal wide title={remove ? '废弃记忆' : doc ? '修订记忆' : '新建记忆'} close={close}>
     <div className="stack memory-editor">
-      <div className="form-grid">
-        <label>目标记忆块<select disabled={!!doc || preview} value={block} onChange={e => choose(e.target.value)}>{blocks.map(b => <option key={b.block}>{b.block}</option>)}</select></label>
+      <div className="stack">
+        <label>目标记忆块<Picker label="目标记忆块" disabled={!!doc || preview} value={block} change={choose} options={namedOptions(blocks.map(b => b.block))} /></label>
         <label>条目键<input disabled={!!doc || preview} placeholder="auth/login.md" value={key} onChange={e => path(e.target.value)} /></label>
       </div>
       <small>分支 · {source?.branch || '本地'}　{source?.commit?.slice(0, 10)}　共享项目组 · {source?.shared.join('、') || team}</small>
       {!remove && !preview && <>
-        <label>从会话提炼<select value={session} onChange={e => { set(e.target.value); select([]) }}>
-          <option value="">手动维护</option>{sessions.data?.filter(s => s.team === team).map(s => <option key={s.id} value={s.id}>{s.member} · {s.title || s.id}</option>)}</select></label>
+        <label>从会话提炼<Picker label="从会话提炼" value={session} change={value => { set(value); select([]) }}
+          options={[{ value: '', label: '手动维护' }, ...(sessions.data ?? []).filter(s => s.team === team).map(s => ({ value: s.id, label: s.member + ' · ' + (s.title || '未命名对话') }))]} /></label>
         <Problem message={sessions.error || history.error} />
         {session && <div className="stack payload"><small>选择 1 到 20 条消息，提炼结果需审核。</small>
           {history.data?.entries.map(({ seq, event }) => (event.type === 'user_message' || event.type === 'assistant_delta') &&
-            <label key={seq}><input type="checkbox" checked={messages.includes(seq)} onChange={e => select(e.target.checked ? [...messages, seq] : messages.filter(s => s !== seq))} />
+            <label key={seq}><input type="checkbox" disabled={messages.length >= 20 && !messages.includes(seq)} checked={messages.includes(seq)} onChange={e => select(e.target.checked ? [...messages, seq] : messages.filter(s => s !== seq))} />
               #{seq} {event.type === 'user_message' ? '我' : 'Agent'} · {event.text}</label>)}
           <Button disabled={!messages.length} onClick={() => write(content + '\n\n' + history.data?.entries.filter(e => messages.includes(e.seq)).map(e => 'text' in e.event ? e.event.text : '').join('\n'))}>插入所选原文</Button>
         </div>}
@@ -237,9 +268,11 @@ function Manage({ team, data, action, busy, revision }: Panel) {
   const [lookup, request] = useState('')
   const [attempt, retryList] = useState(0)
   const branches = useQuery<string[]>('memory/branches', lookup ? { team: team.name, url: lookup } : undefined, revision + attempt)
+  const [branch, setBranch] = useState('')
+  const [access, setAccess] = useState('read_only')
   const [newGit, register] = useState(false)
   return <div className="page-body stack memory-manage">
-    <div className="row spread wrap"><h2>{team.name} 的挂载范围</h2><Button onClick={() => register(true)}><Plus size={15} />登记 Git 分支</Button></div>
+    <div className="row spread wrap"><h2>{team.name} 的挂载范围</h2><Button onClick={() => { setBranch(''); setAccess('read_only'); register(true) }}><Plus size={15} />登记 Git 分支</Button></div>
     <div className="card padded stack">
       <small>按挂载顺序使用。取消挂载只影响本组，已有草稿保留。</small>
       {[...order, ...data.available.filter(id => !order.includes(id))].map((id, i) =>
@@ -252,16 +285,17 @@ function Manage({ team, data, action, busy, revision }: Panel) {
     {newGit && <Modal title="登记 Git 分支" close={() => register(false)}>
       <form className="stack memory-editor" onSubmit={e => {
         e.preventDefault()
-        void action('memory/register', { ...Object.fromEntries(new FormData(e.currentTarget)), revision: data.global_revision }, '已全局登记，请勾选并保存本组挂载')
+        void action('memory/register', { ...Object.fromEntries(new FormData(e.currentTarget)), access, revision: data.global_revision }, '已全局登记，请勾选并保存本组挂载')
       }}>
         <label>块名<input name="block" required /></label><label>简介<input name="description" required /></label>
         <label>仓库 URL<input name="url" required placeholder="不含凭据的 Git 地址" value={url} onChange={e => { setUrl(e.target.value); request('') }} /></label>
         <Button type="button" disabled={!url || !!lookup && !branches.data && !branches.error} onClick={() => { request(url); retryList(n => n + 1) }}>查询远端分支</Button>
         <Problem message={branches.error} />
-        <label>分支<input name="branch" list="memory-branches" required placeholder="选择已有分支或输入新名称" /></label>
-        <datalist id="memory-branches">{branches.data?.map(name => <option key={name}>{name}</option>)}</datalist>
+        <label>分支<input name="branch" value={branch} onChange={e => setBranch(e.target.value)} required placeholder="选择已有分支或输入新名称" /></label>
+        <div className="row wrap candidates">{branches.data?.map(name => <Button key={name} onClick={() => setBranch(name)}>{name}</Button>)}</div>
         {branches.data && <small>已查到 {branches.data.length} 个分支</small>}
-        <label>访问方式<select name="access"><option value="read_only">只读</option><option value="propose">允许提议和用户维护</option></select></label>
+        <label>访问方式<Picker label="访问方式" value={access} change={setAccess}
+          options={[{ value: 'read_only', label: '只读' }, { value: 'propose', label: '允许提议和用户维护' }]} /></label>
         <small>若确认分支不存在且允许写入，保存后将在本地创建独立分支。推送需另行确认。</small>
         <Button type="submit" disabled={busy || !data.global_revision} variant="primary">全局登记</Button>
       </form>
@@ -270,6 +304,8 @@ function Manage({ team, data, action, busy, revision }: Panel) {
 }
 
 function BlockRow({ b, team, data, action, busy, revision }: Panel & { b: Block }) {
+  const teams = useData(s => s.teams)
+  const [curator, setCurator] = useState(b.curator || '')
   const [open, toggle] = useState(false)
   const [push, confirm] = useState(false)
   const block = b.block
@@ -289,11 +325,11 @@ function BlockRow({ b, team, data, action, busy, revision }: Panel & { b: Block 
       {b.binding && <form className="stack memory-editor" onSubmit={e => {
         e.preventDefault()
         const values = new FormData(e.currentTarget)
-        void action('memory/configure', { block, revision: data.global_revision, curator: values.get('curator') || undefined,
+        void action('memory/configure', { block, revision: data.global_revision, curator: curator || undefined,
           authority: values.get('authority') || undefined, review_hours: Number(values.get('hours')) || undefined, sync_fields: values.getAll('fields') }, '已更新共享块策略')
       }}>
-        <label>记忆管理员<select name="curator" defaultValue={b.curator || ''}><option value="">未指定</option>
-          {team.members.filter(m => m.role === 'memory_curator').map(m => <option key={m.id}>{m.id}</option>)}</select></label>
+        <CuratorPicker groups={(b.shared.length ? b.shared : [team.name]).map(name => teams.find(t => t.name === name) ?? {name, members:[]})}
+          configure={name => { location.hash = '/config/'+encodeURIComponent(name)+'/members' }} value={curator} change={setCurator}/>
         <label>定期复核间隔（小时，留空关闭）<input name="hours" type="number" min={1} defaultValue={b.review_hours ?? ''} /></label>
         <label>权威来源快照目录<input name="authority" placeholder="服务器上的绝对路径" defaultValue={b.authority || ''} /></label>
         <strong>授权自动同步的字段</strong>
@@ -314,7 +350,7 @@ function Reviews({ team, data, action, busy, revision, navigate, block, set }: P
   const b = data.blocks.find(b => b.block === block)
   return <div className="page-body stack memory-manage">
     <h2>来源复核</h2>
-    <div className="row wrap"><select aria-label="复核记忆块" value={block} onChange={e => set(e.target.value)}>{data.blocks.map(b => <option key={b.block}>{b.block}</option>)}</select>
+    <div className="row wrap"><Picker label="复核记忆块" value={block} change={set} options={namedOptions(data.blocks.map(b => b.block))} />
       <input placeholder="条目键，留空复核整块" aria-label="复核条目键" value={key} onChange={e => select(e.target.value)} />
       <Button disabled={busy || !block} variant="primary" onClick={() => action('memory/review', { block, key: key.trim() }, '已完成来源复核')}>立即复核</Button></div>
     <p>权威来源 · {b?.authority || '未配置'}　自动同步 · {b?.sync_fields?.join('、') || '关闭'}　定期复核 · {b?.review_hours ? `每 ${b.review_hours} 小时` : '关闭'}</p>
@@ -323,7 +359,8 @@ function Reviews({ team, data, action, busy, revision, navigate, block, set }: P
       <div className="row wrap"><strong>{row.key}</strong><span className="badge muted">{row.status}</span><small>{row.checked}</small></div>
       <p>{row.reason}</p>
       {row.verified && <small>上次核实 · {row.verified}</small>}
-      {row.after && <pre className="payload">{JSON.stringify(row.before)} → {JSON.stringify(row.after)}</pre>}{row.proposal && <Button onClick={() => navigate('inbox')}>核对草稿 · {row.proposal}</Button>}
+      {row.after && <dl className="properties">{Object.entries(row.after).map(([field, value]) =>
+        <div key={field}><dt>{field}</dt><dd>{String((row.before as Record<string, unknown>)?.[field] ?? '—')} → {String(value)}</dd></div>)}</dl>}{row.proposal && <Button onClick={() => navigate('inbox')}>核对草稿 · {row.proposal}</Button>}
     </div>)}
     {!reviews.data?.length && <Blank>暂无复核记录</Blank>}
   </div>

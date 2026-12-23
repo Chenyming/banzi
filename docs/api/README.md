@@ -144,7 +144,7 @@ TeamSummary 的 `roots` 是登记外部根目录数组，每项包含 `name`、`
 - `TaskInfo.recovery_available` 表示存在可处理的恢复事项，`recovery_pending` 仅表示重启待确认。`tasks/recover` 不代替回答 `ask_me`、同意或拒绝合并、调整限额及解除人工暂停。恢复后若仍有未决问题或合并确认，返回 `waiting_for_me`，不会分派、启动或自动唤醒。
 - `board.edit_blocked` 给出看板暂不可派发的原因。批量操作逐卡调用 `tasks/assign`，每张卡独立返回结果。
 - 成员上报保留工作树改动和索引。手动提交前用同一文件列表重新预览，带 `preview` 提交。`worktree_committed` 记录确认的提交。
-- 用户使用 `tasks/assign`，superagent 使用 `assign_card(member,request_id?,brief?,done_criteria?)`。直接派发须提供非空说明。superagent 关联请求时可省略说明，使用原请求内容。手动模式下仅允许带队人在用户直接发起的轮次中派发。
+- 用户使用 `tasks/assign`，superagent 使用 `assign_card(member,request_id?,brief?,done_criteria?)`。直接派发须提供非空说明，约定 `brief` 首行为独立的一句动宾短摘要（建议 12–28 个汉字），次行起为完整执行说明；成员委派复用 `envelope.summary`，未启动卡编辑后客户端先合并最新 `controls[].brief` 再提取短描述。superagent 关联请求时可省略说明，使用原请求内容。手动模式下仅允许带队人在用户直接发起的轮次中派发。
 - 卡片 ID 由系统生成。看板中按 `card.request_id` 关联请求，使用 `requester` 查来源分派的成员。直接派发取 `AssignmentInfo.created_by`（`me` 或 `superagent`）。`board.published` 中的 `assignment` 指向执行记录。未绑定执行的请求独立显示，避免重复计数。
 - `tasks/update_card_brief` 仅对当前 `queued` 且 `session` 与 `started_at` 均为空的卡生效。传当前 `board.revision` 和完整的新说明、完成标准。省略或清空标准时删除原标准。修改更新卡片与分派记录，增加版本并写 `board_changed`（`action=edit`）。过期版本或已启动时拒绝覆盖。
 
@@ -170,7 +170,7 @@ TaskTree 为 `{task:TaskInfo,board:BoardPlan,eligible_members:[string],approvals
 
 普通成员拥有 `allow_delegate` 权限时可调用 `request_delegate(summary,brief,mode?,done_criteria?,refs?,target_hint?)`，返回 `{request_id}`。概要与说明不能为空。`refs` 引用任务目录下 `artifacts/` 或 `records/` 的现有文件。`target_hint` 为可选成员 ID。`hint_dispatch` 默认关闭。开启时，对新请求按成员 ID 精确匹配，校验模板范围、岗位、熔断、来源和等待关系。在同一事务中绑定成功时，`AssignmentInfo.dispatch_method` 与 `assignment_created.data.dispatch_method` 为 `target_hint`，发起者 `created_by` 为 `member`。手工和带队派发为 `explicit`。建议无效时保留 `pending` 和 `reason`。未填建议时按当前驱动方式处理。默认 `mode=assist`，来源等待报告并在原会话继续。`mode=handoff` 允许来源先结束，回报只更新卡片。会话事件 `delegate_envelope_updated.kind` 表示上述模式。
 
-`report_task(status,summary,result?,request_id?,artifacts?)` 校验活动分派和调用会话代次。承接委派须传回绑定的请求 ID。进展和受阻保持开放，完成和失败结束该次执行。上报路径相对于 `outbox`，返回 `{artifacts}`，与报告内的附件引用一致，均相对于任务的 `artifacts/`。业务结论由成员解释。详见[交接机制](../architecture/orchestration.md#2-单卡派发与委派交接)。
+`report_task(status,summary,result?,request_id?,artifacts?)` 校验活动分派和调用会话代次。承接委派须传回绑定的请求 ID。进展和受阻保持开放，完成和失败结束该次执行。上报路径相对于 `outbox`，返回 `{artifacts}`，与报告内的附件引用一致，均相对于任务的 `<task_dir>/artifacts/`（注意与 `request_delegate` 的 `envelope.refs` 区分：后者相对于 `<task_dir>/` 且本身已带 `artifacts/` 或 `records/` 前缀，客户端解析绝对路径与全局文件页跳转时只规范化一次，不重复拼接）。业务结论由成员解释。详见[交接机制](../architecture/orchestration.md#2-单卡派发与委派交接)。
 
 成员工具 `team_info` 返回 `{overview,team,rules,task,task_dir,outbox,assignment,brief,done_criteria,allow_delegate,handoff}`。`handoff` 是 `null` 或 `{request_id,requester,mode,refs}`。执行说明以生效的 `brief` 为准。
 
@@ -190,21 +190,21 @@ TaskTree 为 `{task:TaskInfo,board:BoardPlan,eligible_members:[string],approvals
 {"jsonrpc":"2.0","id":4,"method":"attention/answer","params":{"id":"n_1","option":"deny","text":"拒绝本次操作"}}
 ```
 
-需要执行外部操作时，`payload.processing=true` 表示已占用该待办。处理失败时保留原 ID，`payload.last_error` 记录原因。`attention/added` 同时用于更新现有待办，客户端按 ID 合并。无法恢复原会话时原待办增加 `recover_fresh`，仅用户选择才允许新会话。打开任务看板可继续查看待办。恢复或合并成功、取消任务、明确拒绝合并、完成审核或丢弃草稿后关闭相应待办。权限决定和问题答案成功记录后可关闭。
+需要执行外部操作时，`payload.processing=true` 表示已占用该待办。处理失败时保留原 ID，`payload.last_error` 记录原因。`attention/added` 同时用于更新现有待办，客户端按 `id` 合并任务快照与实时通知，且以已解决状态（`resolution != null`）优先。无法恢复原会话时原待办增加 `recover_fresh`，仅用户选择才允许新会话。恢复或合并成功、取消任务、明确拒绝合并、完成审核或丢弃草稿后关闭相应待办。权限决定和问题答案成功记录后立即关闭。
+
+目录访问登记请求（`request_access` 写入 `access_requested` 事件）与普通分派结束、启动失败等纯通知仅写入业务事件流（`tasks/trace`）与分派/卡片结果，**不再产生仅用于 `ack`（「已知晓 / 已阅」）确认的强制待办**。客户端的全局、项目组与任务级「权限审批」视图和计数严格只取未决的引擎权限请求（`kind == "permission"` 且 `resolution == null`，含直接对话权限）；其余需人决定的事项按业务上下文分流展示（如下表）。已解决记录与历史遗留的 `access_request`、`assignment_ended` 一律从待审批计数和默认审批弹窗中排除，严禁客户端打开页面时自动批量发送隐式 `ack` 或 `allow`。
 
 返回处理后的 AttentionItem。先回答者生效,后到者收到状态错误。Answer 字段为 `option?,text?,updated_input?`。引擎不支持修改工具输入时不能依赖 `updated_input` 生效。
 
-| kind | payload 重点 | 应答用途 |
+| kind | payload 重点 | 应答用途与呈现归属 |
 |---|---|---|
-| permission | action、tool_name、input、tool_call_id、可选 proposed_diff | allow / deny |
-| question | question 或成员问题上下文，结构化备选项见 options | 使用 option 提交一个 id，或用 text 自由回答 |
-| merge_confirm | members、assignments（追溯） | merge / reject |
-| access_request | member、path、reason | 确认已读;仍需修改配置 |
-| memory_proposal | 提议 id 和内容 | accept / reject |
-| task_waiting | 失败原因、unknown_effects 等 | 按 options 恢复或取消 |
-| delegation | request、assignment、envelope | 通过 `tasks/assign` 传 `request_id` 派发，或通过 `tasks/cancel_tool` 传 `request` 取消 |
-| assignment_ended | 分派结果 | 确认已读 |
-| breaker_opened | target、reason | reset |
+| permission | action、tool_name、input、tool_call_id、可选 proposed_diff | allow / deny；计入全局、项目组与任务「权限审批」并在关联会话内联展示 |
+| question | question 或成员问题上下文，结构化备选项见 options | 使用 option 提交一个 id，或用 text 自由回答；在发问会话或任务内展示（不混入权限审批计数） |
+| merge_confirm | members、assignments（追溯） | merge / reject；在任务「改动」页处理 |
+| memory_proposal | 提议 id 和内容 | accept / reject；在记忆工作台「草稿收件箱」审阅 |
+| task_waiting | 失败原因、unknown_effects 等 | 按 options 恢复或取消；在任务异常提示与「任务操作」处理 |
+| delegation | request、assignment、envelope | 通过 `tasks/assign` 传 `request_id` 派发，或通过 `tasks/cancel_tool` 传 `request` 取消；在「任务看板」处理 |
+| breaker_opened | target、reason | reset；在项目组或任务熔断异常提示处手动重置 |
 
 `proposed_diff` 为 `[{path,old_path?,patch?}]`，只有适配器提供时才返回。会话提问的应答同时带 `option` 和 `text` 时，以 `option` 的选项 ID 为准。发送自由文本时，请省略 `option` 或传 `null`。
 
@@ -218,7 +218,7 @@ TaskTree 为 `{task:TaskInfo,board:BoardPlan,eligible_members:[string],approvals
 | `files/read` | `{path,offset?,limit?}` | `{path,content,offset,next_offset,size,truncated}`;UTF-8 文本，字节数默认 64 KiB，限制在 4 B 至 1 MiB |
 | `memory/blocks` | `{team,member?,task?}` | `{blocks,mounted,available,drafts,revision,global_revision}`。有效块按挂载顺序返回，含后端、共享组、可写状态和分支同步信息。两个修订号分别用于项目组和全局配置 |
 | `memory/describe` | `{team,block,member?,task?}` | 单个块及 `rules`，优先读取 `MEMORY.md` |
-| `memory/browse`、`memory/search` | `{team,member?,task?,block?,query?,tags?}` | 至多 50 条，含 `block,key,path,branch,commit,updated_at,title,snippet,scope,tags,layer`。`query` 支持内联 `#<tag>` 或 `tag:<tag>` 语法提取并与 `tags` 数组合并（要求全部命中），其余词项做全文/标题/键名匹配；空查询（无关键词且无标签条件）按更新时间倒序返回当前挂载范围内的全部有效记忆（自动跳过未写入实质内容的系统初始空白 `_index.md`） |
+| `memory/browse`、`memory/search` | `{team,member?,task?,block?,query?,tags?}` | 至多 50 条，含 `block,key,path,branch,commit,updated_at,title,snippet,scope,tags,layer`。`query` 支持内联 `#<tag>` 或 `tag:<tag>` 语法提取并与 `tags` 数组合并（要求全部命中），按空白或中英文逗号分词，其余词项均须在正文、元数据、标题或键名中命中（忽略大小写）；空查询（无关键词且无标签条件）按更新时间倒序返回当前挂载范围内的全部有效记忆（自动跳过未写入实质内容的系统初始空白 `_index.md`） |
 | `memory/read`、`memory/history` | `{team,member?,task?,block,key,commit?}` | 前者返回当前正文、元数据、版本摘要 `version`、共享范围和最近 30 条提交。后者须指定该分支历史内的完整 `commit`，返回对应版本全文 |
 | `memory/write`、`memory/delete` | `{team,block,key,scope,evidence,content?,version?,create?,draft?,session?,messages?,binding?,shared?}` | 新建传 `create:true`，修订和废弃传 `version`。写入须含正文。`draft:true` 留待人工审核。选取本组会话的 1 至 20 个消息序号强制生成草稿。`binding` 与 `shared` 传预览时的分支与共享组，变化时拒绝保存。废弃保留历史。返回提议，直接维护同时完成本地归档 |
 | `memory/branches` | `{team,url}` | 用户主动查询 Git 远端分支名，不创建或检出分支 |
@@ -238,10 +238,10 @@ TaskTree 为 `{task:TaskInfo,board:BoardPlan,eligible_members:[string],approvals
 | `prompts/preview` | `{team,member}` | 返回当前配置拼装的分派系统提示词，superagent 的任务字段显示占位符 |
 | `prompts/get` | `{scope,target}` | 按 `scope` 读取正文。定义名使用 `agent` 对应的 `prompt_file`，项目组名使用 `team` 对应的 `meta/rules.md` |
 | `prompts/save` | `{scope,target,previous,content}` | 原子保存。previous 与当前磁盘内容不同则报冲突。手动重载后生效 |
-| `skills/catalog` | `{team,member}` | 返回已授权 Git 来源中的 `source/name` 技能目录、位置的 `skill_sources` 和 `selected`。同一位置的名称部分不能重复 |
+| `skills/catalog` | `{team,member}` | 返回已授权 Git 来源中的 `source/name` 技能目录、位置的 `skill_sources` 和 `selected`。首次浏览时准备缺失的来源检出目录，后续读取本地副本。同一位置的名称部分不能重复 |
 | `skills/save` | `{team,member,previous,selected}` | 原子保存位置级 `source/name` 技能选择，配置被外部修改时拒绝。随后手动重载配置并同步 |
 | `skills/sync` | `{team, member?}` | 从 `<data>/skill-sources/<source>/` 的 Git checkout 读取技能包，原子更新成员私有目录。返回包含 `source`、`name`、commit、摘要的 manifest，以及新增、更新和移除的完整身份。活跃成员返回 `skipped` |
-| `skills/proposals` | `{team?,member?}` | 列出待审核和已处理的 Skill 提议，省略筛选时返回全部项目组 |
+| `skills/proposals` | `{team?,member?,id?}` | 不传 `id` 时列出待审核和已处理的 Skill 提议，省略筛选时返回全部项目组。传入 `team,member,id` 时仅返回该待审提议的包差异 `{diff,truncated}`（至多 256 KiB），本地基线或提议包摘要不符时拒绝预览 |
 | `skills/decide` | `{team,member,id,accept,reason?,push?}` | 批准或驳回提议。批准会校验 baseline、写入来源 checkout 并创建本地 Git commit，重命名会原子迁移配置引用。`push:true` 同时尝试推送 |
 | `skills/push` | `{team,member,id}` | 推送已批准但尚未推送的本地 Skill commit |
 | `memory/inbox_list`、`memory/inbox_read` | `{team}` 或 `{proposal}` | 分别列出项目组草稿、读取正文和标签。`inbox_read` 离线读取本地草稿，远端上次同步错误通过 `sync_error` 返回 |

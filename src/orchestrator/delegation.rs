@@ -338,7 +338,6 @@ impl Orchestrator {
             },
         )?;
         let info = request_on(&self.store.conn(), &request)?;
-        self.notify_card_limit(&task.id);
         // 受理成功即可应答，分派和唤醒交给调度器。
         if let Some(orchestrator) = self.self_ref.get().and_then(std::sync::Weak::upgrade) {
             tokio::spawn(async move {

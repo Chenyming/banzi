@@ -1,24 +1,25 @@
 import { BatchCommit } from '../components/changes'
-import { ReloadConfig, PromptFiles, SkillPicker } from '../components/team-settings'
-import { BookOpen, Settings, Activity, ArrowLeft, ChevronRight, FolderCode, LayoutGrid, Radio, Wrench } from 'lucide-react'
+import { ReloadConfig, PromptFiles, SkillPicker, SkillProposals } from '../components/team-settings'
+import { BookOpen, Settings, Activity, ArrowLeft, ChevronRight, FolderCode, LayoutGrid, Wrench } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AttentionList } from '../components/attention'
 import type { AttentionActions } from '../components/attention'
-import { IconButton, Blank, Button, dollars, elapsed, explain, Picker, Problem, Status } from '../components/ui'
-import type { EngineHealth, Task, TaskTree, Team } from '../protocol/types'
-import { refreshTeams, reloadResource, rpc, useData } from '../store'
+import { Blank, Button, dollars, elapsed, explain, Modal, PageHeader, Picker, Problem, Status } from '../components/ui'
+import type { EngineHealth, Session, Task, TaskTree, Team } from '../protocol/types'
+import { pendingPermission, openResource, refreshTeams, reloadResource, rpc, useData } from '../store'
 import { WorkspaceFiles } from '../components/files'
-import { FormAdd } from './forms'
+import { resolveFile, teamRoots } from '../protocol/workspace'
 
 export function Pulse({ tree, open }: { tree: TaskTree; open: (session: string) => void }) {
   const { task, assignments } = tree
+  const live = useData(s => s.visibleAttention)
   const members = [
     ...(task.superagent_session && !task.ended_at ? [{ id: 'superagent', session: task.superagent_session,
       name: 'SA', activity: task.driver === 'me' ? 'superagent · 仅响应我的对话' : 'superagent · 自动派发', state: 'online' }] : []),
     ...assignments.filter(item => !item.ended_at || !assignments.some(next => next.id !== item.id && next.session && next.session === item.session && next.created_at >= item.created_at))
       .map(item => ({ id: item.id, session: item.session, name: item.member,
         activity: item.wait_reason ?? item.activity ?? item.brief,
-        state: tree.attention.some(att => att.kind === 'permission' && att.assignment === item.id) ? 'permission' : item.state })),
+        state: live.some(att => pendingPermission(att) && att.assignment === item.id) ? 'permission' : item.state })),
   ]
   if (!members.length) return null
   return <div className="pulse row wrap" aria-label="成员状态脉冲条">
@@ -46,14 +47,14 @@ export function TaskRow({ task, tree, open, openAgent }: {
 function useDraftCounts() {
   const ready = useData(s => s.connection.phase === 'ready')
   const cursor = useData(s => s.board?.cursor)
-  const [counts, setCounts] = useState<Record<string, number>>({})
+  const [counts, setCounts] = useState<Record<string, number> | null>({})
   useEffect(() => {
     let stale = false
     if (ready) void rpc<{ team: string }[]>('memory/proposals', {}).then(rows => {
       const next: Record<string, number> = Object.create(null)
       for (const { team } of rows) next[team] = (next[team] || 0) + 1
       if (!stale) setCounts(next)
-    }).catch(() => { if (!stale) setCounts({}) })
+    }).catch(() => { if (!stale) setCounts(null) })
     return () => { stale = true }
   }, [ready, cursor])
   return counts
@@ -62,36 +63,37 @@ function useDraftCounts() {
 export function BoardPage({ memory, actions, teamPage, taskPage, create, nav }: {
   memory: (team: string, tab?: string) => void
   actions: AttentionActions; teamPage: (team: string) => void
-  taskPage: (task: string, session?: string) => void; create: () => void; nav: React.ReactNode
+  taskPage: (task: string, session?: string) => void; create: (team?: string) => void; nav: React.ReactNode
 }) {
   const drafts = useDraftCounts()
   const board = useData(s => s.board)
   const teams = useData(s => s.teams)
   const items = useData(s => s.visibleAttention)
   const attentionLoaded = useData(s => s.attentionLoaded)
-  const pending = items.filter(item => !item.resolution)
+  const pending = items.filter(pendingPermission)
   const errors = useData(s => s.errors)
   const ready = useData(s => s.connection.phase === 'ready')
   const running = board?.running ?? []
   const queued = board?.queued ?? []
   const recent = board?.recent ?? []
   return <>
-    <header className="page-header">
+    <PageHeader>
       <div className="row wrap min-zero">{nav}<h1>总览</h1>
         {board && <div className="row wrap"><span className="badge brand mono"><Activity size={14} /> 运行实例 {board.agents_running}</span>
           <span className="badge muted mono">排队 {queued.length}</span></div>}
       </div>
-      <div className="row wrap"><ReloadConfig /><Button variant="primary" onClick={create} disabled={!ready || !teams.some(team => team.ok)}>＋ 新建任务</Button></div>
-    </header>
+      <div className="row wrap"><ReloadConfig /><Button variant="primary" onClick={() => create()} disabled={!ready || !teams.some(team => team.ok)}>＋ 新建任务</Button></div>
+    </PageHeader>
     <div className="page-body board-body stack">
       <section aria-labelledby="board-attention" className="stack">
-        <h2 id="board-attention" className="section-title">待处理 {attentionLoaded && <span className={`count ${pending.length ? 'has-count' : ''}`}>{pending.length}</span>}</h2>
+        <h2 id="board-attention" className="section-title">权限审批 {attentionLoaded && <span className={`count ${pending.length ? 'has-count' : ''}`}>{pending.length}</span>}</h2>
         <Problem message={errors.attention} retry={() => reloadResource('attention')} />
-        {attentionLoaded ? <AttentionList items={items} actions={actions} /> : !errors.attention && <Blank>正在读取待处理项…</Blank>}
+        {attentionLoaded ? <AttentionList items={pending} actions={actions} /> : !errors.attention && <Blank>正在读取权限审批项…</Blank>}
       </section>
       <section className="stack">
         <h2 className="section-title"><LayoutGrid size={17} /> 项目组状态</h2>
         <Problem message={errors.board || errors.teams} retry={() => { reloadResource('board'); void refreshTeams() }} />
+        {!drafts && <p role="alert">草稿数读取失败</p>}
         <div className="team-grid">
           {teams.map(team => {
             const active = running.filter(value => value.task.team === team.name)
@@ -101,7 +103,8 @@ export function BoardPage({ memory, actions, teamPage, taskPage, create, nav }: 
             return <section className="card padded stack team-card" key={team.name}>
               <div className="row spread wrap">
                 <div className="row wrap min-zero"><h3 className="mono">{team.name}</h3>{count > 0
-                  ? <span className="badge warning">⚠ {count} 待处理</span> : <Status state={team.ok ? 'ok' : 'error'} />}</div>
+                  ? <span className="badge warning">⚠ {count} 权限审批</span> : <Status state={team.ok ? 'ok' : 'error'} />}</div>
+                {!!drafts?.[team.name] && <Button onClick={() => memory(team.name, 'inbox')}>待审草稿 {drafts[team.name]}</Button>}
                 <Button variant="ghost" onClick={() => teamPage(team.name)}>项目组面板 <ChevronRight size={15} /></Button>
               </div>
               <div className="row wrap">
@@ -110,11 +113,10 @@ export function BoardPage({ memory, actions, teamPage, taskPage, create, nav }: 
                 <span className="badge muted mono">{team.members.length} 名成员</span>
                 {tasks.length > 0 && <span className="badge muted mono" title="当前任务列表的费用小计">{dollars(tasks.reduce((sum, task) => sum + task.cost_usd, 0))}</span>}
               </div>
-              {!!drafts[team.name] && <Button onClick={() => memory(team.name, 'inbox')}>查看草稿 · 待审 {drafts[team.name]}</Button>}
               <div className="team-tasks">
                 {tasks.slice(0, 5).map(task => <TaskRow key={task.id} task={task} tree={active.find(tree => tree.task.id === task.id)}
                   open={() => taskPage(task.id)} openAgent={session => taskPage(task.id, session)} />)}
-                {!tasks.length && <p className="muted">此项目组暂无任务。</p>}
+                {!tasks.length && team.ok && <Button disabled={!ready} onClick={() => create(team.name)}>新建任务</Button>}
               </div>
             </section>
           })}
@@ -136,7 +138,9 @@ export function TeamPage({ memory, team, nav, back, actions, taskPage, create, f
   const loadedOlder = useRef(false)
   const [error, setError] = useState<string>()
   const [busy, setBusy] = useState(false)
-  const settings = useRef<HTMLElement>(null)
+  const [feedback, setFeedback] = useState('')
+  const [moreOpen, showMore] = useState(false)
+  const [operations, setOperations] = useState(false)
   const [revision, setRevision] = useState(0)
   const [health, setHealth] = useState<Record<string, EngineHealth>>()
   const [checking, setChecking] = useState(false)
@@ -179,7 +183,7 @@ export function TeamPage({ memory, team, nav, back, actions, taskPage, create, f
   const running = board?.running.filter(tree => tree.task.team === team.name) ?? []
   const queued = board?.queued.filter(task => task.team === team.name) ?? []
   const visibleAttention = useData(s => s.visibleAttention)
-  const items = useMemo(() => visibleAttention.filter(item => item.team === team.name), [visibleAttention, team.name])
+  const items = useMemo(() => visibleAttention.filter(item => pendingPermission(item) && item.team === team.name), [visibleAttention, team.name])
   const [firstPage, setFirstPage] = useState<Task[]>([])
   useEffect(() => {
     if (!ready) return
@@ -207,31 +211,46 @@ export function TeamPage({ memory, team, nav, back, actions, taskPage, create, f
   }
 
   return <>
-    <header className="page-header">
+    <PageHeader className="team-header">
       <div className="row wrap min-zero">{nav}<Button className="desktop-back" variant="ghost" onClick={back}><ArrowLeft size={16} />总览</Button>
         <h1 className="mono">{team.name}</h1><Status state={team.ok ? 'ok' : 'error'} /></div>
-      <div className="row memory-shortcuts">
+      <div className="row team-secondary">
         <Button onClick={() => memory(team.name)}><BookOpen size={15} />记忆工作台</Button>
-        {!!drafts[team.name] && <Button onClick={() => memory(team.name, 'inbox')}>待审 {drafts[team.name]}</Button>}
-        <IconButton label="设置记忆挂载范围" onClick={() => memory(team.name, 'manage')}><Settings size={16} /></IconButton>
-      </div>
-      <div className="row wrap">
-        <Button onClick={() => { settings.current?.focus(); settings.current?.scrollIntoView({ block: 'start' }) }}>
-          <Wrench size={16} />项目组配置
-        </Button>
-        <Button onClick={editConfig}><Settings size={16} />编辑文件配置</Button>
+        {!!drafts?.[team.name] && <Button onClick={() => memory(team.name, 'inbox')}>待审 {drafts[team.name]}</Button>}
+        <Button onClick={editConfig}><Settings size={16} />编辑配置</Button>
         <Button onClick={files}><FolderCode size={16} /><span>工作区文件</span></Button>
-        {team.ok && ready && <FormAdd onClick={create} label="新建任务" />}</div>
-    </header>
-    <div className="page-body stack">
-      <div className="metrics-grid">
-        <div className="card metric"><span>运行任务</span><strong>{running.length}</strong></div>
-        <div className="card metric"><span>排队</span><strong>{queued.length}</strong></div>
-        <div className="card metric"><span>执行成员</span><strong>{running.flatMap(item => item.assignments).filter(item => item.session && !item.ended_at).length}</strong></div>
-        <div className="card metric"><span>已加载任务费用</span><strong>{dollars(list.reduce((sum, task) => sum + task.cost_usd, 0))}</strong></div>
       </div>
-      <section className="stack"><h2 className="section-title">待处理 <span className="count">{items.filter(item => !item.resolution).length}</span></h2>
-        <AttentionList items={items} actions={actions} /></section>
+      <div className="row">
+        {team.ok && <Button disabled={!ready} variant="primary" onClick={create}>新建任务</Button>}
+        <Button className="team-more" onClick={() => showMore(true)}>更多</Button>
+        {moreOpen && <Modal close={() => showMore(false)} title="项目组操作"><div className="stack">
+          <Button onClick={() => memory(team.name)}>记忆工作台</Button>
+          {!!drafts?.[team.name] && <Button onClick={() => memory(team.name,'inbox')}>待审草稿 {drafts[team.name]}</Button>}
+          <Button onClick={files}>工作区文件</Button><Button onClick={editConfig}>编辑配置</Button>
+        </div></Modal>}
+      </div>
+    </PageHeader>
+    <div className="row wrap team-tabs">
+      <div role="tablist" className="tabs-list" aria-label="项目组视图" onKeyDown={e => {
+        if (!['ArrowLeft','ArrowRight','Home','End'].includes(e.key)) return
+        e.preventDefault()
+        const next = e.key === 'Home' ? false : e.key === 'End' ? true : !operations
+        setOperations(next)
+        document.getElementById(next ? 'ops-tab' : 'members-tab')?.focus()
+      }}>
+        <button role="tab" id="members-tab" aria-controls="members-panel" tabIndex={operations ? -1 : 0} data-state={!operations ? 'active' : 'inactive'} aria-selected={!operations} onClick={() => setOperations(false)}>任务与成员</button>
+        <button role="tab" id="ops-tab" aria-controls="ops-panel" tabIndex={!operations ? -1 : 0} data-state={operations ? 'active' : 'inactive'} aria-selected={operations} onClick={() => setOperations(true)}>项目运维</button>
+      </div>
+      <div className="row wrap muted small">
+        <span>运行任务 {running.length}</span><span>排队 {queued.length}</span>
+        <span>执行成员 {new Set(running.flatMap(item => item.assignments.filter(a => a.session && !a.ended_at).map(a => a.member))).size}</span>
+        <span>已加载任务费用 {dollars(list.reduce((sum, task) => sum + task.cost_usd, 0))}</span>
+      </div>
+    </div>
+    <div className="page-body stack" role="tabpanel" id="members-panel" aria-labelledby="members-tab" hidden={operations}>
+      <AttentionList empty={false} items={visibleAttention.filter(i => i.team === team.name && i.kind === 'breaker_opened' && !i.resolution)} actions={actions}/>
+      {!!items.length && <section className="stack"><h2 className="section-title">权限审批 <span className="count">{items.length}</span></h2>
+        <AttentionList items={items} actions={actions} /></section>}
       <div className="team-work">
       <section className="stack">
         <h2 className="section-title">任务</h2><Problem message={error} />
@@ -247,6 +266,7 @@ export function TeamPage({ memory, team, nav, back, actions, taskPage, create, f
             const active = running.flatMap(t => t.assignments.filter(a => a.member === m.id && a.session && !a.ended_at).map(a => ({ task: t.task, session: a.session })))
             return <div className="stack" key={m.id}>
               <div className="row spread"><strong className="mono">{m.id}</strong><small className="muted">{m.role === 'memory_curator' ? '记忆管理员' : m.agent}</small></div>
+              <div className="row wrap"><span className="badge muted">{m.engine}</span><small>{m.description}</small></div>
               {active.map(a => <Button variant="ghost" key={a.session} onClick={() => taskPage(a.task.id, a.session!)}><Activity size={14} /><span className="ellipsis">{a.task.title}</span></Button>)}
             </div>
           })}
@@ -254,23 +274,26 @@ export function TeamPage({ memory, team, nav, back, actions, taskPage, create, f
         </div>
       </section>
       </div>
-      <section className="stack" tabIndex={-1} ref={settings} aria-label="项目组配置">
-        <div className="row spread wrap">
-          <h2 className="section-title"><Wrench size={17} />项目组配置</h2>
+    </div>
+    <div className="page-body stack" role="tabpanel" id="ops-panel" aria-labelledby="ops-tab" hidden={!operations}>
+      <section className="stack" aria-label="项目运维">
+        <div className="row spread wrap ops-bar">
+          <h2 className="section-title"><Wrench size={17} />项目运维</h2>
+          <div className="row wrap ops-actions">
           {team.ok && <Button disabled={!ready} onClick={() => setMetaCommit(true)}>提交项目资料</Button>}
           {metaCommit && <BatchCommit key={team.name} team={team.name} close={() => setMetaCommit(false)} />}
-          <ReloadConfig onReload={() => {
+          <ReloadConfig feedback={setFeedback} onReload={() => {
             setRevision(value => value + 1)
             setHealth(undefined)
             setCheckError(undefined)
             setSyncResult('')
           }} />
-          <div className="row wrap">
             <Button disabled={!ready || syncing || !team.ok} onClick={syncSkills}>{syncing ? '正在同步…' : '同步技能'}</Button>
             <Button disabled={!ready || checking} onClick={checkConfig}>{checking ? '正在检查…' : '检查配置与引擎'}</Button>
           </div>
         </div>
-        <p className="muted">在服务器运行 <code>banzi config</code> 编辑仓库、成员和权限。保存后重载配置，变更技能还需同步。忙碌成员会跳过。</p>
+        {feedback && <p role="status">{feedback}</p>}
+        {syncResult && <p role="status">{syncResult}</p>}
         {team.errors.map((error, index) => <Problem key={index} message={error} />)}
         <Problem message={checkError} />
         {health && <section className="card padded stack" aria-label="引擎检查结果">
@@ -282,47 +305,46 @@ export function TeamPage({ memory, team, nav, back, actions, taskPage, create, f
             {result.problems.map((issue, i) => <span className="text-danger" key={i}>{issue}</span>)}
           </div>)}
         </section>}
-        {syncResult && <p role="status">{syncResult}</p>}
         {team.ok && <>
           <SkillPicker key={'SkillPicker-' + team.name} team={team} ready={ready} revision={revision} />
+          <SkillProposals key={team.name} team={team.name} ready={ready && operations} />
           <PromptFiles key={'PromptFiles-' + team.name} team={team} ready={ready} revision={revision} />
         </>}
-        {team.ok && <div className="card padded stack">
-          <div className="config-grid">
-            {team.repo && <div className="stack"><h3>受管仓库</h3><code>{team.repo.url}</code>
-              <span>业务分支 <code>{team.repo.branch}</code></span><span>资料分支 <code>{team.repo.meta_branch}</code></span>
-              {team.repo.setup_hook && <pre className="payload">{team.repo.setup_hook}</pre>}</div>}
-            <div className="stack"><h3>外部目录</h3>{team.roots.map(root => <div key={root.name} className="config-entry">
-              <span className="row"><FolderCode size={15} /><strong>{root.name}</strong></span><code>{root.path}</code>
-
-            </div>)}{!team.roots.length && <span className="muted">暂无登记路径。</span>}</div>
-            <div className="stack"><h3>Agents</h3>
-              {team.superagent && <div className="config-entry"><span className="row"><Radio size={15} /><strong>superagent</strong></span><code>{team.superagent}</code></div>}
-              {team.members.map(member => <div key={member.id} className="config-entry"><strong>{member.id}</strong>
-                {member.description && <span>{member.description}</span>}
-                <div className="row wrap"><code>{member.agent}</code><span className="badge muted">{member.role === 'memory_curator' ? '记忆管理员' : '独立 Git 工作树'}</span>
-                <small className="muted">引擎 <code>{member.engine}</code></small>
-                {Object.entries(member.add_dirs).map(([name, access]) =>
-                  <span key={name} className="badge muted">{name} · {access === 'write' ? '读写' : '只读'}</span>)}
-                {!!member.tools.length && <small className="muted">命令工具 {member.tools.join('、')}</small>}
-                {!member.role && <small className="muted">{member.allow_delegate ? "可投递任务" : "仅接单上报"}</small>}</div>
-              </div>)}
-            </div>
-          </div>
-        </div>}
       </section>
     </div>
   </>
 }
 
-export function FilesPage({ teams, current, choose, nav, openFile }: {
+export function FilesPage({ teams, current, choose, nav, openFile, task, root, relative }: {
+  task?: string; root?: string; relative?: string
   teams: Team[]; current?: string; choose: (team: string) => void; nav: React.ReactNode; openFile: (path: string) => void
 }) {
-  const team = teams.find(item => item.name === current) ?? teams[0]
+  const team = current ? teams.find(item => item.name === current) : teams.find(item => item.ok) ?? teams[0]
+  const tree = useData(s => task ? s.tasks[task] : undefined)
+  const error = useData(s => s.errors['task:' + task])
+  useEffect(() => task ? openResource('task:' + task) : undefined, [task])
+  const sid = root?.startsWith('direct:') ? root.slice(7) : undefined
+  const [direct, setDirect] = useState<Session>()
+  const [problem, setProblem] = useState<string>()
+  const ready = useData(s => s.connection.phase === 'ready')
+  useEffect(() => {
+    if (!sid || !ready) return
+    let active = true
+    setProblem(undefined)
+    void rpc<Session>('sessions/get',{session:sid}).then(session => {
+      if (active) setDirect(session)
+    }, e => { if (active) setProblem(explain(e)) })
+    return () => { active = false }
+  },[sid,ready])
+  const roots = teamRoots(team, tree, sid && direct?.id === sid ? direct : undefined)
+  const target = root && resolveFile(roots, root, relative ?? '')
+  const invalid = task && tree && tree.task.team !== current || root && !target
   return <>
-    <header className="page-header"><div className="row wrap">{nav}<h1>工作区文件</h1></div>
+    <PageHeader><div className="row wrap">{nav}<h1>工作区文件</h1></div>
       {team && <Picker label="选择项目组" value={team.name} options={teams.map(item => ({ value: item.name, label: item.name }))} change={choose} />}
-    </header>
-    <div className="page-body">{team ? <WorkspaceFiles key={team.name} roots={team.roots} openFile={openFile} /> : <Blank>尚无可用 Team。</Blank>}</div>
+    </PageHeader>
+    <div className="page-body files-page">{(task && !tree || sid && direct?.id !== sid) ? <Blank>{problem || error || '正在读取工作目录…'}</Blank>
+      : invalid ? <Blank>任务或根目录已失效，无法定位此文件。</Blank>
+      : team ? <WorkspaceFiles key={JSON.stringify([team.name, task, root, relative])} roots={roots} initial={target || undefined} openFile={openFile} /> : <Blank>尚无可用项目组。</Blank>}</div>
   </>
 }

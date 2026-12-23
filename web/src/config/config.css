@@ -11,7 +11,7 @@
   min-width: 0;
 }
 .config-workspace .config-body {
-  max-width: 1080px;
+  flex: 1 0 auto;
   width: 100%;
 }
 .config-workspace .config-card {
@@ -56,13 +56,13 @@
 }
 .config-workspace .form-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
   align-items: start;
 }
 .config-workspace .form-grid-3 {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
   align-items: start;
 }
@@ -157,7 +157,7 @@
 }
 .config-workspace .kv-row, .config-workspace .kv-add {
   display: grid;
-  grid-template-columns: minmax(110px, 0.7fr) minmax(0, 1.3fr) auto;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   align-items: center;
 }
@@ -172,7 +172,8 @@
 }
 .config-workspace .raw-editor {
   flex: 1;
-  min-height: 360px;
+  min-height: 240px;
+  width: 100%;
   font-size: 13px;
   tab-size: 2;
 }
@@ -227,7 +228,7 @@
 }
 .config-workspace .member-dir-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr);
   align-items: center;
   gap: 12px;
 }
@@ -258,7 +259,7 @@
 }
 .config-workspace .team-links {
   display: grid;
-  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  grid-template-columns: minmax(0, 1fr);
 }
 .config-workspace .team-links button {
   display: grid;
@@ -366,24 +367,6 @@
   }
 }
 @media (max-width: 599px) {
-  .config-workspace .config-header {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    align-items: center;
-    padding-block: 8px;
-  }
-  .config-workspace .config-header .button {
-    width: 44px;
-    height: 44px;
-    padding: 0;
-  }
-  .config-workspace .config-header .button span {
-    display: none;
-  }
-  .config-workspace .config-header .button svg {
-    width: 18px;
-    height: 18px;
-  }
   .config-workspace .config-tabs-bar {
     gap: 5px;
     padding-block: 6px;
@@ -401,7 +384,7 @@
   }
 }
 
-.config-workspace .config-shell { display: grid; grid-template-columns: var(--sidebar) minmax(0, 1fr); height: 100%; min-width: 0; min-height: 0; }
+.config-workspace .config-shell { display: grid; grid-template-columns: var(--sidebar) minmax(0, 1fr); height: 100%; min-width: 0; min-height: 0; grid-template-rows: minmax(0, 1fr); }
 .config-workspace .config-shell > .sidebar { display: flex; flex-direction: column; min-height: 0; }
 .config-workspace .config-shell > .stage { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 @media (max-width: 799px) {
@@ -411,3 +394,41 @@
   .config-workspace .config-shell.show-nav > .stage { display: none; }
   .config-workspace .config-shell.show-nav > .sidebar { display: flex; height: calc(100% - 57px); }
 }
+
+.config-workspace { height: 100dvh; min-height: 0; min-width: 0; }
+.config-workspace[data-embedded=true] { flex: 1; height: auto; }
+.config-shell > .sidebar .sidebar-scroll, .config-shell .page-body { overscroll-behavior: contain; min-height: 0; }
+.config-shell .page-body { padding-bottom: max(48px, env(safe-area-inset-bottom)); }
+.config-shell .config-tabs-bar { flex: none; }
+.config-shell .tabs-list { overflow-x: auto; min-width: 0; }
+.config-shell .tabs-list button { flex: none; white-space: nowrap; }
+.config-page-heading { flex: 1; }
+.config-header .config-page-heading > .row { flex-wrap: nowrap; }
+.config-header #status { flex-shrink: 0; }
+.config-reload-state { max-height: 25%; overflow: auto; }
+.config-shell .config-nav-toggle { display: none; }
+.config-workspace .config-card, .config-item-body, .config-item-head { overflow-wrap: anywhere; }
+.config-shell .config-body > * { flex-shrink: 0; }
+.config-shell .config-header { padding-inline: 12px; }
+.config-shell .config-actions { gap: 4px; }
+@media (max-width: 1279px) {
+  .config-header .config-actions .button-ghost span { display: none; }
+  .config-shell .config-header { flex-wrap: wrap; }
+}
+@media (max-width: 799px) {
+  .config-shell .config-nav-toggle { display: inline-flex; }
+  .config-shell.show-nav .mobile-nav-footer { display: flex; justify-content: flex-end; }
+  .config-shell .config-header .config-actions { order: 1; width: 100%; justify-content: flex-end; }
+  .config-header .config-page-heading > .row { flex-wrap: wrap; }
+}
+.config-shell .config-body { container-type: inline-size; }
+#root:has(.config-workspace), .config-workspace, .config-shell, .config-shell > .stage { min-height: 0; overflow: hidden; }
+#root:has(.config-workspace) { height: 100dvh; }
+.config-shell .config-card-head { gap: 8px; }
+
+.config-header #title { white-space: normal; overflow-wrap: anywhere; overflow: visible; }
+.config-workspace .chip-remove { min-width: 24px; min-height: 24px; }
+.config-workspace .config-card-head { padding-block-start: 4px; }
+.config-workspace .config-subpages { padding-inline-start: 10px; gap: 4px; }
+.config-subpages .nav-row { white-space: normal; overflow-wrap: anywhere; }
+.config-workspace .config-card-head .select-trigger { width: auto; }

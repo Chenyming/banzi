@@ -113,10 +113,10 @@ const EventRow = memo(function EventRow({ row, identity, thinking, current, cwd,
         </div>
     case 'assignment_brief':
       return <div className="event-card stack">
-        <strong>分派说明 <code>{event.assignment_id}</code></strong><RichText text={event.brief} cwd={event.workdir} open={actions.openFile} />
+        <strong>分派说明</strong><RichText text={event.brief} cwd={event.workdir} open={actions.openFile} />
         {event.criteria && <><strong>验收标准</strong><RichText text={event.criteria} cwd={event.workdir} open={actions.openFile} /></>}
         <code className="muted">工作目录 {event.workdir}</code>
-        {event.continue_of && <small className="muted">续接 {event.continue_of}</small>}
+        {event.continue_of && <small className="muted">续接之前的分派</small>}
       </div>
     case 'member_report':
       return <div className="event-card stack">
@@ -130,8 +130,8 @@ const EventRow = memo(function EventRow({ row, identity, thinking, current, cwd,
     case 'delegate_envelope_updated':
       return <div className="event-card stack">
         <span className="row"><strong>委派请求</strong><code>{event.kind === "handoff" ? "独立移交" : "请求协助"}</code><Status state={event.status} /></span>
-        {event.executor_member && <span className="muted">{event.executor_member} · {event.executor_assignment}</span>}
-        {event.summary && <p>{event.summary}</p>}{filePaths([event.log_path], taskDir, actions.openFile)}
+        {event.executor_member && <span className="muted">{event.executor_member}</span>}
+        {event.summary && <p>{event.summary}</p>}{filePaths([event.log_path, ...event.refs ?? []], taskDir, actions.openFile)}{filePaths(event.artifacts ?? [], taskDir && `${taskDir}/artifacts`, actions.openFile)}
       </div>
     case 'plan_updated':
       return <div className="event-card stack"><strong>当前计划</strong>
@@ -170,8 +170,7 @@ export function MemberSessionActions({ session, onReopen }: {
     }
   }
   function choose(action: 'close' | 'reopen') {
-    if (session.turn !== 'idle') setRequest(action)
-    else void change(action)
+    setRequest(action)
   }
   return <>
     {session.status === 'active' && <Button disabled={!ready || busy}
@@ -181,7 +180,7 @@ export function MemberSessionActions({ session, onReopen }: {
       onClick={() => choose('reopen')}>新开会话</Button>}
     {request && <Modal title={request === 'close' ? '关闭会话' : '新开会话'} close={() => setRequest(undefined)}>
       <div className="stack">
-        <p>当前轮次将中断，旧会话会归档供只读回看。工作区和未提交改动会保留。</p>
+        <p>{session.turn !== 'idle' && '当前轮次将中断。'}旧会话归档后可只读回看。工作区和未提交改动会保留，输入草稿留在原会话，不带入新会话。</p>
         <div className="row actions">
           <Button onClick={() => setRequest(undefined)}>取消</Button>
           <Button variant="primary" disabled={busy || (request === 'reopen' && busyMember)}
@@ -203,14 +202,13 @@ export const SessionPanel = memo(function SessionPanel({ id, title, assignment, 
   const error = useData(state => state.errors[`session:${id}`])
   const initialSnapshot = useData(state => state.direct[id])
   const allAttention = useData(state => state.attention)
-  const attention = useMemo(() => Object.values(allAttention).filter(item => item.session === id), [allAttention, id])
+  const attention = useMemo(() => Object.values(allAttention).filter(item => item.session === id && ['permission','question'].includes(item.kind)), [allAttention, id])
   const info = view?.info ?? initialSnapshot ?? metadata
   const rows = view?.stream.rows ?? noRows
   const draftKey = `banzi.draft:${serverId}:${id}`
   const [draft, setDraft] = useState(() => getDraft(draftKey))
   const [busy, setBusy] = useState(false)
   const [paging, setPaging] = useState(false)
-  const [editSetting, setEditSetting] = useState<keyof Settings>()
   const [renaming, setRenaming] = useState(false)
   const [value, setValue] = useState('')
   const [jump, setJump] = useState(false)
@@ -249,7 +247,6 @@ export const SessionPanel = memo(function SessionPanel({ id, title, assignment, 
     }, error => { if (current) setCatalogError(explain(error)) })
     return () => { current = false }
   }, [connected, id, info?.status, serverId, seen])
-  const modelChoices = useRef<Record<string, Set<string>>>({})
 
   useEffect(() => openResource(`session:${id}`), [id])
   const attentionById = useMemo(() => new Map(attention.map(item => [item.id, item])), [attention])
@@ -376,10 +373,7 @@ export const SessionPanel = memo(function SessionPanel({ id, title, assignment, 
     if (busy || !text.trim()) return
     setBusy(true)
     try {
-      if (await control(`sessions/set_${setting}`, { [setting]: text.trim() })) {
-        ;(modelChoices.current[setting] ??= new Set()).add(text.trim())
-        setEditSetting(undefined)
-      }
+      await control(`sessions/set_${setting}`, { [setting]: text.trim() })
     } finally { setBusy(false) }
   }
 
@@ -404,13 +398,12 @@ export const SessionPanel = memo(function SessionPanel({ id, title, assignment, 
     }
     if (info?.capabilities?.set_mode) {
       const disabled = !connected || busy
-      const choices = [...new Set([...(current ? [current] : []), ...(modelChoices.current[k] ?? [])])]
-      return <Picker key={k} label={settingsLabels[k]} value={current ?? ''} disabled={disabled}
-        options={[...choices.map(value => ({ value, label: value })), { value: '__custom__', label: `输入${settingsLabels[k]}…` }]}
-        change={value => {
-          if (value === '__custom__') { setEditSetting(k); setValue('') }
-          else void persistSetting(k, value)
-        }} />
+      const choices = [...new Set([...(current ? [current] : []),'read-only','workspace-write','full-access'])]
+      return <span key={k} className="row wrap" title="仅影响当前会话">
+        <Picker label={settingsLabels[k]} value={current ?? ''} disabled={disabled}
+          options={choices.map(value => ({value, label: value+' · 仅当前会话'}))}
+          change={value => void persistSetting(k, value)}/>
+      </span>
     }
     return current && <span key={k} className="badge muted mono" title={settingsLabels[k]}>{current}</span>
   }
@@ -515,21 +508,15 @@ export const SessionPanel = memo(function SessionPanel({ id, title, assignment, 
       </div>
     </form>
     </div>
-    {(editSetting || renaming) && <Modal title={renaming ? '重命名对话' : `修改${settingsLabels[editSetting!]}`} close={() => { setEditSetting(undefined); setRenaming(false) }}>
+    {renaming && <Modal title="重命名对话" close={() => setRenaming(false)}>
       <form className="stack" onSubmit={async event => {
         event.preventDefault()
         if (!value.trim() || !connected || busy) return
-        if (editSetting) await persistSetting(editSetting, value)
-        else {
-          setBusy(true)
-          try { if (await control('sessions/rename', { title: value.trim() })) setRenaming(false) } finally { setBusy(false) }
-        }
+        setBusy(true)
+        try { if (await control('sessions/rename', { title: value.trim() })) setRenaming(false) } finally { setBusy(false) }
       }}>
-        <label>{renaming ? '对话名称' : settingsLabels[editSetting!]}<input value={value} list={editSetting ? `settings-${id}` : undefined} onChange={event => setValue(event.target.value)} required autoFocus /></label>
-        {editSetting && <><small>仅对当前会话生效，从下一轮开始使用。</small>
-          <datalist id={`settings-${id}`}>{[...(modelChoices.current[editSetting] ?? [])].map(item =>
-            <option key={item} value={item} />)}</datalist></>}
-        <div className="row actions"><Button type="submit" variant="primary" disabled={!value.trim() || !connected || busy || (!!editSetting && editSetting !== 'mode' && info?.turn !== 'idle')}>保存</Button></div>
+        <label>对话名称<input value={value} onChange={event => setValue(event.target.value)} required autoFocus /></label>
+        <div className="row actions"><Button type="submit" variant="primary" disabled={!value.trim() || !connected || busy}>保存</Button></div>
       </form>
     </Modal>}
   </section>
@@ -560,9 +547,9 @@ export function Agents({ tree, selected, select, actions, sidebar, divider, tool
       {names.map(name => {
         const base = latest.get(name)
         const info = base && (views[base.id]?.info ?? base)
-        const attention = tree.attention.filter(item => !item.resolution && item.session === info?.id).length
+        const attention = tree.attention.filter(item => !item.resolution && ['permission','question'].includes(item.kind) && item.session === info?.id).length
         return <Button key={name} variant="ghost" aria-current={chosen?.member === name || selected === name} onClick={() => select(info?.id ?? name)}>
-          <span className={`agent-dot ${info?.turn === 'running' ? 'live' : ''}`} />
+          <span className={`agent-dot ${attention ? 'waiting' : info?.turn === 'running' ? 'live' : ''}`} />
           <span className="ellipsis">{name}</span>
           <small className="right">{attention ? `${attention} 待处理` : info?.status === 'dormant' ? '休眠' : info?.status === 'closed' ? '已关闭' : info ? info.turn === 'idle' ? '空闲' : info.turn === 'running' ? '执行中' : '等待应答' : '待启动'}</small>
         </Button>
@@ -573,6 +560,7 @@ export function Agents({ tree, selected, select, actions, sidebar, divider, tool
       <div className="row wrap workspace-chat-tools">{tools}</div>
       <div className={`workspace-chats ${selected ? 'focused' : ''}`} ref={conversations}
         onScroll={e => { if (e.currentTarget.clientHeight) remember(e.currentTarget.scrollTop) }}>
+        <Mailbox task={task.id} deliveries={tree.deliveries.filter(d => (d.state === 'uncertain' || d.retry_allowed) && !sessions.some(s => s.id === d.session_id && s.status !== 'closed'))}/>
         {names.map(name => {
           const active = latest.get(name)
           const info = chosen?.member === name ? chosen : active
@@ -582,7 +570,7 @@ export function Agents({ tree, selected, select, actions, sidebar, divider, tool
           return <div hidden={!show} key={name} className="workspace-chat">
             {info ? <>
               {history.length > 1 && !!selected && <Picker label={`${name} 会话历史`} value={info.id}
-                options={history.map(s => ({ value: s.id, label: `${s.id} · ${s.id === active?.id ? '当前会话' : '历史'}` }))} change={select} />}
+                options={history.map(s => ({ value: s.id, label: s.id === active?.id ? '当前会话' : '历史 · ' + new Date(s.updated_at).toLocaleString() }))} change={select} />}
               <SessionPanel key={info.id} id={info.id} title={name} assignment={assignments.find(a => a.id === info.assignment)}
                 task={task} metadata={info} actions={actions} expanded={!!selected} collapsed={collapsed}
                 toggle={selected ? undefined : () => setFold(old => ({ ...old, [name]: !collapsed }))}

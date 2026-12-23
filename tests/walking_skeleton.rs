@@ -340,6 +340,35 @@ async fn task_paths_and_worktree_file_access() {
     assert_eq!(tree["task"]["task_dir"], json!(dir));
     assert!(!dir.join("PLAN.md").exists());
 
+    let teams = h.rpc(methods::TEAMS_LIST, json!({})).await.unwrap();
+    let repo = h
+        .services
+        .orchestrator
+        .dirs
+        .team_repo(&"demo".into())
+        .canonicalize()
+        .unwrap();
+    assert_eq!(teams[0]["repo"]["path"], json!(repo));
+    assert_eq!(teams[0]["roots"][0]["max_access"], "write");
+    std::fs::write(repo.join("sample.txt"), "业务代码").unwrap();
+    let listing = h
+        .rpc(methods::WORKSPACE_BROWSE, json!({"path":repo}))
+        .await
+        .unwrap();
+    assert!(
+        listing["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["name"] == "sample.txt")
+    );
+    assert_eq!(
+        h.rpc(methods::FILES_READ, json!({"path":repo.join("sample.txt")}))
+            .await
+            .unwrap()["content"],
+        "业务代码"
+    );
+    std::os::unix::fs::symlink("../meta", repo.join("meta-link")).unwrap();
     let worktree = dir.join("worktrees/dev");
     std::fs::create_dir(&worktree).unwrap();
     std::fs::write(worktree.join("a"), "班子").unwrap();
@@ -362,6 +391,7 @@ async fn task_paths_and_worktree_file_access() {
         "班子"
     );
     for (method, path) in [
+        (methods::WORKSPACE_BROWSE, repo.join("meta-link")),
         (methods::WORKSPACE_BROWSE, worktree.join("link")),
         (methods::FILES_READ, worktree.join("link/private")),
     ] {

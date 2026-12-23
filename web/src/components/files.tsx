@@ -1,13 +1,13 @@
 import { ArrowLeft, ChevronRight, Copy, Eye, File, FileCode2, Folder, FolderOpen, Link2, RefreshCw } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { RpcError } from '../protocol/connection'
-import type { Directory, FilePage, Root } from '../protocol/types'
+import type { Directory, FilePage } from '../protocol/types'
+import type { WorkspaceRoot } from '../protocol/workspace'
 import { readRemote, useData } from '../store'
 import { basename, RichText, SourceCode } from './content'
 import { Blank, Button, bytes, copy, explain, IconButton, Picker, Problem } from './ui'
 
 interface Selection { path: string; size?: number }
-export type WorkspaceRoot = Root & { branch?: string }
 const binaryExtension = /\.(?:avif|bmp|gif|ico|jpe?g|png|svg|webp|pdf|mp[34]|mov|wasm|zip|gz|zst|exe|woff2?|sqlite)$/i
 
 function useDirectory(path: string, revision: number) {
@@ -24,6 +24,10 @@ function useDirectory(path: string, revision: number) {
     return () => control.abort()
   }, [path, revision, phase])
   return state
+}
+
+function revealSelection(node: HTMLButtonElement | null) {
+  node?.scrollIntoView({ block: 'nearest' })
 }
 
 function DirectoryTree({ path, revision, hidden, current, select, nested = false, navigate }: {
@@ -59,11 +63,12 @@ function DirectoryTree({ path, revision, hidden, current, select, nested = false
     {!data && !error && <div className="muted small">正在读取目录…</div>}
     {data && entries.length === 0 && <div className="muted small">没有可显示的条目。</div>}
     {entries.map(entry => {
-      const expanded = open[entry.path]
+      const expanded = open[entry.path] ?? current?.startsWith(entry.path + '/')
       const directory = entry.directory || links[entry.path]
       return <div key={entry.path}>
         <div className="directory-row"><button type="button" className="file-entry" disabled={entry.symlink && !ready}
           aria-expanded={entry.directory ? !!expanded : undefined}
+          ref={current === entry.path ? revealSelection : undefined}
           aria-current={current === entry.path ? 'true' : undefined}
           onClick={() => entry.directory ? setOpen(prev => ({ ...prev, [entry.path]: !expanded }))
             : entry.symlink ? void openLink(entry) : select(entry)}>
@@ -88,7 +93,8 @@ export function FileReader({ file, revision = 0, openFile }: {
   const [page, setPage] = useState<FilePage>()
   const [content, setContent] = useState('')
   const [error, setError] = useState<string>()
-  const [binary, setBinary] = useState(binaryExtension.test(file.path))
+  const [binary, setBinary] = useState(false)
+  const [size, setSize] = useState(file.size)
   const [wrap, setWrap] = useState(false)
   const markdown = /\.(md|markdown)$/i.test(file.path)
   const [preview, setPreview] = useState(markdown)
@@ -101,15 +107,16 @@ export function FileReader({ file, revision = 0, openFile }: {
 
   useEffect(() => {
     const key = JSON.stringify([file.path, revision, refresh])
-    if (!ready || binaryExtension.test(file.path) || loaded.current === key) return
+    if (!ready || loaded.current === key) return
     const control = new AbortController()
-    void readRemote<FilePage>('files/read', { path: file.path }, control.signal).then(result => {
+    void readRemote<FilePage>('files/read', { path: file.path, limit: binaryExtension.test(file.path) ? 4 : undefined }, control.signal).then(result => {
       if (control.signal.aborted) return
       loaded.current = key
       setDirectory(false)
       setPage(result)
       setContent(result.content)
-      setBinary(false)
+      setBinary(binaryExtension.test(file.path))
+      setSize(result.size)
       setError(undefined)
     }, reason => {
       if (control.signal.aborted) return
@@ -118,13 +125,19 @@ export function FileReader({ file, revision = 0, openFile }: {
         setError(undefined)
         loaded.current = key
       } else if (reason instanceof RpcError && reason.code === -32602 && reason.message.includes('UTF-8')) {
+        setPage(undefined)
         setBinary(true)
+        if (file.size === undefined || refresh || revision) {
+          void readRemote<Directory>('workspace/browse', { path: base }, control.signal).then(data => {
+            if (!control.signal.aborted) setSize(data.entries.find(entry => entry.name === basename(file.path))?.size)
+          }).catch(() => { /* 父目录可能不在允许范围内，此时仅显示路径。 */ })
+        }
         setError(undefined)
         loaded.current = key
       } else setError(explain(reason))
     })
     return () => control.abort()
-  }, [file.path, revision, refresh, ready, openFile])
+  }, [file.path, file.size, base, revision, refresh, ready, openFile])
 
   async function loadMore() {
     if (!page?.truncated || busy) return
@@ -149,22 +162,22 @@ export function FileReader({ file, revision = 0, openFile }: {
       <span className="row min-zero"><FileCode2 size={17} /><strong className="mono ellipsis" title={file.path}>{basename(file.path)}</strong></span>
       <div className="row wrap">
         {page && markdown && <Button aria-pressed={preview} onClick={() => setPreview(!preview)}>{preview ? '源码' : '预览'}</Button>}
-        {page && (!markdown || !preview) && <Button aria-pressed={wrap} onClick={() => setWrap(!wrap)}>软换行</Button>}
-        <IconButton label="复制完整路径" onClick={() => copy(file.path)}><Copy size={15} /></IconButton>
-        {!binary && <IconButton label="刷新文件" disabled={!ready || busy} onClick={() => setRefresh(current => current + 1)}><RefreshCw size={15} /></IconButton>}
+        {page && !binary && (!markdown || !preview) && <Button aria-pressed={wrap} onClick={() => setWrap(!wrap)}>软换行</Button>}
+        <IconButton label="复制文件路径" onClick={() => copy(file.path)}><Copy size={15} /></IconButton>
+        <IconButton label="刷新文件" disabled={!ready || busy} onClick={() => setRefresh(current => current + 1)}><RefreshCw size={15} /></IconButton>
       </div>
     </div>
     <div className="reader-body">
       <Problem message={error} />
-      {binary ? <Blank><File size={24} /><strong>非文本文件暂不支持在线预览</strong>
-        <code>{file.path}</code>{file.size !== undefined && <span>{bytes(file.size)}</span>}
-        <Button onClick={() => copy(file.path)}>复制完整路径</Button>
+      {error && !page ? <code>{file.path}</code> : binary ? <Blank><File size={24} /><strong>非文本文件暂不支持在线预览</strong>
+        <code>{file.path}</code>{size !== undefined && <span>{bytes(size)}</span>}
+        <Button onClick={() => copy(file.path)}>复制文件路径</Button>
       </Blank> : page ? <>
         {preview ? <RichText text={content} cwd={base} open={openFile} /> : <SourceCode text={content} path={file.path} wrap={wrap} />}
         <div className="reader-foot row spread wrap">
           <span className="muted small">{page.truncated ? `已显示 ${bytes(page.next_offset)} / 共 ${bytes(page.size)}` : bytes(page.size)}</span>
           <div className="row wrap">
-            <Button onClick={() => copy(content)}>复制{page.truncated ? '已加载内容' : '内容'}</Button>
+            <Button onClick={() => copy(content)}>{page.truncated ? '复制已加载内容' : '复制文件内容'}</Button>
             {page.truncated && <Button variant="primary" disabled={!ready || busy} onClick={() => void loadMore()}>加载下一段</Button>}
           </div>
         </div>
@@ -173,16 +186,16 @@ export function FileReader({ file, revision = 0, openFile }: {
   </div>
 }
 
-export function WorkspaceFiles({ roots, openFile, divider, tools }: { roots: WorkspaceRoot[]; openFile: (path: string) => void; divider?: React.ReactNode; tools?: React.ReactNode | ((root: WorkspaceRoot) => React.ReactNode) }) {
-  const [rootPath, setRootPath] = useState(roots[0]?.path ?? '')
+export function WorkspaceFiles({ roots, openFile, divider, tools, initial }: { initial?: {root: WorkspaceRoot; path?: string}; roots: WorkspaceRoot[]; openFile: (path: string) => void; divider?: React.ReactNode; tools?: React.ReactNode | ((root: WorkspaceRoot) => React.ReactNode) }) {
+  const [rootPath, setRootPath] = useState(initial?.root.path ?? roots[0]?.path ?? '')
   const root = roots.find(item => item.path === rootPath) ?? roots[0]
   const [folder, setFolder] = useState<string>()
-  const [file, setFile] = useState<Selection>()
-  const [reading, setReading] = useState(false)
-  const [hidden, setHidden] = useState(false)
+  const [file, setFile] = useState<Selection | undefined>(initial?.path ? {path:initial.path} : undefined)
+  const [reading, setReading] = useState(!!initial?.path)
+  const [hidden, setHidden] = useState(!!initial?.path?.includes('/.'))
   const [revision, setRevision] = useState(0)
   const ready = useData(s => s.connection.phase === 'ready')
-  if (!root) return <Blank>此项目组尚未登记工作区路径。</Blank>
+  if (!root) return <Blank>请在配置中修复项目组的受管仓库设置，再重载配置。</Blank>
   const path = folder ?? root.path
   const fromRoot = path.startsWith(root.path + '/') ? path.slice(root.path.length).split('/').filter(Boolean) : []
   const select = (item: Selection) => { setFile(item); setReading(true) }
@@ -190,7 +203,7 @@ export function WorkspaceFiles({ roots, openFile, divider, tools }: { roots: Wor
   return <div className={`card workspace ${divider ? "split-files" : ""} ${reading ? 'reading' : ''}`}>
     <div className="workspace-toolbar row wrap">
       <Picker label="切换根目录" value={root.path} options={roots.map(item => ({
-        value: item.path, label: item.branch ? `${item.name} · ${item.branch}（只读）` : item.name,
+        value: item.path, label: item.name,
       }))} change={value => { setRootPath(value); setFolder(undefined); setFile(undefined); setReading(false) }} />
       <div className="breadcrumbs row" aria-label="目录面包屑">
         <button onClick={() => setFolder(undefined)} type="button">{basename(root.path)}</button>

@@ -1,20 +1,32 @@
-import { useEffect, useState } from 'react'
-import { Blank, Button, Modal, Status, statusLabel } from '../components/ui'
+import { useState } from 'react'
+import { Blank, Button, Status, statusLabel } from '../components/ui'
 import type { TaskTree, Team } from '../protocol/types'
 import { useData } from '../store'
-import { segments, type Row, type Segment } from '../protocol/task-desk'
+import { columns, columnOf, type Row } from '../protocol/task-desk'
 
 export function Parties({ row }: { row: Row }) {
-  return (
-    <>
-      <span className="party" title={row.origin} aria-label={'来源 ' + row.origin}>
-        {row.origin}
-      </span>
-      <span className={'party ' + (row.member ? 'executor' : 'unassigned')} title={row.member ?? '待选择'}>
-        {row.member ?? '待选择'}
-      </span>
-    </>
-  )
+  return <span className="flow">来源 {row.origin} → 执行者 <span className={row.member ? 'executor' : 'warning'}>{row.member ?? '待选择'}</span></span>
+}
+
+export function Times({ row, full = false }: { row: Row; full?: boolean }) {
+  const dates = [row.start, row.end].map(t => t ? new Date(t) : null)
+  const crossDay = dates[0]?.toDateString() !== (dates[1] ?? new Date()).toDateString()
+  function format(date: Date | null) {
+    if (!date) return '—'
+    if (full) return date.toLocaleString()
+    const pad = (n: number) => String(n).padStart(2, '0')
+    return (crossDay ? pad(date.getMonth()+1)+'-'+pad(date.getDate())+' ' : '') + pad(date.getHours())+':'+pad(date.getMinutes())
+  }
+  return <small className="muted">开始 {format(dates[0])} · {row.state === 'done' ? '完成' : '结束'} {format(dates[1])}</small>
+}
+
+export function CardTitle({ row, select }: { row: Row; select: (id: string) => void }) {
+  const [expanded, expand] = useState(false)
+  return <>
+    <button className="desk-title" aria-label={row.summary + " " + statusLabel(row.state)} onClick={() => select(row.id)}>{row.summary}</button>
+    {row.brief !== row.summary && <button className="brief-toggle muted" aria-expanded={expanded} onClick={() => expand(!expanded)}>{expanded ? '收起' : '展开完整说明'}</button>}
+    {expanded && <p className="full-brief">{row.brief}</p>}
+  </>
 }
 
 export function AgentOverview({ tree, team, open }: { tree: TaskTree; team?: Team; open: (id: string) => void }) {
@@ -100,157 +112,45 @@ export function AgentOverview({ tree, team, open }: { tree: TaskTree; team?: Tea
   )
 }
 
-const order = [
-  'running',
-  'approval',
-  'blocked',
-  'waiting',
-  'unreported',
-  'preparing',
-  'paused',
-  'queued',
-  'awaiting_dispatch',
-  'declined',
-  'failed',
-  'interrupted',
-  'cancelled',
-  'done',
-]
-type Cards = { tree: TaskTree; rows: Row[]; select: (id: string) => void }
-export function CardOverview({ tree, rows, select }: Cards) {
-  const [chart, setChart] = useState(false)
-  const [chosen, choose] = useState('')
-  const [expanded, expand] = useState<Record<string, boolean>>({})
-  const states = [...new Set(rows.map((r) => r.state))].sort((a, b) => order.indexOf(a) - order.indexOf(b))
-  const current = states.includes(chosen) ? chosen : states[0]
-  return (
-    <section className="stack desk-overview">
-      <div className="row spread wrap">
-        <h2>
-          任务状态 <small className="muted">{rows.length}</small>
-        </h2>
-        <div className="row desk-filters">
-          {['纵排', '甘特图'].map((label, i) => (
-            <button key={label} aria-pressed={chart === !!i} onClick={() => setChart(!!i)}>
-              {label}
-            </button>
-          ))}
-        </div>
-      </div>
-      {!rows.length ? (
-        <Blank>暂无任务卡</Blank>
-      ) : chart ? (
-        <Gantt tree={tree} rows={rows} select={select} />
-      ) : (
-        <>
-          <div className="row wrap desk-filters compact-states">
-            {states.map((state) => (
-              <button key={state} aria-pressed={current === state} onClick={() => choose(state)}>
-                {statusLabel(state)} {rows.filter((r) => r.state === state).length}
-              </button>
-            ))}
-          </div>
-          <div className="desk-columns">
-            {states.map((state) => {
-              const group = rows
-                .filter((r) => r.state === state)
-                .sort((a, b) => (b.changed ?? '').localeCompare(a.changed ?? ''))
-              return (
-                <div key={state} className="stack desk-column" data-selected={current === state}>
-                  <div className="row spread">
-                    <Status state={state} />
-                    <span className="count">{group.length}</span>
-                  </div>
-                  {group.slice(0, expanded[state] ? undefined : 4).map((row) => (
-                    <button
-                      className="card desk-tile"
-                      key={row.id}
-                      title={row.brief}
-                      onClick={() => select(row.id)}
-                    >
-                      <strong>{row.summary}</strong>
-                      <span className="row">
-                        <Parties row={row} />
-                      </span>
-                    </button>
-                  ))}
-                  {group.length > 4 && (
-                    <Button variant="ghost" onClick={() => expand({ ...expanded, [state]: !expanded[state] })}>
-                      {expanded[state] ? '收起' : '另 ' + (group.length - 4) + ' 张'}
-                    </Button>
-                  )}
-                </div>
-              )
-            })}
-          </div>
-        </>
-      )}
-    </section>
-  )
-}
-
-function Gantt({ tree, rows, select }: Cards) {
-  const [now, setNow] = useState(Date.now)
-  const [detail, show] = useState<{ title: string; segment: Segment }>()
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 1000)
-    return () => clearInterval(timer)
-  }, [])
-  const data = rows
-    .map((row) => ({ row, parts: segments(tree, row, now) }))
-    .sort((a, b) => (a.parts[0]?.start ?? Infinity) - (b.parts[0]?.start ?? Infinity))
-  const start = Math.min(now, ...data.map((d) => d.parts[0]?.start ?? now))
-  const span = Math.max(1, now - start)
-  const time = (t: number) => new Date(t).toLocaleTimeString()
-  return (
-    <div className="gantt card">
-      <div className="gantt-row muted">
-        <small>任务 · 来源 / 执行者</small>
-        <div className="row spread">
-          <small>{time(start)}</small>
-          <small>现在 {time(now)}</small>
-        </div>
-      </div>
-      {data.map(({ row, parts }) => (
-        <div className="gantt-row" key={row.id}>
-          <button className="desk-title stack" onClick={() => select(row.id)}>
-            <strong>{row.summary}</strong>
-            <span className="row">
-              <Parties row={row} />
-              <Status state={row.state} />
-            </span>
-          </button>
-          <div className="gantt-track">
-            {!parts.length && <small className="muted">暂无时间记录</small>}
-            {parts.map((segment, i) => {
-              const label = statusLabel(segment.state) + ' ' + time(segment.start) + ' – ' + time(segment.end)
-              return (
-                <button
-                  key={i}
-                  aria-label={label}
-                  title={label}
-                  data-state={segment.state}
-                  data-done={row.state === 'done'}
-                  onClick={() => show({ title: row.summary, segment })}
-                  style={{
-                    left: ((segment.start - start) / span) * 100 + '%',
-                    width: ((segment.end - segment.start) / span) * 100 + '%',
-                  }}
-                />
-              )
-            })}
-          </div>
-        </div>
-      ))}
-      {detail && (
-        <Modal title={detail.title} close={() => show(undefined)}>
-          <Status state={detail.segment.state} />
-          <p>
-            {new Date(detail.segment.start).toLocaleString()} – {new Date(detail.segment.end).toLocaleString()}
-          </p>
-          <p>耗时 {((detail.segment.end - detail.segment.start) / 1000).toFixed(1)} 秒</p>
-        </Modal>
-      )}
+export function CardOverview({ rows, select, approvals }: {
+  rows: Row[]; select: (id: string) => void; approvals: (assignment?: string) => void
+}) {
+  const [chosen, choose] = useState(() => Math.max(0, columns.findIndex((_, i) =>
+    rows.some(row => columnOf(row.state) === i))))
+  const [expanded, expand] = useState<Record<number, boolean>>({})
+  const groups = columns.map(({title, states}, index) => ({
+    title, cards: rows.filter(r => columnOf(r.state) === index)
+      .sort((a,b) => states.indexOf(a.state) - states.indexOf(b.state) || (b.changed ?? '').localeCompare(a.changed ?? ''))
+  }))
+  const unknown = rows.filter(row => columnOf(row.state) < 0)
+  return <section className="stack desk-overview">
+    <h2>任务进度 · {rows.length}</h2>
+    {!!unknown.length && <div className="notice warning">待核对 {unknown.length}
+      {unknown.map(r => <Button key={r.id} onClick={() => select(r.id)}>{r.summary} · {r.state}</Button>)}</div>}
+    <div className="row wrap desk-filters compact-states">
+      {groups.map(({title,cards}, i) => <button key={title} aria-pressed={chosen === i} onClick={() => choose(i)}>{title} {cards.length}</button>)}
     </div>
-  )
+    <div className="desk-columns">
+      {groups.map(({title,cards}, i) => <section key={title} className="stack desk-column" data-selected={chosen === i}>
+        <h3 className="row wrap">{title} <span className="count">{cards.length}</span>
+          {i === 2 && columns[2].states.slice(1).map(state => {
+            const count = cards.filter(r => r.state === state).length
+            return count ? <small key={state} className="danger">{statusLabel(state)} {count}</small> : null
+          })}
+        </h3>
+        {!cards.length && <Blank>暂无任务卡</Blank>}
+        {cards.slice(0, expanded[i] ? undefined : 4).map(row => <article className="card desk-tile" key={row.id}>
+          <CardTitle row={row} select={select}/>
+          <Parties row={row}/>
+          <div className="row wrap">{i === 2 && row.state !== 'done' && <span className="danger">⚠</span>}<Status state={row.state}/><Times row={row}/></div>
+          {row.reason && <small>{row.reason}</small>}
+          {i === 0 && (row.assignment || row.request) && <small>等待自 {new Date((row.assignment ?? row.request)!.created_at).toLocaleString()}</small>}
+          <div className="row spread wrap"><small>产物 {(row.assignment?.report ?? row.request?.report)?.artifacts?.length ?? 0} 份</small>
+            {row.state === 'approval' ? <Button onClick={() => approvals(row.assignment?.id)}>处理审批</Button>
+              : <Button variant="ghost" onClick={() => select(row.id)}>查看详情</Button>}</div>
+        </article>)}
+        {cards.length > 4 && <Button onClick={() => expand({...expanded,[i]:!expanded[i]})}>{expanded[i] ? '收起' : '另 ' + (cards.length-4) + ' 张'}</Button>}
+      </section>)}
+    </div>
+  </section>
 }

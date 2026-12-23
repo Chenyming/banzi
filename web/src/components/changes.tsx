@@ -16,9 +16,10 @@ function DiffLineView({ line, path, compact, pick }: { line?: DiffLine; path: st
     {compact !== 'new' && <span className="line-number">{line.before ?? ''}</span>}
     {compact !== 'old' && <span className="line-number">{line.after ?? ''}</span>}
     <span className="diff-marker" aria-hidden>{line.kind === 'add' ? '+' : line.kind === 'remove' ? '-' : ''}</span>
-    {canComment ? <button type="button" className="diff-code" title={`批注${label}`} aria-label={`批注${label} ${line.text}`} onClick={() => pick(line)}>
-      <InlineCode text={line.text} path={path} /><MessageSquare className="diff-comment" size={13} />
-    </button> : <div className="diff-code"><InlineCode text={line.text} path={path} /></div>}
+    {canComment && <button type="button" className="comment-trigger" title={`批注${label}`} aria-label={`批注${label} ${line.text}`} onClick={() => pick(line)}>
+      <MessageSquare size={14} />
+    </button>}
+    <div className="diff-code"><InlineCode text={line.text} path={path} /></div>
   </div>
 }
 
@@ -276,8 +277,8 @@ export function Changes({ tree, initialAssignment }: { tree: TaskTree; initialAs
           <span className="mono muted">{selected?.branch ?? selected?.id}</span>
           <div className="row diff-view-actions">
             {selected?.branch && <Button disabled={!ready} onClick={() => setCommit(true)}>查看改动并提交</Button>}
-            <div className="segmented"><Button variant="ghost" aria-pressed={!split} onClick={() => setSplit(false)}>Unified</Button>
-              <Button variant="ghost" aria-pressed={split} onClick={() => setSplit(true)}>Split</Button></div>
+            <div className="segmented diff-toggle"><Button variant="ghost" aria-pressed={!split} onClick={() => setSplit(false)}>统一视图</Button>
+              <Button variant="ghost" aria-pressed={split} onClick={() => setSplit(true)}>双栏对比</Button></div>
             <IconButton label="刷新改动" disabled={!ready} onClick={() => setVersion(value => value + 1)}><RefreshCw size={15} /></IconButton>
           </div>
         </div>

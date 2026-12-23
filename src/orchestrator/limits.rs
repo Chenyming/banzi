@@ -27,24 +27,6 @@ pub fn effective_turn_limit(task: u32, card: Option<u32>) -> u32 {
     card.map_or(task, |value| value.min(task))
 }
 
-impl super::Orchestrator {
-    pub(super) fn notify_card_limit(&self, id: &crate::ids::TaskId) {
-        // 通知失败不能让已持久化的卡片被调用方误判为未受理。
-        if let Ok(task) = self.task_info(id)
-            && task.card_count == task.max_cards
-            && let Err(e) = self.task_attention(
-                &task,
-                crate::router::attention::AttentionKind::TaskWaiting,
-                "任务卡已达上限，可在任务设置中调整。已受理的卡片继续执行。",
-                serde_json::json!({"max_cards":task.max_cards}),
-                &[("ack", "已读")],
-            )
-        {
-            tracing::warn!(%e,"任务上限通知失败");
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

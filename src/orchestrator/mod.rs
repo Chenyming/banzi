@@ -491,7 +491,7 @@ impl Orchestrator {
         self.ask_me_flow(_caller, _params).await
     }
 
-    /// 只给 superagent。首版:写 `AccessRequested` 事件、新建 `AccessRequest` 待处理项,
+    /// 只给 superagent。仅记录 `AccessRequested` 事件，
     /// 返回固定文字“需要我在配置中登记并热加载”(方向第 6 节第 4 条)。
     pub async fn request_access(
         &self,

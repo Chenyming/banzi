@@ -32,11 +32,12 @@ import {
 } from './model'
 import type { BatchChangeFn, ChangeFn, ModelCacheEntry, PathPart } from './model'
 
-export type GlobalTab = 'basic' | 'engines' | 'agents' | 'services' | 'limits'
+import type { GlobalTab, CuratorGroup } from './model'
+import { CuratorPicker } from '../components/curator'
 
 const INJECT_OPTIONS = [
-  { value: 'index', label: 'index · 注入索引正文' },
-  { value: 'search_only', label: 'search_only · 仅列简介按需检索' },
+  { value: 'index', label: '注入索引正文' },
+  { value: 'search_only', label: '仅列简介按需检索' },
 ]
 
 function AgentOptionsEditor({
@@ -88,7 +89,7 @@ function AgentOptionsEditor({
           <h3>Pi 适配器选项</h3>
           <div className="form-grid">
             <TextField
-              label="凭据与模型目录 · auth_home"
+              label="凭据与模型目录"
               value={typeof options.auth_home === 'string' ? options.auth_home : undefined}
               monospace
               placeholder="默认 PI_CODING_AGENT_DIR 或 ~/.pi/agent"
@@ -96,21 +97,21 @@ function AgentOptionsEditor({
             />
             <div className="stack">
               <ToggleField
-                label="上下文自动压缩 · auto_compaction"
+                label="上下文自动压缩"
                 checked={typeof options.auto_compaction === 'boolean' ? options.auto_compaction : true}
                 explicit={Object.hasOwn(options, 'auto_compaction')}
                 onChange={(v) => onChange([...prefix, 'auto_compaction'], v, tomlLiteral(v))}
                 onReset={() => onChange([...prefix, 'auto_compaction'], undefined, null)}
               />
               <ToggleField
-                label="模型请求自动重试 · auto_retry"
+                label="模型请求自动重试"
                 checked={typeof options.auto_retry === 'boolean' ? options.auto_retry : false}
                 explicit={Object.hasOwn(options, 'auto_retry')}
                 onChange={(v) => onChange([...prefix, 'auto_retry'], v, tomlLiteral(v))}
                 onReset={() => onChange([...prefix, 'auto_retry'], undefined, null)}
               />
               <ToggleField
-                label="禁用目录上下文文件 · no_context_files"
+                label="禁用目录上下文文件"
                 checked={typeof options.no_context_files === 'boolean' ? options.no_context_files : false}
                 explicit={Object.hasOwn(options, 'no_context_files')}
                 onChange={(v) => onChange([...prefix, 'no_context_files'], v, tomlLiteral(v))}
@@ -119,7 +120,7 @@ function AgentOptionsEditor({
             </div>
           </div>
           <StringListField
-            label="启用的内置工具集 · builtin_tools"
+            label="启用的内置工具集"
             values={asStringArray(options.builtin_tools)}
             suggestions={PI_BUILTIN_TOOLS}
             allowCustom={false}
@@ -133,7 +134,7 @@ function AgentOptionsEditor({
 
       {(!isPi || extraKeys.length > 0) && (
         <div className="stack sub-card">
-          <h3>{isPi ? '其他扩展选项 · options' : '适配器专属选项 · options'}</h3>
+          <h3>{isPi ? '其他扩展选项' : '适配器专属选项'}</h3>
           {extraKeys.map((key) => (
             <div key={key} className="stack">
               <div className="row spread">
@@ -251,7 +252,7 @@ function AgentModelField({
     <div className="field">
       <div className="row spread wrap">
         <label htmlFor={inputId}>
-          <span className="field-label">模型 · model</span>
+          <span className="field-label">模型</span>
         </label>
         {canQuery && (
           <Button
@@ -266,7 +267,7 @@ function AgentModelField({
       </div>
       {models.length > 0 && (
         <Picker
-          label="选择模型 · model"
+          label="选择模型"
           value={value ?? MODEL_UNSET}
           options={options}
           change={(next) => onChange(next === MODEL_UNSET ? undefined : next)}
@@ -297,6 +298,7 @@ function AgentModelField({
 }
 
 export function GlobalForm({
+  mounts, configure,
   tab,
   data,
   modelCache,
@@ -304,6 +306,8 @@ export function GlobalForm({
   onChange,
   onBatchChange,
 }: {
+  mounts?: Record<string, CuratorGroup[]>
+  configure: (team: string) => void
   tab: GlobalTab
   data: Record<string, unknown>
   modelCache: Record<string, ModelCacheEntry>
@@ -319,6 +323,8 @@ export function GlobalForm({
   const superagent = asRecord(data.superagent)
   const mcp = asRecord(data.mcp)
   const skills = asRecord(data.skills)
+  const sources = asRecord(data.skill_sources)
+  const sourceNames = Object.keys(sources)
   const auth = asRecord(data.auth)
   const limits = asRecord(data.limits)
   const policies = asRecord(data.policies)
@@ -340,12 +346,12 @@ export function GlobalForm({
     return (
       <div className="stack">
         <SectionCard
-          title="网关 · [gateway]"
+          title="网关"
           subtitle="仅绑定本机回环地址，对外访问经反向代理或 VPN/frp 转发。"
         >
           <div className="form-grid-3">
             <TextField
-              label="监听地址 · listen"
+              label="监听地址"
               value={typeof gateway.listen === 'string' ? gateway.listen : undefined}
               monospace
               placeholder="默认 127.0.0.1:8765"
@@ -353,7 +359,7 @@ export function GlobalForm({
               onChange={(v) => onChange(['gateway', 'listen'], v, v === undefined ? null : tomlLiteral(v))}
             />
             <TextField
-              label="本机套接字 · socket"
+              label="本机套接字"
               value={typeof gateway.socket === 'string' ? gateway.socket : undefined}
               monospace
               placeholder="默认 ~/.local/state/banzi/control.sock"
@@ -361,7 +367,7 @@ export function GlobalForm({
               onChange={(v) => onChange(['gateway', 'socket'], v, v === undefined ? null : tomlLiteral(v))}
             />
             <TextField
-              label="对外地址 · public_url"
+              label="对外地址"
               value={typeof gateway.public_url === 'string' ? gateway.public_url : undefined}
               monospace
               placeholder="例如 wss://banzi.example.com/ws"
@@ -372,63 +378,46 @@ export function GlobalForm({
         </SectionCard>
 
         <SectionCard
-          title="凭据目录与技能库 · [auth] / [skills]"
-          subtitle="配置外部引擎凭据来源及本地/skit 技能路径。"
+          title="凭据目录"
+          subtitle="配置外部引擎的凭据目录。"
         >
           <div className="form-grid">
             <TextField
-              label="Codex 凭据目录 · auth.codex_home"
+              label="Codex 凭据目录"
               value={typeof auth.codex_home === 'string' ? auth.codex_home : undefined}
               monospace
               placeholder="默认 ~/.codex"
               onChange={(v) => onChange(['auth', 'codex_home'], v, v === undefined ? null : tomlLiteral(v))}
             />
             <TextField
-              label="Claude 凭据目录 · auth.claude_home"
+              label="Claude 凭据目录"
               value={typeof auth.claude_home === 'string' ? auth.claude_home : undefined}
               monospace
               placeholder="默认 ~/.claude"
               onChange={(v) => onChange(['auth', 'claude_home'], v, v === undefined ? null : tomlLiteral(v))}
             />
           </div>
-          <div className="form-grid-3">
-            <TextField
-              label="skit 可执行文件 · skills.skit"
-              value={typeof skills.skit === 'string' ? skills.skit : undefined}
-              monospace
-              placeholder="默认 skit"
-              onChange={(v) => onChange(['skills', 'skit'], v, v === undefined ? null : tomlLiteral(v))}
-            />
-            <TextField
-              label="技能缓存目录 · skills.cache"
-              value={typeof skills.cache === 'string' ? skills.cache : undefined}
-              monospace
-              placeholder="默认 ~/.cache/skit"
-              onChange={(v) => onChange(['skills', 'cache'], v, v === undefined ? null : tomlLiteral(v))}
-            />
-          </div>
         </SectionCard>
 
         <SectionCard
-          title="通知、记录与恢复 · [notify] / [records] / [recovery]"
+          title="通知与记录"
         >
           <div className="form-grid-3">
             <TextField
-              label="通知地址 · notify.ntfy_url"
+              label="通知地址"
               value={typeof notify.ntfy_url === 'string' ? notify.ntfy_url : undefined}
               monospace
               placeholder="省略关闭，如 https://ntfy.example.org/banzi"
               onChange={(v) => onChange(['notify', 'ntfy_url'], v, v === undefined ? null : tomlLiteral(v))}
             />
             <NumberField
-              label="原始记录保留天数 · raw_retention_days"
+              label="原始记录保留天数"
               value={typeof records.raw_retention_days === 'number' ? records.raw_retention_days : undefined}
               integer
               min={1}
               placeholder="默认 90"
               onChange={(v, raw) => onChange(['records', 'raw_retention_days'], v, raw)}
             />
-            <p>daemon 重启后所有未完成任务都等待用户确认。旧配置中的 auto_resume 已停用。</p>
           </div>
         </SectionCard>
       </div>
@@ -439,7 +428,8 @@ export function GlobalForm({
     return (
       <div className="stack">
         <SectionCard
-          title="引擎配置 · [engines.<名称>]"
+          title="引擎配置"
+          items={engineNames.map(name => 'engine:' + name)} setCollapsed={setCollapsed}
           subtitle="登记可用的模型引擎适配器，供 Agent 定义引用。"
           badge={<span className="badge muted mono">{engineNames.length} 个引擎</span>}
         >
@@ -487,7 +477,7 @@ export function GlobalForm({
                   <div className="stack config-item-body">
                     <div className="form-grid">
                       <SelectField
-                        label="适配器 · adapter"
+                        label="适配器"
                         value={adapter || undefined}
                         required
                         options={ADAPTER_OPTIONS}
@@ -496,7 +486,7 @@ export function GlobalForm({
                         }
                       />
                       <TextField
-                        label="版本约束 · version"
+                        label="版本约束"
                         value={typeof engine.version === 'string' ? engine.version : undefined}
                         monospace
                         placeholder="可选，如 0.76.0 或 0.156.x"
@@ -508,7 +498,7 @@ export function GlobalForm({
                     </div>
                     <div className="form-grid">
                       <TextField
-                        label="可执行命令 · command"
+                        label="可执行命令"
                         value={typeof engine.command === 'string' ? engine.command : undefined}
                         monospace
                         required={adapter === 'external'}
@@ -529,7 +519,7 @@ export function GlobalForm({
                       />
                       {(adapter === 'fake' || typeof engine.script === 'string') && (
                         <TextField
-                          label="Fake 脚本文件 · script"
+                          label="Fake 脚本文件"
                           value={typeof engine.script === 'string' ? engine.script : undefined}
                           monospace
                           placeholder="相对配置目录，如 scripts/member.json"
@@ -540,7 +530,7 @@ export function GlobalForm({
                       )}
                     </div>
                     <StringListField
-                      label="启动参数 · args"
+                      label="启动参数"
                       values={asStringArray(engine.args)}
                       suggestions={adapter === 'pi' ? ['--no-permissions'] : undefined}
                       placeholder="逐个添加命令行参数"
@@ -571,11 +561,11 @@ export function GlobalForm({
     return (
       <div className="stack">
         <SectionCard
-          title="全局默认带队人 · [superagent]"
-          subtitle="项目组未单独指定 [superagent].agent 时回退使用此处的 Agent 定义。"
+          title="默认带队人"
+          subtitle="项目组未指定带队人时回退使用此处的 Agent 定义。"
         >
           <SelectField
-            label="默认带队人 Agent · superagent.agent"
+            label="默认带队人 Agent"
             value={typeof superagent.agent === 'string' ? superagent.agent : undefined}
             unsetLabel="未设置（由各项目组自行指定）"
             options={agentNames.map((n) => ({ value: n, label: n }))}
@@ -586,7 +576,8 @@ export function GlobalForm({
         </SectionCard>
 
         <SectionCard
-          title="Agent 定义 · [agents.<名称>]"
+          title="Agent 定义"
+          items={agentNames.map(name => 'agent:' + name)} setCollapsed={setCollapsed}
           subtitle="与项目解耦的可复用角色定义。同一定义可供不同项目组成员或带队人引用。"
           badge={<span className="badge muted mono">{agentNames.length} 个定义</span>}
         >
@@ -666,7 +657,7 @@ export function GlobalForm({
                     <div className="form-grid">
                       {engineNames.length > 0 ? (
                         <SelectField
-                          label="引擎 · engine"
+                          label="引擎"
                           value={engineName || undefined}
                           required
                           options={engineNames.map((n) => ({
@@ -681,7 +672,7 @@ export function GlobalForm({
                         />
                       ) : (
                         <TextField
-                          label="引擎 · engine"
+                          label="引擎"
                           value={engineName}
                           required
                           optional={false}
@@ -703,33 +694,26 @@ export function GlobalForm({
                           onChange(['agents', name, 'model'], v, v === undefined ? null : tomlLiteral(v))
                         }
                       />
-                      <TextField
-                        label="权限模式 · mode"
-                        value={typeof agent.mode === 'string' ? agent.mode : undefined}
-                        monospace
-                        suggestions={modeSuggestions}
-                        placeholder="例如 full-access / default / read-only"
-                        help="普通执行成员使用 Codex、agy 或 Pi 时默认全权限。带队人和记忆管理员的限制由系统按岗位执行。"
-                        onChange={(v) =>
-                          onChange(['agents', name, 'mode'], v, v === undefined ? null : tomlLiteral(v))
-                        }
-                      />
-                      <TextField
-                        label="思考强度 · thinking"
-                        value={typeof agent.thinking === 'string' ? agent.thinking : undefined}
-                        monospace
-                        suggestions={levels ?? undefined}
-                        disabled={noThinking && !agent.thinking}
-                        placeholder={noThinking ? '该模型不支持思考强度' : '使用引擎默认值'}
-                        help={noThinking && agent.thinking ? '该模型不支持思考强度，请清空原值。'
-                          : selectedModelInfo && levels == null ? '适配器暂未提供思考强度列表。' : undefined}
-                        onChange={(v) =>
-                          onChange(['agents', name, 'thinking'], v, v === undefined ? null : tomlLiteral(v))
-                        }
-                      />
+                      <SelectField label="权限模式" value={asString(agent.mode) || undefined}
+                        unsetLabel="使用默认（普通成员 full-access）"
+                        options={modeSuggestions.map(value => ({value, label:value}))}
+                        help={!modeSuggestions.length || agent.mode && !modeSuggestions.includes(asString(agent.mode))
+                          ? '适配器候选不完整，已保留当前值。' : '带队人和记忆管理员的限制由系统按岗位执行。'}
+                        onChange={v => onChange(['agents', name, 'mode'], v, v ? tomlLiteral(v) : null)}/>
+                      <SelectField label="思考强度" value={asString(agent.thinking) || undefined}
+                        unsetLabel="使用引擎默认" disabled={noThinking || cacheEntry?.status === 'loading'}
+                        options={(levels ?? ['low','medium','high']).map(value => ({value,label:value}))}
+                        help={cacheEntry?.status === 'loading' ? '正在查询模型…'
+                          : cacheEntry?.status === 'error' ? cacheEntry.error
+                          : noThinking ? '所选模型不支持思考强度'
+                          : levels == null ? '适配器未提供档位列表，以下为常用档位。'
+                          : agent.thinking && !levels.includes(asString(agent.thinking)) ? '当前值不在所选模型档位中，请改选或清空。' : undefined}
+                        onChange={v => onChange(['agents',name,'thinking'], v, v ? tomlLiteral(v) : null)}/>
+                      {noThinking && !!agent.thinking && <Button variant="danger"
+                        onClick={() => onChange(['agents',name,'thinking'], undefined, null)}>清空不支持的思考强度</Button>}
                     </div>
                     <TextareaField
-                      label="职责或用途 · description"
+                      label="职责或用途"
                       value={typeof agent.description === 'string' ? agent.description : undefined}
                       rows={2}
                       placeholder="默认职责说明，项目组成员条目可覆盖"
@@ -739,7 +723,7 @@ export function GlobalForm({
                     />
                     <div className="form-grid">
                       <TextField
-                        label="角色提示词文件 · prompt_file"
+                        label="角色提示词文件"
                         value={typeof agent.prompt_file === 'string' ? agent.prompt_file : undefined}
                         monospace
                         placeholder="相对配置目录，如 prompts/coder.md"
@@ -752,10 +736,10 @@ export function GlobalForm({
                         }
                       />
                       <StringListField
-                        label="外部 MCP 服务 · mcp"
+                        label="外部 MCP 服务"
                         values={asStringArray(agent.mcp)}
                         suggestions={mcpNames}
-                        placeholder="选择或输入已登记的 MCP 名称"
+                        allowCustom={false}
                         onChange={(next, remove) =>
                           onChange(
                             ['agents', name, 'mcp'],
@@ -765,24 +749,12 @@ export function GlobalForm({
                         }
                       />
                     </div>
-                    <StringListField
-                      label="自带技能 · skills"
-                      values={asStringArray(agent.skills)}
-                      placeholder="输入技能名，项目组成员可追加"
-                      onChange={(next, remove) =>
-                        onChange(
-                          ['agents', name, 'skills'],
-                          remove ? undefined : next,
-                          remove ? null : tomlLiteral(next),
-                        )
-                      }
-                    />
                     <details className="detail" open={hasAdvanced}>
-                      <summary>高级设置（工具白/黑名单与适配器选项 options）</summary>
+                      <summary>高级设置</summary>
                       <div className="stack">
                         <div className="form-grid">
                           <StringListField
-                            label="允许的原生工具 · allow_tools"
+                            label="允许的原生工具"
                             values={asStringArray(agent.allow_tools)}
                             placeholder="引擎原生工具名（Codex/agy 要求留空）"
                             onChange={(next, remove) =>
@@ -794,7 +766,7 @@ export function GlobalForm({
                             }
                           />
                           <StringListField
-                            label="禁用的原生工具 · deny_tools"
+                            label="禁用的原生工具"
                             values={asStringArray(agent.deny_tools)}
                             placeholder="例如 bash、shell、write"
                             onChange={(next, remove) =>
@@ -824,11 +796,52 @@ export function GlobalForm({
     )
   }
 
-  if (tab === 'services') {
+  if (tab === 'skills' || tab === 'mcp' || tab === 'memory') {
     return (
       <div className="stack">
-        <SectionCard
-          title="外部 MCP 服务 · [mcp.<名称>]"
+        {tab === 'skills' && <SectionCard title="技能源与包限制"
+          items={sourceNames.map(name => 'source:' + name)} setCollapsed={setCollapsed} badge={<span className="badge muted">{sourceNames.length} 个来源</span>}>
+          <div className="form-grid">
+            <NumberField label="单文件最大字节数" min={1} placeholder="默认 4194304"
+              value={typeof skills.max_file_bytes === 'number' ? skills.max_file_bytes : undefined}
+              onChange={(value, raw) => onChange(['skills', 'max_file_bytes'], value, raw)} />
+            <NumberField label="整包最大字节数" min={1} placeholder="默认 16777216"
+              value={typeof skills.max_bundle_bytes === 'number' ? skills.max_bundle_bytes : undefined}
+              onChange={(value, raw) => onChange(['skills', 'max_bundle_bytes'], value, raw)} />
+          </div>
+          <AddNamedBar placeholder="技能源名称（如 common）" buttonLabel="添加技能源" existingKeys={sourceNames}
+            onAdd={name => {
+              const source = { url: '' }
+              onChange(['skill_sources', name], source, tomlLiteral(source))
+              setCollapsed(prev => ({ ...prev, ['source:' + name]: false }))
+            }} />
+          {sourceNames.map(name => {
+            const source = asRecord(sources[name])
+            const key = 'source:' + name
+            return <div key={name} className="config-item-card">
+              <div className="row spread config-item-head">
+                <button className="config-item-summary" type="button" aria-expanded={!collapsed[key]} onClick={() => toggleCollapse(key)}>
+                  {collapsed[key] ? <ChevronRight size={16} /> : <ChevronDown size={16} />}
+                  <strong>{name}</strong><small className="ellipsis">{asString(source.url)}</small>
+                </button>
+                <IconButton label={'删除技能源 ' + name} variant="danger" onClick={() => onChange(['skill_sources', name], undefined, null)}>
+                  <Trash2 size={15} />
+                </IconButton>
+              </div>
+              {!collapsed[key] && <div className="form-grid-3 config-item-body">
+                <TextField label="仓库地址" value={asString(source.url)} required optional={false}
+                  onChange={value => onChange(['skill_sources', name, 'url'], value, tomlLiteral(value))} />
+                {['branch', 'root'].map(field => <TextField key={field} label={field === 'branch' ? '分支' : '技能包根目录'}
+                  value={asString(source[field])} placeholder={field === 'branch' ? '默认 main' : '默认 skills'}
+                  onChange={value => onChange(['skill_sources', name, field], value, value ? tomlLiteral(value) : null)} />)}
+              </div>}
+            </div>
+          })}
+        </SectionCard>}
+
+        {tab === 'mcp' && <SectionCard
+          title="外部 MCP 服务"
+          items={mcpNames.map(name => 'mcp:' + name)} setCollapsed={setCollapsed}
           subtitle="环境变量的值填写 daemon 宿主机环境变量名，不要直接写入密钥明文。"
           badge={<span className="badge muted mono">{mcpNames.length} 个服务</span>}
         >
@@ -878,7 +891,7 @@ export function GlobalForm({
                 {!isCollapsed && (
                   <div className="stack config-item-body">
                     <TextField
-                      label="可执行命令 · command"
+                      label="可执行命令"
                       value={asString(server.command)}
                       required
                       optional={false}
@@ -887,7 +900,7 @@ export function GlobalForm({
                       onChange={(v) => onChange(['mcp', name, 'command'], v ?? '', tomlLiteral(v ?? ''))}
                     />
                     <StringListField
-                      label="启动参数 · args"
+                      label="启动参数"
                       values={asStringArray(server.args)}
                       placeholder="例如 --stdio"
                       onChange={(next, remove) =>
@@ -899,7 +912,7 @@ export function GlobalForm({
                       }
                     />
                     <KeyValueField
-                      label="环境变量映射 · env"
+                      label="环境变量映射"
                       entries={envMap}
                       keyPlaceholder="子进程变量名（如 API_KEY）"
                       valuePlaceholder="宿主机环境变量名（如 DOCS_API_TOKEN）"
@@ -911,14 +924,15 @@ export function GlobalForm({
               </div>
             )
           })}
-        </SectionCard>
+        </SectionCard>}
 
-        <SectionCard
-          title="记忆设置与自定义资料块 · [memory]"
+        {tab === 'memory' && <SectionCard
+          title="记忆设置与自定义块"
+          items={blockNames.map(name => 'block:' + name)} setCollapsed={setCollapsed}
           subtitle="控制引擎原生记忆隔离，并登记可被多个项目组挂载的自定义 Markdown 资料块。"
         >
           <ToggleField
-            label="隔离引擎原生记忆 · memory.isolate_native"
+            label="隔离引擎原生记忆"
             checked={typeof memory.isolate_native === 'boolean' ? memory.isolate_native : true}
             explicit={Object.hasOwn(memory, 'isolate_native')}
             help="默认开启。适配器按引擎能力隔离原生记忆，项目记忆单独挂载和审核。"
@@ -941,10 +955,14 @@ export function GlobalForm({
           />
           {blockNames.map((name) => {
             const block = asRecord(memoryBlocks[name])
+            const key = 'block:' + name
             return (
-              <div key={name} className="sub-card stack">
-                <div className="row spread">
-                  <strong className="mono">{name}</strong>
+              <div key={name} className="config-item-card">
+                <div className="row spread config-item-head">
+                  <button className="config-item-summary" type="button" aria-expanded={!collapsed[key]} onClick={() => toggleCollapse(key)}>
+                    {collapsed[key] ? <ChevronRight size={16} /> : <ChevronDown size={16} />}
+                    <strong className="mono">{name}</strong>
+                  </button>
                   <IconButton
                     label={`删除记忆块 ${name}`}
                     variant="danger"
@@ -953,9 +971,9 @@ export function GlobalForm({
                     <Trash2 size={15} />
                   </IconButton>
                 </div>
-                <div className="form-grid-3">
+                {!collapsed[key] && <div className="form-grid-3 config-item-body">
                   <TextField
-                    label="简介 · description"
+                    label="简介"
                     value={asString(block.description)}
                     optional={false}
                     placeholder="例如 已确认的发布约定"
@@ -963,26 +981,28 @@ export function GlobalForm({
                       onChange(['memory', 'blocks', name, 'description'], v ?? '', tomlLiteral(v ?? ''))
                     }
                   />
-                  <SelectField label="存储来源 · source" value={asString(block.source) || undefined} unsetLabel="默认目录"
+                  <SelectField label="存储来源" value={asString(block.source) || undefined} unsetLabel="默认目录"
                     options={[{ value: 'directory', label: '只读目录' }, { value: 'git', label: '独立 Git 分支' }]}
                     onChange={v => onChange(['memory', 'blocks', name, 'source'], v, v ? tomlLiteral(v) : null)} />
                   {block.source === 'git' && <>
-                    {['url', 'branch', 'curator', 'authority'].map((key, i) =>
-                      <TextField key={key} label={['仓库地址 · url', '分支 · branch', '记忆管理员 · curator', '权威快照目录 · authority'][i]}
+                    {['url', 'branch', 'authority'].map((key, i) =>
+                      <TextField key={key} label={['仓库地址', '分支', '权威快照目录'][i]}
                         value={asString(block[key]) || undefined}
                         onChange={v => onChange(['memory', 'blocks', name, key], v, v ? tomlLiteral(v) : null)} />)}
-                    <SelectField label="记忆访问 · access" value={asString(block.access) || undefined} unsetLabel="默认只读"
+                    <CuratorPicker groups={mounts && (mounts[name] ?? [])} configure={configure}
+                      value={asString(block.curator)} change={v => onChange(['memory','blocks',name,'curator'], v || undefined, v ? tomlLiteral(v) : null)}/>
+                    <SelectField label="记忆访问" value={asString(block.access) || undefined} unsetLabel="默认只读"
                       options={[{ value: 'read_only', label: '只读' }, { value: 'propose', label: '允许提议' }]}
                       onChange={v => onChange(['memory', 'blocks', name, 'access'], v, v ? tomlLiteral(v) : null)} />
-                    <NumberField label="复核间隔（小时） · review_hours" min={1}
+                    <NumberField label="复核间隔（小时）" min={1}
                       value={typeof block.review_hours === 'number' ? block.review_hours : undefined}
                       onChange={v => onChange(['memory', 'blocks', name, 'review_hours'], v, v ? tomlLiteral(v) : null)} />
-                    <StringListField label="授权同步字段 · sync_fields" values={asStringArray(block.sync_fields)}
+                    <StringListField label="授权同步字段" values={asStringArray(block.sync_fields)}
                       suggestions={['status', 'fix_version']} allowCustom={false}
                       onChange={(v, remove) => onChange(['memory', 'blocks', name, 'sync_fields'], remove ? undefined : v, remove ? null : tomlLiteral(v))} />
                   </>}
                   <TextField
-                    label="目录路径 · path"
+                    label="目录路径"
                     value={typeof block.path === 'string' ? block.path : undefined}
                     monospace
                     placeholder={`默认 <数据目录>/memory/blocks/${name}`}
@@ -995,7 +1015,7 @@ export function GlobalForm({
                     }
                   />
                   <SelectField
-                    label="注入方式 · inject"
+                    label="注入方式"
                     value={typeof block.inject === 'string' ? block.inject : undefined}
                     unsetLabel="默认（仅列简介）"
                     options={INJECT_OPTIONS}
@@ -1007,11 +1027,11 @@ export function GlobalForm({
                       )
                     }
                   />
-                </div>
+                </div>}
               </div>
             )
           })}
-        </SectionCard>
+        </SectionCard>}
       </div>
     )
   }
@@ -1059,23 +1079,23 @@ export function GlobalForm({
   return (
     <div className="stack">
       <SectionCard
-        title="全局限额 · [limits]"
+        title="全局限额"
         subtitle="新任务优先使用创建时的设置，其次使用模板值，留空时使用全局默认值。"
       >
         <div className="form-grid">
           <NumberField
-            label="空闲回收超时（分钟）· idle_timeout_minutes"
+            label="空闲回收超时（分钟）"
             value={typeof limits.idle_timeout_minutes === 'number' ? limits.idle_timeout_minutes : undefined}
             min={1}
             placeholder={`默认 ${DEFAULT_LIMITS.idle_timeout_minutes}`}
             onChange={(v, raw) => onChange(['limits', 'idle_timeout_minutes'], v, raw)}
           />
           {(['max_turns', 'max_cards'] as const).map(key => <NumberField key={key}
-            label={`${key === 'max_turns' ? '每次分派轮数上限' : '任务卡上限'} · ${key}`}
+            label={`${key === 'max_turns' ? '每次分派轮数上限' : '任务卡上限'}`}
             value={typeof limits[key] === 'number' ? limits[key] : undefined}
             min={1} placeholder={`默认 ${DEFAULT_LIMITS[key]}`}
             onChange={(v, raw) => onChange(['limits', key], v, raw)} />)}
-          <ToggleField label="按来源建议自动派发 · hint_dispatch"
+          <ToggleField label="按来源建议自动派发"
             checked={typeof limits.hint_dispatch === 'boolean' ? limits.hint_dispatch : DEFAULT_LIMITS.hint_dispatch}
             explicit={Object.hasOwn(limits, 'hint_dispatch')}
             help="开启后，手动驱动的任务也会自动派发有明确有效建议的委派请求。"
@@ -1085,7 +1105,7 @@ export function GlobalForm({
       </SectionCard>
 
       <SectionCard
-        title="熔断阈值 · [breakers]"
+        title="熔断阈值"
         subtitle="时间窗口内连续崩溃或命令工具失败达到阈值后自动暂停并提醒。"
       >
         <div className="form-grid">
@@ -1096,7 +1116,7 @@ export function GlobalForm({
             return (
               <div key={kind} className="sub-card stack">
                 <div className="row spread">
-                  <h3>{kind === 'member_crash' ? '成员崩溃熔断 · member_crash' : '工具失败熔断 · tool_failures'}</h3>
+                  <h3>{kind === 'member_crash' ? '成员崩溃熔断' : '工具失败熔断'}</h3>
                   {explicit && (
                     <Button
                       variant="ghost"
@@ -1109,14 +1129,14 @@ export function GlobalForm({
                 </div>
                 <div className="form-grid">
                   <NumberField
-                    label="触发次数 · count"
+                    label="触发次数"
                     value={typeof win.count === 'number' ? win.count : undefined}
                     min={1}
                     placeholder={`默认 ${defaults.count}`}
                     onChange={(v, raw) => updateBreaker(kind, 'count', v, raw)}
                   />
                   <NumberField
-                    label="窗口时长（分钟）· window_minutes"
+                    label="窗口时长（分钟）"
                     value={typeof win.window_minutes === 'number' ? win.window_minutes : undefined}
                     min={1}
                     placeholder={`默认 ${defaults.window_minutes}`}
@@ -1130,7 +1150,7 @@ export function GlobalForm({
       </SectionCard>
 
       <SectionCard
-        title="工作树授权策略 · [policies.worktree]"
+        title="工作树授权策略"
         subtitle="仅处理引擎上报的请求。全权限模式下直接执行的工具不会触发审批。ask 不会覆盖 allow。"
         actions={customPolicy && (
           <Button
@@ -1144,14 +1164,14 @@ export function GlobalForm({
       >
         <div className="form-grid">
           <StringListField
-            label="自动放行类别 · allow"
+            label="自动放行类别"
             values={asStringArray(worktreePolicy.allow)}
             suggestions={POLICY_CATEGORIES}
             keepEmpty
             onChange={(next) => updatePolicy('allow', next)}
           />
           <StringListField
-            label="需审批类别 · ask"
+            label="需审批类别"
             values={asStringArray(worktreePolicy.ask)}
             suggestions={POLICY_CATEGORIES}
             keepEmpty

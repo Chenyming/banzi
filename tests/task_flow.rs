@@ -922,6 +922,13 @@ async fn restart_interrupts_and_explicit_recovery_preserves_assignment() {
         .unwrap();
     assert_eq!(after.assignments[0].id, a.assignment);
     assert_eq!(after.assignments[0].state, AssignmentState::Running);
+    assert!(
+        after
+            .board
+            .phases
+            .windows(2)
+            .any(|pair| pair[0].state == "interrupted" && pair[1].state == "queued")
+    );
     s.orchestrator.cancel_task(me(), task).await.unwrap();
 }
 
@@ -1114,6 +1121,18 @@ async fn memory_curator_runs_on_request_and_user_archives_the_draft() {
             .unwrap()
             .contains("人工审核过的经验")
     );
+    let hits =
+        h.s.memory
+            .search_blocks(
+                &"demo".into(),
+                "#后端 tag:登录 人工审核",
+                None,
+                &["登录".into()],
+            )
+            .await
+            .unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].tags, ["后端", "登录"]);
     assert_eq!(
         h.s.memory
             .search_blocks(&"demo".into(), "", None, &["后端".into(), "登录".into()])
@@ -1602,12 +1621,10 @@ async fn luna_user_can_interject_during_takeover_and_receives_limit_notice() {
                     Some("轮次达到上限 2")
                 );
                 assert!(current.board.hold.is_none());
-                if current.attention.iter().any(|item| {
+                assert!(!current.attention.iter().any(|item| {
                     item.kind == AttentionKind::AssignmentEnded
-                        && item.title.contains("轮次达到上限 2")
-                }) {
-                    break;
-                }
+                }));
+                break;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
@@ -3626,6 +3643,43 @@ async fn stop_requester(h: &Harness, task: &TaskId) {
     })
     .await;
 }
+#[tokio::test]
+async fn access_registration_is_an_event_without_an_acknowledgement() {
+    let h = setup(json!([{"steps":[{"type":"wait"}]}]), "worktree").await;
+    let task = create(&h, Driver::Superagent).await;
+    let session = tree(&h, &task).await.task.superagent_session.unwrap();
+    h.s.orchestrator
+        .request_access(
+            Caller::Superagent {
+                task: task.clone(),
+                session,
+            },
+            RequestAccessParams {
+                task: Some(task.clone()),
+                member: "dev".into(),
+                path: h.repo.display().to_string(),
+                reason: "查阅文档".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let snapshot = tree(&h, &task).await;
+    assert!(
+        !snapshot
+            .attention
+            .iter()
+            .any(|item| item.kind == AttentionKind::AccessRequest)
+    );
+    let trace = h.s.orchestrator.trace(task.clone()).await.unwrap();
+    assert!(
+        trace
+            .entries
+            .iter()
+            .any(|event| event.kind == "access_requested" && event.data["member"] == "dev")
+    );
+    h.s.orchestrator.cancel_task(me(), task).await.unwrap();
+}
+
 #[tokio::test]
 async fn revision_question_after_restart() {
     let h = setup(json!([{"steps":[{"type":"wait"}]}]), "worktree").await;

@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react'
 import { PanelLeft, Maximize2, Minimize2 } from 'lucide-react'
 import { Agents } from '../components/session'
-import { WorkspaceFiles, type WorkspaceRoot } from '../components/files'
+import { WorkspaceFiles } from '../components/files'
+import type { WorkspaceRoot } from '../protocol/workspace'
 import { Button, IconButton } from '../components/ui'
 import type { AttentionActions } from '../components/attention'
 import type { TaskTree } from '../protocol/types'
@@ -30,7 +31,7 @@ export function Workspace({ tree, roots, session, select, changes, actions }: {
   }, [session, max])
   useEffect(() => {
     function escape(e: globalThis.KeyboardEvent) {
-      if (e.key !== 'Escape' || document.querySelector('[role="dialog"]')) return
+      if (e.key !== 'Escape' || e.defaultPrevented || document.querySelector('[role="dialog"], [role="listbox"], #task-operations')) return
       if (max) setMax(undefined)
       else if (session) select(undefined)
     }
@@ -64,8 +65,8 @@ export function Workspace({ tree, roots, session, select, changes, actions }: {
   } as CSSProperties}>
     <section className="workspace-top" aria-label="项目文件" hidden={max === 'agents'}>
       <WorkspaceFiles roots={roots} openFile={actions.openFile} divider={separator('files', '调整文件侧栏宽度')} tools={current => <>
-        <Button className="workspace-commit-link" onClick={() => changes([...tree.assignments].reverse()
-          .find(a => a.branch && a.branch === current.branch)?.id)}>查看改动并提交</Button>
+        {current.branch && <Button className="workspace-commit-link" onClick={() => changes([...tree.assignments].reverse()
+          .find(a => a.branch && a.branch === current.branch)?.id)}>查看改动并提交</Button>}
         <IconButton label={max === 'files' ? '还原文件区' : '最大化文件区'} onClick={() => setMax(max === 'files' ? undefined : 'files')}>
           {max === 'files' ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
         </IconButton>

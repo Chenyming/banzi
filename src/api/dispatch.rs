@@ -446,7 +446,16 @@ pub async fn dispatch(
         }
         m::SKILLS_PROPOSALS => {
             let params: SkillProposalsParams = parse(params)?;
-            json(orch.skill_proposals(me(), params.team.as_ref(), params.member.as_ref())?)
+            if let Some(id) = params.id {
+                let (Some(team), Some(member)) = (params.team, params.member) else {
+                    return Err(Error::InvalidParams(
+                        "查看提议差异需要 team 和 member".into(),
+                    ));
+                };
+                orch.skill_proposal_diff(me(), &team, &member, &id).await
+            } else {
+                json(orch.skill_proposals(me(), params.team.as_ref(), params.member.as_ref())?)
+            }
         }
         m::SKILLS_DECIDE => {
             let params: SkillDecideParams = parse(params)?;
@@ -809,13 +818,20 @@ fn team_summaries(services: &Services) -> Vec<TeamSummary> {
                         allow_delegate: member.role.is_none() && member.allow_delegate,
                     })
                     .collect(),
-                repo: Some(team.repo.clone()),
+                repo: Some(RepoSummary {
+                    path: {
+                        let repo = services.orchestrator.dirs.team_repo(name);
+                        repo.canonicalize().unwrap_or(repo)
+                    },
+                    config: team.repo.clone(),
+                }),
                 roots: team
                     .roots
                     .iter()
                     .map(|(name, root)| RootSummary {
                         name: name.clone(),
                         path: crate::paths::expand_tilde(&root.path),
+                        max_access: root.max_access,
                     })
                     .collect(),
                 templates: team.templates.iter().map(|t| t.id.clone()).collect(),

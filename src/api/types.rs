@@ -120,11 +120,19 @@ pub struct TeamSummary {
     pub members: Vec<MemberSummary>,
     pub templates: Vec<String>,
     pub roots: Vec<RootSummary>,
-    pub repo: Option<crate::config::RepoConfig>,
+    pub repo: Option<RepoSummary>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RepoSummary {
+    pub path: std::path::PathBuf,
+    #[serde(flatten)]
+    pub config: crate::config::RepoConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RootSummary {
+    pub max_access: crate::config::Access,
     pub name: String,
     pub path: std::path::PathBuf,
 }
@@ -177,6 +185,7 @@ pub struct SkillSyncParams {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct SkillProposalsParams {
+    pub id: Option<String>,
     pub team: Option<TeamId>,
     pub member: Option<MemberId>,
 }

@@ -16,9 +16,9 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { Toaster, toast } from 'sonner'
-import { Brand, Button, IconButton, Modal, Picker, Problem } from '../components/ui'
+import { Brand, Button, IconButton, Modal, PageHeader, Picker, Problem } from '../components/ui'
 import { GlobalForm } from './global-form'
-import type { GlobalTab } from './global-form'
+import { configFile, globalPages, pageFor, asStringArray, type GlobalTab, type CuratorGroup } from './model'
 import {
   ADAPTERS_WITH_MODEL_QUERY,
   applyDraftBatch,
@@ -153,11 +153,13 @@ export interface ConfigTransport {
 
 interface ConfigAppProps {
   embedded?: boolean
-  initialFile?: string
+  nav?: React.ReactNode
+  route?: { id?: string; detail?: string }
+  navigate?: (section: string) => void
   transport?: ConfigTransport
 }
 
-export default function ConfigApp({ embedded = false, initialFile, transport }: ConfigAppProps = {}) {
+export default function ConfigApp({ nav, embedded = false, route, transport, navigate }: ConfigAppProps = {}) {
   const { theme, setTheme, resolved } = useTheme(!embedded)
   const request = transport?.request ?? api
   const reload = transport?.reload ?? (() => api<ReloadOutcome>('daemon/reload'))
@@ -178,10 +180,27 @@ export default function ConfigApp({ embedded = false, initialFile, transport }: 
     raw: false,
     dirty: false,
   })
-  const [globalTab, setGlobalTab] = useState<GlobalTab>('basic')
+  const section = route?.detail
+  const readSection = () => {
+    const value = section ?? new URLSearchParams(location.search).get('section')
+    return value && Object.hasOwn(globalPages, value) ? value as GlobalTab : 'basic'
+  }
+  const [globalTab, selectGlobal] = useState<GlobalTab>(readSection)
+  const [mounts, setMounts] = useState<Record<string, CuratorGroup[]>>()
+  function setGlobalTab(tab: GlobalTab) {
+    selectGlobal(tab)
+    if (navigate) navigate(tab)
+    else {
+      const url = new URL(location.href)
+      url.searchParams.set('section',tab)
+      if (url.href !== location.href) history.pushState(null,'',url)
+    }
+  }
   const [teamTab, setTeamTab] = useState<TeamTab>('basic')
   const [error, setError] = useState<string>()
   const [checkResult, setCheckResult] = useState<CheckResult | null>(null)
+  const [awaitingReload, setAwaitingReload] = useState(false)
+  const seenGeneration = useRef(configGeneration)
   const [reloadOutcome, setReloadOutcome] = useState<ReloadOutcome | null>(null)
   const [modelCache, setModelCache] = useState<Record<string, ModelCacheEntry>>({})
   const inFlightModels = useRef<Set<string>>(new Set())
@@ -195,9 +214,7 @@ export default function ConfigApp({ embedded = false, initialFile, transport }: 
       }
       const savedEngines = asRecord(globalSnapshot.engines)
       const savedEngine = engineName ? asRecord(savedEngines[engineName]) : {}
-      // UX 备忘：当前 doc.dirty 会让仅修改 Agent 字段时也要求先保存，暂按安全优先处理。
-      // 若后续觉得碍事，可只比较 stableJson(savedEngine) 和 global.auth。
-      const saved = !!engineName && !doc.dirty && Object.keys(savedEngine).length > 0 && stableJson(savedEngine) === stableJson(engine)
+      const saved = !!engineName && Object.keys(savedEngine).length > 0 && stableJson(savedEngine) === stableJson(engine)
       const key = modelCacheKey(engine, authHome)
       if (embedded && !saved) {
         setModelCache((prev) => ({
@@ -206,7 +223,7 @@ export default function ConfigApp({ embedded = false, initialFile, transport }: 
             status: 'error',
             supported: true,
             models: prev[key]?.models ?? [],
-            error: '先保存 config.toml 后再查询模型',
+            error: '请先保存新引擎后再查询',
           },
         }))
         return
@@ -251,7 +268,7 @@ export default function ConfigApp({ embedded = false, initialFile, transport }: 
           inFlightModels.current.delete(key)
         })
     },
-    [doc.dirty, embedded, globalSnapshot, request],
+    [embedded, globalSnapshot, request],
   )
 
   const [newOpen, setNewOpen] = useState(false)
@@ -268,6 +285,45 @@ export default function ConfigApp({ embedded = false, initialFile, transport }: 
 
   const teams = useMemo(() => Object.keys(catalog.team_files), [catalog.team_files])
   const kind = typeOfFile(doc.file)
+  useEffect(() => {
+    if (kind !== 'global' || globalTab !== 'memory') return
+    let active = true
+    setMounts(undefined)
+    void Promise.all(Object.entries(catalog.team_files).map(async ([name,file]) => {
+      const {data,error} = await request<DocResponse>('read',{file})
+      if (error || !data) throw new Error(error || '读取项目组失败')
+      const members = Array.isArray(data.members) ? data.members.map(m => ({id:m.id,role:m.role})) : []
+      return {name,members,blocks:asStringArray(asRecord(data.memory).blocks)}
+    })).then(groups => {
+      if (!active) return
+      const result: Record<string,CuratorGroup[]> = Object.create(null)
+      for (const group of groups) for (const block of group.blocks) (result[block] ??= []).push(group)
+      setMounts(result)
+    }).catch(e => { if (active) setError(String(e)) })
+    return () => { active = false }
+  },[catalog,kind,globalTab,request,configGeneration])
+  useEffect(() => {
+    if (embedded) { selectGlobal(readSection()); return }
+    function sync() {
+      if (formInputsValid()) selectGlobal(readSection())
+      else {
+        const url = new URL(location.href)
+        url.searchParams.set('section',globalTab)
+        history.replaceState(null,'',url)
+      }
+    }
+    window.addEventListener('popstate',sync)
+    return () => window.removeEventListener('popstate',sync)
+  },[section,embedded,globalTab])
+  useEffect(() => {
+    function guard(event: Event) {
+      const sameFile = (event as CustomEvent<string | undefined>).detail === doc.file
+      if (sameFile ? !formInputsValid() : !canLeave()) event.preventDefault()
+    }
+    window.addEventListener('banzi:leave-config',guard)
+    return () => window.removeEventListener('banzi:leave-config',guard)
+  })
+
 
   useEffect(() => {
     bodyRef.current?.scrollTo(0, 0)
@@ -337,21 +393,32 @@ export default function ConfigApp({ embedded = false, initialFile, transport }: 
   )
 
   useEffect(() => {
+    // 文件列表也能切换文档，以当前草稿为准。仅路由跳转到其他文件时重新读取。
+    const initialFile = configFile(route?.id)
+    if (readVersion && initialFile === doc.file) {
+      if (section === 'members') setTeamTab('members')
+      return
+    }
     void run(async () => {
       const cat = await loadIndex()
-      const preferred = initialFile && cat.files.includes(initialFile) ? initialFile : 'config.toml'
+      const preferred = cat.files.includes(initialFile) ? initialFile : 'config.toml'
       await openFile(preferred, cat)
+      if (section === 'members') setTeamTab('members')
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [initialFile])
+  }, [route])
 
   useEffect(() => {
-    if (!embedded || configGeneration === 0 || doc.dirty || pendingField()) return
-    void (async () => {
+    if (!embedded || seenGeneration.current === configGeneration) return
+    seenGeneration.current = configGeneration
+    if (busy || doc.dirty || pendingField()) return
+    setAwaitingReload(false)
+    setReloadOutcome(null)
+    void run(async () => {
       const cat = await loadIndex()
       await openFile(doc.file, cat)
-    })()
-  }, [configGeneration, embedded, doc.dirty, doc.file, loadIndex, openFile])
+    })
+  }, [configGeneration, embedded, busy, doc.dirty, doc.file, loadIndex, openFile, run])
 
   // “添加”输入框与无效的数字、JSON 暂时只存在于控件中，不能当成已经保存。
   function pendingField() {
@@ -388,6 +455,39 @@ export default function ConfigApp({ embedded = false, initialFile, transport }: 
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
   }, [newOpen, showNav])
+
+  function locateError(message: string) {
+    if (!formInputsValid()) return
+    if (doc.raw) {
+      bodyRef.current?.querySelector('textarea')?.focus()
+      return
+    }
+    const key = message.match(/agents|superagent|engines|skill_sources|skills|mcp|memory|limits|policies|breakers/)?.[0]
+    if (kind === 'global' && key) setGlobalTab(pageFor(key))
+    if (kind === 'team' || kind === 'blueprint') {
+      const group = message.match(/members|tools|roots|templates/)?.[0]
+      const tab = teamTabItems.find(item => item.id === group)
+      if (tab) setTeamTab(tab.id)
+    }
+    requestAnimationFrame(() => {
+      const cards = [...formRef.current?.querySelectorAll<HTMLElement>('.config-item-card') ?? []]
+      const card = cards.find(c => {
+        const name = c.querySelector('.config-item-summary strong')?.textContent
+        return name && message.includes(name)
+      })
+      card?.querySelector<HTMLButtonElement>('.config-item-summary[aria-expanded=false]')?.click()
+      requestAnimationFrame(() => {
+        const container = card ?? formRef.current
+        const field = [...container?.querySelectorAll<HTMLElement>('.field') ?? []].find(field => {
+          const label = field.querySelector('.field-label')?.textContent
+          return label && message.includes(label)
+        })
+        const input = (field ?? container)?.querySelector<HTMLElement>('input:enabled,textarea:enabled,[role=combobox]:enabled')
+        input?.closest('details')?.setAttribute('open', '')
+        input?.focus()
+      })
+    })
+  }
 
   function canLeave(): boolean {
     return (!doc.dirty && !pendingField()) || window.confirm('放弃当前文件未保存的修改？')
@@ -484,6 +584,8 @@ export default function ConfigApp({ embedded = false, initialFile, transport }: 
     })
     setError(undefined)
     setCheckResult(res.check ?? null)
+    setAwaitingReload(embedded)
+    setReloadOutcome(null)
     if (res.check && !res.check.ok) toast.warning('文件已写入，磁盘配置仍有错误')
     else toast.success(`已保存 ${doc.file}`)
     await loadIndex()
@@ -497,6 +599,7 @@ export default function ConfigApp({ embedded = false, initialFile, transport }: 
   async function reloadSaved() {
     const result = await reload()
     setReloadOutcome(result)
+    if (result.ok) setAwaitingReload(false)
     await loadIndex()
     if (result.ok) toast.success(`已重载配置 v${result.generation}`)
     else toast.error(result.error ?? '配置重载失败')
@@ -620,13 +723,9 @@ export default function ConfigApp({ embedded = false, initialFile, transport }: 
     { id: 'basic', label: '基础与服务' },
     { id: 'engines', label: '引擎', count: Object.keys(asRecord(doc.data.engines)).length },
     { id: 'agents', label: 'Agent 与带队人', count: Object.keys(asRecord(doc.data.agents)).length },
-    {
-      id: 'services',
-      label: 'MCP 与记忆',
-      count:
-        Object.keys(asRecord(doc.data.mcp)).length +
-        Object.keys(asRecord(asRecord(doc.data.memory).blocks)).length,
-    },
+    { id: 'skills', label: '技能', count: Object.keys(asRecord(doc.data.skill_sources)).length },
+    { id: 'mcp', label: 'MCP', count: Object.keys(asRecord(doc.data.mcp)).length },
+    { id: 'memory', label: '记忆', count: Object.keys(asRecord(asRecord(doc.data.memory).blocks)).length },
     { id: 'limits', label: '限额与策略' },
   ]
 
@@ -646,12 +745,15 @@ export default function ConfigApp({ embedded = false, initialFile, transport }: 
     },
   ]
 
-  const statusText = pending ? '输入未完成' : doc.dirty ? '有未保存修改' : doc.previous === null ? '新文件' : '已保存'
-  const statusTone = pending || doc.dirty ? 'warning' : doc.previous === null ? 'brand' : 'success'
+  const modified = doc.dirty || pending || doc.previous === null
+  const activeVersion = reloadOutcome?.ok ? reloadOutcome.generation : configGeneration
+  const statusText = pending ? '输入未完成' : doc.dirty ? '有未保存修改' : doc.previous === null ? '新文件'
+    : awaitingReload ? '已保存 · 待重载生效' : embedded && activeVersion ? `已生效 · v${activeVersion}` : '已保存'
+  const statusTone = pending || doc.dirty || awaitingReload ? 'warning' : doc.previous === null ? 'brand' : 'success'
   const pageTitle = kind === 'global' ? '全局配置' : `${FILE_TYPE_NAMES[kind]} · ${fileStem(doc.file)}`
 
   return (
-    <div className="config-workspace">
+    <div className="config-workspace" data-embedded={embedded}>
       <div className={`config-shell ${showNav ? 'show-nav' : ''}`}>
         <aside id="file-nav" className="sidebar" aria-label="配置导航">
         <div className="sidebar-brand row spread">
@@ -667,6 +769,18 @@ export default function ConfigApp({ embedded = false, initialFile, transport }: 
             return (
               <div key={groupKind} className="sidebar-section stack">
                 <h2>{FILE_TYPE_NAMES[groupKind]}</h2>
+                {groupKind === 'global' && kind === 'global' && <nav className="stack config-subpages" aria-label="全局配置分组">
+                  {globalTabItems.map(item => {
+                    const changed = doc.changes.some(c => pageFor(String(c.path[0])) === item.id)
+                    const errors = checkResult?.errors.filter(e => pageFor(e.match(/agents|engines|skill_sources|skills|mcp|memory|limits|policies|breakers/)?.[0] ?? '') === item.id)
+                    return <button type="button" key={item.id} className="nav-row" disabled={busy}
+                      aria-current={globalTab === item.id ? 'page' : undefined}
+                      onClick={() => { if (formInputsValid()) { setGlobalTab(item.id); setShowNav(false) } }}>
+                      <span>{item.label}</span>{item.count != null && <small>{item.count}</small>}
+                      {changed && <span aria-label="已修改">●</span>}{!!errors?.length && <small className="danger">{errors.length} 错误</small>}
+                    </button>
+                  })}
+                </nav>}
                 {files.map((file) => (
                   <button
                     key={file}
@@ -698,6 +812,7 @@ export default function ConfigApp({ embedded = false, initialFile, transport }: 
         <footer className="sidebar-foot stack">
           <div className="config-directory stack">
             <small className="muted">配置目录</small>
+            {!embedded && catalog.version && <small className="muted">banzi {catalog.version}</small>}
             <code id="directory">{catalog.directory}</code>
           </div>
           {!embedded && <div className="theme-picker row">
@@ -713,65 +828,43 @@ export default function ConfigApp({ embedded = false, initialFile, transport }: 
       </aside>
 
       <section className="stage">
-        <div className="stage-toolbar row spread">
-          <div className="row min-zero">
-            <IconButton
-              label="打开导航"
-              className="mobile-nav"
-              aria-controls="file-nav"
-              aria-expanded={showNav}
-              onClick={() => setShowNav(true)}
-            >
-              <Menu size={19} />
-            </IconButton>
-            <span className="stage-context muted">配置编辑器</span>
-            {catalog.version && <span className="mono muted small">banzi {catalog.version}</span>}
-          </div>
-          <Button variant="ghost" onClick={handleCheck} disabled={busy}>
-            <ShieldCheck size={15} /> 检查磁盘配置
-          </Button>
-        </div>
-
-        <header className="page-header config-header">
+        <PageHeader className="config-header">
+          {nav}
+          <IconButton label={embedded ? '打开配置导航' : '打开导航'} className="config-nav-toggle"
+            aria-controls="file-nav" aria-expanded={showNav} onClick={() => setShowNav(true)}>
+            {embedded ? <FolderKanban size={19} /> : <Menu size={19} />}
+          </IconButton>
           <div className="stack config-page-heading">
             <div className="row wrap">
-              <h1 id="title">{pageTitle}</h1>
+              <h1 id="title" title={doc.file}>{pageTitle}</h1>
               <span id="status" className={`badge ${statusTone}`} role="status">
                 {statusText}
               </span>
             </div>
-            <code id="path" className="small muted">
-              {doc.file}
-            </code>
           </div>
-          <div className="row wrap">
-            <Button variant="outline" aria-label="从磁盘重读" title="从磁盘重读" onClick={handleReread} disabled={busy}>
-              <RefreshCw size={15} /> <span>从磁盘重读</span>
+          <div className="row config-actions">
+            <Button variant="ghost" aria-label="重读" title="从磁盘重读" onClick={handleReread} disabled={busy}>
+              <RefreshCw size={15} /> <span>重读</span>
             </Button>
-            <Button
-              id="save-file"
-              variant="primary"
-              aria-label="保存文件"
-              aria-keyshortcuts="Control+S Meta+S"
-              title="保存文件（⌘S / Ctrl+S）"
-              onClick={handleSave}
-              disabled={busy || (!doc.dirty && !pending && doc.previous !== null)}
-            >
-              <Save size={15} /> <span>保存文件</span>
+            <Button variant="ghost" aria-label="检查配置" title="检查磁盘配置" onClick={handleCheck} disabled={busy}>
+              <ShieldCheck size={15} /> <span>检查配置</span>
             </Button>
-            {embedded && <Button variant="outline" onClick={handleReload} disabled={busy || doc.dirty || pending}>
-              <RefreshCw size={15} /> <span>重载已保存配置</span>
+            {(!embedded || modified) && <Button id="save-file" variant={embedded ? 'outline' : 'primary'}
+              aria-keyshortcuts="Control+S Meta+S" title="保存文件（⌘S / Ctrl+S）"
+              onClick={handleSave} disabled={busy || !modified}>
+              <Save size={15} />{embedded ? '仅保存' : '保存'}
             </Button>}
-            {embedded && <Button variant="primary" onClick={handleSaveAndReload} disabled={busy || (!doc.dirty && !pending && doc.previous !== null)}>
-              <Save size={15} /> <span>保存并热加载</span>
-            </Button>}
+            {embedded && (modified ?
+              <Button variant="primary" onClick={handleSaveAndReload} disabled={busy}>保存并生效</Button> :
+              <Button onClick={handleReload} disabled={busy}>重载生效</Button>)}
           </div>
-        </header>
+        </PageHeader>
 
-        {embedded && reloadOutcome && <div className="page-body config-reload-state">
+        {embedded && reloadOutcome && (!reloadOutcome.ok || reloadOutcome.broken_teams.length > 0 ||
+          !!reloadOutcome.restart_required?.length) && <div className="config-reload-state">
           <div className={`notice validation-banner ${reloadOutcome.ok ? '' : 'failed'}`} role="status">
             <div className="min-zero">
-              <strong>{reloadOutcome.ok ? `已加载配置 v${reloadOutcome.generation}` : '配置重载失败'}</strong>
+              <strong>{reloadOutcome.ok ? `已加载配置 v${reloadOutcome.generation}` : '配置重载失败，服务仍使用重载前的配置'}</strong>
               {reloadOutcome.error && <p>{reloadOutcome.error}</p>}
               {!!reloadOutcome.broken_teams.length && <div className="stack config-broken-teams">
                 <p>有 {reloadOutcome.broken_teams.length} 个项目组配置需要修复。</p>
@@ -790,33 +883,28 @@ export default function ConfigApp({ embedded = false, initialFile, transport }: 
         </div>}
 
         <div className="tabs-bar row spread wrap config-tabs-bar">
-          {!doc.raw && kind === 'global' && (
-            <div className="tabs-list" role="tablist" aria-label="全局配置分组">
-              {globalTabItems.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  role="tab"
-                  disabled={busy}
-                  aria-selected={globalTab === item.id}
-                  data-state={globalTab === item.id ? 'active' : 'inactive'}
-                  onClick={() => {
-                    if (formInputsValid()) setGlobalTab(item.id)
-                  }}
-                >
-                  {item.label}
-                  {item.count !== undefined && <span className="tab-count">{item.count}</span>}
-                </button>
-              ))}
-            </div>
-          )}
+          {kind === 'global' && <strong>{globalPages[globalTab]}</strong>}
           {!doc.raw && (kind === 'team' || kind === 'blueprint') && (
             <div className="tabs-list" role="tablist" aria-label="项目组配置分组">
-              {teamTabItems.map((item) => (
+              {teamTabItems.map((item, index) => (
                 <button
                   key={item.id}
                   type="button"
                   role="tab"
+                  id={`team-tab-${item.id}`}
+                  aria-controls="fields"
+                  tabIndex={teamTab === item.id ? 0 : -1}
+                  onKeyDown={event => {
+                    const count = teamTabItems.length
+                    const next = { ArrowLeft: (index + count - 1) % count, ArrowRight: (index + 1) % count,
+                      Home: 0, End: count - 1 }[event.key]
+                    if (next === undefined) return
+                    event.preventDefault()
+                    if (!formInputsValid()) return
+                    const tab = teamTabItems[next].id
+                    setTeamTab(tab)
+                    document.getElementById(`team-tab-${tab}`)?.focus()
+                  }}
                   disabled={busy}
                   aria-selected={teamTab === item.id}
                   data-state={teamTab === item.id ? 'active' : 'inactive'}
@@ -835,6 +923,7 @@ export default function ConfigApp({ embedded = false, initialFile, transport }: 
           )}
           {doc.raw && <span className="muted small">直接编辑 TOML 源码（保留注释与格式）</span>}
 
+          {(pending || error || !!checkResult?.errors.length) && <Button onClick={() => locateError(error || checkResult?.errors[0] || '')}>定位首个错误</Button>}
           <div className="segmented right" role="group" aria-label="编辑方式">
             <button type="button" aria-pressed={!doc.raw} disabled={busy} onClick={switchToForm}>
               表单编辑
@@ -858,9 +947,11 @@ export default function ConfigApp({ embedded = false, initialFile, transport }: 
                 <div className="min-zero">
                   <strong>{checkResult.ok ? '磁盘配置检查通过' : `磁盘配置有 ${checkResult.errors.length} 项问题`}</strong>
                   {(doc.dirty || pending) && <p>本次检查不包含未保存的草稿。</p>}
-                  {checkResult.errors.map((message, i) => <p key={i}>{message}</p>)}
-                  {checkResult.ok && !doc.dirty && !pending && kind !== 'blueprint' &&
-                    <p>运行中的服务需在 Web 点击「重载配置」或执行 <code>banzi reload</code>。修改监听地址或套接字后请重启服务。</p>}
+                  {checkResult.errors.map((message, i) => <p key={i}>{message}
+                    <Button disabled={busy} onClick={() => locateError(message)}>定位错误</Button>
+                  </p>)}
+                  {checkResult.ok && !doc.dirty && !pending && kind !== 'blueprint' && !embedded &&
+                    <p>在运行中的服务上执行 <code>banzi reload</code>。修改监听地址或套接字后请重启服务。</p>}
                   {checkResult.ok && !doc.dirty && !pending && kind === 'blueprint' &&
                     <p>项目组模板仅用于新建项目组，不会改变正在运行的项目组。</p>}
                 </div>
@@ -883,9 +974,11 @@ export default function ConfigApp({ embedded = false, initialFile, transport }: 
               />
             ) : (
               <div id="fields" ref={formRef} key={readVersion} inert={busy}
+                role={kind === 'team' || kind === 'blueprint' ? 'tabpanel' : undefined}
+                aria-labelledby={kind === 'team' || kind === 'blueprint' ? `team-tab-${teamTab}` : undefined}
                 onInput={() => { setCheckResult(null); queueMicrotask(() => setPending(!!pendingField())) }}
                 onClickCapture={event => {
-                  if ((event.target as Element).closest('.config-item-summary[aria-expanded=true]') && pendingField() && !formInputsValid()) {
+                  if ((event.target as Element).closest('.config-item-summary[aria-expanded=true], [data-collapse-all=true]') && pendingField() && !formInputsValid()) {
                     event.stopPropagation()
                   }
                 }}>
@@ -903,6 +996,11 @@ export default function ConfigApp({ embedded = false, initialFile, transport }: 
                 )}
                 {kind === 'global' && (
                   <GlobalForm
+                    mounts={mounts}
+                    configure={name => {
+                      if (!canLeave()) return
+                      void run(async () => { await openFile(catalog.team_files[name]); setTeamTab('members') })
+                    }}
                     tab={globalTab}
                     data={doc.data}
                     modelCache={modelCache}

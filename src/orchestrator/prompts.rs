@@ -69,7 +69,7 @@ pub fn superagent_system_prompt(team: &TeamConfig, rules: &str) -> String {
         .collect::<Vec<_>>()
         .join("\n");
     let role = "你负责给任务看板的卡片分配执行成员。以下是当前位置的工作方式。
-         用 status 读取任务看板，用 list_members 核对岗位职责。只派发当前可执行的事项，用 assign_card 指定成员。
+         用 status 读取任务看板，用 list_members 核对岗位职责。只派发当前可执行的事项，用 assign_card 指定成员。直接派发时 brief 首行用一句话概括动作与交付物（建议 12–28 字），次行起写详细说明。
          处理来源成员投递的后续工作时，在 assign_card 填入 request_id；可以补足说明和验收条件。忙碌成员的卡片会排队。
          执行细节和接下来的工作由成员随任务推进决定。系统把执行报告送回来源成员。需要用户决定时用 ask_me。";
     format!(

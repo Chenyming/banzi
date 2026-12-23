@@ -65,6 +65,44 @@ fn command(dir: &Path, args: &[&str]) -> Command {
     cmd
 }
 
+/// 比较工作目录里的两份审核快照。git diff --no-index 用退出码 1 表示存在差异。
+pub(crate) async fn review_diff(dir: &Path, limit: usize) -> Result<(String, bool)> {
+    let mut child = command(
+        dir,
+        &[
+            "diff",
+            "--no-index",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            "--no-prefix",
+            "--",
+            "before",
+            "after",
+        ],
+    )
+    .stdout(Stdio::piped())
+    .stderr(Stdio::null())
+    .spawn()?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| Error::InvalidState("无法读取 Git 差异".into()))?;
+    let mut bytes = Vec::new();
+    stdout
+        .take(limit as u64 + 1)
+        .read_to_end(&mut bytes)
+        .await?;
+    let truncated = bytes.len() > limit;
+    if truncated {
+        bytes.truncate(limit);
+        child.kill().await?;
+    } else if !matches!(child.wait().await?.code(), Some(0 | 1)) {
+        return Err(Error::InvalidState("Git 无法比较技能包".into()));
+    }
+    Ok((String::from_utf8_lossy(&bytes).into_owned(), truncated))
+}
+
 /// 用环境变量指定独立的 Git 索引。
 pub async fn run_env(dir: &Path, args: &[&str], env: &[(String, String)]) -> Result<String> {
     let output = command(dir, args)

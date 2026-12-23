@@ -1,12 +1,11 @@
 import { rowsFor, type Row } from '../protocol/task-desk'
 import { toast } from 'sonner'
-import { CardOverview, Parties } from './task-overview'
-import { Mailbox } from '../components/delivery'
+import { CardOverview, CardTitle, Times } from './task-overview'
 import { useEffect, useState } from 'react'
 import { Plus } from 'lucide-react'
 import type { TaskTree, Team } from '../protocol/types'
 import { RichText, PathChip, display } from '../components/content'
-import { Blank, Button, Modal, Status, elapsed, terminalTask, explain, statusLabel } from '../components/ui'
+import { Blank, Button, Modal, Picker, namedOptions, Status, elapsed, terminalTask, explain, statusLabel } from '../components/ui'
 import { reloadResource, rpc, useData } from '../store'
 import { eligibleMembers, FormDialog } from './forms'
 
@@ -32,14 +31,15 @@ function CardDetail({ row, tree, close, chat, assign, cancel, openFile, edit }: 
   const report = row.assignment?.report ?? row.request?.report
   return <Modal wide title="任务卡详情" close={close}>
     <div className="kanban-detail stack">
+      <strong>{row.summary}</strong>
       <dl className="kanban-meta">
         <div><dt>来源</dt><dd>{row.origin}</dd></div>
         <div><dt>执行者</dt><dd>{row.member ?? '待选择'}</dd></div>
         <div><dt>状态</dt><dd><Status state={row.state} /></dd></div>
       </dl>
+      <Times row={row} full/>
       {row.assignment && <small className="muted">
-        派发方式 {row.assignment.dispatch_method === 'target_hint' ? '按来源建议自动派发' : row.assignment.created_by === 'superagent' ? 'superagent' : '用户'} ·
-        {row.assignment.started_at ? ' 开始于 ' : ' 入队于 '}{new Date(row.assignment.started_at ?? row.assignment.created_at).toLocaleString()}
+        派发方式 {row.assignment.dispatch_method === 'target_hint' ? '按来源建议自动派发' : row.assignment.created_by === 'superagent' ? 'superagent' : '用户'}
       </small>}
       {row.request?.state === 'pending' && <small className="muted">
         投递于 {new Date(row.request.created_at).toLocaleString()} · <WaitingTime since={row.request.created_at} />
@@ -49,9 +49,8 @@ function CardDetail({ row, tree, close, chat, assign, cancel, openFile, edit }: 
       {row.assignment?.unreported && <p className="notice warning">本轮已结束，成员没有上报终态。可打开工作台会话补充说明或取消分派。</p>}
       {row.assignment?.commit_sha && <small>关联提交 <code>{row.assignment.commit_sha}</code></small>}
       {row.reason && <p className="muted">{row.reason}</p>}
-      {row.request && <p className="muted">报告回送给 {row.origin}，{row.request.delivered ? '已登记回送' : '等待回送'}</p>}
       {row.request && row.request.envelope.brief !== row.brief && <details><summary>来源原文</summary><RichText text={row.request.envelope.brief} /></details>}
-      {row.assignment && <Mailbox recipient={row.member ?? undefined} task={tree.task.id} deliveries={tree.deliveries.filter(d=>d.assignment_id===row.assignment?.id)} />}
+
       <section><h3>执行说明</h3><RichText text={row.brief} /></section>
       {row.criteria && <section><h3>完成标准</h3><RichText text={row.criteria} /></section>}
       {row.request && <section><h3>委派方式</h3>{row.request.envelope.mode === 'handoff' ? '独立移交' : '请求协助'}</section>}
@@ -108,14 +107,13 @@ function BatchDispatch({ tree, pending, team, close }: {
   }
   return <FormDialog wide title="批量分派" close={close} label={`确认分派 ${selected.length} 张`}
     disabled={!selected.length} submit={submit}>
-    {rows.map(row => <label key={row.id}>{row.summary} · 来源 {row.origin}
-      <select aria-label={`为「${row.summary}」选择成员`} value={choices[row.id] ?? ''}
-        onChange={event => setChoices({ ...choices, [row.id]: event.target.value })}>
-        <option value="">暂不分派</option>
-        {eligibleMembers(team, row.origin).map(m => <option key={m.id} value={m.id}>
-          {m.id} · {m.description}{m.id === row.request?.envelope.target_hint ? '（来源建议）' : ''}
-        </option>)}
-      </select>
+    <p>已选派发 {selected.length} 张 · 暂不分派 {rows.length-selected.length} 张</p>
+    {rows.map(row => <label key={row.id}>{row.summary} · 来源 {row.origin} → 执行者 {choices[row.id] || "暂不分派"}
+      <Picker label={`为「${row.summary}」选择成员`} value={choices[row.id] ?? ''}
+        change={value => setChoices({ ...choices, [row.id]: value })}
+        options={[{ value: '', label: '暂不分派' }, ...eligibleMembers(team, row.origin).map(m => ({
+          value: m.id, label: m.id + ' · ' + m.description + (m.id === row.request?.envelope.target_hint ? '（来源建议）' : ''),
+        }))]} />
       {errors[row.id] && <small className="notice warning">{errors[row.id]}</small>}
     </label>)}
   </FormDialog>
@@ -152,14 +150,8 @@ function EditCard({ tree, team, row, close }: { tree: TaskTree; team?: Team; row
     >
       <label>
         执行者
-        <select value={member} disabled={!!continuation} onChange={(e) => setMember(e.target.value)}>
-          {!row.assignment && <option value="">待选择</option>}
-          {choices.map((m) => (
-            <option key={m.id} value={m.id}>
-              {m.id}
-            </option>
-          ))}
-        </select>
+        <Picker label="执行者" value={member} change={setMember} disabled={!!continuation}
+          options={[...row.assignment ? [] : [{ value: '', label: '待选择' }], ...namedOptions(choices.map(m => m.id))]} />
       </label>
       <label>
         发给 Agent 的说明
@@ -205,18 +197,20 @@ export function TaskKanban({
   const [filter, setFilter] = useState('')
   const [batch, setBatch] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [submittedRevision, waitForRevision] = useState<number>()
   const ready = useData((s) => s.connection.phase === 'ready')
   const rows = rowsFor(tree)
   const pending = rows.filter((row) => row.request?.state === 'pending')
   const detail = rows.find((row) => row.id === selected)
-  const currentFilter = rows.some((r) => r.state === filter) ? filter : ''
+  const currentFilter = filter
   const visible = rows.filter((row) => !currentFilter || row.state === currentFilter)
   const active = !terminalTask(tree.task.state)
-  const disabled = !ready || busy || !!tree.board.edit_blocked
+  const disabled = !ready || busy || submittedRevision === tree.board.revision || !!tree.board.edit_blocked
   async function control(action: 'pause' | 'resume', card?: string) {
     setBusy(true)
     try {
       await rpc('tasks/control_card', { task: tree.task.id, revision: tree.board.revision, action, card })
+      waitForRevision(tree.board.revision)
     } catch (error) {
       toast.error(explain(error))
     } finally {
@@ -227,20 +221,14 @@ export function TaskKanban({
   return (
     <div className="stack task-kanban">
       {overview ? (
-        <CardOverview tree={tree} rows={rows} select={setSelected} />
+        <CardOverview approvals={approvals} rows={rows} select={setSelected} />
       ) : (
         <>
-          <div className="row spread wrap">
-            <div className="row wrap">
-              <h2>任务总量 {rows.length}</h2>
-              <select aria-label="筛选任务状态" value={currentFilter} onChange={(e) => setFilter(e.target.value)}>
-                <option value="">全部状态</option>
-                {[...new Set(rows.map((r) => r.state))].map((state) => (
-                  <option value={state} key={state}>
-                    {statusLabel(state)}
-                  </option>
-                ))}
-              </select>
+          <div className="row wrap board-tools">
+            <h2>共 {rows.length} 张</h2>
+            <div className="row wrap right">
+              <Picker label="筛选任务状态" value={currentFilter} change={setFilter}
+                options={[{ value: '', label: '全部状态' }, ...[...new Set([...rows.map(r => r.state), ...filter ? [filter] : []])].map(value => ({ value, label: statusLabel(value) }))]} />
             </div>
             {active && (
               <div className="row wrap desk-actions">
@@ -272,32 +260,24 @@ export function TaskKanban({
           )}
           {tree.board.reason && <p className="notice warning">{tree.board.reason}</p>}
           {visible.length ? (
-            <div className="card kanban-list">
-              <div className="desk-row kanban-heading" aria-hidden>
-                <span>任务概要</span>
-                <span>状态</span>
-                <span>来源</span>
-                <span>执行者</span>
-                <span>任务操作</span>
+            <div className="card kanban-list" role="table" aria-label="任务看板">
+              <div className="desk-row kanban-heading" role="row">
+                <span role="columnheader">任务概要</span>
+                <span role="columnheader">状态</span>
+                <span role="columnheader">来源</span>
+                <span role="columnheader">执行者</span>
+                <span role="columnheader">任务操作</span>
               </div>
               {visible.map((row) => (
-                <div key={row.id} className="desk-row">
-                  <button
-                    className="desk-title"
-                    title={row.brief}
-                    aria-label={row.summary + ' ' + statusLabel(row.state)}
-                    onClick={() => setSelected(row.id)}
-                  >
-                    {row.summary}
-                  </button>
-                  <Status state={row.state} />
-                  <Parties row={row} />
-                  <div className="row desk-actions">
+                <div key={row.id} className="desk-row" role="row">
+                  <div role="cell" className="stack"><CardTitle row={row} select={setSelected}/><Times row={row}/></div>
+                  <div role="cell"><Status state={row.state} /></div>
+                  <span role="cell" className="party">{row.origin}</span>
+                  <span role="cell" className={'party '+(row.member ? 'executor' : 'unassigned')}>{row.member ?? '待选择'}</span>
+                  <div role="cell" className="row desk-actions">
                     {active && !row.frozen && ['queued', 'paused', 'awaiting_dispatch'].includes(row.state) ? (
                       <>
-                        <Button disabled={disabled} onClick={() => edit(row)}>
-                          编辑
-                        </Button>
+                        {(row.state !== 'paused' || row.member) && <Button disabled={disabled} onClick={() => edit(row)}>编辑</Button>}
                         {row.state === 'paused' ? (
                           row.member ? (
                             <Button disabled={disabled} onClick={() => void control('resume', row.id)}>
@@ -328,7 +308,7 @@ export function TaskKanban({
               ))}
             </div>
           ) : (
-            <Blank>暂无任务卡</Blank>
+            <Blank>{filter ? <>当前筛选下暂无任务卡<Button onClick={() => setFilter('')}>清除筛选</Button></> : '暂无任务卡'}</Blank>
           )}
         </>
       )}

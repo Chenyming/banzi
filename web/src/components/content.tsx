@@ -1,5 +1,6 @@
 import { Copy, FileCode2 } from 'lucide-react'
-import { memo, useMemo } from 'react'
+import { toast } from 'sonner'
+import { memo, useMemo, useState } from 'react'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import highlight from 'highlight.js/lib/core'
@@ -37,10 +38,32 @@ export function pathFrom(path: string, base?: string): string | undefined {
   return '/' + parts.join('/')
 }
 
-export function PathChip({ path, open, label }: { path: string; open: (path: string) => void; label?: string }) {
-  return <button type="button" className="path-chip mono" title={path} onClick={() => open(path)}>
-    <FileCode2 size={14} /><span>{label ?? path}</span>
-  </button>
+export function PathChip({ path, open, label, resolve }: {
+  path: string; open: (path: string) => void; label?: React.ReactNode
+  resolve?: (path: string) => Promise<string>
+}) {
+  const [manual, setManual] = useState('')
+  async function act(copyOnly: boolean) {
+    try {
+      const absolute = resolve ? await resolve(path) : path
+      if (!absolute.startsWith('/')) throw new Error('无法定位该文件的根目录')
+      if (!copyOnly) return open(absolute)
+      try { await navigator.clipboard.writeText(absolute); toast.success('已复制绝对路径') }
+      catch { setManual(absolute) }
+    } catch (error) { toast.error(String(error)) }
+  }
+  const parent = path.slice(0, path.lastIndexOf('/')).split('/').slice(-2).join('/')
+  return <span className="file-reference">
+    <button type="button" className="path-chip mono" title={path} onClick={() => void act(false)}>
+      <FileCode2 size={14} /><span>{label ?? basename(path)} {parent && <small className="muted">（{parent}/）</small>}</span>
+    </button>
+    <button type="button" className="path-chip" onClick={() => void act(true)}>复制绝对路径</button>
+    {manual && <input readOnly aria-label="手动复制绝对路径" value={manual} autoFocus onFocus={e => e.target.select()} />}
+  </span>
+}
+
+function markdownPath(href: string, cwd?: string) {
+  try { return pathFrom(decodeURIComponent(href.split(/[?#]/)[0]), cwd) } catch { return undefined }
 }
 
 export const RichText = memo(function RichText({ text, cwd, open }: { text: string; cwd?: string; open?: (path: string) => void }) {
@@ -50,9 +73,9 @@ export const RichText = memo(function RichText({ text, cwd, open }: { text: stri
     components={{
       img: ({ alt }) => <span>{alt}</span>,
       a: ({ href, children }) => {
-        const path = href && !href.startsWith('#') ? pathFrom(href, cwd) : undefined
+        const path = href && !href.startsWith('#') ? markdownPath(href, cwd) : undefined
         return path && open
-          ? <button type="button" className="inline-link" onClick={() => open(path)}>{children}</button>
+          ? <PathChip open={open} path={path} label={children}/>
           : <a href={href} target={href?.startsWith('#') ? undefined : '_blank'} rel="noreferrer">{children}</a>
       },
       pre: ({ children, node }) => {

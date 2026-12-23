@@ -23,7 +23,7 @@ export function Mailbox({ task, deliveries, recipient }: { task: string; deliver
   }
   return <details className="detail"><summary>消息送达 {recipient && '· '+recipient} · {deliveries.length} 条 <Status state={latest.state} />
     {uncertain.length > 0 && <small> {uncertain.length} 条待核查</small>}</summary>
-    {[...deliveries].reverse().map(item => <div className="stack mailbox-entry" key={item.delivery_id}>
+    {[...deliveries].reverse().map(item => <div id={'review-'+item.delivery_id} className="stack mailbox-entry" key={item.delivery_id}>
       <div className="row wrap"><Status state={item.state} /></div>
       {item.preview && <p>{item.preview}</p>}
       {item.reason && <small>{item.reason}</small>}

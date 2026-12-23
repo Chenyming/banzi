@@ -110,26 +110,13 @@ impl Orchestrator {
         {
             self.enqueue_wake(session, &wake)?;
             self.flush_wakes(session).await?;
-        } else {
-            let (kind, data) = match &wake {
-                wake::Wake::AssignmentBlocked { assignment, .. } => {
-                    (AK::Question, json!({"assignment":assignment}))
-                }
-                wake::Wake::AssignmentEnded { assignment, .. } => {
-                    (AK::AssignmentEnded, json!({"assignment":assignment}))
-                }
-                _ => (AK::TaskWaiting, json!({})),
-            };
+        } else if let wake::Wake::AssignmentBlocked { assignment, .. } = &wake {
             self.task_attention(
                 &task,
-                kind,
+                AK::Question,
                 &wake.render(),
-                data,
-                if kind == AK::Question {
-                    &[]
-                } else {
-                    &[("ack", "已读")]
-                },
+                json!({"assignment":assignment}),
+                &[],
             )?;
         }
         Ok(())

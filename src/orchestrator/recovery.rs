@@ -381,7 +381,8 @@ impl Orchestrator {
                 tx.execute("UPDATE task_boards SET hold=NULL,reason=NULL,revision=revision+1 WHERE task_id=? AND hold='interrupted'",[seq])?;
             }
             for a in &interrupted_ids {
-                let changed=tx.execute("UPDATE assignments SET state='queued',ended_at=NULL,started_at=NULL,allow_fresh=?,wait_reason=NULL WHERE id=? AND state='interrupted' AND EXISTS(SELECT 1 FROM board_cards WHERE current=1 AND assignment_id=assignments.id)",params![allow_fresh,id(a.id.as_str(),"a_")?])?;
+                // 旧会话供续接使用，上一轮的准备标记不能让重排卡跳过暂停或排队。
+                let changed=tx.execute("UPDATE assignments SET state='queued',preparing=0,ended_at=NULL,started_at=NULL,allow_fresh=?,wait_reason=NULL WHERE id=? AND state='interrupted' AND EXISTS(SELECT 1 FROM board_cards WHERE current=1 AND assignment_id=assignments.id)",params![allow_fresh,id(a.id.as_str(),"a_")?])?;
                 if changed!=1{return Err(Error::InvalidState("中断分派已经变化".into()));}
                 Store::append_event_on(tx,&self.event(&caller,&task,Some(a.id.clone()),EK::AssignmentStateChanged,json!({"state":"queued","recovered":true})))?;
             }

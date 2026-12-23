@@ -84,6 +84,7 @@ pub(crate) struct DecisionReceipt {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SearchHit {
+    pub tags: Vec<String>,
     pub scope: Option<String>,
     pub key: String,
     pub branch: Option<String>,
@@ -353,8 +354,7 @@ impl Memory {
         limit: usize,
     ) -> Result<Vec<SearchHit>> {
         let hidden = self.unsettled()?;
-        let query = query.to_lowercase();
-        let query = query.trim();
+        let (terms, tags) = search_filters(query, tags);
         let mut hits = Vec::new();
         let mounts = self.mounts(team)?;
         if let Some(b) = block
@@ -369,7 +369,7 @@ impl Memory {
             }
             if mount.name.starts_with("tasks:") {
                 if tags.is_empty() {
-                    self.search_tasks(team, query, &mut hits)?;
+                    self.search_tasks(team, &terms, &mut hits)?;
                 }
                 continue;
             }
@@ -394,19 +394,21 @@ impl Memory {
                 let Some(text) = self.published_text(&path, &hidden)? else {
                     continue;
                 };
+                if path == files.root.join("_index.md") && text.trim() == INITIAL_INDEX.trim() {
+                    continue;
+                }
                 let (yaml, body) = markdown_parts(&text);
                 let metadata = yaml
                     .and_then(|s| serde_yaml_ng::from_str::<serde_json::Value>(s).ok())
                     .filter(|value| value.is_object());
-                if !tags.is_empty()
-                    && !metadata
-                        .as_ref()
-                        .and_then(|h| h["tags"].as_array())
-                        .is_some_and(|found| {
-                            tags.iter()
-                                .all(|tag| found.iter().any(|v| v.as_str() == Some(tag.as_str())))
-                        })
-                {
+                let entry_tags: Vec<String> = metadata
+                    .as_ref()
+                    .and_then(|v| v["tags"].as_array())
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|v| v.as_str().map(String::from))
+                    .collect();
+                if !tags.iter().all(|tag| entry_tags.contains(tag)) {
                     continue;
                 }
                 if metadata
@@ -420,22 +422,8 @@ impl Memory {
                     .map_err(|e| Error::Other(e.into()))?
                     .to_string_lossy()
                     .into_owned();
-                let matches: Vec<_> = if query.is_empty() {
-                    let body = if metadata.is_some() { body } else { &text };
-                    body.lines()
-                        .filter(|s| !s.trim().is_empty())
-                        .take(3)
-                        .collect()
-                } else {
-                    text.lines()
-                        .filter(|s| s.to_lowercase().contains(query))
-                        .take(3)
-                        .collect()
-                };
-                if query.is_empty()
-                    || !matches.is_empty()
-                    || relative.to_lowercase().contains(query)
-                {
+                let preview = if metadata.is_some() { body } else { &text };
+                if let Some(snippet) = search_snippet(&terms, &relative, &text, preview) {
                     hits.push((
                         path.metadata()?.modified()?,
                         SearchHit {
@@ -458,13 +446,14 @@ impl Memory {
                             )
                             .to_rfc3339(),
                             title: memory_title(&text),
-                            snippet: matches.join("\n").chars().take(800).collect(),
+                            snippet,
+                            tags: entry_tags,
                         },
                     ));
                 }
             }
         }
-        if query.is_empty() {
+        if terms.is_empty() {
             hits.sort_by_key(|(modified, _)| std::cmp::Reverse(*modified));
         }
         Ok(hits.into_iter().take(limit).map(|(_, hit)| hit).collect())
@@ -1454,6 +1443,59 @@ impl PublishedFiles {
         Ok(files)
     }
 }
+fn search_filters(query: &str, tags: &[String]) -> (Vec<String>, Vec<String>) {
+    let mut terms = Vec::new();
+    let mut filters = tags.to_vec();
+    for word in query
+        .split(|c: char| c.is_whitespace() || matches!(c, ',' | '，'))
+        .filter(|s| !s.is_empty())
+    {
+        let tag = word.strip_prefix('#').or_else(|| word.strip_prefix("tag:"));
+        if let Some(tag) = tag.filter(|s| !s.is_empty()) {
+            filters.push(tag.to_owned());
+        } else {
+            terms.push(word.to_lowercase());
+        }
+    }
+    filters.sort();
+    filters.dedup();
+    (terms, filters)
+}
+
+fn search_snippet(terms: &[String], key: &str, text: &str, preview: &str) -> Option<String> {
+    if !terms.is_empty() {
+        let key = key.to_lowercase();
+        let text = text.to_lowercase();
+        if !terms
+            .iter()
+            .all(|term| key.contains(term) || text.contains(term))
+        {
+            return None;
+        }
+    }
+    let mut lines = Vec::new();
+    if !terms.is_empty() {
+        lines.extend(
+            preview
+                .lines()
+                .filter(|line| {
+                    let line = line.to_lowercase();
+                    terms.iter().any(|term| line.contains(term))
+                })
+                .take(3),
+        );
+    }
+    if lines.is_empty() {
+        lines.extend(
+            preview
+                .lines()
+                .filter(|line| !line.trim().is_empty())
+                .take(3),
+        );
+    }
+    Some(lines.join("\n").chars().take(800).collect())
+}
+
 fn memory_title(content: &str) -> String {
     content
         .lines()
@@ -1474,6 +1516,19 @@ fn memory_title(content: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::updated_index;
+
+    #[test]
+    fn inline_search_filters_merge_with_explicit_tags() {
+        let (terms, tags) =
+            super::search_filters("#auth，tag:发布, #auth PROJ-123 登录", &["web".into()]);
+        assert_eq!(tags, ["auth", "web", "发布"]);
+        assert_eq!(terms, ["proj-123", "登录"]);
+        assert_eq!(
+            super::search_snippet(&terms, "PROJ-123.md", "登录", "登录").as_deref(),
+            Some("登录")
+        );
+        assert!(super::search_snippet(&terms, "other.md", "登录", "登录").is_none());
+    }
 
     #[test]
     fn updated_index_puts_new_entries_first() {

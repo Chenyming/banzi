@@ -73,7 +73,7 @@ impl Memory {
     pub(super) fn search_tasks(
         &self,
         team: &TeamId,
-        query: &str,
+        terms: &[String],
         hits: &mut Vec<(SystemTime, SearchHit)>,
     ) -> Result<()> {
         let conn = self.task_store()?.conn();
@@ -82,15 +82,9 @@ impl Memory {
         let mut count = 0;
         for row in rows {
             let r = row?;
-            let lines = r
-                .text
-                .lines()
-                .filter(|line| !line.is_empty() && line.to_lowercase().contains(query))
-                .take(3)
-                .collect::<Vec<_>>();
-            if lines.is_empty() {
+            let Some(snippet) = super::search_snippet(terms, &r.path, &r.text, &r.text) else {
                 continue;
-            }
+            };
             hits.push((
                 r.updated,
                 SearchHit {
@@ -103,7 +97,8 @@ impl Memory {
                     layer: None,
                     path: r.path,
                     title: r.title,
-                    snippet: lines.join("\n").chars().take(800).collect(),
+                    snippet,
+                    tags: Vec::new(),
                 },
             ));
             count += 1;

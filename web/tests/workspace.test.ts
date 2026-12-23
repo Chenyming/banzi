@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { applyFrames, emptyTranscript, turnActivity } from '../src/protocol/transcript'
-import type { EventData, SessionEvent } from '../src/protocol/types'
+import type { EventData, SessionEvent, TaskTree, Team } from '../src/protocol/types'
+import { teamRoots, locateFile, resolveFile } from '../src/protocol/workspace'
 
 function frame(seq: number, event: EventData, turn_id = 't1'): SessionEvent {
   return { seq, event, ts: new Date(seq * 1000).toISOString(), session: 's1', source: 'agent', turn_id }
@@ -36,3 +37,41 @@ test('工具交错更新与排队等待，不把授权或下一轮当作之前�
   assert.equal(turnActivity(next, 'running')?.title, '正在等待 Agent 响应')
 })
 
+const team = { repo: { path: '/repo', branch: 'main' }, roots: [] } as unknown as Team
+const tree = { task: { task_dir: '/task' }, assignments: [] } as unknown as TaskTree
+
+test('没有外部目录时，独立文件页与未分派任务默认展示业务仓库', () => {
+  assert.deepEqual(teamRoots(team), [{ key: '@repo', name: '@repo · main（受管仓库 · 只读）', path: '/repo' }])
+  assert.deepEqual(teamRoots(team, tree).map(root => root.path), ['/repo', '/task'])
+  assert.deepEqual(teamRoots({ ...team, repo: null }), [])
+})
+
+test('成员工作树按路径去重，基准、产物和外部目录按顺序排列', () => {
+  const member = { member: 'dev', branch: 'work', cwd: '/dev' } as TaskTree['assignments'][number]
+  const roots = teamRoots({ ...team, roots: [
+    { name: 'src', path: '/src', max_access: 'write' },
+    { name: 'docs', path: '/docs', max_access: 'read' },
+  ] }, { ...tree, assignments: [member, member] })
+  assert.deepEqual(roots.map(root => root.name), [
+    'dev · work', '@repo · main（基准只读）', '任务共享与产物', 'src（可授权读写）', 'docs（只读）',
+  ])
+})
+
+test('任务文件按根定位，保留特殊字符，不回退到同名文件', () => {
+  const roots = teamRoots(team,tree)
+  const path = '/task/artifacts/测试 #100%/报告.md'
+  const result = locateFile(roots,path)!
+  assert.equal(result.root.key,'task')
+  assert.equal(resolveFile(roots,'task',decodeURIComponent(encodeURIComponent(result.relative)))?.path,path)
+  assert.equal(locateFile(roots, '/task2/报告.md'),undefined)
+  assert.equal(resolveFile(roots,'task','../报告.md'),undefined)
+  assert.equal(resolveFile(roots,'removed','报告.md'),undefined)
+})
+
+test('同一成员的多个工作树各有独立标识，不会跳到另一份同名文件', () => {
+  const assignments = ['x', 'y'].map(id => ({id, member: 'dev', cwd: '/'+id, branch: id})) as TaskTree['assignments']
+  const roots = teamRoots(team, { ...tree, assignments })
+  const second = locateFile(roots, '/y/report.md')!
+  assert.equal(resolveFile(roots, second.root.key!, second.relative)?.path, '/y/report.md')
+  assert.equal(resolveFile(roots.slice(0, 1), second.root.key!, second.relative), undefined)
+})

@@ -30,8 +30,8 @@ import { TemplateForm } from './template-form'
 export type TeamTab = 'basic' | 'roots' | 'members' | 'tools' | 'templates'
 
 const ACCESS_OPTIONS = [
-  { value: 'write', label: 'write · 可授权读写' },
-  { value: 'read', label: 'read · 仅允许只读访问' },
+  { value: 'write', label: '可授权读写' },
+  { value: 'read', label: '仅允许只读访问' },
 ]
 
 type DirAccess = 'read' | 'write'
@@ -54,7 +54,7 @@ function memberDirectories(member: Record<string, unknown>, roots: Record<string
   return access
 }
 
-const MEMBER_ROLE_OPTIONS = [{ value: 'memory_curator', label: 'memory_curator · 记忆管理员' }]
+const MEMBER_ROLE_OPTIONS = [{ value: 'memory_curator', label: '记忆管理员' }]
 
 export function TeamForm({
   tab,
@@ -86,7 +86,7 @@ export function TeamForm({
   const agents = asRecord(global.agents)
   const globalAgents = Object.keys(agents)
   const roles = teamRoles(data, global)
-  const leadAgent = asRecord(agents[roles.lead])
+  const sourceNames = Object.keys(asRecord(global.skill_sources))
   function roleHelp(name: string) {
     if (!name) return '请在本组选择 Agent，或先在全局配置中设置默认带队人。'
     if (!Object.hasOwn(agents, name)) return `全局配置中找不到 Agent「${name}」。`
@@ -149,7 +149,7 @@ export function TeamForm({
         >
           <div className="form-grid">
             <TextField
-              label="项目组标识 · name"
+              label="项目组标识"
               value={teamName}
               required
               optional={false}
@@ -160,7 +160,7 @@ export function TeamForm({
           </div>
           <div className="form-grid">
             <StringListField
-              label="展示别名 · aliases"
+              label="展示别名"
               values={asStringArray(data.aliases)}
               placeholder="例如 示例项目、移动端"
               onChange={(next, remove) =>
@@ -168,7 +168,7 @@ export function TeamForm({
               }
             />
             <NumberField
-              label="项目组缓存上限（GB）· workspace.cache_disk_limit_gb"
+              label="项目组缓存上限（GB）"
               value={
                 typeof workspace.cache_disk_limit_gb === 'number'
                   ? workspace.cache_disk_limit_gb
@@ -188,7 +188,7 @@ export function TeamForm({
         >
           <div className="form-grid">
             <SelectField
-              label="Agent 定义 · superagent.agent"
+              label="Agent 定义"
               value={typeof superagent.agent === 'string' ? superagent.agent : undefined}
               unsetLabel={roles.defaultLead ? `继承全局 · ${roles.defaultLead}` : '全局未指定'}
               help={roleHelp(roles.lead)}
@@ -198,11 +198,11 @@ export function TeamForm({
               }
             />
           </div>
-          <StringListField label="带队人记忆范围 · memory_blocks" values={asStringArray(superagent.memory_blocks)}
+          <StringListField label="带队人记忆范围" values={asStringArray(superagent.memory_blocks)}
             suggestions={blocks} help="未设置时沿用项目组挂载"
             onChange={(next, remove) => onChange(['superagent', 'memory_blocks'], remove ? undefined : next, remove ? null : tomlLiteral(next))} />
           <TextareaField
-            label="追加规则文本 · extra_rules"
+            label="追加规则文本"
             value={typeof superagent.extra_rules === 'string' ? superagent.extra_rules : undefined}
             rows={3}
             placeholder="直接写正文，追加到带队人系统提示词末尾"
@@ -210,37 +210,10 @@ export function TeamForm({
               onChange(['superagent', 'extra_rules'], v, v === undefined ? null : tomlLiteral(v))
             }
           />
-          <div className="form-grid">
-            <StringListField
-              label="追加技能 · skills"
-              values={asStringArray(superagent.skills)}
-              placeholder="在 Agent 定义之外追加的技能名"
-              onChange={(next, remove) =>
-                onChange(
-                  ['superagent', 'skills'],
-                  remove ? undefined : next,
-                  remove ? null : tomlLiteral(next),
-                )
-              }
-            />
-            <StringListField
-              label="预加载技能正文 · preload"
-              values={asStringArray(superagent.preload)}
-              suggestions={skillChoices(leadAgent, superagent)}
-              placeholder="需已列入技能清单并同步"
-              help="候选项包含 Agent 自带技能和本组追加技能。修改后先重载配置，再同步技能。"
-              onChange={(next, remove) =>
-                onChange(
-                  ['superagent', 'preload'],
-                  remove ? undefined : next,
-                  remove ? null : tomlLiteral(next),
-                )
-              }
-            />
-          </div>
+          <PositionSkills position={superagent} prefix={['superagent']} sources={sourceNames} onChange={onChange} />
         </SectionCard>
         <SectionCard
-          title="记忆挂载 · memory.blocks"
+          title="记忆挂载"
           subtitle="按下方顺序挂载。任务记录只读，派发历史独立保留。移除全部挂载会写入空列表。"
           badge={<span className="badge muted">{customMemoryBlocks ? '自定义' : '默认'}</span>}
           actions={customMemoryBlocks && (
@@ -277,7 +250,7 @@ export function TeamForm({
   if (tab === 'roots') {
     return (
       <div className="stack">
-        <SectionCard title="受管 Git 仓库 · [repo]" subtitle="成员在业务分支的独立工作树中执行任务。项目规则、记忆和技能存放在资料分支。">
+        <SectionCard title="受管 Git 仓库" subtitle="成员在业务分支的独立工作树中执行任务。项目规则与项目记忆存放在资料分支。">
           <div className="form-grid">
             {([['url', '仓库地址', 'Git URL 或本地路径'], ['branch', '业务分支', 'main'], ['meta_branch', '项目资料分支', 'banzi/meta'], ['setup_hook', '工作树初始化命令', '可选']] as const).map(([key,label,placeholder]) => (
               <TextField key={key} label={label} value={typeof repo[key] === 'string' ? String(repo[key]) : undefined}
@@ -287,13 +260,14 @@ export function TeamForm({
           </div>
           {(repo.branch ?? 'main') === (repo.meta_branch ?? 'banzi/meta') &&
             <p className="field-error" role="alert">业务分支和项目资料分支必须不同。</p>}
-          <KeyValueField label="仓库命令 · commands" entries={asRecord(repo.commands) as Record<string,string>}
+          <KeyValueField label="仓库命令" entries={asRecord(repo.commands) as Record<string,string>}
             help="合并每个分派后执行 check。"
             onSet={(k,v) => onChange(['repo','commands',k], v, tomlLiteral(v))}
             onRemove={(k) => onChange(['repo','commands',k], undefined, null)} />
         </SectionCard>
         <SectionCard
-          title="外部目录 · [roots.<目录名>]"
+          title="外部目录"
+          items={rootNames.map(name => 'root:' + name)} setCollapsed={setCollapsed}
           subtitle="登记可附加给成员的目录，并设定每个目录的最高访问权限。"
           badge={<span className="badge muted mono">{rootNames.length} 个路径</span>}
         >
@@ -344,7 +318,7 @@ export function TeamForm({
                   <div className="stack config-item-body">
                     <div className="form-grid">
                       <TextField
-                        label="宿主机目录路径 · path"
+                        label="宿主机目录路径"
                         value={asString(root.path)}
                         required
                         optional={false}
@@ -353,7 +327,7 @@ export function TeamForm({
                         onChange={(v) => onChange(['roots', name, 'path'], v ?? '', tomlLiteral(v ?? ''))}
                       />
                       <SelectField
-                        label="最高访问权限 · max_access"
+                        label="最高访问权限"
                         value={typeof root.max_access === 'string' ? root.max_access : undefined}
                         required
                         options={ACCESS_OPTIONS}
@@ -376,7 +350,9 @@ export function TeamForm({
     return (
       <div className="stack">
         <SectionCard
-          title="项目组成员 · [[members]]"
+          title="项目组成员"
+          items={members.map((_, name) => 'member:' + name)} setCollapsed={setCollapsed}
+          itemNames={members.map((item, i) => asString(asRecord(item).id) || `成员 #${i+1}`)}
           subtitle="普通成员在独立 Git worktree 中工作。在这里配置可访问的外部目录和命令工具。"
           badge={<span className="badge muted mono">{members.length} 名成员</span>}
           actions={
@@ -411,9 +387,9 @@ export function TeamForm({
             else if (memberIds.filter(name => name === id).length > 1) issues.push('成员 ID 重复')
             if (!globalAgents.includes(asString(member.agent))) issues.push('找不到 Agent 定义')
             if (!description) issues.push('请补充职责说明')
-            const incompatible = isCurator && (Object.keys(addDirs).length > 0 || asStringArray(member.tools).length > 0)
-            if (incompatible) issues.push('记忆管理员不能附加外部目录或命令工具')
-            const choices = skillChoices(agent, member)
+            const incompatible = isCurator && (Object.keys(addDirs).length > 0 || asStringArray(member.tools).length > 0 || member.allow_skill_propose === true)
+            if (incompatible) issues.push('记忆管理员不能附加外部目录、命令工具或提议技能')
+            const choices = skillChoices(member)
             const missing = asStringArray(member.preload).filter(name => !choices.includes(name))
             if (missing.length) issues.push(`预加载技能未选配：${missing.join('、')}`)
             function changeDirectory(name: string, access: DirAccess | undefined) {
@@ -433,8 +409,10 @@ export function TeamForm({
               if (typeof v === 'string') cacheEnv[k] = v
             }
             const key = `member:${idx}`
-            const isCollapsed = collapsed[key] ?? (members.length > 1 && !!id)
+            const isCollapsed = collapsed[key] ?? !!id
             const hasAdvanced =
+              member.allow_skill_propose === true ||
+              asStringArray(member.skill_sources).length > 0 ||
               asStringArray(member.skills).length > 0 ||
               asStringArray(member.preload).length > 0 ||
               Object.keys(cacheEnv).length > 0 ||
@@ -480,7 +458,7 @@ export function TeamForm({
                   <div className="stack config-item-body">
                     <div className="form-grid-3">
                       <TextField
-                        label="成员 ID · id"
+                        label="成员 ID"
                         value={id}
                         required
                         optional={false}
@@ -490,7 +468,7 @@ export function TeamForm({
                       />
                       {globalAgents.length > 0 ? (
                         <SelectField
-                          label="Agent 定义 · agent"
+                          label="Agent 定义"
                           value={asString(member.agent) || undefined}
                           required
                           options={globalAgents.map((n) => ({ value: n, label: n }))}
@@ -500,7 +478,7 @@ export function TeamForm({
                         />
                       ) : (
                         <TextField
-                          label="Agent 定义 · agent"
+                          label="Agent 定义"
                           value={asString(member.agent)}
                           required
                           optional={false}
@@ -512,7 +490,7 @@ export function TeamForm({
                         />
                       )}
                       <SelectField
-                        label="特殊岗位 · role"
+                        label="特殊岗位"
                         value={role}
                         unsetLabel="普通成员"
                         options={MEMBER_ROLE_OPTIONS}
@@ -521,11 +499,11 @@ export function TeamForm({
                         }
                       />
                     </div>
-                    <StringListField label="成员记忆范围 · memory_blocks" values={asStringArray(member.memory_blocks)}
+                    <StringListField label="成员记忆范围" values={asStringArray(member.memory_blocks)}
                       suggestions={asStringArray(memory.blocks).concat(globalMemoryBlocks)} help="未设置时沿用项目组挂载"
                       onChange={(next, remove) => onChange(['members', idx, 'memory_blocks'], remove ? undefined : next, remove ? null : tomlLiteral(next))} />
                     {!isCurator && <TextareaField
-                      label="职责说明 · description"
+                      label="职责说明"
                       value={typeof member.description === 'string' ? member.description : undefined}
                       rows={2}
                       placeholder={asString(agent.description) || '填写职责，供带队人派发时参考'}
@@ -541,14 +519,14 @@ export function TeamForm({
                     {isCurator && <div className="sub-card stack">
                       <span>任务结束后，由你发布整理卡。记忆管理员只读资料并提交草稿，归档需你审核。</span>
                       {incompatible && <Button onClick={() => {
-                        const keys = ['add_dirs', ...legacyDirectoryFields, 'tools'].filter(key => Object.hasOwn(member, key))
+                        const keys = ['add_dirs', ...legacyDirectoryFields, 'tools', 'allow_skill_propose'].filter(key => Object.hasOwn(member, key))
                         onBatchChange(keys.map(key => ({ path: ['members', idx, key], value: undefined, literal: null })))
-                      }}>移除不兼容的目录与命令工具授权</Button>}
+                      }}>清理不兼容授权</Button>}
                     </div>}
                     {!isCurator && (
                       <>
                         <fieldset className="member-dirs">
-                          <legend>外部目录 · add_dirs</legend>
+                          <legend>外部目录</legend>
                           {rootNames.length === 0 && <p className="muted small">请先在「仓库与外部目录」登记路径。</p>}
                           {[...new Set([...rootNames, ...Object.keys(addDirs)])].map(name => {
                             const root = asRecord(roots[name])
@@ -585,7 +563,7 @@ export function TeamForm({
                         </fieldset>
                         <div className="form-grid">
                           <StringListField
-                            label="可用命令工具 · tools"
+                            label="可用命令工具"
                             values={asStringArray(member.tools)}
                             suggestions={toolNames}
                             help="命令在当前成员的 worktree 中运行。"
@@ -600,42 +578,20 @@ export function TeamForm({
                           <label className="row">
                             <input type="checkbox" checked={member.allow_delegate !== false}
                               onChange={e => onChange(['members', idx, 'allow_delegate'], e.target.checked, tomlLiteral(e.target.checked))} />
-                            允许投递任务 · allow_delegate
+                            允许投递任务
                           </label>
                           <small className="muted">关闭后，成员仍可接单、使用工具和上报结果。</small>
                         </div>
                       </>
                     )}
                     <details className="detail" open={hasAdvanced}>
-                      <summary>技能、缓存环境变量与额外自动放行规则</summary>
+                      <summary>技能与高级授权</summary>
                       <div className="stack">
-                        <div className="form-grid">
-                          <StringListField
-                            label="追加项目技能 · skills"
-                            values={asStringArray(member.skills)}
-                            onChange={(next, remove) =>
-                              onChange(
-                                ['members', idx, 'skills'],
-                                remove ? undefined : next,
-                                remove ? null : tomlLiteral(next),
-                              )
-                            }
-                          />
-                          <StringListField
-                            label="预加载技能正文 · preload"
-                            values={asStringArray(member.preload)}
-                            suggestions={choices}
-                            onChange={(next, remove) =>
-                              onChange(
-                                ['members', idx, 'preload'],
-                                remove ? undefined : next,
-                                remove ? null : tomlLiteral(next),
-                              )
-                            }
-                          />
-                        </div>
+                        <PositionSkills position={member} prefix={['members', idx]} sources={sourceNames} onChange={onChange} />
+                        {!isCurator && <ToggleField label="允许提议技能" checked={member.allow_skill_propose === true}
+                          onChange={value => onChange(['members', idx, 'allow_skill_propose'], value, tomlLiteral(value))} />}
                         <KeyValueField
-                          label="成员环境变量 · cache_env"
+                          label="成员环境变量"
                           entries={cacheEnv}
                           keyPlaceholder="变量名（如 CARGO_TARGET_DIR）"
                           valuePlaceholder="支持 {cache} 占位（如 {cache}/target）"
@@ -644,7 +600,7 @@ export function TeamForm({
                         />
                         <div className="form-grid">
                           <StringListField
-                            label="额外放行类别 · auto_approve"
+                            label="额外放行类别"
                             values={asStringArray(member.auto_approve)}
                             suggestions={POLICY_CATEGORIES}
                             onChange={(next, remove) =>
@@ -656,7 +612,7 @@ export function TeamForm({
                             }
                           />
                           <StringListField
-                            label="额外放行命令前缀 · auto_approve_commands"
+                            label="额外放行命令前缀"
                             values={asStringArray(member.auto_approve_commands)}
                             placeholder="例如 cargo check"
                             onChange={(next, remove) =>
@@ -684,7 +640,9 @@ export function TeamForm({
     return (
       <div className="stack">
         <SectionCard
-          title="命令工具 · [[tools]]"
+          title="命令工具"
+          items={tools.map((_, name) => 'tool:' + name)} setCollapsed={setCollapsed}
+          itemNames={tools.map((item, i) => asString(asRecord(item).name) || `工具 #${i+1}`)}
           subtitle="由系统在成员工作目录直接执行在 repo.commands 中登记的命令，不经过模型解析。"
           badge={<span className="badge muted mono">{tools.length} 个工具</span>}
           actions={
@@ -737,7 +695,7 @@ export function TeamForm({
                   <div className="stack config-item-body">
                     <div className="form-grid-3">
                       <TextField
-                        label="工具名 · name"
+                        label="工具名"
                         value={name}
                         required
                         optional={false}
@@ -746,7 +704,7 @@ export function TeamForm({
                         onChange={(v) => onChange(['tools', idx, 'name'], v ?? '', tomlLiteral(v ?? ''))}
                       />
                       <TextField
-                        label="引用命令键 · command"
+                        label="引用命令键"
                         value={asString(tool.command)}
                         required
                         optional={false}
@@ -758,7 +716,7 @@ export function TeamForm({
                         }
                       />
                       <TextField
-                        label="参数模板 · args_template"
+                        label="参数模板"
                         value={typeof tool.args_template === 'string' ? tool.args_template : undefined}
                         monospace
                         placeholder="可选，如 -- {path}"
@@ -772,7 +730,7 @@ export function TeamForm({
                       />
                     </div>
                     <TextareaField
-                      label="用途说明 · description"
+                      label="用途说明"
                       value={asString(tool.description)}
                       required
                       optional={false}
@@ -783,14 +741,14 @@ export function TeamForm({
                     />
                     <div className="form-grid-3">
                       <NumberField
-                        label="返回输出尾行数 · tail_lines"
+                        label="返回输出尾行数"
                         value={typeof tool.tail_lines === 'number' ? tool.tail_lines : undefined}
                         min={1}
                         placeholder="默认 200"
                         onChange={(v, raw) => onChange(['tools', idx, 'tail_lines'], v, raw)}
                       />
                       <NumberField
-                        label="每任务调用上限 · max_calls_per_task"
+                        label="每任务调用上限"
                         value={
                           typeof tool.max_calls_per_task === 'number' ? tool.max_calls_per_task : undefined
                         }
@@ -799,7 +757,7 @@ export function TeamForm({
                         onChange={(v, raw) => onChange(['tools', idx, 'max_calls_per_task'], v, raw)}
                       />
                       <NumberField
-                        label="超时（分钟）· timeout_minutes"
+                        label="超时（分钟）"
                         value={typeof tool.timeout_minutes === 'number' ? tool.timeout_minutes : undefined}
                         min={1}
                         placeholder="默认不限时"
@@ -807,7 +765,7 @@ export function TeamForm({
                       />
                     </div>
                     <JsonField
-                      label="参数 Schema（JSON）· input_schema"
+                      label="参数 Schema（JSON）"
                       value={tool.input_schema}
                       placeholder='默认 {"type": "object", "properties": {}}'
                       onChange={(parsed, raw) => onChange(['tools', idx, 'input_schema'], parsed, raw)}
@@ -827,7 +785,9 @@ export function TeamForm({
   return (
     <div className="stack">
       <SectionCard
-        title="内嵌任务模板 · [[templates]]"
+        title="内嵌任务模板"
+          items={templates.map((_, name) => 'tpl:' + name)} setCollapsed={setCollapsed}
+          itemNames={templates.map((item, i) => asString(asRecord(item).id) || `模板 #${i+1}`)}
         subtitle="也可点击左上角「新建」将任务模板保存为独立文件 teams/<项目组>.templates.d/<模板>.toml。"
         badge={<span className="badge muted mono">{templates.length} 个模板</span>}
         actions={
@@ -888,4 +848,22 @@ export function TeamForm({
       </SectionCard>
     </div>
   )
+}
+
+function PositionSkills({ position, prefix, sources, onChange }: {
+  position: Record<string, unknown>; prefix: (string | number)[]; sources: string[]; onChange: ChangeFn
+}) {
+  function update(key: string) {
+    return (next: string[], remove?: boolean) =>
+      onChange([...prefix, key], remove ? undefined : next, remove ? null : tomlLiteral(next))
+  }
+  return <div className="form-grid-3">
+    <StringListField label="授权技能源" values={asStringArray(position.skill_sources)} suggestions={sources}
+      placeholder="具名 Git 技能源" onChange={update('skill_sources')} />
+    <StringListField label="启用技能" values={asStringArray(position.skills)}
+      placeholder="source/name" onChange={update('skills')} />
+    <StringListField label="预加载技能" values={asStringArray(position.preload)}
+      suggestions={skillChoices(position)} allowCustom={false} help="从已启用的技能中选择。"
+      onChange={update('preload')} />
+  </div>
 }

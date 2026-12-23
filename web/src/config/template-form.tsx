@@ -31,7 +31,7 @@ export function TemplateForm({
   team: Record<string, unknown>
   onChange: ChangeFn
 }) {
-  const [collapsedSteps, setCollapsedSteps] = useState<Record<number, boolean>>({})
+  const [collapsedSteps, setCollapsedSteps] = useState<Record<string, boolean>>({})
   const memberIds = Array.isArray(team.members)
     ? team.members.map((m) => (isRecord(m) && !m.role && typeof m.id === 'string' ? m.id : '')).filter(Boolean)
     : []
@@ -60,7 +60,7 @@ export function TemplateForm({
       >
         <div className="form-grid-3">
           <TextField
-            label="模板标识 · id"
+            label="模板标识"
             value={asString(data.id)}
             required
             optional={false}
@@ -69,7 +69,7 @@ export function TemplateForm({
             onChange={(v) => setField('id', v ?? '')}
           />
           <TextField
-            label="模板标题 · title"
+            label="模板标题"
             value={asString(data.title)}
             required
             optional={false}
@@ -77,15 +77,15 @@ export function TemplateForm({
             onChange={(v) => setField('title', v ?? '')}
           />
           {(['max_turns', 'max_cards'] as const).map(key => <NumberField key={key}
-            label={`${key === 'max_turns' ? '每次分派轮数上限' : '任务卡上限'} · ${key}`}
+            label={`${key === 'max_turns' ? '每次分派轮数上限' : '任务卡上限'}`}
             value={typeof data[key] === 'number' ? data[key] : undefined}
             min={1} placeholder="沿用全局设置" onChange={v => setField(key, v)} />)}
-          <ToggleField label="按来源建议自动派发 · hint_dispatch"
+          <ToggleField label="按来源建议自动派发"
             checked={data.hint_dispatch === true} explicit={Object.hasOwn(data, 'hint_dispatch')}
             help="未设置时沿用全局设置。开启后也适用于手动驱动的任务。"
             onChange={v => setField('hint_dispatch', v)} onReset={() => setField('hint_dispatch', undefined)} />
           <SelectField
-            label="默认驱动方 · driver"
+            label="默认驱动方"
             value={typeof data.driver === 'string' ? data.driver : undefined}
             unsetLabel="使用默认（me）"
             options={[...drivers]}
@@ -93,23 +93,23 @@ export function TemplateForm({
           />
         </div>
         <StringListField
-          label="限定参与成员 · members"
+          label="限定参与成员"
           values={asStringArray(data.members)}
           suggestions={memberIds}
           placeholder="留空表示可使用项目组全部成员"
           onChange={(next, remove) => setField('members', next, remove)}
         />
-        <StringListField label="模板记忆块 · memory.blocks" values={asStringArray(asRecord(data.memory).blocks)}
+        <StringListField label="模板记忆块" values={asStringArray(asRecord(data.memory).blocks)}
           suggestions={asStringArray(asRecord(team.memory).blocks)}
           onChange={(v, remove) => onChange([...prefix, 'memory', 'blocks'], remove ? undefined : v, remove ? null : tomlLiteral(v))} />
-        <StringListField label="模板记忆引用 · memory.refs" placeholder="块名/条目键"
+        <StringListField label="模板记忆引用" placeholder="块名/条目键"
           values={Array.isArray(asRecord(data.memory).refs) ? (asRecord(data.memory).refs as Record<string, string>[]).map(r => `${r.block}/${r.key}`) : []}
           onChange={(values, remove) => {
             const refs = values.map(v => { const [block, ...key] = v.split('/'); return { block, key: key.join('/') } })
             onChange([...prefix, 'memory', 'refs'], remove ? undefined : refs, remove ? null : tomlLiteral(refs))
           }} />
         <TextareaField
-          label="任务提示词 · prompt"
+          label="任务提示词"
           value={asString(data.prompt)}
           required
           optional={false}
@@ -120,7 +120,9 @@ export function TemplateForm({
       </SectionCard>
 
       <SectionCard
-        title="分工示例 · reference_flow"
+        title="分工示例"
+        items={steps.map((_, index) => String(index))} setCollapsed={setCollapsedSteps}
+        itemNames={steps.map((item, i) => `示例 #${i} ${asString(asRecord(item).member)}`)}
         subtitle="保存供编辑模板时参考的成员与说明。创建任务时仅使用上方的提示词、成员范围、驱动方式和任务设置。"
         badge={<span className="badge muted mono">{steps.length} 项</span>}
         actions={
@@ -158,7 +160,7 @@ export function TemplateForm({
                   <div className="form-grid-2">
                     {memberIds.length > 0 ? (
                       <SelectField
-                        label="执行成员 · member"
+                        label="执行成员"
                         value={asString(step.member) || undefined}
                         required
                         options={memberIds.map((m) => ({ value: m, label: m }))}
@@ -166,7 +168,7 @@ export function TemplateForm({
                       />
                     ) : (
                       <TextField
-                        label="执行成员 · member"
+                        label="执行成员"
                         value={asString(step.member)}
                         required
                         optional={false}
@@ -177,7 +179,7 @@ export function TemplateForm({
                     )}
                   </div>
                   <TextareaField
-                    label="分派说明 · brief"
+                    label="分派说明"
                     value={asString(step.brief)}
                     required
                     optional={false}

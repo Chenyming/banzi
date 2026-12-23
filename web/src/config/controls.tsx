@@ -1,5 +1,5 @@
 import { Plus, RotateCcw, Trash2, X } from 'lucide-react'
-import { useEffect, useId, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { Button, IconButton, Picker } from '../components/ui'
 import { tomlLiteral } from './model'
@@ -11,16 +11,23 @@ export function SectionCard({
   subtitle,
   badge,
   actions,
+  items,
+  itemNames,
+  setCollapsed,
   children,
 }: {
   title: string
   subtitle?: string
   badge?: ReactNode
   actions?: ReactNode
+  items?: string[]
+  itemNames?: string[]
+  setCollapsed?: React.Dispatch<React.SetStateAction<Record<string, boolean>>>
   children: ReactNode
 }) {
+  const section = useRef<HTMLElement>(null)
   return (
-    <section className="card padded stack config-card">
+    <section ref={section} className="card padded stack config-card">
       <div className="row spread wrap config-card-head">
         <div className="stack config-card-title">
           <div className="row wrap">
@@ -29,6 +36,24 @@ export function SectionCard({
           </div>
           {subtitle && <p className="muted small">{subtitle}</p>}
         </div>
+        {!!items?.length && setCollapsed && <div className="row wrap">
+          <Picker label={title+' · 按名称跳转'} value="" placeholder="按名称跳转"
+            options={items.map((key,index) => ({value:String(index),label:itemNames?.[index] || key.slice(key.indexOf(':')+1)}))}
+            change={value => {
+              const index = Number(value)
+              setCollapsed(prev => ({...prev,[items[index]]:false}))
+              requestAnimationFrame(() => {
+                const target = [...section.current?.querySelectorAll<HTMLButtonElement>('.config-item-summary') ?? []]
+                  .filter(button => button.closest('.config-card') === section.current)[index]
+                target?.focus()
+                target?.scrollIntoView({block:'start'})
+              })
+            }}/>
+          {[false, true].map(collapse => <Button key={String(collapse)} variant="ghost" data-collapse-all={collapse}
+            onClick={() => setCollapsed(prev => ({
+              ...prev, ...Object.fromEntries(items.map(key => [key, collapse])),
+            }))}>{collapse ? '全部收起' : '全部展开'}</Button>)}
+        </div>}
         {actions && <div className="row wrap">{actions}</div>}
       </div>
       {children}
@@ -67,6 +92,7 @@ export function TextField({
       </label>
       <input
         id={inputId}
+        aria-describedby={help ? inputId+"-help" : undefined}
         className={monospace ? 'mono' : undefined}
         value={value ?? ''}
         required={required}
@@ -99,7 +125,7 @@ export function TextField({
           })}
         </div>
       )}
-      {help && <small className="field-help">{help}</small>}
+      {help && <small id={inputId+"-help"} className="field-help">{help}</small>}
     </div>
   )
 }
@@ -133,6 +159,7 @@ export function TextareaField({
       </label>
       <textarea
         id={inputId}
+        aria-describedby={help ? inputId+"-help" : undefined}
         className={monospace ? 'mono' : undefined}
         rows={rows}
         value={value ?? ''}
@@ -145,7 +172,7 @@ export function TextareaField({
           else onChange(next)
         }}
       />
-      {help && <small className="field-help">{help}</small>}
+      {help && <small id={inputId+"-help"} className="field-help">{help}</small>}
     </div>
   )
 }
@@ -185,6 +212,7 @@ export function NumberField({
       </label>
       <input
         id={inputId}
+        aria-describedby={error ? inputId+"-error" : help ? inputId+"-help" : undefined}
         className="mono"
         inputMode={integer ? 'numeric' : 'decimal'}
         value={text}
@@ -221,8 +249,8 @@ export function NumberField({
           onChange(parsed, trimmed)
         }}
       />
-      {error && <small className="field-error" role="alert">{error}</small>}
-      {help && <small className="field-help">{help}</small>}
+      {error && <small id={inputId+"-error"} className="field-error" role="alert">{error}</small>}
+      {help && <small id={inputId+"-help"} className="field-help">{help}</small>}
     </div>
   )
 }
@@ -233,6 +261,7 @@ export function SelectField({
   options,
   onChange,
   unsetLabel,
+  disabled,
   help,
   required = false,
 }: {
@@ -241,13 +270,15 @@ export function SelectField({
   options: { value: string; label: string }[]
   onChange: (next: string | undefined) => void
   unsetLabel?: string
+  disabled?: boolean
   help?: string
   required?: boolean
 }) {
+  const description = useId()
   const allOptions = [
     ...(unsetLabel ? [{ value: UNSET, label: unsetLabel }] : []),
     ...options,
-    ...(value && !options.some((o) => o.value === value) ? [{ value, label: `${value}（自定义）` }] : []),
+    ...(value && !options.some((o) => o.value === value) ? [{ value, label: `${value}（当前已存）` }] : []),
   ]
   const current = value ?? (unsetLabel ? UNSET : '')
   return (
@@ -255,11 +286,13 @@ export function SelectField({
       <span className={`field-label ${required ? 'required' : ''}`}>{label}</span>
       <Picker
         label={label}
+        disabled={disabled}
+        describedBy={help ? description : undefined}
         value={current}
         options={allOptions}
         change={(next) => onChange(next === UNSET ? undefined : next)}
       />
-      {help && <small className="field-help">{help}</small>}
+      {help && <small id={description} className="field-help">{help}</small>}
     </div>
   )
 }
@@ -322,7 +355,6 @@ export function StringListField({
 }) {
   const [draft, setDraft] = useState('')
   const inputId = useId()
-  const listId = useId()
 
   function commit(next: string[]) {
     onChange(next, !keepEmpty && next.length === 0)
@@ -388,7 +420,6 @@ export function StringListField({
             value={draft}
             data-pending={draft.trim() ? true : undefined}
             placeholder={placeholder}
-            list={suggestions?.length ? listId : undefined}
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
@@ -397,13 +428,6 @@ export function StringListField({
               }
             }}
           />
-          {suggestions && suggestions.length > 0 && (
-            <datalist id={listId}>
-              {suggestions.map((item) => (
-                <option key={item} value={item} />
-              ))}
-            </datalist>
-          )}
           <Button variant="outline" onClick={addItem} disabled={!draft.trim()}>
             <Plus size={14} /> 添加
           </Button>
@@ -543,6 +567,7 @@ export function JsonField({
       </label>
       <textarea
         id={inputId}
+        aria-describedby={error ? inputId+"-error" : help ? inputId+"-help" : undefined}
         className="mono"
         rows={rows}
         spellCheck={false}
@@ -576,8 +601,8 @@ export function JsonField({
           }
         }}
       />
-      {error && <small className="field-error" role="alert">{error}</small>}
-      {help && <small className="field-help">{help}</small>}
+      {error && <small id={inputId+"-error"} className="field-error" role="alert">{error}</small>}
+      {help && <small id={inputId+"-help"} className="field-help">{help}</small>}
     </div>
   )
 }

@@ -91,9 +91,6 @@ impl Orchestrator {
             self.queue_card_assignment(&caller, p.clone())?
         };
         if created {
-            if p.request.is_none() {
-                self.notify_card_limit(&task.id);
-            }
             self.schedule().await?;
             self.collab_notice(
                 &caller,
@@ -402,13 +399,6 @@ impl Orchestrator {
             self.router.close_session(session)?;
         }
         self.member_failed(task, a.member.as_str(), &reason, true)?;
-        self.task_attention(
-            task,
-            AK::AssignmentEnded,
-            "分派启动失败",
-            json!({"assignment":a.id,"error":reason}),
-            &[("ack", "已读")],
-        )?;
         Ok(())
     }
 

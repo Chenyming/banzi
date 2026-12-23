@@ -1,4 +1,4 @@
-//! 我使用的文件读取接口,仅允许登记路径和任务目录。
+//! 我使用的文件读取接口,仅允许受管业务仓库、登记路径和任务或直接对话目录。
 use super::dispatch::Services;
 use crate::error::{Error, Result};
 use serde::Deserialize;
@@ -25,7 +25,7 @@ fn allowed(services: &Services, path: &str) -> Result<PathBuf> {
                 }
             }
             let team_dir = services.orchestrator.dirs.team(id);
-            for name in ["tasks", "direct-worktrees"] {
+            for name in ["repo", "tasks", "direct-worktrees"] {
                 if team_dir
                     .join(name)
                     .canonicalize()
@@ -36,7 +36,7 @@ fn allowed(services: &Services, path: &str) -> Result<PathBuf> {
             }
         }
     }
-    Err(Error::Denied("路径不在登记目录或任务目录中".into()))
+    Err(Error::Denied("路径不在允许浏览的工作区中".into()))
 }
 pub(super) fn read(services: &Services, request: FileRequest) -> Result<Value> {
     let path = allowed(services, &request.path)?;

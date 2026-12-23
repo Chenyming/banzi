@@ -959,13 +959,6 @@ impl Orchestrator {
             self.event(&caller, &task, None, EK::AccessRequested, json!(p)),
             |_| Ok(()),
         )?;
-        self.task_attention(
-            &task,
-            AK::AccessRequest,
-            "申请登记访问路径",
-            json!(p),
-            &[("ack", "已读")],
-        )?;
         Ok("需要我在配置中登记并热加载".into())
     }
     pub(super) fn board_view(&self) -> Result<Board> {

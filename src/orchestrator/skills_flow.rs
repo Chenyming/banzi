@@ -259,6 +259,15 @@ fn validate_proposal_context(record: &Value, team: &TeamId, member: &MemberId) -
     Ok(())
 }
 
+fn check_digest(expected: &Value, actual: &str) -> Result<()> {
+    if expected.as_str() != Some(actual) {
+        return Err(Error::InvalidState(
+            "技能包与提议记录不一致，请重新提交提议".into(),
+        ));
+    }
+    Ok(())
+}
+
 async fn commit_source(
     source: &SkillSourceConfig,
     checkout: &Path,
@@ -313,12 +322,13 @@ async fn commit_source(
     let staged = stage.path().join(target_name);
     if kind != "delete" {
         skills::copy_package(bundle, &staged, limits)?;
-        skills::validate_bundle_path(
+        let digest = skills::validate_bundle_path(
             &staged,
             std::slice::from_ref(&root.to_path_buf()),
             target_name,
             limits,
         )?;
+        check_digest(&proposal["bundle_digest"], &digest)?;
     }
     let backup = stage.path().join("backup");
     if old_path.exists() {
@@ -491,6 +501,73 @@ impl Orchestrator {
             })?
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(Error::from)
+    }
+
+    /// 差异只按需返回。先校验本地快照，不在审核时拉取或更改来源。
+    pub async fn skill_proposal_diff(
+        &self,
+        caller: Caller,
+        team: &TeamId,
+        member: &MemberId,
+        id: &str,
+    ) -> Result<Value> {
+        Self::require_me(&caller)?;
+        let config = self.config.current();
+        config
+            .team(team)?
+            .member(member.as_str())
+            .ok_or_else(|| Error::NotFound(format!("成员 {member}")))?;
+        let (record, bundle) = read_proposal(&self.dirs, team, member, id)?;
+        validate_proposal_context(&record, team, member)?;
+        if record["id"] != id || record["status"] != "pending" {
+            return Err(Error::InvalidState("只能预览待审核的技能提议".into()));
+        }
+        let (source_name, old_name) = skills::parse_skill_ref(proposal_field(&record, "skill")?)?;
+        let (target_source, target) = skills::parse_skill_ref(proposal_field(&record, "target")?)?;
+        if source_name != target_source {
+            return Err(Error::InvalidState("Skill 提议来源不一致".into()));
+        }
+        let source = config
+            .global
+            .skill_sources
+            .get(source_name)
+            .ok_or_else(|| Error::NotFound(format!("技能源 {source_name}")))?;
+        let _lock = skills::lock_source(source).await;
+        let limits = &config.global.skills;
+        let root = self.dirs.skill_proposals(team, member);
+        let stage = tempfile::tempdir_in(&root)?;
+        let checkout = self.dirs.skill_source(source_name);
+        let kind = proposal_field(&record, "kind")?;
+        let snapshots = [
+            (
+                "before",
+                kind != "create",
+                checkout.join(&source.root).join(old_name),
+                checkout,
+                old_name,
+                &record["baseline"]["digest"],
+            ),
+            (
+                "after",
+                kind != "delete",
+                bundle,
+                root,
+                target,
+                &record["bundle_digest"],
+            ),
+        ];
+        for (side, present, path, allowed, name, digest) in snapshots {
+            let dest = stage.path().join(side);
+            if present {
+                skills::validate_bundle_path(&path, &[allowed], name, limits)?;
+                skills::copy_package(&path, &dest, limits)?;
+                check_digest(digest, &skills::validate_package(&dest, name, limits)?)?;
+            } else {
+                std::fs::create_dir(&dest)?;
+            }
+        }
+        let (diff, truncated) = git::review_diff(stage.path(), 256 * 1024).await?;
+        Ok(json!({"diff":diff, "truncated":truncated}))
     }
 
     pub fn skill_proposals(
@@ -1059,6 +1136,21 @@ preload = ["common/old"]
     }
 
     #[tokio::test]
+    async fn skill_review_diff_distinguishes_changes_and_truncation() {
+        let dir = tempfile::tempdir().unwrap();
+        for side in ["before", "after"] {
+            std::fs::create_dir(dir.path().join(side)).unwrap();
+        }
+        let diff = |limit| git::review_diff(dir.path(), limit);
+        assert_eq!(diff(512).await.unwrap(), (String::new(), false));
+        std::fs::write(dir.path().join("before/SKILL.md"), "原内容").unwrap();
+        std::fs::write(dir.path().join("after/SKILL.md"), "新内容").unwrap();
+        let (patch, truncated) = diff(512).await.unwrap();
+        assert!(!truncated && patch.contains("-原内容") && patch.contains("+新内容"));
+        assert!(diff(16).await.unwrap().1);
+    }
+
+    #[tokio::test]
     async fn commit_source_accepts_staged_bundle_outside_source_root() {
         let dir = tempfile::tempdir().unwrap();
         let remote = dir.path().join("remote");
@@ -1114,7 +1206,8 @@ preload = ["common/old"]
             "id": "p_test",
             "kind": "create",
             "skill": "common/review",
-            "target": "common/review"
+            "target": "common/review",
+            "bundle_digest": skills::validate_package(&bundle, "review", &crate::config::SkillsConfig::default()).unwrap()
         });
         let source = SkillSourceConfig {
             url: remote.to_string_lossy().into_owned(),

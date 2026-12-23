@@ -89,7 +89,7 @@ pub fn superagent_tools() -> Vec<ToolSpec> {
     let mut tools = vec![
         tool::<DispatchCardParams>(
             ASSIGN_CARD,
-            "选择一个成员立即派发一张卡。填写待分派的 request_id 可沿用来源方说明；直接分派时填写 brief。执行成员忙时排队。",
+            "选择一个成员立即派发一张卡。填写待分派的 request_id 可沿用来源方说明；直接分派时 brief 首行用一句话概括动作与交付物（建议 12–28 字），次行起写详细说明。执行成员忙时排队。",
         ),
         no_args(GET_TEAM, "本项目组的路径、规则和任务目录。"),
         no_args(
@@ -107,7 +107,7 @@ pub fn superagent_tools() -> Vec<ToolSpec> {
         ),
         tool::<RequestAccessParams>(
             REQUEST_ACCESS,
-            "成员需要访问未登记的路径时提出申请。路径只能由我改配置登记,这个工具只是把申请转给我。",
+            "成员需要访问未登记的路径时提出申请。路径只能由我改配置登记,此工具仅将申请记录到任务时间线。",
         ),
     ];
     tools.extend(

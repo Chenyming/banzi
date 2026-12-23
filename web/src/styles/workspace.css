@@ -54,7 +54,7 @@
 .memory-inbox .button { white-space: normal; }
 
 .task-workspace-page { display: flex; padding: 0; overflow: hidden; }
-.task-workspace { display: flex; flex: 1; min-height: 0; flex-direction: column; background: var(--canvas); }
+.task-workspace { min-width: 0; display: flex; flex: 1; min-height: 0; flex-direction: column; background: var(--canvas); }
 .task-workspace > section[hidden], .workspace-chat[hidden], .session-body[hidden] { display: none; }
 .workspace-top,.workspace-bottom { display: flex; min-height: 0; flex-basis: 0; overflow: hidden; }
 .workspace-top { flex-grow: var(--file-weight); }
@@ -80,10 +80,10 @@
 .workspace-conversations { display: flex; flex-direction: column; min-width: 0; flex: 1; }
 .workspace-chat-tools { gap: 7px; min-height: 41px; padding: 5px 12px; background: var(--surface); border-bottom: 1px solid var(--border); }
 .workspace-chat-tools label { display: flex; align-items: center; gap: 8px; }
-.workspace-chat-tools select { min-height: 28px; padding-block: 2px; }
+
 .workspace-chats { overflow: auto; flex: 1; min-height: 0; padding: 9px; scrollbar-width: thin; }
 .workspace-chat { margin-bottom: 9px; }
-.workspace-chat .session-panel { min-width: 0; height: clamp(225px, 31dvh, 370px); min-height: 0; }
+.workspace-chat .session-panel { min-width: 0; height: clamp(340px, 41dvh, 520px); min-height: min-content; }
 .workspace-chat .session-head { padding: 6px 10px; gap: 4px; }
 .workspace-chat .session-head h2 { font-size: 14px; }
 .workspace-chat .session-head .button { min-height: 28px; }
@@ -91,7 +91,7 @@
 .collapsed-chevron { transform: rotate(-90deg); }
 .session-body:not([hidden]) { display: flex; flex: 1; min-height: 0; flex-direction: column; position: relative; }
 .workspace-chats.focused > .workspace-chat:not([hidden]) { display: flex; flex-direction: column; min-height: 100%; height: 100%; margin-bottom: 0; }
-.workspace-chats.focused .session-panel { flex: 1; height: auto; min-height: 120px; }
+.workspace-chats.focused .session-panel { flex: 1; height: auto; min-height: max(340px, 100%); }
 .usage-ring { display: grid; place-items: center; width: 20px; height: 20px; flex: none; border-radius: 50%; position: relative; background: conic-gradient(var(--brand) var(--usage-share), var(--strong-border) 0); }
 .usage-ring::before { content: ''; background: var(--surface); width: 15px; height: 15px; border-radius: 50%; }
 .usage-ring [role='tooltip'] { display: none; position: absolute; z-index: 9; inset-inline-end: 0; top: 23px; width: max-content; padding: 5px 7px; background: var(--surface); border: 1px solid var(--strong-border); border-radius: 5px; font-size: 12px; }
@@ -100,9 +100,53 @@
   .agent-sidebar { min-width: 82px; padding: 4px; }
   .agent-sidebar .button { padding: 4px; }
   .agent-sidebar .button small { display: none; }
-  .workspace-chat .session-head .row { flex-wrap: wrap; }
+  .workspace-chat .session-head .row { gap: 4px; }
   .workspace-chat .session-meta,.workspace-chat .session-ownership { display: none; }
   .workspace-chat .composer { padding: 4px; }
   .workspace-chat-tools { padding: 3px; gap: 3px; }
   .workspace-chat-tools .button { padding-inline: 4px; }
 }
+
+.agent-dot.waiting { background: var(--warning); }
+.workspace { min-width: 0; }
+.workspace-toolbar > .select-trigger { max-width: min(42%, 440px); }
+.workspace-toolbar > .right { max-width: 100%; flex-wrap: wrap; }
+.files-page { display: flex; flex-direction: column; }
+.files-page .workspace { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.files-page .workspace-grid { flex: 1; min-height: 0; }
+.workspace .file-tree-panel, .workspace .file-reader-panel { max-height: none; overflow: auto; min-height: 0; }
+@media (max-width: 599px) {
+  .split-files .workspace-grid { grid-template-columns: minmax(0, 1fr); }
+  .split-files .workspace-divider.vertical { display: none; }
+  .split-files .back-to-files { display: inline-flex; }
+  .workspace-toolbar { gap: 4px; padding: 4px; }
+  .workspace-toolbar > .select-trigger { max-width: 78%; }
+  .workspace-toolbar > .right { gap: 2px; }
+  .workspace-toolbar .breadcrumbs { min-width: 48px; flex-wrap: nowrap; overflow-x: auto; }
+  .workspace-toolbar .workspace-commit-link { padding-inline: 4px; font-size: 12px; }
+  .workspace-chats { padding: 4px; }
+  .workspace-chat .session-head { padding: 5px; }
+  .workspace-chat .session-head .status { font-size: 11px; }
+
+  .task-header .desk-heading code, .task-header .desk-heading .badge { display: none; }
+  .task-header .desk-heading { width: 100%; }
+  .task-header .desk-heading h1 { max-width: none; }
+  .agent-sidebar { max-width: 32vw; }
+}
+
+/* 用消息区的最小阅读高度和输入舱实际高度撑开面板，超出的部分由会话列表滚动。 */
+.workspace-chat .session-panel:not(.collapsed-session), .direct-page .session-panel {
+  display: grid; grid-template-rows: auto minmax(min-content, 1fr);
+  grid-template-columns: minmax(0, 1fr); min-height: min-content; overflow: visible;
+}
+.session-body:not([hidden]) { min-width: 0; min-height: min-content; }
+.session-scroll { contain: size; min-height: 88px; }
+.session-body > :not(.session-scroll), .session-head { flex-shrink: 0; }
+.composer { grid-template-columns: minmax(0,1fr); overflow-wrap: anywhere; }
+.composer > *, .composer-footer > *, .composer .settings > * { min-width: 0; max-width: 100%; }
+.composer .settings { flex-wrap: wrap; }
+.composer .settings .badge { white-space: normal; overflow-wrap: anywhere; }
+.composer .settings .select-trigger { max-width: 100%; }
+.composer .composer-actions { flex: none; max-width: 100%; }
+.workspace-chat .session-head { padding: 6px; }
+.back-to-files { margin: 8px; }

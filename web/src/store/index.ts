@@ -1,3 +1,5 @@
+import { mergeTaskAttention } from '../protocol/attention'
+export { pendingPermission } from '../protocol/attention'
 import { create } from 'zustand'
 import { Connection, RpcError, initialCredentials, saveCredentials, socketUrl } from '../protocol/connection'
 import type { ConnectionStatus, Credentials } from '../protocol/connection'
@@ -18,6 +20,7 @@ interface RemoteData {
   generation: number
   configGeneration: number
   board?: Board
+  boardSyncedAt?: number
   teams: Team[]
   attention: Record<string, Attention>
   visibleAttention: Attention[]
@@ -30,7 +33,7 @@ interface RemoteData {
 }
 
 const emptyData = {
-  board: undefined, teams: [], attention: {}, visibleAttention: [], attentionLoaded: false, tasks: {}, sessions: {}, configGeneration: 0,
+  board: undefined, boardSyncedAt: undefined, teams: [], attention: {}, visibleAttention: [], attentionLoaded: false, tasks: {}, sessions: {}, configGeneration: 0,
   direct: {}, moreDirect: false, errors: {},
 }
 export const useData = create<RemoteData>(() => ({ ...emptyData, generation: 0, configGeneration: 0, connection: { phase: 'login' } }))
@@ -241,8 +244,8 @@ async function synchronize(key: string, sub: Subscription) {
     if (kind === 'attention') {
       const snapshot = await rpc<Attention[]>('attention/list')
       if (!valid()) return
-      const retained = cursor === undefined ? [] : Object.values(get().attention).filter(item => item.resolution)
-      const attention = Object.fromEntries([...retained, ...snapshot].map(item => [item.id, item]))
+      const retained = Object.values(get().attention).filter(item => item.resolution)
+      const attention = Object.fromEntries([...snapshot, ...retained].map(item => [item.id, item]))
       set({ attention, visibleAttention: visibleAttention(attention), attentionLoaded: true })
       attentionCursor = cursor ?? result.cursor
       for (const item of sub.attentionQueue) receiveAttention(item)
@@ -290,12 +293,12 @@ async function refreshSummary(key: string, sub: Subscription, valid: () => boole
     const board = await rpc<Board>('board/get')
     if (valid()) {
       const previous = get().board
-      set({ board })
+      set({ board, boardSyncedAt: Date.now(), ...mergeTrees(board.running) })
       if (previous && previous.teams.join('\0') !== board.teams.join('\0')) void refreshTeams()
     }
   } else {
     const task = await rpc<TaskTree>('tasks/get', { task: id })
-    if (valid()) set(s => ({ tasks: { ...s.tasks, [id]: task } }))
+    if (valid()) set(s => ({ tasks: { ...s.tasks, [id]: task }, ...mergeTrees([task]) }))
   }
 }
 
@@ -321,6 +324,11 @@ function queueSummary(key: string, sub: Subscription) {
       }
     }
   })
+}
+
+function mergeTrees(trees: TaskTree[]) {
+  const attention = mergeTaskAttention(get().attention, trees)
+  return { attention, visibleAttention: visibleAttention(attention) }
 }
 
 function visibleAttention(attention: Record<string, Attention>) {

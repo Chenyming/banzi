@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react'
 import type { Team } from '../protocol/types'
 import { refreshTeams, rpc, useData } from '../store'
-import { Button, explain } from './ui'
+import { Button, Picker, namedOptions, explain } from './ui'
 
-export function ReloadConfig({ onReload }: { onReload?: () => void } = {}) {
+export function ReloadConfig({ onReload, feedback }: { onReload?: () => void; feedback?: (message:string)=>void } = {}) {
   const ready = useData(s => s.connection.phase === 'ready')
   const [busy, setBusy] = useState(false)
-  const [message, setMessage] = useState('')
+  const [message, localMessage] = useState('')
+  const setMessage = feedback ?? localMessage
   async function reload() {
     setBusy(true)
     setMessage('')
@@ -23,8 +24,8 @@ export function ReloadConfig({ onReload }: { onReload?: () => void } = {}) {
     } catch (error) { setMessage(explain(error)) }
     finally { setBusy(false) }
   }
-  return <div className="row wrap"><Button disabled={!ready || busy} onClick={reload}>{busy ? '正在重载…' : '重载配置'}</Button>
-    {message && <span role="status">{message}</span>}</div>
+  const button = <Button disabled={!ready || busy} onClick={reload}>{busy ? '正在重载…' : '重载配置'}</Button>
+  return feedback ? button : <div className="row wrap">{button}{message && <span role="status">{message}</span>}</div>
 }
 
 export function PromptFiles({ team, ready, revision }: { team: Team; ready: boolean; revision: number }) {
@@ -69,8 +70,8 @@ export function PromptFiles({ team, ready, revision }: { team: Team; ready: bool
     {file && <div className="row"><Button disabled={!ready || busy || !dirty} onClick={save}>保存规则</Button>
       {dirty && <small className="muted">有未保存修改</small>}
       {dirty && <Button disabled={busy} onClick={() => setText(file.previous)}>撤销编辑</Button>}</div>}
-    <div className="row wrap"><label>分派角色 <select value={member} disabled={busy} onChange={e => { setMember(e.target.value); setSnapshot(undefined) }}>
-      {['superagent', ...team.members.map(m => m.id)].map(id => <option key={id}>{id}</option>)}</select></label>
+    <div className="row wrap operation-field"><label>分派角色 <Picker label="分派角色" value={member} disabled={busy} change={value => { setMember(value); setSnapshot(undefined) }}
+      options={namedOptions(['superagent', ...team.members.map(m => m.id)])} /></label>
       <Button disabled={!ready || busy} onClick={showPreview}>预览生效提示词</Button></div>
     <small className="muted">预览使用服务当前加载的规则。保存后需重载配置，新会话才会使用修改。</small>
     {preview && <div><p>{Array.from(preview).length} 个字符，约 {Math.ceil(new TextEncoder().encode(preview).length / 3)} 个 token（粗估）
@@ -82,7 +83,7 @@ export function PromptFiles({ team, ready, revision }: { team: Team; ready: bool
 interface Catalog {
   items: { name: string; description: string; tags: string[] }[]
   selected: string[]
-  inherited: string[]
+  skill_sources: string[]
 }
 
 export function SkillPicker({ team, ready, revision }: { team: Team; ready: boolean; revision: number }) {
@@ -117,29 +118,29 @@ export function SkillPicker({ team, ready, revision }: { team: Team; ready: bool
     } catch (error) { setMessage(explain(error)) } finally { setBusy(false) }
   }
   const items = new Map(catalog?.items.map(item => [item.name, item]))
-  const names = [...new Set([...items.keys(), ...(catalog?.inherited ?? []), ...(catalog?.selected ?? []), ...selected])]
+  const names = [...new Set([...items.keys(), ...(catalog?.selected ?? []), ...selected])]
   const saved = new Set(catalog?.selected)
   const changed = new Set(selected).size !== saved.size || selected.some(name => !saved.has(name))
   const filtered = names.filter(name => [name, items.get(name)?.description ?? '', ...(items.get(name)?.tags ?? [])]
     .some(v => v.toLowerCase().includes(query.trim().toLowerCase())))
   return <details className="card padded stack"><summary>选配成员技能</summary>
-    <div className="row wrap"><label>成员 <select value={member} disabled={!ready || busy} onChange={e => void load(e.target.value)}>
-      {['superagent', ...team.members.map(m => m.id)].map(id => <option key={id}>{id}</option>)}</select></label>
+    <div className="row wrap operation-field"><label>成员 <Picker label="成员" value={member} disabled={!ready || busy} change={value => void load(value)}
+      options={namedOptions(['superagent', ...team.members.map(m => m.id)])} /></label>
       <Button disabled={!ready || busy} onClick={() => load(member)}>读取技能清单</Button></div>
     {catalog && <><label>筛选技能 <input value={query} onChange={e => setQuery(e.target.value)} placeholder="名称、简介或标签" /></label>
       <div className="row wrap">
-        <span className="muted small">角色自带 {catalog.inherited.length} 项 · 项目组选配 {selected.length} 项</span>
+        <span className="muted small">授权技能源 {catalog.skill_sources.join('、') || '无'} · 已保存 {saved.size} 项 · 当前选择 {selected.length} 项</span>
         {changed && <span className="badge warning">未保存</span>}
       </div>
       {!filtered.length && <p className="muted">{query ? '没有匹配的技能。' : '当前没有可选技能。'}</p>}
       {filtered.map(name =>
-        <label className="row check-line" key={name}><input type="checkbox" checked={selected.includes(name) || catalog.inherited.includes(name)}
-          disabled={busy || catalog.inherited.includes(name)} onChange={e => {
+        <label className="row check-line" key={name}><input type="checkbox" checked={selected.includes(name)}
+          disabled={busy} onChange={e => {
             setMessage('')
             setSelected(e.target.checked ? [...selected, name] : selected.filter(s => s !== name))
           }} />
           <span className="min-zero">
-            <strong>{name}</strong>{catalog.inherited.includes(name) ? '（角色自带）' : ''}
+            <strong>{name}</strong>{saved.has(name) ? '（已保存）' : ''}
             <small className="muted"> {[items.get(name)?.description, ...(items.get(name)?.tags ?? [])].filter(Boolean).join(' · ')}</small>
           </span>
         </label>)}
@@ -155,7 +156,7 @@ interface Draft { target?: { block: string; scope: string; shared: string[]; com
 interface DraftRead { proposal: Draft; content: string; tags: string[]; sync_error?: string }
 interface DecisionResult { decided: boolean; archived: boolean; pushed: boolean; push_error?: string }
 
-export function MemoryInbox({ team, ready, standalone, changed }: { team: string; ready: boolean; standalone?: boolean; changed?: () => void }) {
+export function MemoryInbox({ team, ready, changed }: { team: string; ready: boolean; changed?: () => void }) {
   const [drafts, setDrafts] = useState<Draft[]>()
   const [item, setItem] = useState<Draft>()
   const [layer, setLayer] = useState('team')
@@ -193,29 +194,114 @@ export function MemoryInbox({ team, ready, standalone, changed }: { team: string
       setItem(undefined); setMessage(resultMessage); await load(); changed?.()
     } catch (error) { setMessage(explain(error)) } finally { setBusy(false) }
   }
-  const [expanded, setExpanded] = useState(!!standalone)
   useEffect(() => {
-    if (expanded && ready && !drafts) void load()
-  }, [expanded, ready])
-  return <details className="card padded stack memory-inbox" open={expanded} onToggle={e => setExpanded(e.currentTarget.open)}>
-    <summary>{standalone ? team : '记忆草稿箱'}{standalone && drafts && ` · ${drafts.length} 项待审`}</summary>
-    <Button disabled={!ready || busy} onClick={load}>刷新草稿</Button>
-    {drafts?.length === 0 && <p>没有待审核的草稿。</p>}
-    {drafts?.map(d => <Button key={d.id} disabled={!ready || busy} onClick={() => open(d.id)}>{d.task ?? d.id} · {d.evidence}</Button>)}
+    if (ready) void load()
+  }, [ready])
+  return <div className="memory-inbox" data-detail={!!item}>
+    <aside className="stack">
+      <div className="row spread"><h2>待审草稿 {drafts?.length}</h2>
+        <Button disabled={!ready || busy} onClick={load}>刷新草稿</Button></div>
+      {drafts?.length === 0 && <p>当前没有待审核的记忆草稿</p>}
+      {drafts?.map(d => <button className="mem-link stack" type="button" key={d.id}
+        disabled={!ready || busy} aria-pressed={item?.id === d.id} onClick={() => open(d.id)}>
+        <small>{d.target?.block ?? (d.layer === 'global' ? '全局记忆' : '项目组记忆')}</small>
+        <strong>{d.path}</strong><span>{d.evidence}</span>
+      </button>)}
+      {!item && message && <p role="status">{message}</p>}
+    </aside>
+    <article className="stack">
+      {item && <Button className="memory-back" onClick={() => setItem(undefined)}>返回草稿列表</Button>}
+      {!item && <p className="muted">选择草稿，核对差异并编辑归档内容。</p>}
     {item && <><div className="stack">
       <strong>{item.target?.block ?? item.layer} / {item.path}</strong>
       {item.target && <small>适用范围 · {item.target.scope}　共享 · {item.target.shared.join('、')}　{item.target.binding?.branch} {item.target.commit?.slice(0, 10)}</small>}
       <small>来源 · {[team, item.task, item.assignment].filter(Boolean).join(' / ')}</small>
       <p>{item.evidence}</p>
       {syncError && <p role="alert">上次远端同步失败，归档前会重新核对。{syncError}</p>}
-      {item.diff && <details><summary>查看提议差异</summary><pre className="payload">{item.diff}</pre></details>}
+      {item.diff && <details open><summary>查看提议差异</summary><ProposalDiff text={item.diff} /></details>}
     </div><label className="stack">记忆正文<textarea rows={8} value={body} onChange={e => setBody(e.target.value)} /></label>
       <label className="stack">标签（逗号分隔）<input value={tags} onChange={e => setTags(e.target.value)} /></label>
-      {!item.target && <><label>归档位置 <select value={layer} disabled={busy || item.path !== item.id + '.md'} onChange={e => setLayer(e.target.value)}>
-        <option value="team">项目组记忆</option><option value="global">全局记忆</option></select></label>
+      {!item.target && <><label>归档位置 <Picker label="归档位置" value={layer} disabled={busy || item.path !== item.id + '.md'} change={setLayer}
+        options={[{ value: 'team', label: '项目组记忆' }, { value: 'global', label: '全局记忆' }]} /></label>
       <label className="stack">归档路径<input value={path} disabled={busy || item.path !== item.id + '.md'} placeholder="auth/login.md" onChange={e => setPath(e.target.value)} /></label></>}
       <div className="row"><Button disabled={!ready || busy || !body.trim()} onClick={() => decide(true)}>审核并归档</Button>
         <Button disabled={!ready || busy} onClick={() => decide(false)}>丢弃草稿</Button></div></>}
-    {message && <p role="status">{message}</p>}
+    {item && message && <p role="status">{message}</p>}
+    </article>
+  </div>
+}
+
+function ProposalDiff({ text }: { text: string }) {
+  return <pre className="payload">{text.split('\n').map((line, index) =>
+        <span key={index} className={line.startsWith('+') ? 'text-success' : line.startsWith('-') ? 'text-danger' : ''}>{line}{'\n'}</span>)}</pre>
+}
+
+interface SkillProposal {
+  id: string; member: string; skill: string; target: string; kind: 'create' | 'update' | 'delete' | 'rename'
+  status: 'pending' | 'approved' | 'rejected'; pushed?: boolean; push_error?: string
+  baseline?: { commit: string; digest: string }; bundle_digest?: string; commit?: string; reason?: string
+}
+
+export function SkillProposals({ team, ready }: { team: string; ready: boolean }) {
+  const [records, setRecords] = useState<SkillProposal[]>([])
+  const [preview, setPreview] = useState<{ id: string; diff: string; truncated: boolean }>()
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  async function inspect({ id, member }: SkillProposal) {
+    setBusy(true)
+    setError('')
+    setPreview(undefined)
+    try {
+      const result = await rpc<{ diff: string; truncated: boolean }>('skills/proposals', { team, member, id })
+      setPreview({ id, ...result })
+    } catch (e) { setError(explain(e)) }
+    finally { setBusy(false) }
+  }
+  async function refresh(proposal?: SkillProposal, accept?: boolean) {
+    setBusy(true)
+    setPreview(undefined)
+    setError('')
+    try {
+      if (proposal) {
+        const target = { team, member: proposal.member, id: proposal.id }
+        if (accept === undefined) await rpc('skills/push', target)
+        else await rpc('skills/decide', { ...target, accept, push: false })
+      }
+      setRecords(await rpc<SkillProposal[]>('skills/proposals', { team }))
+    } catch (e) { setError(explain(e)) }
+    finally { setBusy(false) }
+  }
+  useEffect(() => { if (ready) void refresh() }, [ready, team])
+  return <details className="card padded stack">
+    <summary>技能提议 · 待审 {records.filter(p => p.status === 'pending').length}</summary>
+    <Button disabled={!ready || busy} onClick={() => refresh()}>刷新提议</Button>
+    {error && <p role="alert">{error}</p>}
+    {!records.length && !busy && !error && <p className="muted">暂无技能提议</p>}
+    {records.map(p => <section key={p.id} className="stack config-entry">
+      <div className="row wrap"><strong>{p.member}</strong>
+        <span className={'badge '+(['delete','rename'].includes(p.kind) ? 'danger' : 'muted')}>{{ create: '新建', update: '更新', delete: '删除', rename: '重命名' }[p.kind]}</span>
+        <code>{p.skill}{p.target !== p.skill && ' → ' + p.target}</code>
+        <span className="badge muted">{{ pending: '待审核', approved: p.pushed ? '已推送' : '已批准', rejected: '已驳回' }[p.status]}</span>
+      </div>
+      {p.status === 'pending' && ['delete','rename'].includes(p.kind) && <p className="danger">提交后 {p.skill} 将不再以原名提供，请核对仍在使用它的成员。</p>}
+      {p.baseline && <small>原始提交 {p.baseline.commit} · 原包摘要 {p.baseline.digest}</small>}
+      {p.bundle_digest && <small>提议包摘要 {p.bundle_digest}</small>}
+      {p.reason && <p>{p.reason}</p>}
+      {p.commit && <code>{p.commit}</code>}
+      {p.push_error && <p role="alert">{p.push_error}</p>}
+      {p.status === 'pending' && preview?.id === p.id && <>
+        {preview.diff ? <ProposalDiff text={preview.diff} /> : <small>文件内容无变化</small>}
+        {preview.truncated && <p role="alert">差异超过 256 KiB，仅显示开头部分。</p>}
+      </>}
+      {p.status === 'pending' && <div className="row wrap">
+        <Button disabled={!ready || busy} onClick={() => preview?.id === p.id ? setPreview(undefined) : inspect(p)}>
+          {preview?.id === p.id ? '收起差异' : '查看包差异'}
+        </Button>
+        <Button disabled={!ready || busy} onClick={() => refresh(p, true)}>批准并本地提交</Button>
+        <Button disabled={!ready || busy} onClick={() => refresh(p, false)}>驳回</Button>
+      </div>}
+      {p.status === 'approved' && !p.pushed && <Button disabled={!ready || busy}
+        onClick={() => { if (window.confirm(`将 ${p.skill} 的提交 ${p.commit} 推送到远端？`)) void refresh(p) }}>推送到远端</Button>}
+    </section>)}
   </details>
 }

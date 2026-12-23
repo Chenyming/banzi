@@ -23,9 +23,9 @@
 .mem-link small svg { display: inline; }
 .memory-results .mem-link { gap: 4px; background: var(--surface); border-color: var(--border); }
 .mem-link:hover { background: var(--hover); }
-.mem-link[aria-pressed=true] { color: var(--brand); background: color-mix(in srgb, var(--brand) 8%, var(--surface)); border-color: color-mix(in srgb, var(--brand) 45%, var(--border)); }
+.mem-link[data-selected=true], .mem-link[aria-pressed=true] { color: var(--brand); background: color-mix(in srgb, var(--brand) 8%, var(--surface)); border-color: color-mix(in srgb, var(--brand) 45%, var(--border)); }
 .mem-link span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-size: 13px; color: var(--secondary); }
-@media (max-width: 970px) {
+@media (max-width: 1023px) {
   .team-work { grid-template-columns: minmax(0,1fr); }
   .memory-grid { display: flex; flex-direction: column; }
   .memory-grid > aside { flex: none; flex-direction: row; align-items: center; padding: 6px 12px; white-space: nowrap; }
@@ -45,3 +45,17 @@
 .mem-source summary { color: var(--muted); }
 .memory-grid select, .memory-manage select { background: var(--surface); border: 1px solid var(--border); color: var(--text); border-radius: 6px; padding: 6px; }
 .memory-inbox .button { white-space: normal; overflow-wrap: anywhere; height: auto; }
+
+.memory-results .mem-link > button { text-align: left; gap: 4px; overflow-wrap: anywhere; }
+.memory-tags { gap: 4px; }
+.memory-tags button { padding: 2px 7px; font-size: 12px; color: var(--brand); background: var(--hover); border-radius: 12px; }
+.memory-tags button:hover { text-decoration: underline; }
+.memory-inbox { flex: 1; display: grid; grid-template-columns: minmax(240px, 32%) minmax(0, 1fr); min-height: 0; }
+.memory-inbox > * { overflow: auto; padding: var(--pad); overflow-wrap: anywhere; overscroll-behavior: contain; }
+.memory-inbox > * > * { flex-shrink: 0; }
+.memory-inbox article { background: var(--surface); border-left: 1px solid var(--border); }
+.memory-inbox article > .row { flex-wrap: wrap; }
+@media (max-width: 799px) {
+  .memory-inbox { grid-template-columns: minmax(0, 1fr); }
+  .memory-inbox[data-detail=true] aside, .memory-inbox[data-detail=false] article { display: none; }
+}

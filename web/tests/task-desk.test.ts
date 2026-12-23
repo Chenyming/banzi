@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { TaskTree } from '../src/protocol/types'
-import { rowsFor, segments, shortTitle } from '../src/protocol/task-desk'
+import { rowsFor, columnOf, shortTitle } from '../src/protocol/task-desk'
 
 const at = (minutes: number) => new Date(minutes * 60000).toISOString()
 function example() {
@@ -42,25 +42,38 @@ test('概览和看板共用稳定卡键，暂停不改变已启动卡，短标�
   assert.equal(rows[1].state, 'paused')
   assert.equal(rows[1].brief, '生效输入')
   assert.equal(rows[1].request?.envelope.brief, '原始输入')
-  assert.equal(Array.from(shortTitle('修复移动端登录流程中的竞态问题')).length, 10)
+  assert.equal(shortTitle('修复移动端登录流程中的竞态问题'), '修复移动端登录流程中的竞态问题')
   tree.board.preparing.push('c_1')
   assert.equal(rowsFor(tree)[1].state, 'preparing')
 })
 
-test('甘特图单列审批时间，审批前后的执行段独立，缺少记录时不估算', () => {
+test('最新编辑优先，终态不回退，委派只计一次', () => {
   const tree = example()
-  const [a, b] = rowsFor(tree)
-  assert.deepEqual(
-    segments(tree, a, 900000).map((s) => [s.state, (s.end - s.start) / 60000]),
-    [
-      ['running', 4],
-      ['approval', 5],
-      ['running', 2],
-    ],
-  )
-  assert.deepEqual(segments(tree, b, 900000), [])
+  tree.board.controls.push({card:'c_1', brief:'复核交付结果并撰写完整报告\n执行说明', paused:false, released:false,done_criteria:null,changed_at:at(3)})
+  tree.board.published.push(tree.board.published[1])
+  tree.assignments[0].state = 'failed'
+  tree.assignments[0].ended_at = at(11)
   tree.approvals[0].resolution = undefined
-  tree.board.phases.pop()
-  assert.equal(rowsFor(tree)[0].state, 'approval')
-  assert.equal(segments(tree, a, 600000).at(-1)?.state, 'approval')
+  tree.approvals[0].kind = 'permission'
+  const rows = rowsFor(tree)
+  assert.equal(rows.length,2)
+  assert.equal(rows[1].summary,'复核交付结果并撰写完整报告')
+  assert.equal(rows[0].state,'failed')
+  assert.equal(rows[0].end,at(11))
+  assert.equal(rows[1].start,undefined)
+  assert.deepEqual(['paused','starting','failed','interrupted','unknown'].map(columnOf),[0,1,2,2,-1])
+  tree.assignments[0].state = 'running'
+  assert.equal(rowsFor(tree)[0].state,'approval')
+})
+
+test('恢复重排保留原会话，准备阶段只看本轮看板', () => {
+  const tree = example()
+  tree.board.paused = false
+  tree.assignments[1].session = 'old'
+  const row = rowsFor(tree)[1]
+  assert.equal(row.state, 'queued')
+  assert.equal(row.frozen, true)
+  assert.equal(columnOf(row.state), 0)
+  tree.board.preparing.push('c_1')
+  assert.equal(rowsFor(tree)[1].state, 'preparing')
 })

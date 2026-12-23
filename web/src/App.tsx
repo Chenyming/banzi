@@ -1,55 +1,70 @@
-import { BookOpen, Bell, ChevronDown, ChevronRight, CircleAlert, Command, FolderCode, LayoutGrid, Menu, MessageSquare, Monitor, PanelLeftClose, PanelLeftOpen, Plus, Search, Settings, X } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Toaster } from 'sonner'
+import { BookOpen, Bell, ChevronDown, ChevronRight, CircleAlert, Command, FolderCode, LayoutGrid, Menu, MessageSquare, PanelLeftClose, PanelLeftOpen, Plus, Search, Settings, X } from 'lucide-react'
+import { Activity, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Toaster, toast } from 'sonner'
 import { AttentionList } from './components/attention'
 import type { AttentionActions } from './components/attention'
-import { FileReader } from './components/files'
+import { locateFile, teamRoots } from './protocol/workspace'
+import type { TaskTree, Session } from './protocol/types'
 import { MemoryPage } from './pages/memory'
 import { SessionPanel } from './components/session'
-import { Blank, Button, IconButton, Modal, Picker, Problem, Status } from './components/ui'
+import { Blank, Button, IconButton, Modal, HeaderActions, PageHeader, Picker, Problem, Status } from './components/ui'
 import type { Task } from './protocol/types'
-import { loadDirect, retry, rpc, signOut, useData } from './store'
+import { pendingPermission, loadDirect, retry, rpc, signOut, useData } from './store'
 import { BoardPage, FilesPage, TeamPage } from './pages/board'
 import { CreateSession, CreateTask } from './pages/forms'
 import { Brand, Login } from './pages/login'
 import { TaskPage, taskTabs } from './pages/task'
 import type { TaskTab } from './pages/task'
+import { configFile, globalPages } from './config/model'
 import ConfigApp from './config/App'
 import type { ConfigTransport, ReloadOutcome } from './config/App'
 
 type Page = 'board' | 'team' | 'task' | 'direct' | 'files' | 'memory' | 'config' | 'nav'
-interface Route { page: Page; id?: string; tab?: TaskTab; detail?: string }
+interface Route { page: Page; id?: string; tab?: TaskTab; detail?: string; root?: string; task?: string }
 type Theme = 'system' | 'light' | 'dark'
 const themes = [{ value: 'system', label: '跟随系统' }, { value: 'light', label: 'One Light' }, { value: 'dark', label: 'One Dark' }]
 
 function readRoute(): Route {
   try {
-    const [page, id, tab, detail] = location.hash.slice(1).split('/').filter(Boolean).map(decodeURIComponent)
+    const [page, id, tab, detail, relative] = location.hash.slice(1).split('/').filter(Boolean).map(decodeURIComponent)
     if (page === 'task' && id) return { page, id, tab: tab === 'files' ? 'agents' : taskTabs.find(([key]) => key === tab)?.[0] ?? 'summary', detail }
+    if (page === 'files') return {page, id, task: tab === '-' ? undefined : tab, root: detail, detail: relative}
     if (page === 'memory') return { page, id, detail: tab }
-    if (page === 'config') return { page, id }
-    if (page === 'team' && id || page === 'direct' || page === 'files' || page === 'nav') return { page, id }
+    if (page === 'config') return { page, id, detail: tab }
+    if (page === 'team' && id || page === 'direct' || page === 'nav') return { page, id }
   } catch { /* 无效的页面路径回到总览。 */ }
   return { page: 'board' }
 }
 
-function routeHref({ page, id, tab, detail }: Route) {
+function routeHref({ page, id, tab, detail, task, root }: Route) {
+  if (page === 'files' && root) return '#/files/' + [id!, task ?? '-', root, detail ?? ''].map(encodeURIComponent).join('/')
   return '#/' + [page === 'board' ? '' : page, id, tab, detail].filter(Boolean).map(value => encodeURIComponent(value!)).join('/')
 }
 
 function useRoute() {
   const [route, setRoute] = useState(readRoute)
-  useEffect(() => {
-    const sync = () => setRoute(readRoute())
-    window.addEventListener('hashchange', sync)
-    window.addEventListener('popstate', sync)
-    return () => { window.removeEventListener('hashchange', sync); window.removeEventListener('popstate', sync) }
+  const accept = useCallback((next:Route) => {
+    if (next.page === 'nav') return true
+    const file = next.page === 'config' ? configFile(next.id) : undefined
+    return window.dispatchEvent(new CustomEvent('banzi:leave-config', { cancelable: true, detail: file }))
   }, [])
+  useEffect(() => {
+    const sync = () => {
+      const next = readRoute()
+      if (routeHref(next) === routeHref(route)) return
+      if (accept(next)) setRoute(next)
+      else history.replaceState(null,'',routeHref(route))
+    }
+    window.addEventListener('hashchange', sync)
+
+    return () => { window.removeEventListener('hashchange', sync) }
+  }, [accept,route])
   const navigate = useCallback((next: Route, replace = false) => {
+    if (!accept(next)) return
     const hash = routeHref(next)
     if (location.hash !== hash) history[replace ? 'replaceState' : 'pushState'](null, '', hash)
     setRoute(next)
-  }, [])
+  }, [accept])
   return [route, navigate] as const
 }
 
@@ -92,7 +107,7 @@ function Sidebar({ route, go, newSession, settings, theme, setTheme, collapsed, 
   const more = useData(s => s.moreDirect)
   const ready = status.phase === 'ready'
   const [closed, setClosed] = useState<Record<string, boolean>>({})
-  const count = useData(s => Object.values(s.attention).filter(item => !item.resolution).length)
+  const count = useData(s => Object.values(s.attention).filter(pendingPermission).length)
   const all = [...(board?.running.map(item => item.task) ?? []), ...(board?.queued ?? []), ...(board?.recent ?? []), ...(currentTask ? [currentTask] : [])]
     .filter((task, index, list) => list.findIndex(other => other.id === task.id) === index)
   const direct = Object.values(directs).sort((a, b) => b.updated_at.localeCompare(a.updated_at))
@@ -104,14 +119,17 @@ function Sidebar({ route, go, newSession, settings, theme, setTheme, collapsed, 
     </div>
     <div className="sidebar-scroll stack">
       <nav className="stack nav-main">
-        <button type="button" className="nav-row" aria-current={route.page === 'board' ? 'page' : undefined} onClick={() => go({ page: 'board' })}>
+        <button type="button" title="总览" aria-label="总览" className="nav-row" aria-current={route.page === 'board' ? 'page' : undefined} onClick={() => go({ page: 'board' })}>
           <LayoutGrid size={17} /><span>总览</span>{count > 0 && <span className="count has-count right">{count}</span>}</button>
-        <button type="button" className="nav-row" aria-current={route.page === 'files' ? 'page' : undefined} onClick={() => go({ page: 'files' })}>
+        <button type="button" title="工作区文件" aria-label="工作区文件" className="nav-row" aria-current={route.page === 'files' ? 'page' : undefined} onClick={() => go({ page: 'files' })}>
           <FolderCode size={17} /><span>工作区文件</span></button>
-        <button type="button" className="nav-row" aria-current={route.page === 'memory' ? 'page' : undefined} onClick={() => go({ page: 'memory' })}>
+        <button type="button" title="记忆工作台" aria-label="记忆工作台" className="nav-row" aria-current={route.page === 'memory' ? 'page' : undefined} onClick={() => go({ page: 'memory' })}>
           <BookOpen size={17} /><span>记忆工作台</span></button>
-        <button type="button" className="nav-row" aria-current={route.page === 'config' ? 'page' : undefined} onClick={() => go({ page: 'config' })}>
+        <button type="button" title="配置" aria-label="配置" className="nav-row" aria-current={route.page === 'config' ? 'page' : undefined} onClick={() => go({ page: 'config' })}>
           <Settings size={17} /><span>配置</span></button>
+        <IconButton className="rail-new" label="新建直接对话" onClick={newSession} disabled={!ready || !teams.some(team => team.ok && team.members.length)}>
+          <Plus size={18} />
+        </IconButton>
       </nav>
       <section className="stack sidebar-section">
         <h2>项目组</h2>
@@ -141,39 +159,49 @@ function Sidebar({ route, go, newSession, settings, theme, setTheme, collapsed, 
         {!direct.length && !more && <span className="muted small sidebar-empty">暂无直接对话</span>}
       </section>
     </div>
-    <div className="sidebar-foot stack">
-      <div className="row spread wrap"><Status state={ready ? 'connected' : 'disconnected'} />
-        {status.hello && <div className="row wrap mono muted small">
-          <span>banzi {status.hello.version}</span><span>协议 v{status.hello.protocol}</span>
-        </div>}</div>
-      {board && <span className="muted mono small">运行实例 {board.agents_running}</span>}
-      <div className="row spread">
-        <div className="theme-picker row"><Monitor size={15} /><Picker label="主题" options={themes} value={theme} change={value => setTheme(value as Theme)} /></div>
-        <IconButton label="连接设置" onClick={settings}><Settings size={17} /></IconButton>
-      </div>
+    <div className="sidebar-foot row spread">
+      <span className="connection-dot" data-ready={ready} role="img" aria-label={ready ? '已连接' : '连接断开'}
+        title={status.hello && `banzi ${status.hello.version} · 协议 v${status.hello.protocol}`} />
+      {board && <span className="muted mono small" title="运行实例">运行 {board.agents_running}</span>}
+      <Picker label="主题" options={themes} value={theme} change={value => setTheme(value as Theme)} />
+      <IconButton label="连接设置" onClick={settings}><Settings size={17} /></IconButton>
     </div>
   </aside>
 }
 
 function QuickSearch({ close, go }: { close: () => void; go: (route: Route) => void }) {
+  const [index, highlight] = useState(0)
   const [query, setQuery] = useState('')
   const teams = useData(s => s.teams)
   const board = useData(s => s.board)
   const direct = useData(s => s.direct)
   const tasks = [...(board?.running.map(item => item.task) ?? []), ...(board?.queued ?? []), ...(board?.recent ?? [])]
   const entries: { label: string; sub: string; route: Route }[] = [
+    {label:'总览',sub:'全局',route:{page:'board'}},
+    {label:'记忆工作台',sub:'记忆',route:{page:'memory'}},
+    ...Object.entries(globalPages).map(([detail,label]) => ({label, sub:'全局配置',route:{page:'config' as const,id:'@global',detail}})),
     ...teams.map(team => ({ label: team.name, sub: '项目组', route: { page: 'team', id: team.name } as Route })),
-    ...tasks.map(task => ({ label: task.title, sub: `${task.team} / ${task.id}`, route: { page: 'task', id: task.id, tab: 'summary' } as Route })),
+    ...tasks.map(task => ({ label: task.title, sub: task.team, route: { page: 'task', id: task.id, tab: 'summary' } as Route })),
     ...Object.values(direct).map(session => ({ label: session.title, sub: `${session.team} / ${session.member}`, route: { page: 'direct', id: session.id } as Route })),
     { label: '工作区文件', sub: '文件', route: { page: 'files' } },
     { label: '配置', sub: '系统配置', route: { page: 'config' } },
   ]
   const matches = entries.filter(item => `${item.label} ${item.sub}`.toLowerCase().includes(query.trim().toLowerCase()))
+  const selected = Math.min(index, matches.length-1)
   return <Modal title="快速切换" close={close}>
-    <label className="search-field"><Search size={18} /><input aria-label="搜索 Team、任务或对话" value={query} onChange={e => setQuery(e.target.value)} placeholder="搜索 Team、任务或对话" autoFocus
-      onKeyDown={e => { if (e.key === 'Enter' && matches[0]) { go(matches[0].route); close() } }} /></label>
+    <small>搜索全局页面、配置和已加载的项目组、任务与对话。方向键选择，回车打开。</small>
+    <label className="search-field"><Search size={18} /><input aria-label="搜索 Team、任务或对话" value={query} onChange={e => { highlight(0); setQuery(e.target.value) }} placeholder="搜索 Team、任务或对话" autoFocus
+      onKeyDown={e => {
+        if (e.nativeEvent.isComposing) return
+        if (e.key === 'Enter' && matches[selected]) { go(matches[selected].route); close() }
+        if (matches.length && ['ArrowDown','ArrowUp'].includes(e.key)) {
+          e.preventDefault()
+          highlight((selected + matches.length + (e.key === 'ArrowDown' ? 1 : -1)) % matches.length)
+          requestAnimationFrame(() => document.querySelector('.search-result[aria-current]')?.scrollIntoView({block:'nearest'}))
+        }
+      }} /></label>
     <div className="search-results stack">
-      {matches.slice(0, 16).map((item, index) => <Button variant="ghost" className="search-result" key={index} onClick={() => { go(item.route); close() }}>
+      {matches.map((item, i) => <Button variant="ghost" className="search-result" key={routeHref(item.route)} aria-current={i === selected || undefined} onClick={() => { go(item.route); close() }}>
         <span>{item.label}</span><small className="mono muted">{item.sub}</small>
       </Button>)}
       {!matches.length && <Blank>没有匹配的项目。</Blank>}
@@ -183,6 +211,7 @@ function QuickSearch({ close, go }: { close: () => void; go: (route: Route) => v
 
 function ConnectionNotice({ settings }: { settings: () => void }) {
   const status = useData(s => s.connection)
+  const lastSync = useData(s => s.boardSyncedAt)
   const [time, setTime] = useState(Date.now)
   useEffect(() => {
     if (status.phase !== 'retrying') return
@@ -196,6 +225,7 @@ function ConnectionNotice({ settings }: { settings: () => void }) {
       {status.phase === 'retrying' ? `连接已断开，${Math.max(1, Math.ceil(((status.retryAt ?? time) - time) / 1000))} 秒后重连…`
         : status.phase === 'connecting' ? '正在重新连接…'
           : status.phase === 'auth' ? '设备令牌无效或已吊销。' : status.phase === 'version' ? '协议版本不匹配。' : status.error ?? '连接已中止。'}</span>
+    {lastSync && <small>看板上次同步 {new Date(lastSync).toLocaleString()}</small>}
     {['retrying', 'network'].includes(status.phase) && <Button onClick={retry}>立即重试</Button>}
     {['auth', 'version'].includes(status.phase) && <Button onClick={settings}>连接设置</Button>}
   </div>
@@ -204,27 +234,40 @@ function ConnectionNotice({ settings }: { settings: () => void }) {
 function Workbench({ theme, setTheme }: { theme: Theme; setTheme: (theme: Theme) => void }) {
   const [locationRoute, go] = useRoute()
   const [collapsed, setCollapsed] = useState(() => {
-    try { return localStorage.getItem('banzi.sidebarCollapsed') === 'true' } catch { return false }
+    const tablet = matchMedia('(min-width: 600px) and (max-width: 1023px)').matches
+    try { return (localStorage.getItem('banzi.sidebarCollapsed') ?? String(tablet)) === 'true' } catch { return tablet }
   })
   useEffect(() => {
     try { localStorage.setItem('banzi.sidebarCollapsed', String(collapsed)) } catch { /* 当前页仍可折叠。 */ }
   }, [collapsed])
   const [previousPage, setPreviousPage] = useState<Route>({ page: 'board' })
   const viewingNav = locationRoute.page === 'nav'
-  const route = viewingNav ? previousPage : locationRoute
+  const target = viewingNav ? previousPage : locationRoute
+  const [source, setSource] = useState<Route>()
+  const reading = target.page === 'files' && !!target.root
+  const route = reading && source ? source : target
+  const fileTrigger = useRef<HTMLElement | null>(null)
+  useEffect(() => {
+    if (reading) return
+    setSource(undefined)
+    const trigger = fileTrigger.current
+    fileTrigger.current = null
+    if (trigger?.isConnected) requestAnimationFrame(() => trigger.focus({ preventScroll: true }))
+  }, [reading])
   const [createTask, setCreateTask] = useState<{ team?: string }>()
   const [newSession, setNewSession] = useState(false)
   const [settings, setSettings] = useState(false)
   const [inbox, setInbox] = useState(false)
+  const [fileInbox, setFileInbox] = useState(false)
+  useEffect(() => { setFileInbox(false) }, [target])
   const [search, setSearch] = useState(false)
-  const [file, setFile] = useState<string>()
   const [request, setRequest] = useState<string>()
   const ready = useData(s => s.connection.phase === 'ready')
   const teams = useData(s => s.teams)
   const memory = (id: string, detail?: string) => go({ page: 'memory', id, detail })
   const activeTeam = teams.find(team => team.name === route.id)
   const pending = useData(s => s.visibleAttention)
-  const count = useMemo(() => pending.filter(item => !item.resolution).length, [pending])
+  const count = useMemo(() => pending.filter(pendingPermission).length, [pending])
   const device = useData(s => s.connection.hello?.device)
   const teamError = useData(s => s.errors.teams)
   const directError = useData(s => s.errors.direct)
@@ -248,64 +291,91 @@ function Workbench({ theme, setTheme }: { theme: Theme; setTheme: (theme: Theme)
     return () => window.removeEventListener('keydown', shortcut)
   }, [])
 
-  const openFile = useCallback((path: string) => setFile(path), [])
+  const openFile = useCallback(async (path: string, contextTask?: string, contextTeam?: string, contextSession?: string) => {
+    const trigger = document.activeElement
+    const data = useData.getState()
+    const task = contextTask ?? (contextSession ? undefined : target.page === 'task' ? target.id : target.task)
+    const sid = !task && (contextSession ?? (target.page === 'direct' ? target.id : target.root?.startsWith('direct:') ? target.root.slice(7) : undefined))
+    try {
+      const tree = task ? data.tasks[task] ?? data.board?.running.find(t => t.task.id === task) ??
+        await rpc<TaskTree>('tasks/get', {task}) : undefined
+      const direct = sid ? data.direct[sid] ?? data.sessions[sid]?.info ?? await rpc<Session>('sessions/get',{session:sid}) : undefined
+      const preferred = tree?.task.team ?? contextTeam ?? direct?.team ?? target.id
+      const matches = data.teams.filter(t => !preferred || t.name === preferred)
+        .map(t => ({ team: t.name, match: locateFile(teamRoots(t, tree, direct), path) }))
+        .filter(t => t.match).sort((a,b) => b.match!.root.path.length - a.match!.root.path.length)
+      const first = matches[0]
+      if (!first?.match?.root.key) throw new Error('路径不属于可用工作区，文件可能已清理或目录未登记。')
+      if (target.page !== 'files') {
+        fileTrigger.current = trigger instanceof HTMLElement ? trigger : null
+        setSource(route)
+      }
+      go({page:'files', id:first.team, task, root:first.match.root.key, detail:first.match.relative})
+    } catch (error) { toast.error(String(error)) }
+  }, [go, target, route])
   const actions = useMemo<AttentionActions>(() => ({
     openFile,
+    editConfig: id => { setInbox(false); go({ page: 'config', id }) },
     openPlan: id => { setInbox(false); go({ page: 'task', id, tab: 'plan' }) },
     openChanges: id => { setInbox(false); go({ page: 'task', id, tab: 'changes' }) },
     assignRequest: (id, request) => { setInbox(false); setRequest(request); go({ page: 'task', id, tab: 'summary' }) },
   }), [go, openFile])
   const openTeam = (id: string) => go({ page: 'team', id })
   const openTask = (id: string, detail?: string) => go({ page: 'task', id, tab: detail ? 'agents' : 'summary', detail })
-  const nav = <IconButton className="mobile-nav" label="打开导航" onClick={() => { setPreviousPage(route); go({ page: 'nav' }) }}><Menu size={20} /></IconButton>
+  const nav = <IconButton className="mobile-nav" label="打开导航" onClick={() => { setPreviousPage(target); go({ page: 'nav' }) }}><Menu size={20} /></IconButton>
 
   return <div className={`app-shell ${viewingNav ? 'show-nav' : ''}`} data-sidebar-collapsed={collapsed}>
-    <Sidebar route={route} go={go} newSession={() => setNewSession(true)}
+    <Sidebar route={target} go={go} newSession={() => setNewSession(true)}
       settings={() => setSettings(true)} theme={theme} setTheme={setTheme}
       collapsed={collapsed} toggle={() => setCollapsed(value => !value)} />
     <main className="stage" id="main">
-      <div className="stage-toolbar row spread">
-        <span className="stage-context row min-zero"><span className="toolbar-status"><Status state={ready ? 'connected' : 'disconnected'} compact /></span>
-          <code className="muted ellipsis">{location.host}</code></span>
-        <div className="row toolbar-actions">
-          {route.page !== 'board' && <Button variant="ghost" onClick={() => setInbox(true)}><Bell size={16} /><span>待处理</span>{count > 0 && <span className="count has-count">{count}</span>}</Button>}
-          <Button variant="ghost" onClick={() => setSearch(true)} aria-label="快速切换"><Search size={16} /><span className="search-label">快速切换</span><kbd><Command size={11} />K</kbd></Button>
-        </div>
-      </div>
+      <HeaderActions.Provider value={<div className="row toolbar-actions">
+        <Button aria-label={`全局权限审批 ${count}`} title="权限审批" variant="ghost" onClick={() => reading ? setFileInbox(true) : setInbox(true)}>
+          <Bell size={16} />{count > 0 && <span className="count has-count">{count}</span>}
+        </Button>
+        <Button variant="ghost" onClick={() => setSearch(true)} aria-label="快速切换" title="快速切换（⌘K / Ctrl+K）">
+          <Search size={16} /><kbd><Command size={11} />K</kbd>
+        </Button>
+      </div>}>
       <ConnectionNotice settings={() => setSettings(true)} />
-      {route.page === 'board' && <BoardPage memory={memory} nav={nav} actions={actions} teamPage={openTeam} taskPage={openTask} create={() => setCreateTask({})} />}
+      <Activity mode={reading ? 'hidden' : 'visible'}>
+      {route.page === 'board' && <BoardPage memory={memory} nav={nav} actions={actions} teamPage={openTeam} taskPage={openTask} create={team => setCreateTask({ team })} />}
       {route.page === 'team' && (activeTeam ? <TeamPage memory={memory} key={activeTeam.name} team={activeTeam} nav={nav} back={() => go({ page: 'board' })}
         actions={actions} taskPage={openTask} create={() => setCreateTask({ team: activeTeam.name })} files={() => go({ page: 'files', id: activeTeam.name })}
         editConfig={() => go({ page: 'config', id: activeTeam.name })} />
-        : <><header className="page-header"><div className="row">{nav}<h1>{route.id}</h1></div></header><div className="page-body">
+        : <><PageHeader><div className="row">{nav}<h1>{route.id}</h1></div></PageHeader><div className="page-body">
           <Problem message={teamError} /><Blank>等待加载项目组配置，或该项目组已从配置中移除。</Blank></div></>)}
       {route.page === 'task' && <TaskPage key={route.id} id={route.id!} tab={route.tab ?? 'summary'}
         session={route.tab === 'agents' ? route.detail : undefined} branch={route.tab === 'changes' ? route.detail : undefined}
         pendingRequest={request} clearRequest={() => setRequest(undefined)} nav={nav} teamPage={openTeam} actions={actions}
         navigate={(tab, detail) => go({ page: 'task', id: route.id, tab, detail }, route.tab === tab)} />}
       {route.page === 'memory' && <MemoryPage nav={nav} teams={teams} current={route.id} tab={route.detail} choose={memory} />}
-      {route.page === 'files' && <FilesPage teams={teams} current={route.id} choose={id => go({ page: 'files', id })} nav={nav} openFile={openFile} />}
-      {route.page === 'config' && <ConfigApp embedded transport={configTransport} initialFile={route.id ? `teams/${route.id}.toml` : undefined} />}
+      {route.page === 'config' && <ConfigApp nav={nav} embedded transport={configTransport} route={route} navigate={detail => go({page:'config',id:'@global',detail})} />}
       {route.page === 'direct' && <>
-        <header className="page-header"><div className="row">{nav}<h1>直接对话</h1></div>
+        <PageHeader><div className="row">{nav}<h1>直接对话</h1></div>
           <Button disabled={!ready || !teams.some(team => team.ok && team.members.length)} onClick={() => setNewSession(true)}><Plus size={16} />新建对话</Button>
-        </header>
+        </PageHeader>
         <div className="page-body direct-page"><Problem message={directError} retry={() => void loadDirect()} />
           {route.id ? <SessionPanel key={route.id} id={route.id} actions={actions} onReopen={id => go({ page: 'direct', id })} /> : <Blank>从导航选择一个对话，或新建对话。</Blank>}
         </div>
       </>}
+      {inbox && <Modal title={`权限审批 · ${count}`} close={() => setInbox(false)} sheet><AttentionList items={pending.filter(pendingPermission)} actions={actions} /></Modal>}
+      </Activity>
+      {reading && fileInbox && <Modal title={`权限审批 · ${count}`} close={() => setFileInbox(false)} sheet>
+        <AttentionList items={pending.filter(pendingPermission)} actions={actions} />
+      </Modal>}
+      {target.page === 'files' && <FilesPage teams={teams} current={target.id} task={target.task} root={target.root} relative={target.detail}
+        choose={id => go({ page: 'files', id })} nav={nav} openFile={openFile} />}
+      </HeaderActions.Provider>
     </main>
     {viewingNav && <div className="mobile-nav-footer"><Button onClick={() => go(previousPage)}><X size={16} />关闭导航</Button></div>}
-    {inbox && <Modal title={`待处理 · ${count}`} close={() => setInbox(false)} sheet><AttentionList items={pending} actions={actions} /></Modal>}
-    {file && <Modal title="文件预览" close={() => setFile(undefined)} sheet>
-      <FileReader key={file} file={{ path: file }} openFile={openFile} />
-    </Modal>}
     {createTask && <CreateTask teams={teams} preferred={createTask.team} close={() => setCreateTask(undefined)} complete={(task: Task) => openTask(task.id)} />}
     {newSession && <CreateSession teams={teams} close={() => setNewSession(false)} complete={session => go({ page: 'direct', id: session.id })} />}
     {search && <QuickSearch close={() => setSearch(false)} go={go} />}
     {settings && <Modal title="连接设置" close={() => setSettings(false)}>
-      <div className="row spread wrap"><code className="mono">{device}</code><Button variant="danger" onClick={signOut}>断开并清除令牌</Button></div>
+      <code className="mono">{device}</code>
       <Login key={device} embedded />
+      <hr/><Button variant="danger" onClick={signOut}>断开并清除令牌</Button>
     </Modal>}
   </div>
 }

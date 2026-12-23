@@ -61,12 +61,12 @@ export const FILE_TYPE_NAMES: Record<FileKind, string> = {
 }
 
 export const ADAPTER_OPTIONS = [
-  { value: 'pi', label: 'pi · 内置 Pi 运行环境' },
-  { value: 'codex-app-server', label: 'codex-app-server · Codex' },
-  { value: 'agy-headless', label: 'agy-headless · Antigravity CLI' },
-  { value: 'fake', label: 'fake · 内置演示/测试引擎' },
-  { value: 'external', label: 'external · 自定义外置适配器' },
-  { value: 'claude-headless', label: 'claude-headless · Claude（预留）' },
+  { value: 'pi', label: '内置 Pi 运行环境' },
+  { value: 'codex-app-server', label: 'Codex' },
+  { value: 'agy-headless', label: 'Antigravity CLI' },
+  { value: 'fake', label: '内置演示/测试引擎' },
+  { value: 'external', label: '自定义外置适配器' },
+  { value: 'claude-headless', label: 'Claude（预留）' },
 ]
 
 export const MODE_SUGGESTIONS: Record<string, string[]> = {
@@ -278,6 +278,29 @@ export function teamRoles(team: Record<string, unknown>, global: Record<string, 
   return { defaultLead, lead }
 }
 
-export function skillChoices(agent: Record<string, unknown>, position: Record<string, unknown>) {
-  return [...new Set([...asStringArray(agent.skills), ...asStringArray(position.skills)])]
+export function skillChoices(position: Record<string, unknown>) {
+  return [...new Set(asStringArray(position.skills))]
+}
+
+export function configFile(id?: string) {
+  return id && id !== '@global' ? `teams/${id}.toml` : 'config.toml'
+}
+
+export const globalPages = {
+  basic: '基础与服务', engines: '引擎', agents: 'Agent 与带队人',
+  skills: '技能', mcp: 'MCP', memory: '记忆', limits: '限额与策略',
+}
+export type GlobalTab = keyof typeof globalPages
+export function pageFor(section: string): GlobalTab {
+  if (['agents','superagent'].includes(section)) return 'agents'
+  if (['skills','skill_sources'].includes(section)) return 'skills'
+  if (['limits','policies','breakers'].includes(section)) return 'limits'
+  if (section === 'engines' || section === 'mcp' || section === 'memory') return section
+  return 'basic'
+}
+
+export type CuratorGroup = { name: string; members: {id: string; role?: string | null}[] }
+export function sharedCurators(groups: CuratorGroup[]) {
+  const lists = groups.map(g => new Set(g.members.filter(m => m.role === 'memory_curator').map(m => m.id)))
+  return [...lists[0] ?? []].filter(id => lists.every(ids => ids.has(id)))
 }
