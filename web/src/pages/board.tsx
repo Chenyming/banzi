@@ -186,7 +186,9 @@ export function TeamPage({ memory, team, nav, back, actions, taskPage, create, f
       const page = await rpc<Task[]>('tasks/list', { team: team.name, all: true, limit: 30, before })
       loadedOlder.current = true
       setHistory(previous => [...previous, ...page])
+      if (page.length) setAllTasks(true)
       setBefore(page.length === 30 ? page.at(-1)?.id : undefined)
+      setError(undefined)
     } catch (error) { setError(explain(error)) } finally { setBusy(false) }
   }
 

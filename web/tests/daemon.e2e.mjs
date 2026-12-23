@@ -539,7 +539,9 @@ role = "memory_curator"
   await page.getByRole('button', { name: '权限审批 0', exact: true }).waitFor()
   await page.getByRole('button', { name: '继续', exact: true }).click()
   const work = page.locator('.kanban-list')
-  await work.getByRole('button', { name: /等待构建/ }).click()
+  // 等待继续操作的新看板版本，避免拿暂停时的旧版本打开编辑器。
+  await work.getByRole('button', { name: '暂停 等待构建', exact: true }).waitFor()
+  await work.getByRole('button', { name: /^等待构建/ }).click()
   const detail = page.getByRole('dialog', { name: '任务卡详情' })
   await detail.getByRole('button', { name: '编辑发给 Agent 的说明' }).click()
   await page.getByLabel('发给 Agent 的说明').fill('更新构建说明')
@@ -948,6 +950,43 @@ role = "memory_curator"
   await editor.getByRole('button', { name: '确认推送全部提交' }).click()
   await editor.waitFor({ state: 'hidden' })
   git('show-ref', '--verify', 'refs/heads/knowledge')
+
+  // 首屏全部排队时没有「展开」按钮。模拟两页数据，确认点击一次就能看到历史任务。
+  const pager = await browser.newPage()
+  pager.setDefaultTimeout(8000)
+  pager.on('pageerror', error => errors.push(error))
+  const sample = cli('tasks', 'status', completed.id).task
+  const queue = Array.from({ length: 30 }, (_, i) => ({
+    ...sample, team: 'banzi', id: 'queued-' + i, title: '排队任务 ' + i,
+    state: 'new', wait_reason: 'queued', ended_at: null,
+  }))
+  const older = { ...sample, team: 'banzi', id: 'older', title: '上一页的历史任务' }
+  await pager.routeWebSocket('**/ws', route => {
+    const server = route.connectToServer()
+    route.onMessage(data => {
+      const { id, method, params } = JSON.parse(String(data))
+      if (method === 'board/get') {
+        route.send(JSON.stringify({ jsonrpc: '2.0', id, result: {
+          running: [], queued: queue, recent: [], teams: ['banzi'], agents_running: 0, direct_sessions: 0, cursor: 0,
+        }}))
+      } else if (method === 'tasks/list' && params?.team === 'banzi') {
+        const result = params.before === queue.at(-1).id ? [older] : queue
+        route.send(JSON.stringify({ jsonrpc: '2.0', id, result }))
+      } else server.send(data)
+    })
+  })
+  await pager.goto(origin + '/#' + new URLSearchParams({ link: secondDevice.link }))
+  await pager.getByRole('button', { name: '项目组面板' }).click()
+  const taskList = pager.getByRole('region', { name: '任务', exact: true })
+  await taskList.getByRole('button', { name: '加载更早的任务' }).click()
+  const historical = taskList.getByText(older.title, { exact: true })
+  await historical.waitFor()
+  await taskList.getByRole('button', { name: '收起历史任务' }).click()
+  await historical.waitFor({ state: 'hidden' })
+  assert.equal(await taskList.locator('.task-list-item').count(), 30)
+  await taskList.getByRole('button', { name: '展开其余 1 个任务' }).click()
+  await historical.waitFor()
+  await pager.close()
 
   const incompatible = await browser.newPage()
   incompatible.setDefaultTimeout(8000)

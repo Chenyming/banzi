@@ -46,6 +46,7 @@ import type {
 import { TeamForm } from './team-form'
 import type { TeamTab } from './team-form'
 import { TemplateForm } from './template-form'
+import { globalErrorTarget, teamErrorTarget } from './error-target'
 import type { ModelInfo } from '../protocol/types'
 import { useData } from '../store'
 
@@ -196,11 +197,6 @@ function ConfigTabs<Key extends string>({ scope, items, selected, disabled, sele
       </button>
     ))}
   </div>
-}
-
-function errorPage(message: string) {
-  const key = message.match(/agents|superagent|engines|skill_sources|skills|mcp|memory|limits|policies|breakers/)?.[0]
-  return key && pageFor(key)
 }
 
 export default function ConfigApp({ nav, embedded = false, route, transport, navigate }: ConfigAppProps = {}) {
@@ -506,25 +502,21 @@ export default function ConfigApp({ nav, embedded = false, route, transport, nav
       bodyRef.current?.querySelector('textarea')?.focus()
       return
     }
-    const page = errorPage(message)
-    if (kind === 'global' && page) setGlobalTab(page)
-    if (kind === 'team' || kind === 'blueprint') {
-      const group = message.match(/members|tools|roots|templates/)?.[0]
-      const tab = teamTabItems.find(item => item.id === group)
-      if (tab) setTeamTab(tab.id)
-    }
+    const global = kind === 'global' ? globalErrorTarget(message) : undefined
+    const team = kind === 'team' || kind === 'blueprint' ? teamErrorTarget(message) : undefined
+    if (global) setGlobalTab(global.page)
+    if (team) setTeamTab(team.page)
+    const name = global?.name ?? team?.name ?? (kind === 'template' ? message.match(/示例 #\d+/)?.[0] : undefined)
     requestAnimationFrame(() => {
       const cards = [...formRef.current?.querySelectorAll<HTMLElement>('.config-item-card') ?? []]
-      const card = cards.find(c => {
-        const name = c.querySelector('.config-item-summary strong')?.textContent
-        return name && message.includes(name)
-      })
+      const card = name ? cards.find(c => c.querySelector('.config-item-summary strong')?.textContent === name) : undefined
+      if (name && !card) return
       card?.querySelector<HTMLButtonElement>('.config-item-summary[aria-expanded=false]')?.click()
       requestAnimationFrame(() => {
         const container = card ?? formRef.current
         const field = [...container?.querySelectorAll<HTMLElement>('.field') ?? []].find(field => {
           const label = field.querySelector('.field-label')?.textContent
-          return label && message.includes(label)
+          return label && (global?.label ? label === global.label : message.includes(label))
         })
         const input = (field ?? container)?.querySelector<HTMLElement>('input:enabled,textarea:enabled,[role=combobox]:enabled')
         input?.closest('details')?.setAttribute('open', '')
@@ -770,10 +762,11 @@ export default function ConfigApp({ nav, embedded = false, route, transport, nav
     mcp: Object.keys(asRecord(doc.data.mcp)).length,
     memory: Object.keys(asRecord(asRecord(doc.data.memory).blocks)).length,
   }
+  const errorTabs = checkResult?.errors.map(message => globalErrorTarget(message).page)
   const globalTabItems = (Object.keys(globalPages) as GlobalTab[]).map(id => ({
     id, label: globalPages[id], count: counts[id],
     changed: doc.changes.some(change => pageFor(String(change.path[0])) === id),
-    errors: checkResult?.errors.filter(message => errorPage(message) === id).length,
+    errors: errorTabs?.filter(page => page === id).length,
   }))
   const teamTabItems: ConfigTab<TeamTab>[] = [
     { id: 'basic', label: '基本与角色' },

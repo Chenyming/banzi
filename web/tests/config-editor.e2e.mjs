@@ -336,6 +336,32 @@ workdir = "spec"
   await page.locator('#status').filter({ hasText: '已保存' }).waitFor()
   assert.equal(await days.inputValue(), '17')
 
+  // 真实磁盘校验。短名称 a 也出现在 agent 一词中，只应展开实际报错的 reviewer。
+  const validGlobal = await readFile(file, 'utf8')
+  const checkDisk = page.getByRole('button', { name: '检查配置', exact: true })
+  const locate = page.getByRole('button', { name: '定位错误', exact: true })
+  await sections.getByRole('tab', { name: /^引擎/ }).click()
+  await writeFile(file, '[gateway]\npublic_url = "invalid"\n')
+  await checkDisk.click()
+  await sections.getByRole('tab', { name: /基础与服务.*1 错误/ }).waitFor()
+  await locate.click()
+  await sections.getByRole('tab', { name: /基础与服务/, selected: true }).waitFor()
+  await page.waitForFunction(() => document.activeElement?.labels?.[0]?.textContent === '对外地址')
+
+  await writeFile(file, validGlobal + '\n[agents.a]\nengine = "test"\n[agents.reviewer]\nengine = "missing"\n')
+  await page.getByRole('button', { name: '重读' }).click()
+  await sections.locator('#global-tab-agents .tab-count').filter({ hasText: '4' }).waitFor()
+  await checkDisk.click()
+  await sections.getByRole('tab', { name: /^Agent.*1 错误/ }).waitFor()
+  await locate.click()
+  await sections.getByRole('tab', { name: /^Agent/, selected: true }).waitFor()
+  await page.locator('.config-item-summary[aria-expanded=true] strong').filter({ hasText: 'reviewer' }).waitFor()
+  assert.deepEqual(await page.locator('.config-item-summary[aria-expanded=true] strong').allTextContents(), ['reviewer'])
+  await writeFile(file, validGlobal)
+  await page.getByRole('button', { name: '重读' }).click()
+  await sections.locator('#global-tab-agents .tab-count').filter({ hasText: '2' }).waitFor()
+  await sections.getByRole('tab', { name: '基础与服务' }).click()
+
   // 6. 主题切换与持久化（复用主界面 Radix Picker 与 banzi.theme）
   const expectTheme = (mode) =>
     page.waitForFunction((value) => document.documentElement.dataset.theme === value, mode)
