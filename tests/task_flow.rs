@@ -1621,9 +1621,12 @@ async fn luna_user_can_interject_during_takeover_and_receives_limit_notice() {
                     Some("轮次达到上限 2")
                 );
                 assert!(current.board.hold.is_none());
-                assert!(!current.attention.iter().any(|item| {
-                    item.kind == AttentionKind::AssignmentEnded
-                }));
+                assert!(
+                    !current
+                        .attention
+                        .iter()
+                        .any(|item| item.kind == AttentionKind::AssignmentEnded)
+                );
                 break;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
