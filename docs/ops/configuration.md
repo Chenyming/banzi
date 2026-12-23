@@ -291,7 +291,7 @@ inject = "search_only"
 
 每个项目组配置一个 `url`。可用 Git URL、本地绝对路径、`~/` 或相对配置目录的 `./` 路径。业务分支 `branch` 默认是 `main`，资料分支 `meta_branch` 默认是 `banzi/meta`。daemon 在启动和显式重载时准备工作区。第一次克隆时检出已有资料分支，缺少时在本地创建有独立历史的分支。后续远端拉取和推送由用户通过 Git 执行。
 
-业务分支检出至 `teams/<项目组>/repo/`。任务固定该分支的创建时提交。`repo.setup_hook` 在新建任务工作树时执行一次，`repo.commands` 登记工作树命令，每次合并后执行其中的 `check`。独立对话使用自己的 detached worktree。停止会话后保留该工作树和其中的提交、未提交文件。若工作树丢失，可以恢复原目录后继续原会话，或新建会话从当前业务分支开始。
+当前业务分支检出至 `teams/<项目组>/repo/`。任务固定该分支的创建时提交。配置了 `repo.setup_hook` 时，每个新建的任务成员工作树执行一次初始化命令。`[repo.commands]` 登记工作树命令，其中的 `check`（如有）在每步成员分支合并后执行。独立对话使用自己的 detached worktree。停止会话后保留该工作树和其中的提交、未提交文件。若工作树丢失，可以恢复原目录后继续原会话，或新建会话从当前业务分支开始。
 
 资料分支检出至同级的 `meta/`。只读取 `meta/rules.md`。清空规则后执行 `banzi reload`，会移除工作树中仍与生成时一致的规则副本，保留手改和 Git 已跟踪的文件。项目长期记忆位于 `memory/`。`tasks:<本组>` 是 SQLite 生成的只读任务记录，已有显式挂载列表需手动加入。`_pinned.md` 由用户维护。派发历史独立于记忆配置。见[记忆系统设计](../memory/README.md)。
 
@@ -349,7 +349,7 @@ add_dirs = { source = "read" }
 
 ### 命令工具 `[[tools]]`
 
-成员调用命令工具时，banzi 在该成员的工作目录执行登记的命令。工具的超时只约束该次命令。分派和等待协助均无墙钟时限。
+当前版本在调用成员所属会话的工作目录执行登记的命令。声明外部目录不会切换命令的执行位置。工具的超时只约束该次命令。分派和等待协助均无墙钟时限。面向独立任务工作树的[命令工具迁移示例](#命令工具迁移示例目标设计)列在文末，与本节的可用字段分开。
 
 | `[[tools]]` 字段 | 默认值 | 用法与示例 |
 | --- | --- | --- |
@@ -439,3 +439,47 @@ banzi tasks create --team demo --template inspect-path --arg path=src
 | 修改监听端口、socket 或 daemon 进程环境 | 重启 `banzi serve`。可用 `banzi restart --drain` 等活动轮次结束，进程退出后再启动。仅更新 `gateway.public_url` 时手动重载即可，之后生成的设备链接使用新地址。 |
 
 包含多个源码库、记忆管理员和构建请求的示例见仓库的[全局配置示例](../../config.example/config.toml)和[项目组配置示例](../../config.example/teams/zed.toml)。
+
+## 命令工具迁移示例（目标设计）
+
+> [命令工具的执行目录设计](../architecture/config-and-skills.md#14-任务命令工具与执行目录目标设计)已确认，尚未实现。当前配置校验会拒绝 `[[tools]].workdir`，请勿将下例用于现行 daemon。
+
+假设原来在代码工作树内通过 `repo.setup_hook` 准备依赖，合并后通过 `repo.commands.check` 校验。目标布局中受管库只存 banzi 数据，代码在外部目录 `source`。迁移时移除旧钩子，将两个步骤分别登记为普通工具，由获授权的成员显式调用。
+
+```toml
+# 目标配置示例，当前版本不支持 workdir
+name = "demo"
+repo.url = "~/src/banzi-demo"
+
+[roots.source]
+path = "~/src/my-app"
+max_access = "write"
+
+[repo.commands]
+prepare = "cargo fetch --locked"
+check = "cargo check --locked"
+
+[[members]]
+id = "dev"
+agent = "worker"
+add_dirs = { source = "write" }
+tools = ["prepare_source", "check_source"]
+
+[[tools]]
+name = "prepare_source"
+description = "为外部项目准备依赖"
+command = "prepare"
+workdir = "root:source"
+
+[[tools]]
+name = "check_source"
+description = "检查外部项目"
+command = "check"
+workdir = "root:source"
+```
+
+`workdir` 只指定命令子进程的起始目录。以任务 `t_1` 为例，上面两个命令均从 `~/src/my-app` 启动，`dev` 的会话 `cwd` 始终是 `tasks/t_1/homes/dev/`。新工具省略 `workdir` 时默认用 `"home"`，命令和会话在同一私有目录启动。处理共享材料可选 `"shared"`，操作外部源码可选 `"root:<名>"`。
+
+迁移时需逐个核对既有工具的相对路径和写入位置。遇到旧钩子或依赖原工作树根的命令时，应提示用户明确迁移选择，避免在新目录静默执行旧脚本。
+
+示例只给 `dev` 启用两个工具，外部目录与成员两处均授权读写。只读审查者不能在该目录启动命令工具。成员在 TOML 的 `add_dirs` 中仅选择外部 `roots`。banzi 自动将本任务可写的 `shared/`、组内只读的 `main/`、获准的外部路径和必要的只读技能目录加入会话的 `add_dirs`，不附加整个任务根或 `homes/` 父目录。任务外直接对话不附加任务的 `shared/`。公共目录不作为命令执行位置。

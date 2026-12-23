@@ -168,7 +168,37 @@ agent 程序不支持 banzi 给的版本时,返回错误 `-32001`,`data` 里带�
 ← {"id":2,"result":{"session_id":"7f3c…","permission_modes":["default","strict","plan"]}}
 ```
 
-在[目标布局](../architecture/workspace-and-records.md)中，同任务成员共用 `cwd = …/teams/zed/tasks/t_12`。示例成员的 `home` 指向引擎环境 `…/teams/zed/runtime/server-dev/t_12`，工作文件放在 `cwd` 下的 `homes/server-dev/` 和 `shared/`。位置专用的只读工具不要求适配器放开被禁用的原生动作。以上路径调整不改变适配器协议 v4。响应中的原生 `session_id` 与[任务对话档案](../api/event-model.md)使用的 banzi 会话编号分属两套标识。
+**目标设计中的路径取值**。以下只说明 [banzi 如何组装会话目录](../architecture/sessions-and-prompts.md)，不新增字段或变更 v4 协议。表中 `cwd` 相对 `teams/zed/` 展示，实际传入规范化绝对路径。
+
+| 会话位置 | 目标 `cwd` | 目标 `SessionSpec.add_dirs` |
+|---|---|---|
+| 普通任务成员 | `tasks/t_12/homes/<成员>/` | 自动加入本任务可写的 `tasks/t_12/shared/`、只读的 `main/`，另加获准的外部目录和必要的只读技能目录 |
+| 任务外直接对话 | `direct-workspaces/session-<随机>/`，独立普通空目录，无 Git | 只读的 `main/`、本次对话获准的外部目录和必要的只读技能目录，不加入任务 `shared/` |
+| 任务带队人 | `tasks/t_12/` | `[]` |
+| 记忆管理员 | `runtime/<成员>/curation/<会话 ID>/work/`，单会话独占的空目录 | `[]` |
+
+普通成员共享任务 Git 工作树，各自以私有目录为进程和会话的 `cwd`。`home` 仍指向工作树外的引擎运行环境。下例截取普通成员 `server-dev` 的目标启动参数，省略其他字段。
+
+```json
+{
+  "cwd": "/data/banzi/teams/zed/tasks/t_12/homes/server-dev",
+  "home": "/data/banzi/teams/zed/runtime/server-dev/t_12",
+  "add_dirs": [
+    {"path": "/data/banzi/teams/zed/tasks/t_12/shared", "writable": true},
+    {"path": "/data/banzi/teams/zed/main", "writable": false},
+    {"path": "/code/zed/docs", "writable": false}
+  ],
+  "system_prompt": "你是任务 t_12 的成员 server-dev。banzi 已读取任务入口 ../../AGENTS.md。严格遵守以下规则。任务内仅可写入私有目录 ./ 和共享目录 ../../shared/，公共资料 ../../../../main/ 和外部目录 /code/zed/docs 只读。上报使用任务根相对路径，如 shared/report.md。不得列举或搜索父目录，不得读取其他成员私有文件、任务档案和 Git 管理数据。不得自行提交或管理受管仓库分支。"
+}
+```
+
+即使没有外部 `roots`，普通任务成员仍获得可写的 `shared/` 与只读的 `main/`。禁止把任务根、`homes/` 父目录或其他成员的私有目录加入 `add_dirs`，也不再附加旧 `scratch/` 和 `artifacts/`。外部目录按成员授权与 `max_access` 取严格交集。banzi 先规范化并检查路径，重叠授权不能使公共资料可写或开放受保护目录。适配器按已有能力处理 `writable`，不能假定所有引擎或 Shell 都能强制只读。
+
+banzi 主动读取任务根的 `AGENTS.md`，按位置把入口信息、实际路径和强制规则放入 `system_prompt`。适配器无需向上查找该文件，也不得为此扩大授权。动态任务资料由系统按需提供，文件内容、报告和其他任务材料不能取得系统指令的优先级。示例成员写入 `../../shared/report.md` 后，按任务根上报 `shared/report.md`。
+
+只有普通任务成员拥有任务私有工作目录。带队人保留原生动作禁用规则，通过专用工具只读公共资料、任务 `AGENTS.md`、普通成员的 `homes/<成员>/` 及 `shared/`。记忆管理员只用记忆工具。响应中的原生 `session_id` 与[任务对话档案](../api/event-model.md)使用的 banzi 会话编号分属两套标识。按[任务重开草案](../architecture/task-reopen.md)，重开后首次启动该成员时沿用任务工作树，`resume` 为空。同一任务的会话复用限于当前工作序号。
+
+**现行协议字段**如下。
 
 | 字段 | 含义 |
 |---|---|

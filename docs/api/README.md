@@ -183,6 +183,16 @@ TaskTree 为 `{task:TaskInfo,board:BoardPlan,eligible_members:[string],approvals
 
 任务事件按 `seq` 排序。`delegation_requested` 记录来源分派及 `{request,envelope}`。`assignment_created` 记录执行分派及 `{params,card,version,basis}`，其中 `params.request_id` 可为空。`assignment_reported` 保存 `{generation,report,state}`。取消可查 `delegation_state_changed`。
 
+### 重开已完成任务（接口提议，未纳入 v36）
+
+v36 的 `tasks/recover` 处理任务恢复事项，`sessions/reopen` 仅用于直接对话，两者都不能将已完成任务改回运行中。[重开设计](../architecture/task-reopen.md) 提议由用户显式调用 `tasks/reopen`，入参为 `{task,expected_cycle,reason?}`，成功返回更新后的 `TaskInfo`。方法及轮次字段均待后续协议修订。
+
+- `task` 指向本地已有任务。`expected_cycle` 取用户确认时已完成的 `TaskInfo.cycle`（初始为 1），区别于会话轮次和看板版本。`reason` 仅供记录，不投递给 Agent。
+- 服务端以 SQLite 为准，排除记忆整理、归档或工作区变更等在途操作，按 `state = done` 且 `cycle = expected_cycle` 条件更新。成功后同一任务进入 `running`，`cycle` 加一，保留原驱动和暂停状态，不自动唤醒。拒绝重复或过期请求。客户端遇到冲突或响应丢失时重新查询任务，不能自动改用新轮次重试。
+- 原工作区就地保留，包括未提交改动和未跟踪文件。工作区缺失时报告原因。重开保留旧卡和历史，不启动模型、不重派或重发、不提交 Git。
+- 旧会话只读。重开时不探测或续接原会话。新轮次首次需要某个成员或带队人执行动作时，直接为其新建 banzi 会话和引擎原生上下文，无需另行确认或传 `allow_fresh`。这项约定仅适用于跨任务轮次重开，轮次内休眠唤醒与故障恢复仍遵循原规则。
+- 后续协议中，`tasks/finish`、`tasks/fail`、`tasks/cancel` 及新一轮的首次对话或派发请求也需校验预期 `cycle`。过期操作不得落入下一轮。新会话按任务、工作序号和位置定位，不能用旧会话 ID 调用 `sessions/prompt` 开始新一轮。首次对话的具体接口待定。
+
 ## 待处理项
 
 `attention/list {}` → 当前未处理项数组。每项为 `{id,kind,team,task,assignment,session,title,payload,options,created_at,resolution?}`。options 是 `{id,label,desc?}` 数组;回答必须使用实际返回的 option id。`resolution` 为 `{by,at,answer,reason}`。`reason` 区分 `resolved`（已处理）、`task_ended`（任务终止）、`superseded`（被替换）和 `session_ended`（会话结束）。失效项保留历史，不能继续放行。终态仍保留记忆审核和项目组熔断。
@@ -262,13 +272,28 @@ TaskTree 为 `{task:TaskInfo,board:BoardPlan,eligible_members:[string],approvals
 | `daemon/restart` | `{drain?}` | `null`;仅本机,drain 默认false |
 | `mcp/message` | `{message:MCP帧}` | `{message:应答帧或null}`;仅已认证的转接会话 |
 
-文件接口允许只读读取有效项目组的受管业务仓库本地检出目录（`teams/<组>/repo/`）、登记外部目录（`roots`）以及任务与直接对话目录（`tasks/` 含 `worktrees/`、`direct-worktrees/`），符号链接按解析后的规范路径检查；`teams/<组>/meta/` 与记忆仓库不经通用文件接口暴露。`workspace/browse` 只给普通文件返回字节数 `size`。目录至多返回文件系统枚举到的前 2000 项，按名称排序；只有发现第 2001 项才返回 `truncated: true`。读取元数据时已经消失的条目会被跳过，仍计入扫描上限。其他 I/O 错误照常返回。
+**现行文件接口（v36）**　`src/api/files.rs` 对请求路径和根执行 `canonicalize`，再按路径前缀匹配有效项目组的 `repo/`、`tasks/`、`direct-worktrees/` 或登记的 `roots`。`meta/` 与记忆仓库不单独列为允许根。当前只做这层根匹配，未逐项排除 Git 管理数据，也不能仅凭此前缀检查保证重叠根下的私有目录不可见。
+
+`workspace/browse` 只给普通文件返回字节数 `size`。目录至多返回文件系统枚举到的前 2000 项，按名称排序；只有发现第 2001 项才返回 `truncated: true`。读取元数据时已经消失的条目会被跳过，仍计入扫描上限。其他 I/O 错误照常返回。
 
 `files/read` 从字节 `offset` 开始，遇跨段 UTF-8 字符时保留给下一页。按响应的 `next_offset` 续读，直到 `truncated: false`。从字符中间起读、非法 UTF-8、文件末尾残缺字符或包含 NUL 的分段返回 `-32602`。
 
-**用户与 Agent 的读取范围**　上面的接口供用户客户端浏览。目标设计中，用户能查阅任务档案不代表 Agent 可以读取 `.banzi/`。带队人的专用只读工具须按会话所属项目组与任务重新校验规范路径，只允许公共资料、当前任务的 `AGENTS.md`、`homes/` 和 `shared/`。不能直接复用覆盖全部项目组的用户白名单，也不能通过符号链接进入其他任务、`.git/`、`.banzi/` 或引擎运行目录。工具名称与参数不属于本版协议。
-
 restart 令 daemon 退出,由服务管理器重启;drain 会拒绝新轮次,等待活动会话空闲,期间仍可回答待处理项。设备链接为 `banzi://add?url=…&token=…`,url 使用标准查询参数编码。接受 ws/wss/http/https,后两者规范化为 ws/wss;拒绝缺少主机、含用户名密码或 fragment 的地址。校验失败不创建设备。
+
+<a id="workspace-file-boundary"></a>
+
+### 独立工作区的文件读取边界（目标设计）
+
+[新工作区布局](../architecture/workspace-and-records.md) 区分任务根和实际工作目录。`TaskInfo.task_dir` 指向 `tasks/<任务>/`。普通成员的 `SessionInfo.cwd` 和已启动分派的 `AssignmentInfo.cwd` 指向 `tasks/<任务>/homes/<成员>/`，带队人会话的 `cwd` 仍为任务根。工作目录只决定相对路径的起点，不扩大访问权限。
+
+例如，普通成员在自己的目录中使用 `../../shared/report.md` 访问交付文件。上报、交接、看板和客户端文件定位统一使用相对于任务根的 `shared/report.md`，只按 `task_dir` 解析一次。客户端不得将成员的 `cwd` 当作任务根，也不能将含 `..` 的本地访问路径当作交付引用。这一约定不改变 v36 的 `outbox` 和 `artifacts/` 规则。
+
+目标设计中，用户客户端的 `workspace/browse` 与 `files/read` 共用以下服务端规则。这里不改变 v36 的方法签名。
+
+- **允许根**　仅开放项目公共资料 `main/`、对应的 `tasks/<任务>/`、直接对话的 `direct-workspaces/session-<随机>/` 及已登记外部 `roots`。直接对话从独立空目录开始，不创建 Git 仓库或工作树。只开放对应工作目录，不将 `tasks/` 或 `direct-workspaces/` 父目录整体授权。
+- **排除优先**　所有根一律排除 `.git` 文件、目录、Git 管理区和对象库，以及 banzi 的 `meta/`、`runtime/`、`cache/` 等私有区域。对请求路径、列表项和解析后的实际目标都执行检查。任意路径分量为 `.git` 时拒绝，包含任务工作树的指针文件和 `main/.git/` 中的资料分支对象。别名、符号链接或覆盖私有区域的外部父根不得扩大范围。列举父目录时先过滤受限项，再计算可见列表和截断标志。直接请求受限文件或目录时拒绝读取或列举。
+- **任务档案**　用户可查阅对应任务的 `.banzi/`。终态后记忆整理、成果发布仍可能更新任务档案并留下未提交改动，不会自动重开任务或提交 Git。
+- **带队人**　专用只读工具按会话所属项目组和任务单独校验，只允许公共资料、当前任务的 `AGENTS.md`、`homes/` 和 `shared/`。同样排除 Git 管理数据和私有区域，并禁止读取 `.banzi/` 或其他任务。工具不能直接沿用用户客户端白名单。
 
 ## ACP 投影
 
