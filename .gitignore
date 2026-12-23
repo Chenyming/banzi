@@ -8,3 +8,4 @@
 /web/dist/
 /adapters/banzi-pi/node_modules/
 /adapters/banzi-pi/dist/
+/.agents/skills/
