@@ -1122,6 +1122,44 @@ role = "memory_curator"
   await historical.waitFor()
   await pager.close()
 
+  // 在浏览器侧模拟同一成员的新旧会话，不改变 daemon 的真实投递状态。
+  const reviews = await browser.newPage()
+  reviews.setDefaultTimeout(8000)
+  reviews.on('pageerror', error => errors.push(error))
+  let dormantId
+  await reviews.routeWebSocket('**/ws', route => {
+    const server = route.connectToServer()
+    server.onMessage(data => {
+      const frame = JSON.parse(String(data))
+      const tree = frame.result
+      if (tree?.task?.id === 't_1' && tree.sessions?.length >= 2) {
+        const [old, latest] = [...tree.sessions].sort((a, b) => Number(a.id.slice(2)) - Number(b.id.slice(2)))
+        dormantId = old.id
+        tree.sessions = [{ ...old, member: 'builder', status: 'dormant' }, { ...latest, member: 'builder', status: 'active' }]
+        tree.deliveries = [
+          { delivery_id: 'old-check', session_id: old.id, state: 'uncertain', retry_allowed: false },
+          { delivery_id: 'old-retry', session_id: old.id, state: 'fenced', retry_allowed: true },
+        ]
+      }
+      route.send(JSON.stringify(frame))
+    })
+  })
+  await reviews.goto(origin + '/#' + new URLSearchParams({ link: secondDevice.link }))
+  await reviews.getByRole('button', { name: '项目组面板' }).waitFor()
+  await reviews.goto(origin + '/#/task/t_1/agents')
+  const pendingDeliveries = reviews.locator('.workspace-chats > details')
+  await pendingDeliveries.getByText(/待处理投递/).waitFor()
+  await reviews.getByRole('navigation', { name: 'Agent 列表' }).getByRole('button', { name: /builder/ }).click()
+  await reviews.getByLabel('builder 会话历史').filter({ hasText: '当前会话' }).waitFor()
+  await pendingDeliveries.locator('summary').click()
+  await pendingDeliveries.getByRole('button', { name: '人工核查' }).waitFor()
+  await pendingDeliveries.getByRole('button', { name: '重新投递' }).waitFor()
+  await reviews.getByRole('button', { name: /投递可重发/ }).click()
+  await reviews.waitForURL('**/agents/' + dormantId)
+  await reviews.waitForFunction(() => document.activeElement?.closest('#review-old-retry'))
+  assert.equal(await reviews.locator('.mailbox-entry').count(), 2)
+  await reviews.close()
+
   const incompatible = await browser.newPage()
   incompatible.setDefaultTimeout(8000)
   let attempted = 0

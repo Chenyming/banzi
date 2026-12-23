@@ -531,7 +531,6 @@ export function Agents({ tree, selected, select, actions, sidebar, divider, tool
   const views = useData(s => s.sessions)
   const [fold, setFold] = useState<Record<string, boolean>>({})
   const { task, assignments } = tree
-  const reviewable = tree.deliveries.filter(d => d.state === 'uncertain' || d.retry_allowed)
   const sessions = [...tree.sessions].sort((a, b) => Number(b.id.slice(2)) - Number(a.id.slice(2)))
   const latest = new Map<string, Session>()
   for (const session of sessions) if (!latest.has(session.member)) latest.set(session.member, session)
@@ -562,7 +561,7 @@ export function Agents({ tree, selected, select, actions, sidebar, divider, tool
       <div className="row wrap workspace-chat-tools">{tools}</div>
       <div className={`workspace-chats ${selected ? 'focused' : ''}`} ref={conversations}
         onScroll={e => { if (e.currentTarget.clientHeight) remember(e.currentTarget.scrollTop) }}>
-        <Mailbox task={task.id} deliveries={reviewable.filter(d => !sessions.some(s => s.id === d.session_id && s.status !== 'closed'))}/>
+        <Mailbox tree={tree} />
         {names.map(name => {
           const active = latest.get(name)
           const info = chosen?.member === name ? chosen : active
@@ -573,7 +572,6 @@ export function Agents({ tree, selected, select, actions, sidebar, divider, tool
             {info ? <>
               {history.length > 1 && !!selected && <Picker label={`${name} 会话历史`} value={info.id}
                 options={history.map(s => ({ value: s.id, label: s.id === active?.id ? '当前会话' : '历史 · ' + new Date(s.updated_at).toLocaleString() }))} change={select} />}
-              {selected && show && info.status !== 'closed' && <Mailbox recipient={name} task={task.id} deliveries={reviewable.filter(d => d.session_id === info.id)} />}
               <SessionPanel key={info.id} id={info.id} title={name} assignment={assignments.find(a => a.id === info.assignment)}
                 task={task} metadata={info} actions={actions} expanded={!!selected} collapsed={collapsed}
                 toggle={selected ? undefined : () => setFold(old => ({ ...old, [name]: !collapsed }))}

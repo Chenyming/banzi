@@ -8,7 +8,7 @@ import type { AttentionActions } from '../components/attention'
 import { Changes } from '../components/changes'
 import { display, PathChip, RichText } from '../components/content'
 import { rowsFor } from '../protocol/task-desk'
-import { teamRoots } from '../protocol/workspace'
+import { deliveryReviews, teamRoots } from '../protocol/workspace'
 import { Workspace } from './workspace'
 
 import { Blank, Button, Modal, PageHeader, Picker, namedOptions, clock, dollars, explain, Problem, Status, terminalTask } from '../components/ui'
@@ -153,14 +153,13 @@ export function TaskPage({ id, tab, session, branch, pendingRequest, clearReques
   const titles = { cleanup_worktrees: '清理工作树', recover: '恢复任务', cancel: '取消任务', finish: '结束任务', fail: '标记任务失败',
     'cancel-request': '取消请求', 'cancel-assignment': '取消分派' }
   const bottlenecks=[...new Set(tree.assignments.filter(a=>a.state==='queued' && a.wait_reason).map(a=>a.wait_reason))]
-  const uncertain=tree.deliveries.filter(d=>d.state==='uncertain')
-  function reviewDelivery(item: TaskTree['deliveries'][number]) {
-    const found = tree.sessions.find(s => s.id === item.session_id && s.status !== 'closed')
-    navigate('agents', found?.id)
+  const reviews = deliveryReviews(tree)
+  function reviewDelivery(item: typeof reviews[number]) {
+    navigate('agents', item.session?.status === 'closed' ? undefined : item.session?.id)
     requestAnimationFrame(() => requestAnimationFrame(() => {
       const row = document.getElementById('review-'+item.delivery_id)
       row?.closest('details')?.setAttribute('open','')
-      row?.querySelector('button')?.focus()
+      row?.querySelector<HTMLElement>('input, button')?.focus()
       row?.scrollIntoView({block:'center'})
     }))
   }
@@ -196,9 +195,9 @@ export function TaskPage({ id, tab, session, branch, pendingRequest, clearReques
     {approvalFor!==undefined && <Modal wide title="权限审批" close={()=>setApprovalFor(undefined)}>
       <AttentionList items={pending.filter(i=>!approvalFor || i.assignment===approvalFor)} actions={actions}/>
     </Modal>}
-    {!!uncertain.length && <div className="notice warning row wrap">
-      {uncertain.map((item,i) => <Button key={item.delivery_id} onClick={() => reviewDelivery(item)}>
-        投递待核查 · {tree.sessions.find(s => s.id === item.session_id)?.member || '原会话不可用'} {i+1}
+    {!!reviews.length && <div className="notice warning row wrap">
+      {reviews.map((item,i) => <Button key={item.delivery_id} onClick={() => reviewDelivery(item)}>
+        {item.retry_allowed ? '投递可重发' : '投递待核查'} · {item.session?.member ?? '原会话不可用'} {i+1}
       </Button>)}
     </div>}
     {tab !== 'summary' && tab !== 'plan' && (awaiting>0 || bottlenecks.length>0) && <button className="notice warning" onClick={()=>navigate('plan')}>

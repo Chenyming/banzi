@@ -1,5 +1,12 @@
 import type { Root, Session, TaskTree, Team } from './types'
 
+// 按任务汇总，切换成员或历史会话不应改变待处理投递的范围。
+export function deliveryReviews({ deliveries, sessions }: Pick<TaskTree, 'deliveries' | 'sessions'>) {
+  const pending = deliveries.filter(item => item.state === 'uncertain' || item.retry_allowed)
+  const byId = new Map(sessions.map(session => [session.id, session]))
+  return pending.map(item => ({ ...item, session: byId.get(item.session_id) }))
+}
+
 export type WorkspaceRoot = Root & { branch?: string; key?: string }
 export function teamRoots(team?: Team, tree?: TaskTree, direct?: Session): WorkspaceRoot[] {
   const roots: WorkspaceRoot[] = []

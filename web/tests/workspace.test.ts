@@ -1,8 +1,28 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { applyFrames, emptyTranscript, turnActivity } from '../src/protocol/transcript'
-import type { EventData, SessionEvent, TaskTree, Team } from '../src/protocol/types'
-import { teamRoots, locateFile, resolveFile } from '../src/protocol/workspace'
+import type { Delivery, EventData, SessionEvent, TaskTree, Team } from '../src/protocol/types'
+import { deliveryReviews, teamRoots, locateFile, resolveFile } from '../src/protocol/workspace'
+
+test('待处理投递覆盖同一成员的历史休眠会话、已关闭和缺失会话，保留原投递 ID', () => {
+  const sessions = [
+    { id: 's_3', member: 'dev', status: 'active' },
+    { id: 's_2', member: 'dev', status: 'dormant' },
+    { id: 's_1', member: 'dev', status: 'closed' },
+  ] as TaskTree['sessions']
+  const delivery = (id: string, session: string, state: Delivery['state'], retry = false): Delivery => ({
+    delivery_id: id, session_id: session, state, retry_allowed: retry, generation: 1, preview: '消息',
+  })
+  const reviews = deliveryReviews({ sessions, deliveries: [
+    delivery('a', 's_2', 'uncertain'), delivery('b', 's_2', 'fenced', true),
+    delivery('c', 's_1', 'uncertain'), delivery('d', 'missing', 'uncertain'),
+    delivery('e', 's_3', 'acknowledged'), delivery('f', 's_2', 'fenced'),
+    delivery('g', 's_3', 'uncertain'),
+  ] })
+  assert.deepEqual(reviews.map(r => [r.delivery_id, r.session?.id]), [
+    ['a', 's_2'], ['b', 's_2'], ['c', 's_1'], ['d', undefined], ['g', 's_3'],
+  ])
+})
 
 function frame(seq: number, event: EventData, turn_id = 't1'): SessionEvent {
   return { seq, event, ts: new Date(seq * 1000).toISOString(), session: 's1', source: 'agent', turn_id }
