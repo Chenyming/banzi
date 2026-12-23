@@ -167,6 +167,9 @@ impl Drop for FakeSession {
 
 #[async_trait]
 impl EngineSession for FakeSession {
+    fn permission_modes(&self) -> Option<Vec<String>> {
+        Some(vec!["default".into(), "strict".into(), "plan".into()])
+    }
     fn pid(&self) -> Option<u32> {
         None
     }

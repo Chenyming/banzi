@@ -316,3 +316,46 @@ export function sharedCurators(groups: CuratorGroup[]) {
   const lists = groups.map(g => new Set(g.members.filter(m => m.role === 'memory_curator').map(m => m.id)))
   return [...lists[0] ?? []].filter(id => lists.every(ids => ids.has(id)))
 }
+
+export interface MemoryMounts {
+  blocks: Record<string, CuratorGroup[]>
+  errors: { file: string; message: string }[]
+}
+
+export async function loadMemoryMounts(catalog: Catalog, read: (file: string) => Promise<DocResponse>): Promise<MemoryMounts> {
+  const blocks: MemoryMounts['blocks'] = Object.create(null)
+  const errors: MemoryMounts['errors'] = []
+  const files = Object.entries(catalog.team_files)
+  const indexed = new Set(Object.values(catalog.team_files))
+  for (const file of catalog.files) {
+    if (typeOfFile(file) === 'team' && !indexed.has(file)) {
+      errors.push({ file, message: '未能建立项目组索引，请检查文件内容和项目组名称' })
+    }
+  }
+  const results = await Promise.allSettled(files.map(async ([name, file]) => {
+    const { data, error, exists } = await read(file)
+    if (error || !data || exists === false || data.name !== name) throw new Error('无法读取项目组或名称已变更')
+    const entries = data.members ?? []
+    if (!Array.isArray(entries)) throw new Error('成员列表格式错误')
+    const members = entries.map(entry => {
+      const { id, role } = asRecord(entry)
+      if (typeof id !== 'string' || !id.trim() || (role != null && typeof role !== 'string')) {
+        throw new Error('成员 ID 或岗位格式错误')
+      }
+      return { id, role: asString(role) }
+    })
+    const memory = data.memory ?? {}
+    if (!isRecord(memory)) throw new Error('记忆挂载格式错误')
+    const mounted = memory.blocks ?? []
+    if (!Array.isArray(mounted) || mounted.some(id => typeof id !== 'string')) throw new Error('记忆块列表格式错误')
+    return { group: { name, members }, mounted: new Set(asStringArray(mounted)) }
+  }))
+  results.forEach((result, i) => {
+    if (result.status === 'rejected') {
+      errors.push({ file: files[i][1], message: result.reason instanceof Error ? result.reason.message : '读取失败' })
+      return
+    }
+    for (const block of result.value.mounted) (blocks[block] ??= []).push(result.value.group)
+  })
+  return { blocks, errors }
+}

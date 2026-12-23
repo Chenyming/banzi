@@ -32,7 +32,7 @@ use crate::event::{
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -733,6 +733,7 @@ impl EngineAdapter for External {
             link,
             pid,
             capabilities: handshake.capabilities,
+            permission_modes: start_modes(&started),
             cancel,
             kill,
             exit,
@@ -917,7 +918,24 @@ impl Waiter {
     }
 }
 
+// v4 允许旧适配器省略列表。未知或格式错误时不向客户端提供猜测的选项。
+fn start_modes(started: &Value) -> Option<Vec<String>> {
+    let mut modes = Vec::new();
+    let mut seen = HashSet::new();
+    for item in started.get("permission_modes")?.as_array()? {
+        let mode = item.as_str()?.trim();
+        if mode.is_empty() {
+            return None;
+        }
+        if seen.insert(mode) {
+            modes.push(mode.to_owned());
+        }
+    }
+    Some(modes)
+}
+
 struct ExternalSession {
+    permission_modes: Option<Vec<String>>,
     link: Arc<Link>,
     pid: Option<u32>,
     capabilities: Capabilities,
@@ -1026,6 +1044,9 @@ fn turn_ended(result: std::result::Result<Value, RpcFailure>) -> EngineEvent {
 
 #[async_trait]
 impl EngineSession for ExternalSession {
+    fn permission_modes(&self) -> Option<Vec<String>> {
+        self.permission_modes.clone()
+    }
     fn pid(&self) -> Option<u32> {
         self.pid
     }
@@ -1098,6 +1119,17 @@ mod tests {
     use super::*;
     use crate::engine::{AddDir, McpServerSpec, Resume};
     use crate::event::ToolCallResult;
+
+    #[test]
+    fn session_modes_distinguish_unknown_from_read_only() {
+        assert_eq!(start_modes(&json!({})), None);
+        assert_eq!(start_modes(&json!({"permission_modes":[]})), Some(vec![]));
+        assert_eq!(start_modes(&json!({"permission_modes":["x", 2]})), None);
+        assert_eq!(
+            start_modes(&json!({"permission_modes":["x", "x"]})),
+            Some(vec!["x".into()])
+        );
+    }
 
     /// 协议文档里的 JSON 就是这些类型的序列化结果。改类型的字段时这里会失败:
     /// 同步改 `docs/adapter/protocol.md`,不兼容的变化要提升协议版本。

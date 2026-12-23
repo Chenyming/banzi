@@ -110,6 +110,7 @@ struct Running {
     session: Arc<tokio::sync::Mutex<Box<dyn EngineSession>>>,
     pid: Option<u32>,
     capabilities: Capabilities,
+    permission_modes: Option<Vec<String>>,
     slot: u32,
     tools: Vec<ToolSpec>,
     definition: String,
@@ -181,6 +182,18 @@ impl Host {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(session)
             .map(|entry| entry.capabilities)
+    }
+
+    /// 在同一把锁下取得运行实例的能力和候选，避免重启时混用两代设置。
+    pub(crate) fn running_settings(
+        &self,
+        session: &SessionId,
+    ) -> Option<(Capabilities, Option<Vec<String>>)> {
+        self.running
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(session)
+            .map(|entry| (entry.capabilities, entry.permission_modes.clone()))
     }
 
     /// 各引擎的能力自检(R-ENG-5)。daemon 启动和 `teams check` 时调用。
@@ -403,6 +416,11 @@ impl Host {
                     team: request.team.clone(),
                     task: request.task.clone(),
                     instance: request.instance.clone(),
+                    permission_modes: if capabilities.set_mode {
+                        session.permission_modes()
+                    } else {
+                        None
+                    },
                     session: Arc::new(tokio::sync::Mutex::new(session)),
                     pid,
                     capabilities,

@@ -304,6 +304,10 @@ pub trait EngineAdapter: Send + Sync {
 pub trait EngineSession: Send {
     /// 进程号,用于重启后清理残留。
     fn pid(&self) -> Option<u32>;
+    /// 当前实例会话期可选的权限模式。未声明时客户端只读展示，空列表表示不可切换。
+    fn permission_modes(&self) -> Option<Vec<String>> {
+        None
+    }
     /// 引擎实际启用的权限模式及收紧原因。
     fn effective_mode(&self) -> Option<(String, Option<String>)> {
         None

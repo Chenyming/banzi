@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { parseOptions, parsePrompt, parseStart, stringField } from './normalize.js'
+import { PERMISSION_MODES, parseOptions, parsePrompt, parseStart, stringField } from './normalize.js'
 import { Peer } from './protocol.js'
 import { listPiModels, PiSession } from './session.js'
 import type { ConfigureRegistry } from './session.js'
@@ -82,7 +82,7 @@ export async function serve(permissions: boolean, configureRegistry?: ConfigureR
       try { session = await opening }
       finally { opening = undefined }
       if (closing) return
-      peer.result(id, { session_id: session.id })
+      peer.result(id, { session_id: session.id, permission_modes: PERMISSION_MODES })
       const actual = session.initialSettings()
       if (actual) peer.update(actual)
       return

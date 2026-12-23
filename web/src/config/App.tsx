@@ -1,3 +1,4 @@
+import { useGuardedHistory } from '../history'
 import {
   AlertTriangle,
   CheckCircle2,
@@ -18,7 +19,7 @@ import type { FormEvent } from 'react'
 import { Toaster, toast } from 'sonner'
 import { Brand, Button, IconButton, Modal, PageHeader, Picker, Problem } from '../components/ui'
 import { GlobalForm } from './global-form'
-import { configFile, globalPages, pageFor, asStringArray, type GlobalTab, type CuratorGroup } from './model'
+import { configFile, globalPages, pageFor, loadMemoryMounts, type GlobalTab, type MemoryMounts } from './model'
 import {
   ADAPTERS_WITH_MODEL_QUERY,
   applyDraftBatch,
@@ -226,14 +227,14 @@ export default function ConfigApp({ nav, embedded = false, route, transport, nav
     return value && Object.hasOwn(globalPages, value) ? value as GlobalTab : 'basic'
   }
   const [globalTab, selectGlobal] = useState<GlobalTab>(readSection)
-  const [mounts, setMounts] = useState<Record<string, CuratorGroup[]>>()
+  const [mounts, setMounts] = useState<MemoryMounts>()
   function setGlobalTab(tab: GlobalTab) {
     selectGlobal(tab)
     if (navigate) navigate(tab)
     else {
       const url = new URL(location.href)
       url.searchParams.set('section',tab)
-      if (url.href !== location.href) history.pushState(null,'',url)
+      if (url.href !== location.href) writeHistory(url)
     }
   }
   const [teamTab, setTeamTab] = useState<TeamTab>('basic')
@@ -329,32 +330,18 @@ export default function ConfigApp({ nav, embedded = false, route, transport, nav
     if (kind !== 'global' || globalTab !== 'memory') return
     let active = true
     setMounts(undefined)
-    void Promise.all(Object.entries(catalog.team_files).map(async ([name,file]) => {
-      const {data,error} = await request<DocResponse>('read',{file})
-      if (error || !data) throw new Error(error || '读取项目组失败')
-      const members = Array.isArray(data.members) ? data.members.map(m => ({id:m.id,role:m.role})) : []
-      return {name,members,blocks:asStringArray(asRecord(data.memory).blocks)}
-    })).then(groups => {
-      if (!active) return
-      const result: Record<string,CuratorGroup[]> = Object.create(null)
-      for (const group of groups) for (const block of group.blocks) (result[block] ??= []).push(group)
-      setMounts(result)
-    }).catch(e => { if (active) setError(String(e)) })
+    void loadMemoryMounts(catalog, file => request<DocResponse>('read', { file }))
+      .then(result => { if (active) setMounts(result) })
     return () => { active = false }
   },[catalog,kind,globalTab,request,configGeneration])
+  const writeHistory = useGuardedHistory(!embedded, () => {
+    if (!formInputsValid()) return false
+    selectGlobal(readSection())
+    return true
+  })
   useEffect(() => {
-    if (embedded) { selectGlobal(readSection()); return }
-    function sync() {
-      if (formInputsValid()) selectGlobal(readSection())
-      else {
-        const url = new URL(location.href)
-        url.searchParams.set('section',globalTab)
-        history.replaceState(null,'',url)
-      }
-    }
-    window.addEventListener('popstate',sync)
-    return () => window.removeEventListener('popstate',sync)
-  },[section,embedded,globalTab])
+    if (embedded) selectGlobal(readSection())
+  }, [section, embedded])
   useEffect(() => {
     function guard(event: Event) {
       const sameFile = (event as CustomEvent<string | undefined>).detail === doc.file
@@ -966,7 +953,7 @@ export default function ConfigApp({ nav, embedded = false, route, transport, nav
                 <IconButton label="关闭检查结果" onClick={() => setCheckResult(null)}><X size={15} /></IconButton>
               </section>
             )}
-            {doc.raw ? (
+            {!readVersion ? (busy && <p role="status">正在读取配置…</p>) : doc.raw ? (
               <textarea
                 id="raw"
                 className="mono raw-editor"
@@ -1002,9 +989,21 @@ export default function ConfigApp({ nav, embedded = false, route, transport, nav
                     </div>
                   </div>
                 )}
+                {kind === 'global' && globalTab === 'memory' && !!mounts?.errors.length &&
+                  <section className="notice warning stack" role="status">
+                    <strong>部分项目组挂载读取失败</strong>
+                    <p>管理员候选仅按已读取的项目组计算。共享块可能还有其他挂载组，请修复后再核对。</p>
+                    {mounts.errors.map(({file, message}) => <div className="row wrap" key={file}>
+                      <code>{file}</code><span>{message}</span>
+                      <Button disabled={busy} onClick={() => {
+                        if (canLeave()) void run(() => openFile(file))
+                      }}>查看配置</Button>
+                    </div>)}
+                    <Button disabled={busy} onClick={() => void run(async () => { await loadIndex() })}>重新读取挂载</Button>
+                  </section>}
                 {kind === 'global' && (
                   <GlobalForm
-                    mounts={mounts}
+                    mounts={mounts?.blocks}
                     configure={name => {
                       if (!canLeave()) return
                       void run(async () => { await openFile(catalog.team_files[name]); setTeamTab('members') })

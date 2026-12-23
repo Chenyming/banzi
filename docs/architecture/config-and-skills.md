@@ -68,7 +68,7 @@ preload = ["release/release-check"]
 allow_skill_propose = true
 ```
 
-- `skill_sources`：授权浏览目录及作为新 Skill 提议的目标来源，本身不授予提议权。首次浏览技能目录时，服务端在来源锁内准备尚不存在的 Git 副本，已有副本按本地 HEAD 列出。
+- `skill_sources`：授权浏览目录及作为新 Skill 提议的目标来源，本身不授予提议权。首次浏览技能目录时，服务端在来源锁内准备尚不存在的 Git 副本，已有副本按本地 HEAD 列出。每个来源独立读取，失败时通过 `source_errors` 报告来源名称和原因，保留完整的已选清单。目录部分可用时，Web 允许修改健康来源，锁定失败来源原有的选项。
 - `skills`：决定可被读取（`skill_read`）并同步至成员私有目录原生加载的 Skill 清单（须属于已授权的 `skill_sources`）。
 - `preload`：从 `skills` 中挑选需要在分派首条 Prompt 预加载正文的技能。
 - `allow_skill_propose`：仅普通成员可选配置（默认 `false`），允许调用 `skill_propose` / `skill_proposals`。`[superagent]` 与 `memory_curator` 由系统强制关闭且禁止配置该字段。
@@ -78,7 +78,7 @@ allow_skill_propose = true
 1. **包规范校验**：必须包含 `SKILL.md`（frontmatter `name` 匹配目录名）；仅允许 UTF-8 文本脚本、引用与资源，禁止二进制文件、符号链接与特殊文件；默认单文件上限 4 MiB、整包上限 16 MiB（可在 `[skills]` 配置调整）；提议接收、编辑与批准阶段均执行疑似密钥扫描。
 2. **提议与发布事务**：
    - 允许提议的成员通过受限的 `bundle_path` 提交创建、更新（携带基线 commit）、删除或重命名提议。
-   - 审核时可按需对比待审包和本地来源快照，按提议记录校验双方摘要。新建或删除时，对应的空侧使用空目录。差异最多返回 256 KiB，截断时界面明确提示。
+   - 预览只读取本地快照，批准时刷新来源。两者共用来源校验，非新建提议要求 HEAD 和包摘要均与基线一致，新建和重命名检查目标冲突。非删除提议另行核对提议包摘要。新建或删除时，对应的空侧使用空目录。差异按 UTF-8 完整字符截断至 256 KiB 以内，截断时界面明确提示。
    - 用户在技能工作台审核批准时，系统按固定锁序 `branch_lock -> repo_lock` 获取来源锁，并在 SQLite `intents` 写入 `skill_publish` 意图后提交来源 Git。
    - 删除仍被任何成员引用的 Skill 时阻止发布；重命名操作会校验所有受影响项目组 TOML 的基线哈希，提交来源后逐个原子替换 TOML 引用并直接刷新 daemon 内存配置（崩溃重启时由恢复流程继续核对 `skill_publish` 意图完成迁移）。
    - 本地提交与远端推送分离（`skills/decide` 可选同时 `push`，也可后续调用 `skills/push`）。

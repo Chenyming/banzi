@@ -460,11 +460,14 @@ impl Orchestrator {
                 .skill_sources
         };
         let catalog = if config.global.skill_sources.is_empty() {
-            crate::skills::catalog_legacy(
-                &config.global.skills,
-                &self.dirs.team_meta(team_id).join("skills"),
-            )
-            .await?
+            crate::skills::SkillCatalog {
+                items: crate::skills::catalog_legacy(
+                    &config.global.skills,
+                    &self.dirs.team_meta(team_id).join("skills"),
+                )
+                .await?,
+                ..Default::default()
+            }
         } else {
             crate::skills::catalog_from_sources(
                 &config.global.skill_sources,
@@ -472,9 +475,12 @@ impl Orchestrator {
                 sources,
                 &config.global.skills,
             )
-            .await?
+            .await
         };
-        Ok(json!({"items":catalog,"selected":selected,"skill_sources":sources}))
+        Ok(
+            json!({"items":catalog.items, "source_errors":catalog.source_errors,
+            "selected":selected, "skill_sources":sources}),
+        )
     }
 
     pub fn save_skills(

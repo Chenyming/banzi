@@ -6,6 +6,12 @@ Codex 使用官方 app-server JSON-RPC over stdio，由 `src/engine/codex.rs` �
 
 适配器通过 `initialize` 声明取消、换模型、换 reasoning、恢复和工具投递能力。权限请求与 dynamic tools 走 Codex 官方 app-server 通道。Codex 不支持的能力必须填 `false`，banzi 不在上游补做。
 
+## 会话权限模式
+
+普通实例提供 `read-only`、`workspace-write`、`danger-full-access` 三个候选。设置时接受 `full-access` 作为最后一项的别名，生效值使用规范名称。禁止编辑的岗位强制只读，返回空列表并拒绝切换到写入模式。仅包含只读附加目录不会自动收紧已有权限。
+
+2026-12-23 使用 Codex CLI 0.179.0 的本地 app-server 实测启动、切换与岗位限制，未发送模型请求。可用 `cargo test --test codex_live codex_default_permissions_and_per_session_settings -- --ignored --exact` 复核。
+
 ## 模型目录
 
 模型目录使用 app-server 的 `model/list`。解析器保留模型 ID、展示名、`supportedReasoningEfforts` 和默认 reasoning effort。上下文长度和输出上限只有在 Codex 明确返回时才填，缺失表示未知。`thinking_levels` 采用[通用协议](protocol.md)的三态语义。

@@ -55,7 +55,7 @@ flowchart LR
 | `questions` | `false` | Pi 无原生提问工具 | 缺失能力不伪造，受阻使用 `report_task(status="blocked")` |
 | `cancel` | `true` | `session.abort()` | 立即应答 `session/cancel` 并中止当前流/工具/挂起等待 |
 | `set_model` | `true` | `session.setModel(model)` | 查 `ModelRegistry` 解析 `provider/modelId` 或唯一 `modelId` |
-| `set_mode` | `true` | 会话级 `permission_mode` | 支持 `full-access` / `default` / `strict` / `read-only` |
+| `set_mode` | `true` | 会话级 `permission_mode` | `session/start` 的 `permission_modes` 与参数校验共用 `full-access` / `default` / `strict` / `read-only` 列表 |
 | `set_thinking` | `true` | `session.setThinkingLevel(level)` | 支持 `off` / `minimal` / `low` / `medium` / `high` / `xhigh` |
 | `resume` | `true` | `SessionManager.open` | 首条助手消息落盘后可跨实例续接 |
 | `fork` | `true` | `SessionManager.forkFrom` | 复制完整历史为新会话文件 |

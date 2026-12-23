@@ -84,6 +84,7 @@ interface Catalog {
   items: { name: string; description: string; tags: string[] }[]
   selected: string[]
   skill_sources: string[]
+  source_errors: { source: string; message: string }[]
 }
 
 export function SkillPicker({ team, ready, revision }: { team: Team; ready: boolean; revision: number }) {
@@ -119,6 +120,9 @@ export function SkillPicker({ team, ready, revision }: { team: Team; ready: bool
   }
   const items = new Map(catalog?.items.map(item => [item.name, item]))
   const names = [...new Set([...items.keys(), ...(catalog?.selected ?? []), ...selected])]
+  const failed = new Set(catalog?.source_errors.map(error => error.source))
+  const unavailable = (name: string) => failed.has(name.split('/')[0])
+  const allFailed = !!catalog?.skill_sources.length && catalog.skill_sources.every(source => failed.has(source))
   const saved = new Set(catalog?.selected)
   const changed = new Set(selected).size !== saved.size || selected.some(name => !saved.has(name))
   const filtered = names.filter(name => [name, items.get(name)?.description ?? '', ...(items.get(name)?.tags ?? [])]
@@ -127,20 +131,25 @@ export function SkillPicker({ team, ready, revision }: { team: Team; ready: bool
     <div className="row wrap operation-field"><label>成员 <Picker label="成员" value={member} disabled={!ready || busy} change={value => void load(value)}
       options={namedOptions(['superagent', ...team.members.map(m => m.id)])} /></label>
       <Button disabled={!ready || busy} onClick={() => load(member)}>读取技能清单</Button></div>
-    {catalog && <><label>筛选技能 <input value={query} onChange={e => setQuery(e.target.value)} placeholder="名称、简介或标签" /></label>
+    {catalog && <>
+      {!!failed.size && <div className="notice warning" role="status">
+        <strong>{allFailed ? '所有技能源加载失败' : '部分技能源加载失败'}，保留这些来源的原有选择。</strong>
+        {catalog.source_errors.map(({source,message}) => <p key={source}>{source} · {message}</p>)}
+      </div>}
+      <label>筛选技能 <input value={query} onChange={e => setQuery(e.target.value)} placeholder="名称、简介或标签" /></label>
       <div className="row wrap">
         <span className="muted small">授权技能源 {catalog.skill_sources.join('、') || '无'} · 已保存 {saved.size} 项 · 当前选择 {selected.length} 项</span>
         {changed && <span className="badge warning">未保存</span>}
       </div>
-      {!filtered.length && <p className="muted">{query ? '没有匹配的技能。' : '当前没有可选技能。'}</p>}
+      {!allFailed && !filtered.length && <p className="muted">{query ? '没有匹配的技能。' : '当前没有可选技能。'}</p>}
       {filtered.map(name =>
         <label className="row check-line" key={name}><input type="checkbox" checked={selected.includes(name)}
-          disabled={busy} onChange={e => {
+          disabled={busy || unavailable(name)} onChange={e => {
             setMessage('')
             setSelected(e.target.checked ? [...selected, name] : selected.filter(s => s !== name))
           }} />
           <span className="min-zero">
-            <strong>{name}</strong>{saved.has(name) ? '（已保存）' : ''}
+            <strong>{name}</strong>{saved.has(name) ? '（已保存）' : ''}{unavailable(name) && '（来源不可用）'}
             <small className="muted"> {[items.get(name)?.description, ...(items.get(name)?.tags ?? [])].filter(Boolean).join(' · ')}</small>
           </span>
         </label>)}

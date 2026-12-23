@@ -162,7 +162,7 @@ agent 程序不支持 banzi 给的版本时,返回错误 `-32001`,`data` 里带�
      "skill_dirs":[],
      "tools":[{"name":"report_task","description":"上报进展或结果……","input_schema":{"type":"object","properties":{}}}],
      "resume":null}}
-← {"id":2,"result":{"session_id":"7f3c…"}}
+← {"id":2,"result":{"session_id":"7f3c…","permission_modes":["default","strict","plan"]}}
 ```
 
 | 字段 | 含义 |
@@ -182,6 +182,8 @@ agent 程序不支持 banzi 给的版本时,返回错误 `-32001`,`data` 里带�
 | `skill_dirs` | 本地技能目录的列表(每个目录一个技能,含 `SKILL.md`)。有 `native_skills` 能力的 agent 把它们加载为自己的技能;没有这个能力时总是空的 |
 | `tools` | banzi 提供给这个会话的工具,见 5.9。没有内带能力时总是空的 |
 | `resume` | `{"session_id":"…","fork":false}`:接着之前的会话;`fork` 为真表示从它分叉出新会话 |
+
+`session/start` 应答的可选字段 `permission_modes` 是本次会话可选的权限模式名称数组，考虑本实例启动参数和岗位限制。只有声明 `set_mode=true` 的适配器可提供。每个值须能直接作为 `session/set_mode` 的 `mode`，同义名称只列一种。未提供表示未知，空数组表示实例禁止切换，客户端在这两种情况下都只读显示当前值。候选在实例启动时确定，实际切换仍由适配器校验。此字段为 v4 可选扩展，旧适配器无需修改握手。
 
 应答里的 `session_id` 是 agent 程序自己的会话标识,banzi 只把它存下来,以后放进 `resume` 用。
 

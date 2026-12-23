@@ -405,6 +405,8 @@ struct Session {
     roots: Vec<PathBuf>,
     tools: Vec<ToolSpec>,
 }
+const SESSION_MODES: [&str; 3] = ["read-only", "workspace-write", "danger-full-access"];
+
 impl Session {
     fn sandbox(&self) -> Value {
         match self.mode.as_str() {
@@ -420,6 +422,13 @@ impl Session {
 impl EngineSession for Session {
     fn pid(&self) -> Option<u32> {
         Some(self.pid)
+    }
+    fn permission_modes(&self) -> Option<Vec<String>> {
+        Some(if self.forced_read {
+            Vec::new()
+        } else {
+            SESSION_MODES.into_iter().map(str::to_owned).collect()
+        })
     }
     fn effective_mode(&self) -> Option<(String, Option<String>)> {
         Some((self.mode.clone(), self.mode_reason.clone()))
@@ -485,9 +494,7 @@ impl EngineSession for Session {
         } else {
             mode
         };
-        if !matches!(mode, "read-only" | "workspace-write" | "danger-full-access")
-            || self.forced_read && mode != "read-only"
-        {
+        if !SESSION_MODES.contains(&mode) || self.forced_read && mode != "read-only" {
             return Err(Error::Denied("该会话不能切换到此权限模式".into()));
         }
         let old = std::mem::replace(&mut self.mode, mode.into());

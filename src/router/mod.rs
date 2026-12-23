@@ -61,6 +61,8 @@ pub struct SessionInfo {
     pub settings: crate::event::Settings,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub capabilities: Option<crate::engine::Capabilities>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permission_modes: Option<Vec<String>>,
     pub created_at: String,
     pub updated_at: String,
     /// 当前活动:最近工具调用标题,或“思考中”“输出中”。
@@ -267,8 +269,14 @@ impl Router {
         while let Some(row) = rows.next()? {
             let id = SessionId::from_seq(row.get(0)?);
             let dormant = row.get::<_, bool>(19)? && !self.host.is_running(&id);
+            let (capabilities, permission_modes) = self
+                .host
+                .running_settings(&id)
+                .map(|(caps, modes)| (Some(caps), modes))
+                .unwrap_or_default();
             sessions.push(SessionInfo {
-                capabilities: self.host.running_capabilities(&id),
+                capabilities,
+                permission_modes,
                 id,
                 team: TeamId::from(row.get::<_, String>(1)?),
                 member: MemberId::from(row.get::<_, String>(2)?),

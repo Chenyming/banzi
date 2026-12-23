@@ -214,6 +214,7 @@ export interface Session {
   status: 'active' | 'dormant' | 'closed'
   reopen_blocked: boolean
   mode_reason?: string | null
+  permission_modes?: string[]
   driver: Driver | null
   taken_over: boolean
   title: string

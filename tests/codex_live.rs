@@ -84,7 +84,7 @@ async fn codex_default_permissions_and_per_session_settings() {
     }
     for (role, restrictions, sandbox, approval) in [
         ("developer", vec![], "dangerFullAccess", "never"),
-        ("external", vec![], "workspaceWrite", "untrusted"),
+        ("external", vec![], "dangerFullAccess", "never"),
         (
             "reviewer",
             vec![engine::ActionKind::Edit],
@@ -160,8 +160,19 @@ async fn codex_default_permissions_and_per_session_settings() {
         assert_eq!(result["approvalPolicy"], approval);
         session.set_model("gpt-5.6-luna").await.unwrap();
         session.set_thinking("high").await.unwrap();
-        if role != "developer" {
+        if matches!(role, "developer" | "external") {
+            assert_eq!(
+                session.permission_modes().unwrap(),
+                ["read-only", "workspace-write", "danger-full-access"]
+            );
+            for mode in ["read-only", "workspace-write", "full-access"] {
+                session.set_mode(mode).await.unwrap();
+            }
+            assert_eq!(session.effective_mode().unwrap().0, "danger-full-access");
+        } else {
+            assert_eq!(session.permission_modes(), Some(Vec::new()));
             assert!(session.set_mode("full-access").await.is_err());
+            assert!(session.set_mode("workspace-write").await.is_err());
         }
         session.shutdown().await.unwrap();
     }

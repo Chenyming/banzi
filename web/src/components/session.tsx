@@ -396,16 +396,19 @@ export const SessionPanel = memo(function SessionPanel({ id, title, assignment, 
           disabled={disabled} change={value => void persistSetting(k, value)} />
       </span>
     }
-    if (info?.capabilities?.set_mode) {
-      const disabled = !connected || busy
-      const choices = [...new Set([...(current ? [current] : []),'read-only','workspace-write','full-access'])]
-      return <span key={k} className="row wrap" title="仅影响当前会话">
-        <Picker label={settingsLabels[k]} value={current ?? ''} disabled={disabled}
-          options={choices.map(value => ({value, label: value+' · 仅当前会话'}))}
-          change={value => void persistSetting(k, value)}/>
-      </span>
+    const modes = info?.permission_modes
+    if (!info?.capabilities?.set_mode || !modes?.length) {
+      const hint = info?.mode_reason || (info?.capabilities?.set_mode && !modes
+        ? '适配器未提供权限模式列表' : '当前会话不可切换权限模式')
+      return (current || info?.capabilities?.set_mode) && <span key={k} className="badge muted mono"
+        title={hint} aria-label={`权限模式 ${current || '未知'}，${hint}`}>{current || '权限模式未知'}</span>
     }
-    return current && <span key={k} className="badge muted mono" title={settingsLabels[k]}>{current}</span>
+    const options = modes.map(value => ({ value, label: value + ' · 仅当前会话', disabled: false }))
+    if (current && !modes.includes(current)) {
+      options.unshift({ value: current, label: current + '（当前生效）', disabled: true })
+    }
+    return <Picker key={k} label={settingsLabels[k]} value={current ?? ''} disabled={!connected || busy}
+      placeholder="权限模式 · 仅当前会话" options={options} change={value => void persistSetting(k, value)} />
   }
 
   const turn = info?.turn ?? 'idle'

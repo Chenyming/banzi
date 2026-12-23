@@ -6,7 +6,8 @@ import type { Mode, Options, PromptBlock, RecordValue, StartSpec, Thinking, Tool
 
 export const BUILTINS = ['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls'] as const
 const BUILTIN_NAMES = new Set<string>(BUILTINS)
-const modes = new Set<unknown>(['full-access', 'default', 'strict', 'read-only'])
+export const PERMISSION_MODES = ['full-access', 'default', 'strict', 'read-only'] as const satisfies readonly Mode[]
+const modes = new Set<unknown>(PERMISSION_MODES)
 const thinkingLevels = new Set<unknown>(['off', 'minimal', 'low', 'medium', 'high', 'xhigh'])
 
 export function stringField(value: unknown, field: string): string {

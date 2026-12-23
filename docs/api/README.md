@@ -1,6 +1,6 @@
 # banzi 协议接口文档
 
-协议版本 **35**（`src/api/mod.rs::PROTOCOL_VERSION`）。客户端与服务端使用相同版本。相关设计：[会话事件模型](event-model.md) · [任务看板与编排](../architecture/orchestration.md) · [适配器文档](../adapter/README.md) · [fake 测试环境](06-fake.md)。
+协议版本 **36**（`src/api/mod.rs::PROTOCOL_VERSION`）。客户端与服务端使用相同版本。相关设计：[会话事件模型](event-model.md) · [任务看板与编排](../architecture/orchestration.md) · [适配器文档](../adapter/README.md) · [fake 测试环境](06-fake.md)。
 
 ## 连接、身份和错误
 
@@ -11,8 +11,8 @@
 连接后先调用 `hello`:
 
 ```json
-{"jsonrpc":"2.0","id":1,"method":"hello","params":{"protocol":35,"client":{"name":"banzi-android","version":"0.1.0"},"token":"设备令牌"}}
-{"jsonrpc":"2.0","id":1,"result":{"server_id":"服务端持久ID","version":"0.1.0","protocol":35,"device":"phone","capabilities":["teams","sessions","attention","tasks","board","memory","memory_blocks","files","breakers","skills","prompts"]}}
+{"jsonrpc":"2.0","id":1,"method":"hello","params":{"protocol":36,"client":{"name":"banzi-android","version":"0.1.0"},"token":"设备令牌"}}
+{"jsonrpc":"2.0","id":1,"result":{"server_id":"服务端持久ID","version":"0.1.0","protocol":36,"device":"phone","capabilities":["teams","sessions","attention","tasks","board","memory","memory_blocks","files","breakers","skills","prompts"]}}
 ```
 
 本机不需要 `token`,身份为 `local`;WebSocket 必填设备令牌。设备令牌只在创建时返回一次,服务端保存哈希。`server_id` 变更时客户端不能沿用旧游标。服务能力表示接口已接线,运行中会话的引擎能力见 `SessionInfo.capabilities`。转接程序在本机通过 `mcp:{session,token}` 握手,随后只能调用 `mcp/message`。
@@ -77,6 +77,8 @@ SessionInfo 字段: `id,team,member,task,assignment,role,status,input_blocked,re
 `input_blocked` 非空时说明只读或需要恢复的原因。`dormant` 表示任务成员进程已回收。用户仍可向原会话发送消息。`expected_assignment` 可传当前分派 ID 或空串（无活动分派），若归属变化则拒绝。没有活动分派时，`assignment` 为空，费用记入总任务。需要用户决定是否丢弃原生上下文时，返回 `-32004` 和 `data.fresh_required=true`，此时尚未投递消息。仅在用户确认后重新提交原文并设置 `allow_fresh=true`。工作树和 banzi 会话 ID 不变。送达结果未知时仍须人工核查。
 
 `settings` 包含已知的 `model`、`mode`、`thinking`。引擎启动时初始化，设置变化按字段合并，历史会话也可读取。`sessions/set_model` 和 `sessions/set_thinking` 仅在实例运行且会话空闲时接受非空值，成功后对该会话的下一轮生效。请求成功时，快照与会话覆盖一同记录引擎确认的实际值。切换模型引起的思考强度变化会反映在快照中。恢复同一会话时，用户已单独设置的字段采用确认值，其余字段继承 agent 默认配置。运行中的实例返回 `capabilities`（例如 `set_model`、`set_mode`、`set_thinking`、`cancel`），没有运行实例时省略。创建成功的响应和启动通知都包含启动后的快照。
+
+v36 的会话快照增加可选 `permission_modes: string[]`，表示当前运行实例在岗位限制下可选的权限模式。客户端只在 `capabilities.set_mode=true` 且列表非空时开放下拉。字段缺失表示未提供候选，空数组表示当前会话不可切换。两者均只读显示 `settings.mode` 和已有的 `mode_reason`。离线历史省略列表。候选与当前值来自会话实例，配置重载不会替换已运行实例的候选。
 
 打开或重连会话时，用 `sessions/get` 初始化设置。随后按 `seq` 顺序处理新于快照 `last_seq` 的 `settings_changed` 会话事件，只覆盖事件中出现的字段。设置变更通过 `session:<id>` 订阅送达，不单独广播全局 `sessions/changed`。
 
@@ -238,10 +240,10 @@ TaskTree 为 `{task:TaskInfo,board:BoardPlan,eligible_members:[string],approvals
 | `prompts/preview` | `{team,member}` | 返回当前配置拼装的分派系统提示词，superagent 的任务字段显示占位符 |
 | `prompts/get` | `{scope,target}` | 按 `scope` 读取正文。定义名使用 `agent` 对应的 `prompt_file`，项目组名使用 `team` 对应的 `meta/rules.md` |
 | `prompts/save` | `{scope,target,previous,content}` | 原子保存。previous 与当前磁盘内容不同则报冲突。手动重载后生效 |
-| `skills/catalog` | `{team,member}` | 返回已授权 Git 来源中的 `source/name` 技能目录、位置的 `skill_sources` 和 `selected`。首次浏览时准备缺失的来源检出目录，后续读取本地副本。同一位置的名称部分不能重复 |
+| `skills/catalog` | `{team,member}` | 返回已授权 Git 来源中的 `source/name` 技能目录、位置的 `skill_sources` 和 `selected`。首次浏览时准备缺失的来源检出目录，后续读取本地副本。v36 返回 `{items,selected,skill_sources,source_errors:[{source,message}]}`，成功时错误数组为空。单一来源失败时仍保留其他来源条目与完整已选清单，全部失败时 `items=[]` 并逐项报告错误。错误信息不包含 Git 原始输出。同一位置的名称部分不能重复 |
 | `skills/save` | `{team,member,previous,selected}` | 原子保存位置级 `source/name` 技能选择，配置被外部修改时拒绝。随后手动重载配置并同步 |
 | `skills/sync` | `{team, member?}` | 从 `<data>/skill-sources/<source>/` 的 Git checkout 读取技能包，原子更新成员私有目录。返回包含 `source`、`name`、commit、摘要的 manifest，以及新增、更新和移除的完整身份。活跃成员返回 `skipped` |
-| `skills/proposals` | `{team?,member?,id?}` | 不传 `id` 时列出待审核和已处理的 Skill 提议，省略筛选时返回全部项目组。传入 `team,member,id` 时仅返回该待审提议的包差异 `{diff,truncated}`（至多 256 KiB），本地基线或提议包摘要不符时拒绝预览 |
+| `skills/proposals` | `{team?,member?,id?}` | 不传 `id` 时列出待审核和已处理的 Skill 提议，省略筛选时返回全部项目组。传入 `team,member,id` 时仅返回该待审提议的包差异 `{diff,truncated}`（按 UTF-8 完整字符截断，至多 256 KiB）。非新建提议核对本地 HEAD 和来源包摘要，非删除提议核对提议包摘要；新建和重命名检查目标冲突。预览不刷新来源，批准时刷新并再次校验 |
 | `skills/decide` | `{team,member,id,accept,reason?,push?}` | 批准或驳回提议。批准会校验 baseline、写入来源 checkout 并创建本地 Git commit，重命名会原子迁移配置引用。`push:true` 同时尝试推送 |
 | `skills/push` | `{team,member,id}` | 推送已批准但尚未推送的本地 Skill commit |
 | `memory/inbox_list`、`memory/inbox_read` | `{team}` 或 `{proposal}` | 分别列出项目组草稿、读取正文和标签。`inbox_read` 离线读取本地草稿，远端上次同步错误通过 `sync_error` 返回 |

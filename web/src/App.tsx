@@ -1,3 +1,4 @@
+import { useGuardedHistory } from './history'
 import { BookOpen, Bell, ChevronDown, ChevronRight, CircleAlert, Command, FolderCode, LayoutGrid, Menu, MessageSquare, PanelLeftClose, PanelLeftOpen, Plus, Search, Settings, X } from 'lucide-react'
 import { Activity, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Toaster, toast } from 'sonner'
@@ -48,23 +49,19 @@ function useRoute() {
     const file = next.page === 'config' ? configFile(next.id) : undefined
     return window.dispatchEvent(new CustomEvent('banzi:leave-config', { cancelable: true, detail: file }))
   }, [])
-  useEffect(() => {
-    const sync = () => {
-      const next = readRoute()
-      if (routeHref(next) === routeHref(route)) return
-      if (accept(next)) setRoute(next)
-      else history.replaceState(null,'',routeHref(route))
-    }
-    window.addEventListener('hashchange', sync)
-
-    return () => { window.removeEventListener('hashchange', sync) }
-  }, [accept,route])
+  const writeHistory = useGuardedHistory(true, () => {
+    const next = readRoute()
+    if (routeHref(next) === routeHref(route)) return true
+    if (!accept(next)) return false
+    setRoute(next)
+    return true
+  })
   const navigate = useCallback((next: Route, replace = false) => {
     if (!accept(next)) return
     const hash = routeHref(next)
-    if (location.hash !== hash) history[replace ? 'replaceState' : 'pushState'](null, '', hash)
+    if (location.hash !== hash) writeHistory(hash, replace)
     setRoute(next)
-  }, [accept])
+  }, [accept, writeHistory])
   return [route, navigate] as const
 }
 

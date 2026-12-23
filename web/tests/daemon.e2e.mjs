@@ -84,6 +84,9 @@ try {
   git('commit', '-m', 'Add project skills')
   git('switch', 'main')
   await writeFile(join(config, 'config.toml'), `
+[skill_sources.offline]
+url = ${JSON.stringify(join(temp, 'unavailable-repository'))}
+
 [skill_sources.common]
 url = ${JSON.stringify(root)}
 branch = "banzi/meta"
@@ -161,7 +164,7 @@ repo.url = ${JSON.stringify(root)}
 repo.commands.check = "true"
 
 [superagent]
-skill_sources = ["common"]
+skill_sources = ["offline", "common"]
 
 [roots.src]
 path = ${JSON.stringify(root)}
@@ -304,6 +307,7 @@ role = "memory_curator"
     assert.deepEqual(layoutErrors, [], `运维布局 ${width} ${JSON.stringify(layoutErrors)}`)
   }
   await page.getByRole('button', { name: '读取技能清单' }).click()
+  await page.getByRole('status').filter({ hasText: '部分技能源加载失败' }).getByText(/offline · 首次获取来源失败/).waitFor()
   const demoSkill = page.getByRole('checkbox', { name: 'common/demo-skill' })
   const saveSkills = page.getByRole('button', { name: '保存技能选择' })
   await demoSkill.check()
@@ -345,6 +349,17 @@ role = "memory_curator"
   await page.getByRole('alert').filter({ hasText: '技能包与提议记录不一致' }).waitFor()
   await page.getByRole('button', { name: '驳回', exact: true }).click()
   await page.getByText('已驳回', { exact: true }).waitFor()
+  // 即使内容摘要相同，来源提交变化也应阻止预览。
+  const originalSkill = execFileSync('git', ['show', 'banzi/meta:skills/demo-skill/SKILL.md'], {cwd:root,encoding:'utf8'})
+  await writeFile(join(proposals, 'p_stale.json'), JSON.stringify({
+    id: 'p_stale', member: 'developer', team: 'banzi', skill: 'common/demo-skill', target: 'common/demo-skill',
+    kind: 'delete', status: 'pending', baseline: { commit:'outdated',
+      digest:'sha256:' + createHash('sha256').update('SKILL.md\0F' + originalSkill).digest('hex') },
+  }))
+  await page.getByRole('button', { name: '刷新提议' }).click()
+  await page.getByRole('button', { name: '查看包差异' }).click()
+  await page.getByRole('alert').filter({ hasText: 'Skill 来源已变化' }).waitFor()
+  await rm(join(proposals, 'p_stale.json'))
   await page.getByRole('button', { name: '总览', exact: true }).last().click()
   await shot(page, 'board.png')
   const mainNav = page.getByRole('complementary', { name: '主导航' })
@@ -356,9 +371,18 @@ role = "memory_curator"
   await page.getByRole('heading', { name: 'Banzi 实例' }).waitFor()
   await navigate('记忆工作台')
   await page.getByText('当前范围尚无记忆条目').waitFor()
+  const memoryUrl = page.url()
+  const memoryIndex = await page.evaluate(() => history.state.banziIndex)
+  const brokenTeam = join(config, 'teams', 'invalid.toml')
+  await writeFile(brokenTeam, '[incomplete')
   await navigate('配置')
   await navigate('展开侧边栏')
   const configPanel = page.locator('.config-shell')
+  await configPanel.getByRole('tab', { name: /^记忆/ }).click()
+  await configPanel.getByRole('status').filter({ hasText: 'invalid.toml' }).waitFor()
+  await rm(brokenTeam)
+  await configPanel.getByRole('button', { name: '重新读取挂载' }).click()
+  await configPanel.getByText('部分项目组挂载读取失败').waitFor({state:'hidden'})
   await configPanel.getByRole('tab', { name: /^Agent/ }).click()
   await configPanel.locator('.config-item-summary[aria-expanded=false]').first().waitFor()
   assert.equal(await configPanel.locator('.config-item-summary[aria-expanded=true]').count(), 0)
@@ -381,6 +405,24 @@ role = "memory_curator"
   await configPanel.getByRole('tab', { name: '基础与服务' }).click()
   const retention = configPanel.getByLabel('原始记录保留天数')
   await retention.fill('21')
+  const draftUrl = page.url()
+  const draftIndex = await page.evaluate(() => history.state.banziIndex)
+  page.once('dialog', dialog => dialog.dismiss())
+  await page.evaluate(delta => new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => reject(new Error('未恢复原历史条目')), 5000)
+    const original = location.href
+    function onPop() {
+      if (location.href !== original) return
+      window.removeEventListener('popstate', onPop)
+      clearTimeout(timeout)
+      resolve()
+    }
+    window.addEventListener('popstate', onPop)
+    history.go(delta)
+  }), memoryIndex - draftIndex)
+  assert.equal(page.url(), draftUrl)
+  assert.equal(await page.evaluate(() => history.state.banziIndex), draftIndex)
+  assert.equal(await retention.inputValue(), '21')
   await page.setViewportSize({ width: 375, height: 812 })
   await page.getByRole('button', { name: '打开导航' }).click()
   page.once('dialog', dialog => dialog.dismiss())
@@ -405,6 +447,15 @@ role = "memory_curator"
   await configPanel.getByRole('button', { name: '保存并生效' }).click()
   await configPanel.getByText('已生效 · v5').waitFor()
   assert.match(await readFile(globalPath, 'utf8'), /raw_retention_days = 22/)
+  // 取消后退后，原来的记忆工作台仍应保留。
+  const savedIndex = await page.evaluate(() => history.state.banziIndex)
+  await page.evaluate(index => history.go(index - history.state.banziIndex), memoryIndex)
+  await page.waitForURL(memoryUrl)
+  await page.getByText('当前范围尚无记忆条目').waitFor()
+  await page.evaluate(index => history.go(index - history.state.banziIndex), savedIndex)
+  await page.waitForURL(draftUrl)
+  await retention.waitFor()
+  assert.equal(await retention.inputValue(), '22')
   await navigate('总览')
   await page.setViewportSize({ width: 1440, height: 940 })
 
@@ -754,6 +805,11 @@ role = "memory_curator"
     await select.filter({ hasText: value }).waitFor()
   }
   const strength = page.getByRole('combobox', { name: '思考强度', exact: true })
+  await page.getByRole('combobox', { name: '权限模式', exact: true }).click()
+  await page.getByRole('option', { name: 'strict · 仅当前会话' }).waitFor()
+  assert.equal(await page.getByRole('option', { name: /workspace-write/ }).count(), 0)
+  await page.getByRole('option', { name: 'strict · 仅当前会话' }).click()
+  await page.getByRole('combobox', { name: '权限模式', exact: true }).filter({hasText:'strict'}).waitFor()
   await selectSetting('模型', 'fake-plain')
   await strength.filter({ hasText: '不支持思考强度' }).waitFor()
   assert(await strength.isDisabled())
@@ -950,6 +1006,33 @@ role = "memory_curator"
   await editor.getByRole('button', { name: '确认推送全部提交' }).click()
   await editor.waitFor({ state: 'hidden' })
   git('show-ref', '--verify', 'refs/heads/knowledge')
+
+  // 让另一台设备修改管理员，刷新已展开的管理面板应读取新的共享块策略。
+  const openKnowledgePolicy = async current => {
+    const row = current.locator('.memory-manage > section').filter({
+      has: current.getByRole('heading', { name: 'knowledge', exact: true }),
+    })
+    await row.getByRole('button', { name: '组织说明与策略' }).click()
+    return row.getByRole('combobox', { name: '记忆管理员' })
+  }
+  const localCurator = await openKnowledgePolicy(page)
+  await localCurator.filter({ hasText: '未指定' }).waitFor()
+  const policyPage = await browser.newPage()
+  policyPage.setDefaultTimeout(8000)
+  policyPage.on('pageerror', error => errors.push(error))
+  await policyPage.goto(origin + '/#' + new URLSearchParams({ link: secondDevice.link }))
+  await policyPage.locator('.connection-dot[data-ready=true]').waitFor()
+  await policyPage.goto(page.url())
+  const remoteCurator = await openKnowledgePolicy(policyPage)
+  await remoteCurator.click()
+  await policyPage.getByRole('option', { name: 'curator', exact: true }).click()
+  await policyPage.getByRole('button', { name: '保存共享块策略' }).click()
+  await policyPage.getByText('已更新共享块策略', { exact: true }).waitFor()
+  await policyPage.close()
+  await page.getByRole('button', { name: '刷新工作台' }).click()
+  await localCurator.waitFor({ state: 'hidden' })
+  const refreshedCurator = await openKnowledgePolicy(page)
+  await refreshedCurator.filter({ hasText: 'curator' }).waitFor()
 
   // 首屏全部排队时没有「展开」按钮。模拟两页数据，确认点击一次就能看到历史任务。
   const pager = await browser.newPage()

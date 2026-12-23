@@ -268,6 +268,39 @@ fn check_digest(expected: &Value, actual: &str) -> Result<()> {
     Ok(())
 }
 
+// 预览核对本地快照，提交在刷新来源后用同一规则再次核对。
+fn check_source(
+    kind: &str,
+    baseline: &Value,
+    commit: &str,
+    digest: Option<&str>,
+    target_exists: bool,
+) -> Result<()> {
+    if kind != "create" {
+        if !baseline.is_object() {
+            return Err(Error::InvalidState(
+                "非 create Skill 提议缺少 baseline".into(),
+            ));
+        }
+        if baseline["commit"].as_str() != Some(commit)
+            || digest.is_none()
+            || baseline["digest"].as_str() != digest
+        {
+            return Err(Error::InvalidState(
+                "Skill 来源已变化，请重新读取当前版本后提交提议".into(),
+            ));
+        }
+    }
+    if target_exists {
+        match kind {
+            "create" => return Err(Error::InvalidState("目标 Skill 已存在".into())),
+            "rename" => return Err(Error::InvalidState("重命名目标 Skill 已存在".into())),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 async fn commit_source(
     source: &SkillSourceConfig,
     checkout: &Path,
@@ -294,26 +327,13 @@ async fn commit_source(
     } else {
         None
     };
-    if kind != "create" {
-        let baseline = proposal["baseline"]
-            .as_object()
-            .ok_or_else(|| Error::InvalidState("非 create Skill 提议缺少 baseline".into()))?;
-        if baseline["commit"].as_str() != Some(current_commit.as_str())
-            || baseline["digest"].as_str() != current_digest.as_deref()
-        {
-            return Err(Error::InvalidState(
-                "Skill 来源已变化，请重新读取当前版本后提交提议".into(),
-            ));
-        }
-        if !old_path.is_dir() {
-            return Err(Error::NotFound(format!("来源 Skill {skill}")));
-        }
-    } else if target_path.exists() {
-        return Err(Error::InvalidState("目标 Skill 已存在".into()));
-    }
-    if kind == "rename" && target_path.exists() {
-        return Err(Error::InvalidState("重命名目标 Skill 已存在".into()));
-    }
+    check_source(
+        kind,
+        &proposal["baseline"],
+        &current_commit,
+        current_digest.as_deref(),
+        target_path.try_exists()?,
+    )?;
     if kind != "delete" {
         skills::validate_bundle_path(bundle, &[root.to_path_buf()], target_name, limits)?;
     }
@@ -538,33 +558,39 @@ impl Orchestrator {
         let stage = tempfile::tempdir_in(&root)?;
         let checkout = self.dirs.skill_source(source_name);
         let kind = proposal_field(&record, "kind")?;
-        let snapshots = [
-            (
-                "before",
-                kind != "create",
-                checkout.join(&source.root).join(old_name),
-                checkout,
-                old_name,
-                &record["baseline"]["digest"],
-            ),
-            (
-                "after",
-                kind != "delete",
-                bundle,
-                root,
-                target,
-                &record["bundle_digest"],
-            ),
-        ];
-        for (side, present, path, allowed, name, digest) in snapshots {
-            let dest = stage.path().join(side);
-            if present {
-                skills::validate_bundle_path(&path, &[allowed], name, limits)?;
-                skills::copy_package(&path, &dest, limits)?;
-                check_digest(digest, &skills::validate_package(&dest, name, limits)?)?;
-            } else {
-                std::fs::create_dir(&dest)?;
+        let source_root = checkout.join(&source.root);
+        let before = stage.path().join("before");
+        let after = stage.path().join("after");
+        let mut commit = String::new();
+        let mut digest = None;
+        if kind == "create" {
+            std::fs::create_dir(&before)?;
+        } else {
+            if !checkout.join(".git").exists() {
+                return Err(Error::InvalidState("缺少本地 Skill 来源，请先同步".into()));
             }
+            commit = git::run_ok(&checkout, &["rev-parse", "HEAD"]).await?;
+            let original = source_root.join(old_name);
+            if original.try_exists()? {
+                skills::validate_bundle_path(&original, &[checkout], old_name, limits)?;
+                skills::copy_package(&original, &before, limits)?;
+                digest = Some(skills::validate_package(&before, old_name, limits)?);
+            }
+        }
+        check_source(
+            kind,
+            &record["baseline"],
+            commit.trim(),
+            digest.as_deref(),
+            source_root.join(target).try_exists()?,
+        )?;
+        if kind == "delete" {
+            std::fs::create_dir(&after)?;
+        } else {
+            skills::validate_bundle_path(&bundle, &[root], target, limits)?;
+            skills::copy_package(&bundle, &after, limits)?;
+            let digest = skills::validate_package(&after, target, limits)?;
+            check_digest(&record["bundle_digest"], &digest)?;
         }
         let (diff, truncated) = git::review_diff(stage.path(), 256 * 1024).await?;
         Ok(json!({"diff":diff, "truncated":truncated}))
@@ -1135,6 +1161,28 @@ preload = ["common/old"]
         assert_eq!(std::fs::read_to_string(&first).unwrap(), first_before);
     }
 
+    #[test]
+    fn review_distinguishes_source_changes_and_bundle_changes() {
+        let base = json!({"commit":"head", "digest":"original"});
+        check_source("update", &base, "head", Some("original"), true).unwrap();
+        for (head, digest) in [
+            ("new", Some("original")),
+            ("head", Some("new")),
+            ("head", None),
+        ] {
+            let error = check_source("update", &base, head, digest, true).unwrap_err();
+            assert!(error.to_string().contains("来源已变化"));
+        }
+        assert!(check_source("rename", &base, "head", Some("original"), true).is_err());
+        assert!(check_source("create", &Value::Null, "", None, true).is_err());
+        assert!(
+            check_digest(&json!("old"), "new")
+                .unwrap_err()
+                .to_string()
+                .contains("技能包")
+        );
+    }
+
     #[tokio::test]
     async fn skill_review_diff_distinguishes_changes_and_truncation() {
         let dir = tempfile::tempdir().unwrap();
@@ -1148,6 +1196,11 @@ preload = ["common/old"]
         let (patch, truncated) = diff(512).await.unwrap();
         assert!(!truncated && patch.contains("-原内容") && patch.contains("+新内容"));
         assert!(diff(16).await.unwrap().1);
+        let offset = patch.find("新内容").unwrap();
+        assert_eq!(
+            diff(offset + 2).await.unwrap(),
+            (patch[..offset].into(), true)
+        );
     }
 
     #[tokio::test]

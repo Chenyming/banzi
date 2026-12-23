@@ -833,70 +833,110 @@ impl PreparedSkills {
 }
 
 /// 读取授权来源的目录，供 catalog API 使用。
+#[derive(Default, Serialize)]
+pub struct SkillCatalog {
+    pub items: Vec<CatalogItem>,
+    pub source_errors: Vec<SourceError>,
+}
+
+#[derive(Serialize)]
+pub struct SourceError {
+    pub source: String,
+    pub message: &'static str,
+}
+
 pub async fn catalog_from_sources(
     sources: &BTreeMap<String, SkillSourceConfig>,
     source_base: &Path,
     allowed: &[String],
     limits: &SkillsConfig,
-) -> Result<Vec<CatalogItem>> {
-    let mut result = Vec::new();
+) -> SkillCatalog {
+    let mut result = SkillCatalog::default();
     for source in allowed {
-        let cfg = sources
-            .get(source)
-            .ok_or_else(|| Error::Config(format!("不存在的 Skill 来源 {source}")))?;
-        let _source_lock = lock_source(cfg).await;
-        let checkout = source_base.join(source);
-        let root = checkout.join(&cfg.root);
-        // 首次选配时还没有同步过任何技能，先准备授权来源的本地副本。
-        let commit = if checkout.join(".git").exists() {
-            git(&checkout, &["rev-parse", "HEAD"]).await?
-        } else {
-            ensure_source_locked(cfg, &checkout).await?
-        };
-        let Ok(entries) = std::fs::read_dir(root) else {
-            continue;
-        };
-        for entry in entries {
-            let entry = entry?;
-            if !entry.file_type()?.is_dir() {
-                continue;
-            }
-            let name = entry.file_name().to_string_lossy().to_string();
-            if !valid_skill_name(&name) {
-                continue;
-            }
-            if let Err(error) = validate_package(&entry.path(), &name, limits) {
-                tracing::warn!(source = %source, skill = %name, %error, "跳过无效 Skill 包");
-                continue;
-            }
-            let content = match std::fs::read_to_string(entry.path().join("SKILL.md")) {
-                Ok(content) => content,
-                Err(error) => {
-                    tracing::warn!(source = %source, skill = %name, %error, "跳过无法读取的 Skill");
-                    continue;
+        // 来源失败只影响该来源。避免向客户端透传可能含凭据的 Git 错误。
+        let message = match sources.get(source) {
+            None => "未配置此技能源",
+            Some(cfg) => {
+                match catalog_for_source(source, cfg, &source_base.join(source), limits).await {
+                    Ok(items) => {
+                        result.items.extend(items);
+                        continue;
+                    }
+                    Err(message) => message,
                 }
-            };
-            let meta = match skill_metadata(&content) {
-                Ok(meta) => meta,
-                Err(error) => {
-                    tracing::warn!(source = %source, skill = %name, %error, "跳过元数据无效的 Skill");
-                    continue;
-                }
-            };
-            result.push(CatalogItem {
-                name: format!("{source}/{name}"),
-                description: meta
-                    .get("description")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or_default()
-                    .to_owned(),
-                tags: Vec::new(),
-                source: source.clone(),
-                commit: commit.clone(),
-            });
-        }
+            }
+        };
+        result.source_errors.push(SourceError {
+            source: source.clone(),
+            message,
+        });
     }
-    result.sort_by(|a, b| a.name.cmp(&b.name));
+    result.items.sort_by(|a, b| a.name.cmp(&b.name));
+    result
+}
+
+async fn catalog_for_source(
+    source: &str,
+    cfg: &SkillSourceConfig,
+    checkout: &Path,
+    limits: &SkillsConfig,
+) -> std::result::Result<Vec<CatalogItem>, &'static str> {
+    let _source_lock = lock_source(cfg).await;
+    let commit = if checkout.join(".git").exists() {
+        git(checkout, &["rev-parse", "HEAD"])
+            .await
+            .map_err(|_| "无法读取本地来源版本")?
+    } else {
+        ensure_source_locked(cfg, checkout)
+            .await
+            .map_err(|_| "首次获取来源失败，请检查仓库、分支和访问权限")?
+    };
+    let entries = std::fs::read_dir(checkout.join(&cfg.root))
+        .map_err(|_| "无法读取技能目录，请检查来源根目录")?;
+    let mut result = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|_| "无法读取技能目录项")?;
+        if !entry
+            .file_type()
+            .map_err(|_| "无法读取技能文件类型")?
+            .is_dir()
+        {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !valid_skill_name(&name) {
+            continue;
+        }
+        if let Err(error) = validate_package(&entry.path(), &name, limits) {
+            tracing::warn!(source = %source, skill = %name, %error, "跳过无效 Skill 包");
+            continue;
+        }
+        let content = match std::fs::read_to_string(entry.path().join("SKILL.md")) {
+            Ok(content) => content,
+            Err(error) => {
+                tracing::warn!(source = %source, skill = %name, %error, "跳过无法读取的 Skill");
+                continue;
+            }
+        };
+        let meta = match skill_metadata(&content) {
+            Ok(meta) => meta,
+            Err(error) => {
+                tracing::warn!(source = %source, skill = %name, %error, "跳过元数据无效的 Skill");
+                continue;
+            }
+        };
+        result.push(CatalogItem {
+            name: format!("{source}/{name}"),
+            description: meta
+                .get("description")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_owned(),
+            tags: Vec::new(),
+            source: source.to_owned(),
+            commit: commit.clone(),
+        });
+    }
     Ok(result)
 }
 
@@ -1143,6 +1183,30 @@ mod tests {
             },
         )]);
         let root = dir.path().join("private");
+        let mut mixed = sources.clone();
+        mixed.insert(
+            "broken".into(),
+            SkillSourceConfig {
+                url: dir.path().join("unavailable").display().to_string(),
+                ..sources["common"].clone()
+            },
+        );
+        let checkouts = dir.path().join("checkouts");
+        let catalog = catalog_from_sources(
+            &mixed,
+            &checkouts,
+            &["broken".into(), "common".into()],
+            &limits(),
+        )
+        .await;
+        assert_eq!(catalog.items.len(), 1);
+        assert_eq!(catalog.items[0].name, "common/review");
+        assert_eq!(catalog.source_errors.len(), 1);
+        assert_eq!(catalog.source_errors[0].source, "broken");
+        assert!(!catalog.source_errors[0].message.contains("unavailable"));
+        let failed = catalog_from_sources(&mixed, &checkouts, &["broken".into()], &limits()).await;
+        assert!(failed.items.is_empty());
+        assert_eq!(failed.source_errors.len(), 1);
         let prepared = prepare_sync_from_sources(
             &sources,
             &dir.path().join("checkouts"),

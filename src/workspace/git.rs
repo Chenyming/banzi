@@ -90,17 +90,23 @@ pub(crate) async fn review_diff(dir: &Path, limit: usize) -> Result<(String, boo
         .ok_or_else(|| Error::InvalidState("无法读取 Git 差异".into()))?;
     let mut bytes = Vec::new();
     stdout
-        .take(limit as u64 + 1)
+        .take((limit as u64).saturating_add(4))
         .read_to_end(&mut bytes)
         .await?;
     let truncated = bytes.len() > limit;
     if truncated {
-        bytes.truncate(limit);
         child.kill().await?;
     } else if !matches!(child.wait().await?.code(), Some(0 | 1)) {
         return Err(Error::InvalidState("Git 无法比较技能包".into()));
     }
-    Ok((String::from_utf8_lossy(&bytes).into_owned(), truncated))
+    Ok(diff_preview(&bytes, limit))
+}
+
+// 读取时为跨界字符多留一个码点，在解码后按完整字符截断，非法字节的替换也计入上限。
+fn diff_preview(bytes: &[u8], limit: usize) -> (String, bool) {
+    let text = String::from_utf8_lossy(bytes);
+    let end = text.floor_char_boundary(limit);
+    (text[..end].to_owned(), end < text.len())
 }
 
 /// 用环境变量指定独立的 Git 索引。
@@ -260,4 +266,22 @@ pub(super) fn sync(dir: &Path, args: &[&str]) -> Result<String> {
         )));
     }
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::diff_preview;
+
+    #[test]
+    fn preview_ends_on_a_character_boundary() {
+        let text = "abc中🙂";
+        for limit in 0..=text.len() {
+            let read = &text.as_bytes()[..text.len().min(limit + 4)];
+            let (preview, truncated) = diff_preview(read, limit);
+            assert_eq!(preview, &text[..text.floor_char_boundary(limit)]);
+            assert_eq!(truncated, limit < text.len());
+        }
+        assert_eq!(diff_preview(b"a\xffb", 4), ("a�".into(), true));
+        assert_eq!(diff_preview(b"abc", 3), ("abc".into(), false));
+    }
 }

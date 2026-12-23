@@ -127,6 +127,18 @@ try {
     await button.click()
     assert.equal(await button.getAttribute('aria-selected'), 'true')
   }
+  const pendingSource = page.getByPlaceholder('技能源名称（如 common）')
+  await pendingSource.fill('pending')
+  const skillsUrl = page.url()
+  await page.goBack()
+  await page.getByText('还有未添加的内容，请先点击添加或清空输入框。').waitFor()
+  await page.waitForURL(skillsUrl)
+  assert.equal(await pendingSource.inputValue(), 'pending')
+  await pendingSource.clear()
+  await page.goBack()
+  await sections.locator('[aria-selected=true]').filter({hasText:'记忆'}).waitFor()
+  await page.goForward()
+  await sections.locator('[aria-selected=true]').filter({hasText:'技能'}).waitFor()
   assert.equal(await page.getByLabel('单文件最大字节数').inputValue(), '4096')
   await save()
 

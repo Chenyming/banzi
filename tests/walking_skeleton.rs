@@ -652,6 +652,10 @@ async fn session_metadata_matches_launch_changes_and_offline_history() {
         .unwrap();
     assert_eq!(session["settings"]["model"], "test-model");
     assert_eq!(session["capabilities"]["set_model"], true);
+    assert_eq!(
+        session["permission_modes"],
+        json!(["default", "strict", "plan"])
+    );
     let notice = tokio::time::timeout(std::time::Duration::from_secs(3), observer.next_frame())
         .await
         .unwrap()
@@ -692,4 +696,5 @@ async fn session_metadata_matches_launch_changes_and_offline_history() {
         .unwrap();
     assert_eq!(historical["settings"], updated["settings"]);
     assert!(historical.get("capabilities").is_none());
+    assert!(historical.get("permission_modes").is_none());
 }

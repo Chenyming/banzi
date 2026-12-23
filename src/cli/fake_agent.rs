@@ -265,7 +265,10 @@ impl Agent {
             .and_then(Value::as_str)
             .map(str::to_owned)
             .unwrap_or_else(|| format!("fake-{}", std::process::id()));
-        self.reply(id, json!({ "session_id": session_id }));
+        self.reply(
+            id,
+            json!({"session_id":session_id,"permission_modes":["default","strict","plan"]}),
+        );
     }
 
     fn set_config(&self, id: Value, key: &str, params: &Value) {
