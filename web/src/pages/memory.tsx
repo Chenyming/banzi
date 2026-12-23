@@ -305,7 +305,9 @@ function Manage({ team, data, action, busy, revision }: Panel) {
 
 function BlockRow({ b, team, data, action, busy, revision }: Panel & { b: Block }) {
   const teams = useData(s => s.teams)
-  const [curator, setCurator] = useState(b.curator || '')
+  // 重连时同一行可能先收到缓存，再收到新策略。只保留当前配置版本上用户做出的选择。
+  const [draft, setDraft] = useState<{ revision: string; curator: string }>()
+  const curator = draft && draft.revision === data.global_revision ? draft.curator : b.curator ?? ''
   const [open, toggle] = useState(false)
   const [push, confirm] = useState(false)
   const block = b.block
@@ -322,14 +324,15 @@ function BlockRow({ b, team, data, action, busy, revision }: Panel & { b: Block 
       </div></>}
     <Problem message={b.error || b.sync?.error || details.error} />
     {open && <><pre className="payload">{details.data?.rules}</pre>
-      {b.binding && <form className="stack memory-editor" onSubmit={e => {
+      {b.binding && <form key={data.global_revision} className="stack memory-editor" onSubmit={e => {
         e.preventDefault()
         const values = new FormData(e.currentTarget)
         void action('memory/configure', { block, revision: data.global_revision, curator: curator || undefined,
           authority: values.get('authority') || undefined, review_hours: Number(values.get('hours')) || undefined, sync_fields: values.getAll('fields') }, '已更新共享块策略')
       }}>
         <CuratorPicker groups={(b.shared.length ? b.shared : [team.name]).map(name => teams.find(t => t.name === name) ?? {name, members:[]})}
-          configure={name => { location.hash = '/config/'+encodeURIComponent(name)+'/members' }} value={curator} change={setCurator}/>
+          configure={name => { location.hash = '/config/'+encodeURIComponent(name)+'/members' }} value={curator}
+          change={curator => setDraft({ revision: data.global_revision, curator })}/>
         <label>定期复核间隔（小时，留空关闭）<input name="hours" type="number" min={1} defaultValue={b.review_hours ?? ''} /></label>
         <label>权威来源快照目录<input name="authority" placeholder="服务器上的绝对路径" defaultValue={b.authority || ''} /></label>
         <strong>授权自动同步的字段</strong>

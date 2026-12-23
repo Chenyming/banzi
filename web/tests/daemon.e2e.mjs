@@ -1028,11 +1028,31 @@ role = "memory_curator"
   await policyPage.getByRole('option', { name: 'curator', exact: true }).click()
   await policyPage.getByRole('button', { name: '保存共享块策略' }).click()
   await policyPage.getByText('已更新共享块策略', { exact: true }).waitFor()
-  await policyPage.close()
   await page.getByRole('button', { name: '刷新工作台' }).click()
   await localCurator.waitFor({ state: 'hidden' })
   const refreshedCurator = await openKnowledgePolicy(page)
   await refreshedCurator.filter({ hasText: 'curator' }).waitFor()
+
+  // 重连同一个 daemon 会按原查询键重新取数，不能让旧管理员覆盖另一台设备的清空操作。
+  const savedCurator = await openKnowledgePolicy(policyPage)
+  await savedCurator.filter({ hasText: 'curator' }).click()
+  await policyPage.getByRole('option', { name: /^未指定/ }).click()
+  await policyPage.getByRole('button', { name: '保存共享块策略' }).click()
+  await savedCurator.waitFor({ state: 'hidden' })
+  await policyPage.close()
+  await socketRoute.close()
+  await refreshedCurator.waitFor({ state: 'hidden' })
+  await page.evaluate(() => window.dispatchEvent(new Event('online')))
+  await page.locator('.connection-dot[data-ready=true]').waitFor()
+  const reconnectedCurator = await openKnowledgePolicy(page)
+  await reconnectedCurator.filter({ hasText: '未指定' }).waitFor()
+  // 只改复核间隔并重新保存，再读回策略，确认没有把旧管理员写回服务端。
+  await page.getByLabel('定期复核间隔（小时，留空关闭）').fill('24')
+  await page.getByRole('button', { name: '保存共享块策略' }).click()
+  await reconnectedCurator.waitFor({ state: 'hidden' })
+  const persistedCurator = await openKnowledgePolicy(page)
+  await persistedCurator.filter({ hasText: '未指定' }).waitFor()
+  assert.equal(await page.getByLabel('定期复核间隔（小时，留空关闭）').inputValue(), '24')
 
   // 首屏全部排队时没有「展开」按钮。模拟两页数据，确认点击一次就能看到历史任务。
   const pager = await browser.newPage()
