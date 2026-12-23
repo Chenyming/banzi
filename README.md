@@ -4,10 +4,11 @@ banzi 是自托管的智能体管理系统。服务端、CLI、Web 界面和 Pi 
 
 - **编译安装**　[arm64 macOS](#arm64-macos) · [x86_64 Linux 静态版](#x86_64-linux-静态版)
 - **运行**　[写配置](#写配置) → [启动和验证](#启动和验证)
-- **任务协作**　[任务看板与分派规则](docs/design/banzi-06-任务看板.md) · [成员投卡、附件交接与回送示例](docs/agent-data-exchange.md)
-- **配置参考**　[全部 TOML 字段、可选值和配置示例](docs/configuration.md)
+- **系统总览**　[banzi 架构与设计总览](docs/README.md)
+- **任务协作**　[任务看板与编排机制](docs/architecture/orchestration.md)
+- **配置参考**　[全部 TOML 字段、可选值和配置示例](docs/ops/configuration.md)
 - **使用**　[打开 Web 界面](#打开-web-界面) · [参数与环境变量](#命令行参数和环境变量)
-- **开发**　[源码目录和文件说明](docs/source-guide.md)
+- **开发**　[源码目录和文件说明](docs/ops/source-guide.md)
 
 ## 编译并安装
 
@@ -64,7 +65,7 @@ ssh ops@server 'mkdir -p ~/.local/bin && install -m 755 ~/banzi ~/.local/bin/ban
 
 ## 写配置
 
-运行 `banzi config` 可在浏览器中编辑当前配置目录，也可以从空目录开始。点「新建」可创建项目组、可复用的项目组模板及项目组内的任务模板。编辑器使用独立的本机端口，daemon 可以保持停止。保存后按需手动执行 `banzi reload`。[配置编辑器使用说明](docs/configuration.md#独立配置编辑器)
+运行 `banzi config` 可在浏览器中编辑当前配置目录，也可以从空目录开始。点「新建」可创建项目组、可复用的项目组模板及项目组内的任务模板。编辑器使用独立的本机端口，daemon 可以保持停止。保存后按需手动执行 `banzi reload`。[配置编辑器使用说明](docs/ops/configuration.md#独立配置编辑器)
 
 Linux 和 macOS 使用相同的默认目录。以运行 daemon 的用户身份创建配置，CLI 和服务使用同一套目录。
 
@@ -162,9 +163,9 @@ codex_home = "~/.codex"       # 已登录账号的凭据来源
 | 命令工具和委派 | 在 `[repo.commands]` 登记命令，由 `[[tools]]` 引用。成员用 `tools = ["check"]` 声明工具。设置 `allow_delegate = false` 可禁止该成员投卡，仍可接单和上报。 |
 | 技能、记忆和运行策略 | 项目技能按名称优先从 `meta/skills/` 读取，缺少时从 skit 获取，成员通过引擎原生目录加载已同步的技能，`[memory.blocks.<名称>]` 登记记忆块，项目组 `[memory].blocks` 选择挂载项。并发与运行上限在 `[limits]`，授权在 `[policies.*]`，中断恢复在 `[recovery]`。 |
 
-从主导航或项目组概览进入[记忆工作台](docs/web.md)，按项目组查阅、修订、审核和复核来源。独立 Git 记忆块按分支登记，共享同一块的项目组可以查阅相同的正式内容。保存与推送分开确认。参见[记忆块使用指南](docs/memory/README.md)。
+从主导航或项目组概览进入[记忆工作台](docs/ui/web-guide.md)，按项目组查阅、修订、审核和复核来源。独立 Git 记忆块按分支登记，共享同一块的项目组可以查阅相同的正式内容。保存与推送分开确认。参见[记忆系统设计](docs/memory/README.md)。
 
-项目任务记录自动按组可查。任务结束后可用 `banzi memory extract <任务ID>` 手动发布整理卡，专用成员提议，用户审核归档。派发历史独立保留。[记忆系统设计](docs/memory-system.md)
+项目任务记录自动按组可查。任务结束后可用 `banzi memory extract <任务ID>` 手动发布整理卡，专用成员提议，用户审核归档。派发历史独立保留。[整理、审阅与来源复核](docs/memory/curation-and-review.md)
 
 普通成员按 Agent 定义的权限运行。附加目录的只读标记不会自动降低全权限，原生命令能否受到限制取决于引擎。superagent 和记忆管理员使用各自的工具限制。新会话使用 agent 定义的 `model` 和 `thinking`。在 Web 会话页可以修改当前会话的模型和思考强度，也可以运行 `banzi sessions set-model s_1 <模型ID>` 和 `banzi sessions set-thinking s_1 high`。修改在空闲时保存，下一轮生效。
 
@@ -203,7 +204,7 @@ banzi tasks finish t_1 --summary "本地试跑完成"
 banzi devices add web --url ws://127.0.0.1:8765/ws
 ```
 
-从自己的电脑访问服务器时，可用 `ssh -L 8765:127.0.0.1:8765 ops@server` 转发端口，再打开上面的本机地址。若通过 HTTPS 域名访问，将整个站点转发到 daemon，并为 `/ws` 启用 WebSocket 转发。设备链接要使用浏览器实际访问的域名和端口，例如 `banzi devices add web --url wss://banzi.example.com/ws`。部署机提供内置页面无需安装 Node.js。[反向代理配置示例](docs/web-backend.md#2-反向代理与安全部署设计) · [Web 开发与调试](docs/web.md)
+从自己的电脑访问服务器时，可用 `ssh -L 8765:127.0.0.1:8765 ops@server` 转发端口，再打开上面的本机地址。若通过 HTTPS 域名访问，将整个站点转发到 daemon，并为 `/ws` 启用 WebSocket 转发。设备链接要使用浏览器实际访问的域名和端口，例如 `banzi devices add web --url wss://banzi.example.com/ws`。部署机提供内置页面无需安装 Node.js。[Web 接入与反向代理配置](docs/ui/web-guide.md) · [GUI 设计规范](docs/ui/gui-spec.md)
 
 ## 命令行参数和环境变量
 
@@ -232,7 +233,7 @@ banzi devices add web --url ws://127.0.0.1:8765/ws
 | --- | --- |
 | `banzi status --watch` | 持续查看运行中的任务和待处理项 |
 | `banzi tasks create --team demo --driver collab "任务说明"` | 选择驱动方，可用 `me`、`collab`、`superagent` |
-| `banzi tasks assign t_1 developer --brief "整理改动并交接材料"` | 派发单张任务卡。成员可按进展投递协助，见[任务看板设计](docs/design/banzi-06-任务看板.md) |
+| `banzi tasks assign t_1 developer --brief "整理改动并交接材料"` | 派发单张任务卡。成员可按进展投递协助，见[任务看板与编排](docs/architecture/orchestration.md) |
 | `banzi tasks create --team demo --max-cards 30 --hint-dispatch "任务说明"` | 启用来源建议自动派发，手动驱动也生效 |
 | `banzi tasks settings t_1 --max-turns 60 --hint-dispatch false` | 修改当前任务设置，保留已派发卡 |
 | `banzi tasks commit-preview-all t_1`、`banzi tasks commit-all t_1 --items '<JSON 数组>'` | 预览成员工作树，从结果选取分派、路径、说明和预览令牌后分别提交 |
@@ -250,11 +251,11 @@ banzi devices add web --url ws://127.0.0.1:8765/ws
 | `banzi tasks merge <任务> [成员…]` | 顺序合并成员分支，包括失败时留下的提交 |
 | `banzi tasks cleanup-worktrees <任务>` | 终态后手动清理干净工作树，目录内 Git 忽略文件也会永久删除 |
 
-每个任务按需启动一组独立实例。同任务内成员逐卡串行处理，其他任务和直接对话可同时运行。全权限成员须遵守目录和 Git 操作约定，外部目录和设备仍由项目自行协调。任务默认最多 20 张卡，每次分派最多 50 轮。详见[任务设置](docs/configuration.md)。
+每个任务按需启动一组独立实例。同任务内成员逐卡串行处理，其他任务和直接对话可同时运行。全权限成员须遵守目录和 Git 操作约定，外部目录和设备仍由项目自行协调。任务默认最多 20 张卡，每次分派最多 50 轮。详见[任务设置](docs/ops/configuration.md)。
 
 例如 developer 按项目约定投递编译验证请求 `c_1`，可用 `banzi tasks assign t_1 builder --request-id c_1 --brief "按说明编译并交付日志"` 派发。执行方忙时卡片排队，结果由系统逐卡送回 developer 的会话。用 `banzi tasks result c_1` 查看报告。示例中的成员名须换成项目组里的实际成员。
 
-`banzi tasks save-template <任务> --id <模板>` 将任务保存为模板。详见[配置手册](docs/configuration.md#任务模板)和[协议](docs/api/README.md#运行时委派)。
+`banzi tasks save-template <任务> --id <模板>` 将任务保存为模板。详见[配置手册](docs/ops/configuration.md#任务模板)和[协议](docs/api/README.md#运行时委派)。
 
 ## 开发与文档
 
@@ -266,6 +267,6 @@ cargo clippy --locked --all-targets -- -D warnings
 python3 script/check-layers.py
 ```
 
-远程客户端使用 banzi 协议 v29。外置适配器可用 `banzi adapter-check -- <程序> [参数…]` 自检。[客户端协议](docs/api/README.md) · [适配器协议](docs/adapter/protocol.md) · [交接与验证记录](docs/HANDOFF.md) · [设计文档](docs/design/banzi-03-方案设计与实现.md)
+远程客户端使用 banzi 协议 v34。外置适配器可用 `banzi adapter-check -- <程序> [参数…]` 自检。[系统总览](docs/README.md) · [客户端协议](docs/api/README.md) · [适配器协议](docs/adapter/protocol.md) · [源码说明](docs/ops/source-guide.md)
 
 许可证为 [GPL-3.0-or-later](LICENSE)。

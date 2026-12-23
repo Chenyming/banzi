@@ -1,7 +1,7 @@
 //! banzi(班子):自托管的智能体管理系统。
 //!
-//! 设计文档在仓库外的 `../docs/banzi-0{1,2,3,4}-*.md`,交接说明在 `docs/HANDOFF.md`。
-//! 代码里的 `R-XXX-n` 指需求设计的编号,“方案 x.y”指方案设计与实现的章节。
+//! 设计文档与架构总览见 `docs/README.md` 与 `docs/architecture/`。
+//! 代码里的 `R-XXX-n` 指 `docs/architecture/requirements.md` 的需求编号。
 //!
 //! # 模块依赖顺序
 //!

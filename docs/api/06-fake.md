@@ -1,8 +1,8 @@
 # fake 脚本与测试环境
 
-阶段 1 的本地脚本格式,版本 **2**。实现为 `src/engine/fake.rs` 和 `fake/script.rs`,不调用模型、不启动 shell、不访问权限步骤声明的文件路径。它使用真实 `EngineEvent`/oneshot 通道,可以测试消费者的权限应答、工具结果和取消行为。
+确定性测试引擎 `fake` 的本地脚本格式（版本 **2**），实现位于 `src/engine/fake.rs` 与 `src/engine/fake/script.rs`。不调用真实模型、不启动 shell、不访问权限步骤声明的文件路径；通过真实的 `EngineEvent` 与 `oneshot` 通道验证权限应答、工具调用与取消行为。
 
-本地脚本与 banzi 协议分别编号。脚本用于验证 daemon、会话、待处理项与编排，`banzi fake-agent` 是另一个外置适配器协议参考程序,不读取本格式。
+本地脚本与客户端协议分别编号。`banzi fake-agent` 是外置适配器协议参考程序，不读取本格式。
 
 ## 配置与复测
 
@@ -51,7 +51,7 @@ TMPDIR="$PWD/docs/tmp" TEMP="$PWD/docs/tmp" TMP="$PWD/docs/tmp" \
 |---|---|---|
 | `message` | `text` | 发 AgentMessageChunk;多个步骤表示多个文本块 |
 | `thought` | `text` | 发 AgentThoughtChunk |
-| `update` | `event` | 发送会话流事件(格式见[会话事件模型](../design/banzi-05-会话事件模型.md)) |
+| `update` | `event` | 发送会话流事件(格式见[会话事件模型](event-model.md)) |
 | `delay` | `ms`(非负整数) | 可取消的延时,单位毫秒 |
 | `wait` | 无 | 一直挂起,直到取消或关闭,模拟超时/不结束本轮 |
 | `permission` | `action`、`tool_name`、`input`;可选 `tool_call_id`、`on_allow`、`on_deny` | 发 Permission 并等 responder,按允许/拒绝插入分支 |

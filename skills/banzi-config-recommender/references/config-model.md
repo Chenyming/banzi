@@ -1,6 +1,6 @@
 # banzi 配置模型速查
 
-本参考只保留配置推荐需要的字段。仅当当前工作区是 banzi 源码仓库时，才核对 `docs/configuration.md`、`docs/skills-integration.md` 和方案设计。其他项目中直接以本参考和本 skill 的规则为准。
+本参考只保留配置推荐需要的字段。仅当当前工作区是 banzi 源码仓库时，才核对 `docs/ops/configuration.md`、`docs/architecture/config-and-skills.md` 和 `docs/README.md`。其他项目中直接以本参考和本 skill 的规则为准。
 
 ## 全局 `config.toml`
 

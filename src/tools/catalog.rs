@@ -4,8 +4,7 @@
 //!   `tasks/*` 方法共用同一个类型,保证“同名同参”(R-TASK-12、R-API-7)。
 //! - 深度限制(R-LIM-6)在这里落实:成员的工具列表里没有任何编排工具。
 //! - 这里只有“agent 主动调用的工具”。权限请求、提问不是工具,它们走适配器的通道(R-ENG-9)。
-//! - 工具说明是写给模型看的,措辞会影响 superagent 是否遵守流程(方案 A 验证的一部分),
-//!   改动时在 docs/HANDOFF.md 的验证记录里留一笔。
+//! - 工具说明是写给模型看的,措辞会影响 superagent 是否遵守流程。
 
 use crate::config::{MemberConfig, TeamConfig};
 use crate::engine::ToolSpec;

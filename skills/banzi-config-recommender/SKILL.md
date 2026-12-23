@@ -5,7 +5,7 @@ description: 将用户描述的项目或工作流转换为推荐的 banzi 配置
 
 # 生成 banzi 配置推荐
 
-把用户已知的项目、团队分工或重复工作流翻译成 banzi 的配置模型。先阅读 [references/config-model.md](references/config-model.md) 了解当前字段，再在需要设计岗位和任务模板时阅读 [references/mapping-guide.md](references/mapping-guide.md)。仅当当前工作区是 banzi 源码仓库时，才核对 `docs/HANDOFF.md`、`docs/design/banzi-01-方向讨论.md`、`docs/design/banzi-02-需求设计.md` 和 `docs/design/banzi-03-方案设计与实现.md`。在其他项目中直接以本 skill 的 `references/` 为准。
+把用户已知的项目、团队分工或重复工作流翻译成 banzi 的配置模型。先阅读 [references/config-model.md](references/config-model.md) 了解当前字段，再在需要设计岗位和任务模板时阅读 [references/mapping-guide.md](references/mapping-guide.md)。仅当当前工作区是 banzi 源码仓库时，才核对 `docs/README.md`、`docs/architecture/` 和 `docs/ops/configuration.md`。在其他项目中直接以本 skill 的 `references/` 为准。
 
 ## 适用范围
 

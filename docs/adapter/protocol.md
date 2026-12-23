@@ -1,7 +1,7 @@
 # banzi 适配器协议
 
-> 协议版本号 `4`，2026-12-16 更新。banzi 一侧已经实现(`src/engine/external.rs`),参考程序是 `banzi fake-agent`(第 11 节)。
-> 对应需求 R-ENG-8、R-ENG-9、R-ENG-10、R-ENG-13;上层设计见方案设计与实现第 2.1 节。
+> 协议版本号 `4`（对应 `src/engine/external.rs`），参考实现为 `banzi fake-agent`。
+> 相关设计：[适配器总览](README.md) · [会话事件模型](../api/event-model.md) · [会话与提示词注入](../architecture/sessions-and-prompts.md)
 
 ## 1. 定位
 
@@ -21,10 +21,8 @@ banzi 通过引擎适配器接入 agent。适配器有两种写法:
 
 1. **一条通道。** banzi 对 agent 的全部控制(发 prompt、取消、换模型、权限请求及回答、提问及回答)和 agent 对 banzi 工具的调用,都在这一对管道上,不经 MCP 转发(R-ENG-9)。
 2. **只定义 banzi 用得到的东西。** 一个进程一个会话;没有多会话、没有客户端提供的文件系统和终端、没有认证。
-3. **完全自研内容类型,不依赖 ACP。** 会话流的事件与 prompt 输入块统一使用 banzi 自研的[会话事件模型](../design/banzi-05-会话事件模型.md),banzi 内部、客户端协议与外置适配器共用同一套结构,零外部 ACP schema 依赖。
+3. **完全自研内容类型,不依赖 ACP。** 会话流的事件与 prompt 输入块统一使用 banzi 自研的[会话事件模型](../api/event-model.md),banzi 内部、客户端协议与外置适配器共用同一套结构,零外部 ACP schema 依赖。
 4. **按能力实现。** agent 程序在握手时声明能力;没有的能力不用实现,banzi 不会调用。**没有权限控制的 agent 不需要实现权限请求**,banzi 也不为它另做权限功能。
-
-**为什么不直接用 ACP:** ACP 假设客户端是编辑器:文件读写和终端由客户端提供、一个进程多个会话、工具由 agent 自带。banzi 需要的几样东西它没有:banzi 提供的工具在同一条通道上调用、带归一动作的权限请求、能力声明、费用上报、按引擎会话 ID 恢复。把这些塞进 ACP 的扩展字段,得到的仍是私有协议。原生支持 ACP 的 agent 另由通用 ACP 适配器接入(R-ENG-7,可加回功能)。
 
 ## 2. 进程与传输
 
@@ -41,7 +39,7 @@ banzi 通过引擎适配器接入 agent。适配器有两种写法:
 - **帧:** stdin 和 stdout 上一行一个 JSON 对象(UTF-8,对象内不含换行),格式是 JSON-RPC 2.0。stdout 只能出现协议帧;日志写 stderr,banzi 把它收进该实例的进程日志。
 - **双向:** 两边都会发请求,也都会收请求。请求可以并发,应答按 `id` 对应,不保证顺序。agent 程序在一轮进行中必须仍能收 `session/cancel`。
 - **进程环境**由 banzi 在启动时设好,不在协议里重复:工作目录是会话的 cwd;环境变量有 `BANZI_TEAM`、`BANZI_MEMBER`、`BANZI_PORT_BASE` 和成员配置的缓存变量。同一任务同一成员共用一个会话，不同任务独立分配运行目录和端口段。
-- **字段命名:** 协议与事件载荷统一采用 snake_case,与 banzi 协议及[会话事件模型](../design/banzi-05-会话事件模型.md)一致。
+- **字段命名:** 协议与事件载荷统一采用 snake_case,与 banzi 协议及[会话事件模型](../api/event-model.md)一致。
 - **记录:** banzi 把两个方向的每一行原样写进该会话的原始消息记录(R-REC-2),agent 程序不需要为此做任何事。
 - **banzi 一侧的等待时间:** `initialize` 10 秒;`session/start` 120 秒;取消、换模型等控制请求 30 秒;`shutdown` 之后 5 秒。`session/prompt` 没有时限，分派另有轮次上限。超时的请求按失败处理,不会结束进程。
 
@@ -217,7 +215,7 @@ agent 程序不支持 banzi 给的版本时,返回错误 `-32001`,`data` 里带�
      "event":{"type":"tool_call_started","call_id":"c1","name":"run_command","title":"cargo test -p config","kind":"command"}}}
 ```
 
-`event` 采用 banzi 自研的[会话事件模型](../design/banzi-05-会话事件模型.md)(第 4 节适配器产出边界),banzi 不改内容,补齐信封序号后存快照、推给客户端。常用的几种:`assistant_delta`、`thought_delta`、`tool_call_started`、`tool_call_updated`、`plan_updated`、`usage_updated`、`settings_changed`。用户消息、轮次边界和编排卡片由 daemon 生成。每轮以 `session/prompt` 的应答结束，通知与应答按 stdout 上的顺序投递。
+`event` 采用 banzi 自研的[会话事件模型](../api/event-model.md)(适配器产出边界),banzi 不改内容,补齐信封序号后存快照、推给客户端。常用的几种:`assistant_delta`、`thought_delta`、`tool_call_started`、`tool_call_updated`、`plan_updated`、`usage_updated`、`settings_changed`。用户消息、轮次边界和编排卡片由 daemon 生成。每轮以 `session/prompt` 的应答结束，通知与应答按 stdout 上的顺序投递。
 
 ### 5.5 `session/permission`
 
@@ -389,11 +387,9 @@ JSON-RPC 错误对象:`{"code":…,"message":"…","data":…}`。`message` 会�
 
 ## 8. 版本与兼容
 
-- `protocol_version` 是一个整数,现在是 `4`。只在不兼容的变化时增加。
-- 从 v2 升至 v3 时，原本在设置应答后发送校正通知的适配器须将校正值移入该请求的应答（第 5.8 节），并与 daemon 一起升级。
-- v4 新增 `deny_actions` 的 `read` 枚举项。适配器升级后须按该项关闭原生读取、搜索和网络检索工具。
-- 兼容的扩展:新增可选字段、新增由能力开关控制的方法。双方都要**忽略不认识的字段**。
-- 每个对象都可以带 `_meta` 字段放自定义数据,对方原样忽略。
+- `protocol_version` 为整数，当前固定为 `4`。不兼容变更会提升版本号并要求服务端与外部程序同步升级。
+- 兼容扩展（新增可选字段或受能力开关控制的方法）要求双方忽略未知字段。
+- 每个对象可附带 `_meta` 字段存放自定义元数据，双方原样透传或忽略。
 
 ## 9. 完整示例
 
@@ -436,18 +432,10 @@ JSON-RPC 错误对象:`{"code":…,"message":"…","data":…}`。`message` 会�
 | 进程退出 | `EngineEvent::Exited` |
 | 两个方向的每一行 | `EngineEvent::Raw` |
 
-## 11. 实现状态和试用
+## 11. 参考实现与一致性检查
 
-| 部分 | 状态 | 位置 |
-|---|---|---|
-| banzi 一侧:通用的外置适配器 | 已实现 | `src/engine/external.rs` |
-| 参考程序 `banzi fake-agent` | 已实现 | `src/cli/fake_agent.rs` |
-| 集成测试(握手、普通一轮、权限请求、工具调用、提问、配置、取消、一轮失败、崩溃、续接、原始记录) | 12 个,通过 | `tests/external_adapter.rs` |
-| 一致性检查 `banzi adapter-check -- <命令>` | 已实现 | 握手/启动/文本/关闭;提供触发提示词后验证权限允许与拒绝、工具结果读回、提问回填、取消。未提供场景或未声明能力标 skipped,触发失败标 failed |
-| 内置 `banzi pi` SDK 边车 | 使用协议 v4，按标准输入输出运行 | [Pi 适配器](pi.md) |
-| 自研 agent 与其他边车 | 待接入 | 各自实现本协议 |
-
-`banzi fake-agent` 不调用模型,按 prompt 开头的指令做事(`/permission <命令>`、`/tool <工具名> <JSON>`、`/question <问题>`、`/config`、`/tools`、`/slow`、`/fail <原因>`、`/crash`,其余原样回声)。写 agent 程序时可以对照它看协议的另一半;也可以把它配置成一个引擎:
+- **banzi 外置适配器主机**：`src/engine/external.rs`
+- **最小参考实现 `banzi fake-agent`**：`src/cli/fake_agent.rs`。不调用模型，按 prompt 前缀指令响应（`/permission <命令>`、`/tool <工具名> <JSON>`、`/question <问题>`、`/config`、`/tools`、`/slow`、`/fail <原因>`、`/crash`，其余原样回声）。可用于联调测试：
 
 ```toml
 [engines.fake-agent]
@@ -456,30 +444,8 @@ command = "banzi"
 args = ["fake-agent"]
 ```
 
-手动试一下:
-
-```sh
-printf '%s\n' \
-  '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":4,"host":{"name":"sh","version":"0"}}}' \
-  '{"jsonrpc":"2.0","id":2,"method":"session/start","params":{"tools":[]}}' \
-  '{"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"source":"me","content":[{"type":"text","text":"你好"}]}}' \
-  | banzi fake-agent
-```
-
-## 12. 已确认的选择
-
-| # | 问题 | 结论 |
-|---|---|---|
-| 1 | 一轮的结束怎么表示 | `session/prompt` 的应答就是本轮结束(和 ACP 相同) |
-| 2 | 能力从哪里来 | 握手时由 agent 程序声明;banzi 第一次用到这个引擎时探测一次并缓存,每次启动会话时以当次握手为准 |
-| 3 | 用量 | 应答里只有 `cost_usd`;token 用量需要时走 `session/update` 的用量事件 |
-| 4 | 权限模式名、模型名、思考深度的取值、工具名 | 协议不规定,agent 定义里写什么就传什么 |
-| 5 | 排期 | banzi 一侧和参考程序已经先做了;自研 agent 的接入时间另定 |
-| 6 | 思考深度等配置(2026-11-13 补充) | `thinking` 和模型、权限模式同等对待:启动时给初值,有 `set_thinking` 能力时会话中途可改;其余 agent 特有的配置走 `options`,只在启动时给 |
-| 7 | 技能和按位置的限制(2026-11-13 补充) | banzi 通过 `skill_dirs` 提供已发布的私有目录，支持原生技能的适配器将其交给引擎。superagent 位置的禁写用 `deny_actions` 表达,同一个 agent 程序放在哪个位置都行 |
-
-
-## 13. 一致性检查命令
+- **内置 Pi 边车**：`banzi pi`，通过协议 v4 运行，详见 [Pi 适配器](pi.md)。
+- **一致性自检工具 `banzi adapter-check`**：校验握手、会话、权限允许/拒绝、工具调用、提问、取消与关闭流程：
 
 ```sh
 banzi adapter-check \
@@ -490,4 +456,4 @@ banzi adapter-check \
   -- /绝对路径/banzi fake-agent
 ```
 
-上例八项检查已在本机通过。检查任意程序时换成该程序能触发相应协议的提示词,不要把 fake-agent 的斜杠指令当成通用协议。检查器登记 `probe` 工具,返回42;问题回答 Blue;权限场景分别允许和拒绝。未触发不能记通过。`--timeout` 默认60秒(1–600),报告和 stderr 放工作目录下 `tmp/adapter-check-*`。默认在独立 scratch 目录启动;`--spec` 可指定 JSON 字段 `cwd/home/model/thinking/permission_mode/env/options`,未知字段报错。没有提供的场景为 skipped,协议或场景失败时退出码非零。模型切换、resume、外部 MCP、原生技能等仍需对应适配器的专项测试。
+`--timeout` 默认 60 秒（1–600），自检报告与 stderr 输出至工作目录下 `tmp/adapter-check-*`。可用 `--spec` 传入 JSON 指定 `cwd`/`home`/`model`/`thinking`/`permission_mode`/`env`/`options`。未声明的能力与未提供的触发场景标记为 `skipped`。
