@@ -225,10 +225,13 @@ banzi sessions set-thinking s_1 high
 | `[memory].isolate_native` | `true` | 控制适配器的引擎原生记忆隔离。Codex 据此关闭原生记忆生成和读取。banzi 的项目记忆与审批单独管理。 |
 | `[memory.blocks.<块名>].description` | `""` | 自定义块的简介，例如 `"已确认的发布约定"`。块名仅用小写英文字母、数字、`-`、`_`，`global` 为保留名。 |
 | `[memory.blocks.<块名>].source` | `"directory"` | `"git"` 使用独立仓库，必须同时指定 `url`、`branch`，不能指定 `path`。同一仓库的不同分支分别命名 |
-| `access` | `"read_only"` | Git 块可设 `"propose"` 允许提议与用户维护。凭据由宿主 Git 管理 |
-| `curator` | 项目组首位记忆管理员 | 指定 `role = "memory_curator"` 的项目组成员 ID。共享挂载时各组须有同名管理员 |
-| `authority` | 未设置 | 由用户维护的块外权威快照目录，使用绝对路径。格式见[快照字段](../memory/design.md#authority) |
-| `review_hours`、`sync_fields` | 关闭、`[]` | 可写 Git 块按正整数小时复核，显式列出 `status`、`fix_version` 中允许自动同步的字段。自动同步需要 `authority`，不会推送 |
+| `[memory.blocks.<块名>].url` | Git 来源必填 | 不含凭据的仓库地址或绝对路径。凭据由宿主 Git 管理 |
+| `[memory.blocks.<块名>].branch` | Git 来源必填 | Git 分支名，例如 `"release/2.x"`。与 `url` 一起确定来源 |
+| `[memory.blocks.<块名>].access` | `"read_only"` | Git 块可设 `"propose"` 允许提议与用户维护。目录块只读 |
+| `[memory.blocks.<块名>].curator` | 终态任务提炼时取本组首位记忆管理员 | v37 指定 `role = "memory_curator"` 的成员 ID。仅显式指定时，所有挂载组都须有该 ID 的管理员。通过快照的 `review_task` 派卡须显式指定 |
+| `[memory.blocks.<块名>].authority` | 未设置 | 由用户维护的块外权威快照目录，使用绝对路径。格式见[快照字段](../memory/design.md#authority) |
+| `[memory.blocks.<块名>].review_hours` | 关闭 | v37 可写 Git 块的定期复核间隔，单位为小时，须为正整数 |
+| `[memory.blocks.<块名>].sync_fields` | `[]` | v37 可写 Git 块允许自动同步的字段，可选 `status`、`fix_version`。自动同步需要 `authority`，不会推送 |
 | `[memory.blocks.<块名>].path` | `<数据目录>/memory/blocks/<块名>` | Markdown 目录，也可指定绝对路径、`~/` 或相对全局配置目录的路径。 |
 | `[memory.blocks.<块名>].inject` | 省略，仅列简介 | `"index"` 注入该块的 `_index.md` 内容。`"search_only"` 仅显示简介，正文按需检索。实现只对字面值 `index` 开启索引注入。 |
 
@@ -245,7 +248,7 @@ banzi sessions set-thinking s_1 high
 | `[memory_curator].agent` | 配置该位置时必填 | 引用全局 `[agents.<名称>]`，例如 `agent = "librarian"`。管理员不列入普通成员及派卡名单 |
 | `[memory_curator].memory_blocks` | 继承本组挂载 | 只能收窄[有效范围](../memory/design.md#storage)，例如 `memory_blocks = ["team:demo", "research"]`。空数组禁用查阅 |
 
-权威快照只用于[用户手动发起的 Dreaming](../memory/design.md#dreaming)，停用 `review_hours`、`sync_fields` 写回和 `review_task` 排卡。本地归档与远端推送分开确认。部署时另核对[本组私有数据备份范围](deployment.md#memory-backup)。
+按 [D5](../memory/design.md#decisions)，`authority` 只供用户手动发起的 [Dreaming](../memory/design.md#dreaming)查阅。新版取消 `review_hours` 定期复核、`sync_fields` 自动写回和 `review_task` 自动排卡。本地归档与远端推送分开确认。部署时另核对[本组私有数据备份范围](deployment.md#memory-backup)。
 
 ## 项目组配置
 

@@ -144,9 +144,9 @@
 
 | `type` | 产生方 | 字段 | 说明 |
 |---|---|---|---|
-| `attention_ref` | daemon | `attention_id`: string、`kind`: AttentionKind、`summary`: string、`status`: `pending` \| `resolved`、`resolution?`: `{ "by": string, "at": string, "choice": string }` | 在会话流中定位待处理项及其处理结果；详细载荷由 `attention/list` 提供 |
+| `attention_ref` | daemon | `attention_id`: string、`kind`: CardKind、`summary`: string、`status`: `pending` \| `resolved`、`resolution?`: `{ "by": string, "at": string, "choice": string }` | 在会话流中定位待处理项及其处理结果，详细载荷由 `attention/list` 提供 |
 
-- `AttentionKind`：`permission` \| `question` \| `merge_proposal` \| `delegation_dispatch` \| `access_request` \| `memory_proposal` \| `task_waiting` \| `assignment_ended` \| `breaker_opened`
+- v37 的 `CardKind` 包含 `permission`、`question`、`merge_proposal`、`delegation_dispatch`、`access_request`、`memory_proposal`、`task_waiting`、`assignment_ended`、`breaker_opened`，以及历史 `plan_approval`、`plan_modified`。它由[待处理项的 `AttentionKind` 映射](../../src/router/attention.rs)而来。仅有关联会话的待办生成 `attention_ref`，审核中断后重建的 `memory_proposal` 可能没有会话。
 
 ### 3.5 任务看板与投递事件
 
@@ -204,29 +204,42 @@ SQLite `snapshot_entries` 按 `(session, seq)` 存储合并后的完整信封 JS
 
 ### 7.1 记忆参考
 
-按 [Memory 正式设计](../memory/design.md#events)，由 daemon 根据实际匹配、投递与工具返回生成 `memory_reference`。事件经 `sessions/event` 提供给界面，按同一语义写入脱敏对话档案。适配器不发送此事件。用户输入保留确认发送的原文，未发送的管理员受限引用只留在用户编辑区。动态参考区与原文分开，工具展示事件不能代替实际访问记录。
+按 [Memory 正式设计](../memory/design.md#events)，由 daemon 根据实际匹配、投递与工具返回生成 `memory_reference`。信封 `source=system`，引用来源另记在 `event.origins`。该事件经 `sessions/event` 发送，按同一语义写入脱敏对话档案。适配器不发送此事件。用户输入保留确认发送的原文，未发送的管理员受限引用只留在用户编辑区。动态参考区与原文分开，工具展示事件不能代替实际访问记录。
 
 以下为目标 NDJSON 示例。线上信封使用 `session`，档案使用 `session_id`。版本值仅作示意。
 
 ```jsonl
-{"session_id":"s_89","seq":42,"ts":"2026-12-24T02:30:00.000Z","source":"system","turn_id":"t_19","event":{"type":"memory_reference","kind":"entry","block":"research","key":"bluetooth/reconnect.md","version":"b2a9f1","origins":["user_message","auto_match"],"action":"injected","coverage":"excerpt","start_char":0,"chars":1600,"deduplicated":1}}
+{"session_id":"s_89","seq":42,"ts":"2026-12-24T02:30:00.000Z","source":"system","turn_id":"t_19","event":{"type":"memory_reference","delivery_id":"dl_19","kind":"entry","block":"research","key":"bluetooth/reconnect.md","entry_version":"b2a9f1b8d7a6cdef0123456789abcdef0123456789abcdef0123456789abcdef","origins":["user_message","auto_match"],"action":"injected","coverage":"excerpt","start_char":0,"chars":1600,"deduplicated":1}}
 ```
 
 | 字段 | 记录规则 |
 |---|---|
-| 信封与调用归属 | 保留实际存在的 `turn_id`、`assignment`。轮次尚未产生时关联本次投递的本地消息标识。工具访问附 `call_id`。管理员对话无任务分派 |
-| `kind`、`block`、`key` | 整块 `block` 省略键，目录 `directory` 保留尾斜杠，条目 `entry` 使用规范键。未授权时不补充受限信息 |
-| `version`、`commit` | 记录当时条目版本和可选来源提交，未知值省略。不得用整个仓库的提交号代替条目版本 |
-| `origins`、`deduplicated` | 保留所有实际来源和同轮合并次数。一次正文可同时来自用户、系统提示词、规则、模板、任务、分派与自动匹配。工具、关联和 Dreaming 的来源按实际操作记录 |
-| `action` | `matched` 仅列为候选。`injected` 表示参考区已随本次投递交给适配器，排队不计。`read` 表示工具确实返回内容，搜索清单仍按候选记录。`unavailable` 表示不可用，附可安全展示的原因。不可见与不存在统一处理 |
+| 信封与调用归属 | 保留实际存在的 `turn_id`、`assignment`。与投递相关时在载荷中附 `delivery_id`，轮次尚未产生时用它关联投递账本。工具访问附 `call_id`。管理员对话无任务分派 |
+| `kind`、`block`、`key` | 整块 `block` 省略键，目录 `directory` 保留尾斜杠，条目 `entry` 使用规范键。无权时省略受限标识、版本及路径 |
+| `entry_version`、`commit` | 已知时记录[完整条目版本](../memory/design.md#recall)和可选来源提交。摘录保留所属全文版本。仓库提交号不能代替条目版本 |
+| `origins`、`deduplicated` | `origins` 按首次出现顺序列出非空、无重复的来源枚举。`deduplicated` 为同轮实际省去的重复份数，未合并时为 0。同一来源可重复命中，不能按数组长度反推份数 |
+| `action`、`reason?` | `matched` 仅列为候选。`injected` 表示参考区已随本次投递交给适配器，排队不计。`read` 表示工具确实返回内容，搜索清单仍按候选记录。`unavailable` 表示不可用，附可安全展示的原因。不可见与不存在统一处理。授权范围内显式命中已废弃条目可说明已废弃，不注入旧正文 |
 | `coverage`、`start_char`、`chars` | 按实际覆盖记录 `none`、`summary`、`excerpt` 或 `full`。摘录记录 Unicode 字符偏移与长度，不把分散片段、目录导航或标题计为全文 |
 
-同一轮实际投递按 `(block, canonical_key, entry_version)` 合并重复引用，合并次数附在保留的事件上。不同版本、跨轮再次指定和工具逐次读取分别记录。界面可折叠展示，重连按 `(session, seq)` 去重。投递失败、取消和结果未知沿用投递账本。事件不推断模型是否采纳，不设置 `used`，不附加引用正文、私有草稿、绝对路径或凭据。
+`origins` 使用以下固定值。
+
+| 来源 | 枚举 |
+|---|---|
+| 用户输入与工作台选择 | `user_message`、`user_selection` |
+| 系统提示词、项目规则、模板、任务、分派、委派 | `system_prompt`、`project_rule`、`template`、`task`、`assignment`、`delegation` |
+| 置顶、索引、自动匹配 | `pinned`、`index`、`auto_match` |
+| 主动工具、沿关联查阅、手动 Dreaming | `tool`、`link`、`dreaming`。可核实的来源可并列，例如管理员在 Dreaming 中读取条目记 `["dreaming","tool"]` |
+
+同一轮实际投递按 `(block, canonical_key, entry_version)` 合并重复引用，合并次数附在保留的事件上。只合并真实覆盖的片段。不同版本、跨轮再次指定和工具逐次读取分别记录。界面可折叠展示，重连按 `(session, seq)` 去重。投递失败、取消和结果未知沿用投递账本，不能据此补记 `injected`。事件不推断模型是否采纳，不设置 `used`，不附加引用正文、私有草稿、绝对路径或凭据。
 
 ### 7.2 对话档案与草稿工具
 
-任务成员、普通直接对话和本组管理员的存储路径、关闭与失败处理由[工作区会话档案](../architecture/workspace-and-records.md#conversation-archives)统一定义。任务来源的草稿只按原任务和 `cycle` 记录必要的审阅事件，不把管理员对话回填任务。
+任务会话、普通直接对话和本组管理员的存储路径、关闭与失败处理由[工作区会话档案](../architecture/workspace-and-records.md#conversation-archives)统一定义。`memory_reference` 属于接收会话，经 Router 顺序写入。无任务的会话独立按 `(session_id, seq)` 核对，不借任务外键或任务档案补写。管理员可重订当前实例，结束后仅保留脱敏 NDJSON，不提供历史、恢复或重放。
 
-三类档案均执行[写盘前脱敏](#archive-redaction)。检查用户消息、展开参考区、工具参数与结果，逐条核对 `(session_id, seq)`、轮次边界及跨片段遮盖。业务事件只保留必要的来源、草稿 ID、操作与状态，私有依据、原始差异和管理员对话不得复制到普通任务事件、共享 Git 或诊断文件。
+三类档案均执行[写盘前脱敏](#archive-redaction)。检查用户消息、展开参考区、工具参数与结果，逐条核对轮次边界及跨片段遮盖。记忆编辑或归档时允许保留用户确认的正文，不影响对话档案的脱敏要求。不得修改原稿、依据或正式内容来替代档案脱敏。
 
-**草稿工具优先于通用工具归档规则。** 向任务档案、普通直接对话档案或诊断日志写入 `memory_propose`、`memory_draft_*` 调用时，只保留事件定位、工具名、`call_id`、范围内可见的草稿 ID 与状态。调用参数、结果、错误及增量中的正文、依据、原文、基线和差异均省略，不能只按密钥特征过滤。按 `(session_id, call_id)` 覆盖整次调用，保留事件顺序，不用原始帧或独立日志补回省略内容。无法可靠识别或分离的原始片段不落入诊断文件。
+**草稿工具优先于通用工具归档规则。** 任务、普通直接对话、管理员三类档案与诊断日志中的 `memory_propose`、`memory_draft_*` 调用只保留事件定位、工具名、`call_id`、范围内可见的草稿 ID 与状态。按 `(session_id, call_id)` 覆盖整次调用，省略参数、结果、错误和增量中的正文、依据、原文、基线与差异。保留事件顺序，不能只按密钥特征过滤，也不能用原始帧或独立日志补回省略内容。无法可靠识别或分离的片段不落入诊断文件。
+
+**业务事件由 Orchestrator 写入。** 任务运行时，成员投稿记录在本次任务与 `cycle`。终态后，只有用户审阅原任务草稿时才补写相关记忆业务事件，即使任务已重开也归原 `cycle`。任务仅记录必要的来源定位、草稿 ID、修订号、操作与结果。管理员讨论、查阅、Dreaming 或另拟候选均不回填任务。`memory_reference` 不进入 `task.json.memory_events`。
+
+已采纳原稿、私有依据、基线及审阅记录按[本组留存规则](../memory/design.md#draft-lifecycle)保存，不复制到任务、共享 Git 或诊断文件。新流程不创建、恢复或应答 `memory_proposal` 待办，不把收件箱记录转成 `attention_ref`。

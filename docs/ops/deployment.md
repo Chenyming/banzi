@@ -53,8 +53,8 @@ launchctl bootout gui/$(id -u) ~/Library/LaunchAgents/dev.banzi.plist
 |---|---|
 | 正式知识及运行状态 | `state.sqlite`、全局 `memory/`、各组受管仓库的 Git 数据及 `meta/memory/`、独立 Git 记忆源 `memory-sources/`。保留分支绑定、对象、工作树、未推送提交和未完成的本地写入记录 |
 | 当前 v37 | 另查 `memory/_inbox/` 和 `memory-decisions/`。草稿由 Git 忽略，仅备份 Git 提交会漏掉它们。任务整理会话随任务成员档案保存 |
-| [Memory 正式设计](../memory/design.md#storage)实施后 | 每组新增 `teams/<组>/memory/inbox/` 和 `teams/<组>/memory/conversations/<会话>.ndjson`，连同本组私有审阅依据、回执单独核对。普通直接对话另存于 `sessions/<会话>/conversation.ndjson`。以上内容不随正式知识推送 |
+| [Memory 正式设计](../memory/design.md#storage)实施后 | 单独备份每组 `teams/<组>/memory/` 下的 `inbox/`、`archived/`、`decisions/` 和 `conversations/`。核对已采纳原稿、依据、基线与正式版本的映射，确认丢弃只留操作记录。普通直接对话另存于 `sessions/<会话>/conversation.ndjson`。以上内容不随正式知识推送 |
 
-**新版管理员对话不会恢复。** 重启前将要保留的结果存为草稿。写档中断时保留现场，按[记忆诊断](diagnostics.md#memory)核对数据。
+**新版管理员对话不会恢复。** 重启前将要保留的结果存为草稿。Dreaming 不保存独立批次或进度，已入箱草稿继续保留，需要继续时由用户重新选择范围发起。写档中断时保留现场，按[记忆诊断](diagnostics.md#memory)核对数据。
 
 部署前的检查命令及 CI 入口见[工作区验收](workspace-acceptance.md)。

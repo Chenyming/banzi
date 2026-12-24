@@ -177,7 +177,7 @@ daemon 重启后所有未结束任务进入 `waiting_for_me` 并置 `recovery_pe
 
 `source` 是任务根相对路径，例如 `shared/report.md`。`target` 相对于 `main/public/`，例如 `reports/report.md`。目标必须包含文件名，不接受绝对路径、开头的 `./`、父目录分量或以 `/`、`/.` 结尾的路径。预览、确认与发布记录统一折叠重复的 `/` 和内部的 `.` 分量。`reports//./report.md` 与 `reports/report.md` 视为同一目标，核对旧发布记录时也适用。
 
-预览中的 `previous_sha256` 在新建时为空，可读文本最多返回 64 KiB。发布时再次核对源、目标、公共仓库与确认值，再写入该文件。公共区的 Git 提交由用户另行处理。终态发布、整理与复核仍会更新任务档案。发布中断后使用 `tasks/check_archive` 核对公共文件。与确认过的摘要一致时只补记发布事件，仍为原版本时解除未生效操作，其他内容保留并报告冲突。核对不会写入公共区。
+预览中的 `previous_sha256` 在新建时为空，可读文本最多返回 64 KiB。发布时再次核对源、目标、公共仓库与确认值，再写入该文件。公共区的 Git 提交由用户另行处理。v37 终态发布、任务整理与复核仍会更新任务档案。发布中断后使用 `tasks/check_archive` 核对公共文件。与确认过的摘要一致时只补记发布事件，仍为原版本时解除未生效操作，其他内容保留并报告冲突。核对不会写入公共区。
 
 `tasks/archive` 与 `tasks/export` 在任务目录旁生成 `<任务>-c<工作序号>-<archive 或 export>-<UTC 时间>.tar.gz`。每次操作独立留存，保留工作区和既有副本，打包时再次比对系统记录清单。导出前另做敏感信息检查。两者都跳过 Git 管理数据并拒绝链接和特殊文件，不包含共享 Git 对象库、调度数据库或外部代码。
 
@@ -203,7 +203,7 @@ daemon 重启后所有未结束任务进入 `waiting_for_me` 并置 `recovery_pe
 - `TaskTree.requirements[]` 含 `cycle,text,done_criteria,created_at`。`completion_history[]` 按工作序号包含 `cycle,started_at,ended_at,summary,event_seq,deliverables`。已有任务缺失的字段可能为 null。
 - `task` 指向本地已有任务。`expected_cycle` 取用户确认时已完成的 `TaskInfo.cycle`（初始为 1），区别于会话轮次和看板版本。`reason` 仅供记录，不投递给 Agent。
 - **确认前预览。** `tasks/get` 为 `done` 任务返回 `reopen_preview:{uncertain,blocked,cards,tools}`，`blocked` 为阻塞原因或 null，`cards` 和 `tools[工具名]` 为 `{used,limit,remaining}`，包括历史待核查投递数量、卡片和按工具名列出的已用数、当前上限与剩余数。计数由服务端按任务全量统计，客户端不从当前页卡片或会话估算。余量为零或已关闭会话有 `uncertain` 记录均不阻止重开。预览不预留额度。
-- 服务端以 SQLite 为准，排除记忆整理、归档或工作区变更等在途操作，按 `state = done` 且 `cycle = expected_cycle` 条件更新。成功后同一任务进入 `running`，`cycle` 加一，保留原驱动和暂停状态，不自动唤醒。拒绝重复或过期请求。客户端遇到冲突或响应丢失时重新查询任务，不能自动改用新轮次重试。
+- v37 服务端以 SQLite 为准，排除任务整理卡、归档或工作区变更等在途操作，按 `state = done` 且 `cycle = expected_cycle` 条件更新。成功后同一任务进入 `running`，`cycle` 加一，保留原驱动和暂停状态，不自动唤醒。拒绝重复或过期请求。客户端遇到冲突或响应丢失时重新查询任务，不能自动改用新轮次重试。
 - 原工作区就地保留，包括未提交改动和未跟踪文件。工作区缺失时报告原因。重开保留旧卡和历史，不启动模型、不重派或重发、不提交 Git。
 - **历史投递。** `tasks/review_delivery` 可在重开前后对原 `delivery_id` 核查。原会话已关闭或所属 `cycle` 已结束时，`delivered` 记为 `acknowledged`，`undelivered` 记为 `fenced`，两者均保持 `retry_allowed = false`。服务端对旧投递的 `retry` 返回状态错误，禁止改投。详见[历史投递核查](../architecture/task-reopen.md#历史投递只核查不重发)。
 - **限额调整。** 重开后允许用户通过 `tasks/settings` 更新 `max_cards`。工具次数上限来自项目组 `[[tools]].max_calls_per_task`，调整后显式重载配置。两者都不重置已用数，不自动重试被拒操作。详见[限额与调整入口](../architecture/task-reopen.md#达到限额时如何继续)。
@@ -234,7 +234,7 @@ daemon 重启后所有未结束任务进入 `waiting_for_me` 并置 `recovery_pe
 | permission | action、tool_name、input、tool_call_id、可选 proposed_diff | allow / deny；计入全局、项目组与任务「权限审批」并在关联会话内联展示 |
 | question | question 或成员问题上下文，结构化备选项见 options | 使用 option 提交一个 id，或用 text 自由回答；在发问会话或任务内展示（不混入权限审批计数） |
 | merge_confirm | members、assignments（追溯） | merge / reject；在任务「改动」页处理 |
-| memory_proposal | 提议 id 和内容 | accept / reject；在记忆工作台「草稿收件箱」审阅 |
+| memory_proposal | 提议 id 和内容 | v37 审核中断后可能出现，`attention/answer` 接受 `accept` 或 `reject`。目标设计[停用这条审批路径](#项目组草稿与发布) |
 | task_waiting | 失败原因、unknown_effects 等 | 按 options 恢复或取消；在任务异常提示与「任务操作」处理 |
 | delegation | request、assignment、envelope | 通过 `tasks/assign` 传 `request_id` 派发，或通过 `tasks/cancel_tool` 传 `request` 取消；在「任务看板」处理 |
 | breaker_opened | target、reason | reset；在项目组或任务熔断异常提示处手动重置 |
@@ -310,8 +310,8 @@ restart 令 daemon 退出,由服务管理器重启;drain 会拒绝新轮次,等�
 用户客户端的 `workspace/browse` 与 `files/read` 共用以下服务端规则。
 
 - **允许根**　仅开放项目公共资料 `main/public/`、对应的 `tasks/<任务>/`、直接对话的 `direct-workspaces/session-<随机>/` 及已登记外部 `roots`。直接对话从独立空目录开始，不创建 Git 仓库或工作树。只开放对应工作目录，不将 `main/`、`tasks/` 或 `direct-workspaces/` 父目录整体授权。
-- **排除优先**　所有根一律排除 `.git` 文件、目录、Git 管理区和对象库，以及 banzi 的 `meta/`、`runtime/`、`cache/` 等私有区域。对请求路径、列表项和解析后的实际目标都执行检查。任意路径分量为 `.git` 时拒绝，包含任务工作树的指针文件和 `main/.git/` 中的资料分支对象。别名、符号链接或重叠的外部父根不得扩大范围。即使外部根包含 `main/`，主工作树中也只允许访问 `public/` 下的公开资料。列举父目录时先过滤受限项，再计算可见列表和截断标志。直接请求受限文件或目录时拒绝读取或列举。
-- **任务档案**　用户可查阅对应任务的 `.banzi/`。终态后记忆整理、成果发布仍可能更新任务档案并留下未提交改动，不会自动重开任务或提交 Git。
+- **排除优先**　所有根一律排除 `.git` 文件、目录、Git 管理区和对象库，以及 banzi 的 `meta/`、`runtime/`、`cache/` 等私有区域。[Memory 目标设计](#memory-target)同样排除整个 `teams/<team>/memory/` 和管理员临时目录。对请求路径、列表项和解析后的实际目标都执行检查。任意路径分量为 `.git` 时拒绝，包含任务工作树的指针文件和 `main/.git/` 中的资料分支对象。别名、符号链接或重叠的外部父根不得扩大范围。即使外部根包含 `main/`，主工作树中也只允许访问 `public/` 下的公开资料。列举父目录时先过滤受限项，再计算可见列表和截断标志。直接请求受限文件或目录时拒绝读取或列举。
+- **任务档案**　用户可查阅对应任务的 `.banzi/`。v37 终态后任务整理卡和成果发布仍可能留下未提交的档案改动，不自动重开任务或提交 Git。目标设计中，管理员讨论和 Dreaming 不回填任务，用户审阅原任务草稿或发布成果时按[原工作轮次写档](../architecture/workspace-and-records.md#5-从创建到归档)。
 - **带队人**　专用只读工具 `workspace_list` 和 `workspace_read` 接收 `{scope,path?,offset?,limit?}`。`scope` 为 `task` 或 `public`，`path` 相对于对应目录。`workspace_list` 省略 `path` 或传入 `""`、`"."` 都表示列举该范围的根目录。目录项的 `symlink` 标记链接本身，越界链接不出现在列表中。工具按会话所属项目组和任务单独校验，只允许公共资料、当前任务的 `AGENTS.md`、`homes/` 和 `shared/`。同样排除 Git 管理数据和私有区域，并禁止读取 `.banzi/` 或其他任务。工具不能直接沿用用户客户端白名单。
 
 ## ACP 投影
@@ -350,30 +350,78 @@ banzi tasks check-archive t_1
 
 ## Memory 目标契约（尚未上线）
 
-本节定义[新设计](../memory/design.md#implementation)的接口边界。下列操作名用于开发与验收。v37 的调用参数见[现行方法表](#文件记忆管理)。
+本节是[正式设计](../memory/design.md#implementation)的开发与验收契约。同名接口以本节的变更为准。v37 客户端仍使用[现行方法表](#文件记忆管理)。上线时同步更新服务端、客户端、测试并提升 `api::PROTOCOL_VERSION`。
+
+### 调用与冲突
+
+- `memory/…` 是工作台用户 RPC。`memory_…` 是 Agent 工具，身份取自真实会话。访问正式内容时核对项目组、位置、有效挂载和来源绑定。本组用户仍可查阅失去目标授权的本组草稿，不能凭草稿读取最新正式内容或继续向原目标归档。不可见对象与不存在的对象统一返回不可用（`-32003`），不泄漏标题、命中数或路径。
+- `preview_token` 是服务端签发的预览凭据，限定项目组、操作、输入与已展示版本。确认时重验权限和内容，过期凭据不可执行。已完成的归档确认可重取回执，不能重复写入。编辑或切换目标须重新预览。冲突返回 `-32004`，`data.reason` 区分 `revision_changed`、`entry_changed`、`binding_changed`、`preview_stale`、`session_changed`、`turn_changed`、`busy` 或 `request_conflict`。仅向有权用户返回可见的新版本和差异。
+- 缺少必填项或操作组合无效用 `-32602`，无操作权限用 `-32005`，超限用 `-32006`。批量确认的独立结果逐项给出，不能因部分成功重放整批。
 
 ### 查阅、引用与提议
 
-| 入口 | 目标行为 |
+服务端统一解析用户输入、系统提示词、项目规则、模板、任务、分派和委派中的 [`@memory:` 引用](../memory/design.md#reference)，与 `memory.refs`、`memory_refs` 和工作台选择合并。实际投递时按接收位置重新校验，参考区与确认发送的原文分开。历史、工具输出和记忆正文不触发再次注入。
+
+| 方法 | 目标参数与返回 |
 |---|---|
-| 用户输入、系统提示词、项目规则、模板、任务、分派与委派 | 服务端统一解析 [`@memory:` 文字引用](../memory/design.md#reference)，与 `memory.refs`、`memory_refs` 及工作台选项合并。保留确认发送的原文，按实际接收位置和本轮投递时的挂载、绑定、版本生成独立参考区。既有正文、输出和历史不触发再次展开 |
-| `memory/blocks`、`memory/describe` | 显示有效范围、来源、可读和可提议能力及 `MEMORY.md` 说明状态。登记目录或 Git 来源与项目组挂载分开。块内对象映射由用户在块外按声明版本启用，声明变化后重新确认 |
-| `memory/browse`、`memory/search`、`memory/read`、`memory/history` | 区分整块、目录和条目。支持目录前缀、标签、分页、当时版本、实际返回范围及两端都可见的关联。显式浏览单页至多 50 条。不可见和不存在统一提示不可用，隐藏来源不参与计数 |
-| `memory_list`、`memory_describe`、`memory_search`、`memory_read` | 带队人、普通成员、普通直接对话和管理员均按当前位置查阅。显式引用总数可超过 5 条，分批展开，告知未展开数量。主动批量读取每次 1–5 项，合计最多 256 KiB。每次真实查阅进入[记忆参考事件](event-model.md#memory-reference) |
-| `memory_propose` | 普通 Agent 只在用户明确要求的本次对话或本轮授权分派中提交完整候选，管理员按用户发起的整理操作提交。带队人无此工具。服务端绑定真实用户消息或已确认的任务交付要求，核对目标和完整读取基线。语义由当前 Agent 理解，消息 ID 只证明来源。普通 Agent 仅取得本次回执。草稿工具的私有载荷按[档案规则](event-model.md#memory-reference)省略 |
-| `memory_draft_list`、`memory_draft_read`、`memory_draft_diff` | 仅本组管理员可用。按获准范围查看摘要、基线、正文和差异，可按任务及 `cycle` 筛选。允许提议合并和拆分，保留原稿和派生关系。无审批、丢弃、推送或改配置能力 |
+| `memory/blocks`、`memory/describe` | 沿用项目组与位置筛选。返回有效范围、来源、可读和可提议能力。`describe` 另给 `rules`、`match_version`、`match_enabled` 及声明错误。缺少 `MEMORY.md` 时标记待补充，不代写只读来源 |
+| `memory/configure` | `{team,block,revision,match_version}` 以全局配置修订号确认[对象映射](../memory/design.md#recall)，返回 `{revision,match_version,match_enabled}`。`match_version=null` 停用。确认绑定该块来源与声明版本，任一变化即失效，无效映射不影响普通查阅。保留独立的 `authority` 设置，停用块级 `curator`、`review_hours` 和 `sync_fields` |
+| `memory/browse`、`memory/search` | 沿用用户筛选，增加 `prefix?,cursor?,limit?,banzi_archived?`，返回 `{items,next_cursor}`。单页至多 50 项，整块与目录按范围列举。过滤后再分页计数，标明实际条目版本与双方可见的关联。默认排除废弃项，用户可显式筛选 |
+| `memory/read`、`memory/history` | 用户按 `{team,block,key,commit?}` 读取当前或指定提交中的版本，保留位置筛选。返回 `entry_version,commit,content,banzi_archived` 等。显式引用标明已废弃，不自动注入旧正文。单篇超过 256 KiB 时按键读取返回 `-32006` 和 `data.reason=too_large`，目录可提示超限，需在来源拆分，不签发读取凭据 |
+| `memory_list`、`memory_describe`、`memory_search`、`memory_read` | 带队人、普通成员、普通直接对话及管理员按各自范围查阅。显式引用可超过 5 条，按预算展开并报告剩余数量。主动批量读每次 1–5 项，合计至多 256 KiB。单篇超限标 `too_large`，合计超限提示分批。实际访问按[参考事件](event-model.md#memory-reference)记录 |
+| `memory_propose` | 按下文候选格式提交，返回 `{proposal_id,revision,status}`。普通 Agent 仅在用户明确要求的当前对话或获授权分派中提交，只获本次回执。管理员仅按用户发起的整理操作提交。带队人无此工具。服务端绑定真实用户消息或确认过的交付要求，核验完整读取基线。消息 ID 只证明来源，语义由当前 Agent 理解 |
+| `memory_draft_list`、`memory_draft_read`、`memory_draft_diff` | 仅本组管理员可查本次授权范围内的待审稿。列表可按 `task,cycle` 筛选，按 `proposal_id` 取正文、依据、基线或差异。可提议合并、拆分，保留源稿和派生关系。不能查已采纳原稿、批准、丢弃、推送或改配置 |
 
 ### 项目组草稿与发布
 
-- 工作台的 `memory/inbox_list`、`memory/inbox_read`、保存、预览、`memory/inbox_archive` 和 `memory/inbox_discard` 都绑定当前项目组，单稿按 `(team, proposal_id)` 定位。草稿正文上限 64 KiB。允许同组同一会话选取 1–20 条可见消息作私有依据。收件箱独立于引擎权限待办，停用 v37 全局 `memory/proposals`、仅凭 ID 的 `memory/decide` 和绕过预览的审批路径。
-- 用户直接维护和审核草稿共用[归档预览与确认](../memory/design.md#archive)。确认仅覆盖所选目标、操作、绑定、共享范围、各草稿修订、基线及已预览内容。变化后重新预览。相关联的变更一并处理，独立项逐项返回成功、冲突或未执行，失败项保留。公开正文、字段、索引、路径和提交说明均须可核对，私有来源和原始依据留在本组。
-- 本地归档和 `memory/push` 分开确认。已挂载组可见本机正式版本。推送前核对待推提交与远端引用，失败保留本地提交。通用文件接口、工作区工具和外部目录别名均不得访问 `teams/<team>/memory/`。
+**候选与基线。** `candidate` 含 `block,operation,content,evidence,scope?,tags?,uncertainties?`，正文上限 64 KiB。更新时省略 `tags` 保留原值，`[]` 清空，显式列表替换。`create`、`revise`、`deprecate`、`restore` 使用 `key`，`rename` 使用同块的 `from_key,to_key`。新建和改名的目标键必须空闲。操作已有条目时携带源条目的 `entry_version`。废弃写入 `banzi_archived: true`，保留原键。只有显式 `restore` 能恢复并附带修订。单纯切换状态时可省略正文，沿用原文。手选依据可附 `session,messages`，限本组同一会话的 1–20 条可见消息。
+
+| 用户方法 | params | result 与约束 |
+|---|---|---|
+| `memory/inbox_list` | `{team,status?,task?,cycle?,member?,block?,key?,entry_version?,cursor?,limit?}` | `{items,next_cursor}`，默认 `pending`。列表只返回摘要与来源定位。按 `block,key,entry_version` 反查正式版本时，只列本组已采纳来源的 `proposal_id,revision`，含部分采纳，不限当前草稿状态 |
+| `memory/inbox_read` | `{team,proposal_id,accepted_revision?}` | `pending` 返回候选、依据、`revision`、`previous`、`entry_version` 和来源。`closed` 或指定采纳修订时，仅向本组用户返回已采纳原稿、依据、基线、审阅记录与正式版本。`discarded` 仅返回操作记录 |
+| `memory/inbox_save` | `{team,candidate,proposal_id?,expected_revision?,sources?}` | `{proposal_id,revision,status}`。首次保存创建待审稿。编辑须同时给出 ID 和预期修订号，生成新修订，保持目标和基线。派生候选的 `sources` 逐稿核对 `proposal_id,expected_revision` |
+| `memory/inbox_diff` | `{team,proposal_id,expected_revision}` | 返回 `{previous,latest,draft,entry_version,merged,conflicts}`。`entry_version` 属于最新正式条目。系统用原基线、最新正文和草稿生成文本三方合并候选。缺少共同基线时不合并。查看或编辑不推进基线 |
+| `memory/refresh_baseline` | `{team,proposal_id,expected_revision,entry_version,content,target?,operation?}` | 用户确认已解决的合并或手改结果，重验目标、最新版本和草稿修订号，返回 `{proposal_id,revision,entry_version}`。以最新正文为新基线，生成新修订，仍待审。归档须另行预览 |
+| `memory/inbox_preview` | `{team,items}` | 每项为 `{proposal_id,expected_revision}` 或用户直接维护的 `{candidate}`。返回 `{items,preview_token?}`，含选中目标、基线、变更组、完整 Diff、共享范围、待发布文件和提交说明。冲突项列明原因，不签发可覆盖冲突的凭据 |
+| `memory/inbox_archive` | `{team,preview_token}` | 按已选集合确认[本地归档](../memory/design.md#archive)。返回 `{items:[{proposal_id?,revision?,result,archived,commit,push_state,reason?}]}`。`result` 区分 `applied`、`conflict`、`failed`、`skipped`。同组依赖变更一起处理，失败保留待审稿 |
+| `memory/inbox_discard` | `{team,proposal_id,expected_revision,remaining_only?}` | 未采纳的待审稿明确丢弃后返回 `{proposal_id,status:"discarded"}`，清除正文、依据、基线与副本，仅留操作记录。部分采纳的源稿只能显式传 `remaining_only:true` 放弃余项，状态转 `closed`，保留已采纳快照 |
+
+**改投与部分采纳。** 用户在 `memory/refresh_baseline` 显式指定 `target:{block,key}` 与 `operation` 改投可写目标。新键按 `create` 传 `entry_version=null`，重验键空闲。新建遇同键时先完整读取，再明确将 `create` 转为 `revise` 并提交读回的版本，废弃键只允许恢复。保留本组来源，重算授权、基线及共享范围，旧预览失效。合并拆分逐项回执，丢弃子稿不关闭父稿。源稿未覆盖部分留待用户处理，见[草稿状态与留存](../memory/design.md#draft-lifecycle)。
+
+**发布与留存。** 预览固定来源绑定、共享组、各稿修订号、条目版本、内容与所需分支状态。已采纳原稿、依据与基线只进本组 `archived/`，审阅记录只进 `decisions/`。通用文件接口、普通 Agent、其他挂载组及共享 Git 均不能读取本组私有材料。对记忆草稿、人工编辑或归档命中敏感信息特征时至多提示，照常受理，不改写正文，无白名单或附加确认。私有引用校验与[档案脱敏](event-model.md#memory-reference)仍独立执行。
+
+目标设计停用 v37 的 `memory/write`、`memory/delete` 直写路径、全局 `memory/proposals` 和仅凭 ID 的 `memory/decide`。`memory_proposal` 退出新待办流，审核中断只在本组收件箱提示核对，禁止通过 `attention/answer` 审批或丢弃。收件箱不计入引擎权限待办。
+
+### Git 同步与推送
+
+仅对有权操作的 Git 来源开放。`archived` 表示本地归档已完成，`commit` 是本地提交 ID 或 `null`。`push_state` 取 `not_applicable`、`pending`、`pushed`、`failed`。本地归档不触发推送，远端分叉由 `sync_state` 单独表示。
+
+| 用户方法 | params | result 与约束 |
+|---|---|---|
+| `memory/fetch` | `{team,block}` | 替代 v37 的 `memory/sync`。返回 `{binding,local,remote,sync_state,error?}`，状态为 `up_to_date`、`ahead`、`behind`、`diverged` 或 `unavailable`。只在可安全快进时更新检出。分叉保留双方历史，失败保留缓存 |
+| `memory/merge_preview` | `{team,block,local,remote,resolutions?}` | 返回 `{base,local,remote,diff,conflicts,preview_token?}`。普通文本冲突按 `resolutions:[{path,content}]` 提交解决内容并重新预览。复杂冲突提示外部处理。未解决时无确认凭据 |
+| `memory/merge` | `{team,block,preview_token}` | 确认合并结果与 Merge Commit 说明，重验绑定、两端提交和完整文件集合，返回 `{commit,push_state}`。不自动 rebase 或推送 |
+| `memory/push_preview` | `{team,block}` | 返回 `{binding,commit,remote,commits,diff,preview_token}`，展示该分支全部待推提交和差异。首次推送时 `remote=null` |
+| `memory/push` | `{team,block,preview_token}` | 单独确认后重验本地提交及预期远端引用，返回 `{commit,push_state,remote,error?}`。拒绝强推。推送失败保留本地提交和归档结果，远端变化后重新核对[同步状态](../memory/blocks-and-git.md#2-独立-git-记忆源与分支隔离) |
 
 ### 管理员会话与普通任务
 
-1. 工作台按项目组取得当前 [`memory_curator` 会话](../memory/design.md#curator)。每组最多一个活动会话和实例，首次发送或整理时按需启动。发送、停止、新建、订阅校验项目组与预期会话，旧窗口不能误投。断线可重订仍在运行的会话。新建前结束旧会话并确认[脱敏归档](event-model.md#memory-reference)，不继承未发送内容。
-2. 管理员位置独立于普通 `direct`、任务成员和带队人。通用会话列表、历史、恢复、重开、投递重发与 ACP 入口不得暴露或恢复已结束的管理员对话。普通直接对话沿用原有恢复规则。未配置管理员时仍支持检索、提议、用户审阅和归档。
-3. 发送给管理员前按接收范围检查手写和界面选择的引用。单项无权时阻止发送，批量排除须由用户确认剩余文字和清单。原始未发送内容仅留在用户编辑区。投递时若又有变化，退回用户核对。
-4. [手动 Dreaming](../memory/design.md#dreaming) 通过当前管理员会话处理用户确认的条目和版本，区分读取与提议范围，报告已查、未查和发生变化的项目。[权威快照](../memory/design.md#authority)只能作为本次操作的可选依据。
-5. 任务页只将用户选择的材料交给管理员。管理员对话独立于任务看板、重开、发布与归档，草稿审阅仍可追溯到原任务和 `cycle`。新版契约移除 `memory/extract`、`action=extract`、`curation_state` 和 `curation_session`。
-6. 需要补充证据时，管理员拟定整批调查说明，用户确认后通过 `tasks/create` 创建一个普通任务。同一次确认只创建一次。派卡、分工和报告沿用普通流程，无专用核实请求或自动回送。管理员没有建任务、派卡或委派权限。
+工作台按组使用专用入口。每组至多一个活动 `memory_curator` 会话和一个运行实例。`expected_session` 必填，首次尚无活动会话时传 `null`。服务端按项目组串行核对当前会话，旧窗口不得向新会话投递。未配置管理员仍可检索、投稿和人工审阅。
+
+| 用户方法 | params | result 与约束 |
+|---|---|---|
+| `memory/curator_get` | `{team}` | `{configured,session,turn,turn_id?,request_id?,last_seq}`，无活动会话时 `session=null`。查询不启动实例，不返回过往列表 |
+| `memory/curator_preview` | `{team,expected_session,action,refs?,materials?,content?,read_blocks?,propose_blocks?,authority?}` | `action` 为 `send` 或 `dreaming`。返回 `{included,excluded,preview_token?}`，固定接收位置、可发送文字、引用、材料及读取和提议范围。Dreaming 按选择枚举整块或目录并固定条目版本，用户选 `authority:true` 才允许在本批读取已配置的[本地快照](../memory/design.md#authority)，不接收任意路径 |
+| `memory/curator_send` | `{team,expected_session,content,preview_token?}` | `content` 为用户确认的消息块。含引用或所选材料时附预览凭据。校验通过才按需启动，返回 `{session,delivery_id}`。按投递账本确认送达 |
+| `subscribe`、`unsubscribe` | `{resource:"memory_curator:<team>:<session>",cursor?}` | 仅对本组当前运行实例订阅 `sessions/event`，用会话 `seq` 续订，首次可从 0 读取本次会话。取消订阅省略游标。关闭后不可重订 |
+| `memory/dreaming` | `{team,expected_session,preview_token,request_id,content?}` | 用户确认后在当前管理员会话发起[手动 Dreaming](../memory/design.md#dreaming)，无会话时按需启动。`content` 为用户确认的补充消息块，按发送规则核对。返回 `{session,request_id,accepted:true}`，受理不代表完成 |
+| `memory/curator_stop` | `{team,expected_session,expected_turn_id?,request_id?}` | 普通轮次须传 `expected_turn_id`，Dreaming 须传该批 `request_id`。不匹配即拒绝。返回 `{session,turn}`，实际停止前仍按忙碌处理，停止后拒绝迟到投稿并保留已入箱草稿 |
+| `memory/curator_new`、`memory/curator_close` | `{team,expected_session}` | 忙时拒绝，先等待或显式停止。结束旧会话并确认[脱敏档案](event-model.md#memory-reference)完整才切换。分别返回 `{session}` 和 `{session:null}`，新会话从空上下文开始 |
+| `memory/reviews` | `{team,block,key?}` | 只读本组获准的核实记录，返回 `[{key,entry_version,checked,verified,reason?}]`。停用 v37 `memory/review` 的独立复核与自动写入路径，快照规则见[权威依据](../memory/design.md#authority) |
+
+- **范围预览。** 手写和选择的引用均按接收位置核验。预检只送引用与定位，未发送原稿留在编辑区。单项无权时阻止发送。批量排除时只将可发送文字与剩余清单交用户核对，按最终内容取得预览凭据。服务端重新解析最终消息，若有未核对引用或发送前范围变化，退回核对。`materials` 只含用户选取的摘要、报告、草稿、消息或冲突片段的定位，有任务来源时带 `task,cycle`。
+- **同组一次一批。** 幂等只在当前活动会话内有效。过期会话与令牌一律拒绝。有效令牌重发时先核对原 `request_id`，包括首次提交携带 `expected_session=null` 的情况。同参返回原受理结果，参数变化拒绝。新请求再核对当前会话，遇忙拒绝，不排队。
+- **逐项处理。** 读取、入箱与汇总时复核授权、绑定和清单版本，变化项跳过。分别报告已查、未查、已变化跳过的数量，另标证据不足或需调查项。进度只在活动会话显示。停止、关闭或中断后仅保留脱敏 NDJSON、已存草稿及独立业务记录。不单独持久化受理回执或进度，不续跑或恢复。
+- **会话边界。** 管理员不复用普通 `direct`、任务成员或带队人。通用 `sessions/*`、普通会话订阅、ACP、投递重发和恢复入口均不开放管理员历史。断线只能重订仍在运行的实例。用户结束、回收、异常退出或 daemon 重启后旧会话失效，未发送内容和上下文不转移。普通直接对话沿用原恢复规则。
+- **任务边界。** 新契约移除 `memory/extract`、`action=extract`、`curation_state`、`curation_session` 和 `review_task` 触发。管理员、待审稿与 Dreaming 不阻塞任务结束、重开、发布或归档。审阅任务来源草稿时只按原任务和 `cycle` 回填[必要业务事件](event-model.md#memory-reference)。用户确认管理员拟定的调查说明后，调用 `tasks/create` 并传同一次确认的 `idempotency_key`，重复确认只返回原普通任务。沿用普通派卡和报告流程，管理员不能建任务、派卡或委派，也不自动接收报告。

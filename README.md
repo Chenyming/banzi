@@ -222,7 +222,7 @@ banzi devices add web --url ws://127.0.0.1:8765/ws
 
 例如，`banzi --config-dir /srv/banzi/config --data-dir /srv/banzi/data --json status` 会连接使用这套目录的本机 daemon。同时运行多个 daemon 时，为每个实例分别指定数据目录、`gateway.socket` 和 `gateway.listen`。
 
-| 常用命令 | 用途 |
+| 常用命令（现行 v37） | 用途 |
 | --- | --- |
 | `banzi status --watch` | 持续查看运行中的任务和待处理项 |
 | `banzi tasks create --team demo --driver collab "任务说明"` | 选择驱动方，可用 `me`、`collab`、`superagent` |
@@ -237,8 +237,8 @@ banzi devices add web --url ws://127.0.0.1:8765/ws
 | `banzi sessions log <会话 ID>`、`banzi tasks trace t_1` | 查看会话记录或任务时间线 |
 | `banzi skills sync <项目组> [成员]` | 同步指定空闲成员的技能，省略成员时处理全组 |
 | `banzi memory blocks <项目组>`、`banzi memory search <项目组> [关键词]`、`banzi memory read <项目组> <块名> <键>` | 查看挂载、检索或按键读取 |
-| `banzi memory sync <项目组> <块名>`、`banzi memory review <项目组> <块名> [键]` | 同步 Git 分支、按来源复核 |
-| `banzi memory extract <任务 ID>`、`banzi memory list` | 从已结束的任务提炼草稿，查看待审条目 |
+| `banzi memory sync <项目组> <块名>`、`banzi memory review <项目组> <块名> [键]` | 同步 Git 分支、按来源复核。新版设计将来源复核改为手动 [Dreaming](docs/memory/design.md#dreaming) |
+| `banzi memory extract <任务 ID>`、`banzi memory list` | v37 在已结束任务的看板创建整理卡、列出待审提议。新版设计在[本组记忆工作台](docs/ui/gui-spec.md#7-记忆与任务记录)整理草稿 |
 | `banzi acp --team demo` | 将本机 daemon 作为 stdio agent 接入 ACP 编辑器 |
 | `banzi recover <任务 ID>` | 核对工作区后恢复中断的分派。确认可新建会话时加 `--allow-fresh` |
 | `banzi tasks status t_1` | 查看每张卡的概要、来源、执行方和状态。使用 `--json` 获取完整说明与请求信封 |

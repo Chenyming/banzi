@@ -21,7 +21,7 @@ banzi 通过引擎适配器接入 agent。适配器有两种写法:
 
 **设计原则:**
 
-1. **一条通道。** banzi 对 agent 的全部控制(发 prompt、取消、换模型、权限请求及回答、提问及回答)和 agent 对 banzi 工具的调用,都在这一对管道上,不经 MCP 转发(R-ENG-9)。
+1. **控制通道。** banzi 对 agent 的控制（发送 prompt、取消、换模型、权限请求与提问及其回答）全部走适配器，不经 MCP 转发（R-ENG-9）。banzi 工具默认经同一通道调用，缺少内带能力时才按第 5.9 节转接。
 2. **只定义 banzi 用得到的东西。** 一个进程一个会话;没有多会话、没有客户端提供的文件系统和终端、没有认证。
 3. **完全自研内容类型,不依赖 ACP。** 会话流的事件与 prompt 输入块统一使用 banzi 自研的[会话事件模型](../api/event-model.md),banzi 内部、客户端协议与外置适配器共用同一套结构,零外部 ACP schema 依赖。
 4. **按能力实现。** agent 程序在握手时声明能力;没有的能力不用实现,banzi 不会调用。**没有权限控制的 agent 不需要实现权限请求**,banzi 也不为它另做权限功能。
@@ -42,8 +42,8 @@ banzi 通过引擎适配器接入 agent。适配器有两种写法:
 - **双向:** 两边都会发请求,也都会收请求。请求可以并发,应答按 `id` 对应,不保证顺序。agent 程序在一轮进行中必须仍能收 `session/cancel`。
 - **进程环境**由 banzi 在启动时设好,不在协议里重复:工作目录是会话的 cwd;环境变量有 `BANZI_TEAM`、`BANZI_MEMBER`、`BANZI_PORT_BASE` 和成员配置的缓存变量。同一任务同一成员共用一个会话，不同任务独立分配运行目录和端口段。
 - **字段命名:** 协议与事件载荷统一采用 snake_case,与 banzi 协议及[会话事件模型](../api/event-model.md)一致。
-- **记录**。v37 由 banzi 保存双向原始消息，适配器无需重复写档。新版记忆工具的私有载荷按[事件与档案规则](../api/event-model.md#memory-reference)处理。
-- **banzi 一侧的等待时间:** `initialize` 10 秒;`session/start` 120 秒;取消、换模型等控制请求 30 秒;`shutdown` 之后 5 秒。`session/prompt` 没有时限，分派另有轮次上限。超时的请求按失败处理,不会结束进程。
+- **记录。** v37 由 daemon 保存双向原始消息，适配器无需重复写档。[Memory 目标设计](#memory-target)中，daemon 负责[档案脱敏和诊断过滤](../api/event-model.md#memory-reference)。适配器不另存私有载荷，不上报 `memory_reference`。
+- **banzi 一侧的等待时间。** `initialize` 10 秒，`session/start` 120 秒，取消、换模型等控制请求 30 秒，`shutdown` 之后 5 秒。`session/prompt` 没有墙钟时限，分派另有轮次上限。超时的控制请求按失败处理，不会结束进程。
 
 ## 3. 生命周期
 
@@ -182,7 +182,7 @@ banzi 主动读取任务入口，将路径和岗位约束写入 `system_prompt`�
 | `add_dirs` | 工作目录之外的附加目录，`writable` 为假表示只读要求。全权限下原生工具能否强制执行由引擎决定 |
 | `system_prompt` | 追加的系统提示词:角色说明、项目组规则。可能为 null |
 | `allow_tools`、`deny_tools` | agent 自带工具的白名单和黑名单,名字是 agent 自己的工具名,原样来自 agent 定义 |
-| `deny_actions` | 按会话位置禁用的动作。`read` 禁用文件读取、搜索和网络检索工具，`edit` 禁用文件修改，`execute` 禁用命令执行，`delegate` 禁用原生子 agent。superagent 禁用以上四种动作，适配器按收到的列表关闭对应的原生工具。 |
+| `deny_actions` | 按会话位置禁用的动作。`read` 禁用文件读取、搜索和网络检索工具，`edit` 禁用文件修改，`execute` 禁用命令执行，`delegate` 禁用原生子 agent。v37 的带队人和任务整理位置均禁用以上四种动作，适配器按收到的列表关闭对应原生工具。 |
 | `permission_mode` | agent 自己的权限模式名,原样来自 agent 定义。可能为 null |
 | `model` | 可能为 null,表示用 agent 的默认值 |
 | `thinking` | 思考深度(推理强度)。取值由 agent 自己定义,原样来自 agent 定义;可能为 null |
@@ -204,15 +204,17 @@ banzi 主动读取任务入口，将路径和岗位约束写入 `system_prompt`�
 
 #### Memory 目标设计下的会话边界（尚未上线）
 
-按[正式设计](../memory/design.md#curator)，项目组可独立配置一个 `[memory_curator]` 位置。banzi 在组装会话时核对位置，不能从有无任务 ID、工作目录或自然语言推断管理员身份。
+按[正式设计](../memory/design.md#curator)，项目组可独立配置一个 `[memory_curator]` 位置。banzi 核对位置并生成受限的 `session/start` 参数。适配器按参数执行，不从任务 ID、工作目录或自然语言推断身份。位置与投递归属留在 banzi 内部，v4 无需增加角色字段。
 
 | 位置或资料 | 对适配器的要求 |
 |---|---|
 | 普通成员、带队人、普通直接对话 | 沿用对应位置的目录、工具和恢复规则。系统提示词说明使用方式，banzi 在投递前解析 `@memory:`，按范围和预算单独附加动态参考资料。适配器按收到的 `system_prompt` 与 `session/prompt` 内容传递，不自行展开、跟随链接或读取 Block 文件 |
-| 项目组记忆管理员 | 独占空目录 `runtime/<成员>/curation/<会话 ID>/work/`，`add_dirs = []`，无外部 MCP 和技能目录，按位置禁用原生读取、编辑、执行、委派。仅提供获准的记忆和本组草稿工具，不提供任务派发、命令、工作区、审批或推送工具。不设任务整理专用的轮次上限 |
-| 管理员启动与结束 | 每次启动 `resume = null`。同组可重订仍在运行的会话。关闭、回收或异常退出后不续接、不加载旧上下文、不重放。即使引擎支持恢复也不传旧标识。仅保留[脱敏对话档案](../api/event-model.md#memory-reference)，不将引擎原始帧或原生历史当作该档案 |
+| 项目组记忆管理员 | 独占空目录 `runtime/<成员>/curation/<会话 ID>/work/`，`add_dirs = []`、`skill_dirs = []`，无外部 MCP。`deny_actions = ["read","edit","execute","delegate"]`，切换模式不能放开。仅提供获准的记忆和本组待审草稿工具，不提供任务派发、命令、工作区、审批或推送工具。不沿用 v37 整理卡的 `max_turns = 5` |
+| 管理员启动与结束 | 每次启动 `resume = null`。沿用[适配器等待时间](#2-进程与传输)，不额外设置管理员墙钟时限。同组可重订仍在运行的会话。关闭、回收或异常退出后不续接、不分叉、不加载旧上下文、不重放。即使引擎支持恢复也不传旧标识。核对[脱敏对话档案](../api/event-model.md#memory-reference)后清理临时目录、原生历史和诊断副本，残留不得复用 |
 
-记忆及草稿工具按[客户端目标契约](../api/README.md#memory-target)和本次实际工具表提供。工具调用及结果沿用内带或转接通道，控制始终走适配器。由 daemon 生成 `memory_reference`，适配器不通过 `session/update` 上报此事件。引擎未声明的能力不得假定可用。实现时若改动共享序列化类型，须同步本协议与 `banzi fake-agent`，不兼容变更须提升 `ADAPTER_PROTOCOL_VERSION`。
+记忆及草稿工具按[客户端目标契约](../api/README.md#memory-target)和本次实际工具表提供。默认走内带通道，仅在需要转接时保留 banzi 自己的 MCP 服务。缺少工具投递能力的适配器不能承担管理员位置。控制与提问始终走适配器。[原生权限请求](../architecture/sessions-and-prompts.md#41-现行权限请求处理)由 banzi 直接拒绝，不能借 `session/permission` 追加授权。引擎未声明的能力不得假定可用。
+
+`memory_reference` 由 daemon 生成，适配器不得通过 `session/update` 上报。草稿工具的起止与增量须保留同一 `call_id`，供 banzi [按整次调用省略私有载荷](../api/event-model.md#memory-reference)。实现时若改动共享序列化类型，须同步本协议与 `banzi fake-agent`，不兼容变更须提升 `ADAPTER_PROTOCOL_VERSION`。
 
 ### 5.3 `session/prompt`
 
@@ -242,7 +244,9 @@ banzi 主动读取任务入口，将路径和岗位约束写入 `system_prompt`�
      "event":{"type":"tool_call_started","call_id":"c1","name":"run_command","title":"cargo test -p config","kind":"command"}}}
 ```
 
-`event` 采用 banzi 自研的[会话事件模型](../api/event-model.md)(适配器产出边界),banzi 不改内容,补齐信封序号后存快照、推给客户端。常用的几种:`assistant_delta`、`thought_delta`、`tool_call_started`、`tool_call_updated`、`plan_updated`、`usage_updated`、`settings_changed`。用户消息、轮次边界和编排卡片由 daemon 生成。每轮以 `session/prompt` 的应答结束，通知与应答按 stdout 上的顺序投递。
+`event` 采用[会话事件模型](../api/event-model.md)中的适配器事件。v37 由 daemon 补齐信封序号、保存快照并推给客户端。常见类型有 `assistant_delta`、`thought_delta`、`tool_call_started`、`tool_call_updated`、`plan_updated`、`usage_updated`、`settings_changed`。用户消息、轮次边界和编排卡片由 daemon 生成。每轮以 `session/prompt` 的应答结束，通知与应答按 stdout 上的顺序投递。
+
+[Memory 目标设计](#memory-target)沿用这一产出边界。适配器按实际工具调用报告事件，不上报 `memory_reference`。daemon 根据实际投递和访问生成参考事件，并在写档前执行脱敏。
 
 ### 5.5 `session/permission`
 
@@ -335,7 +339,7 @@ daemon 根据应答发布一次 `settings_changed`，并在同一事务中保存
 
 ### 5.9 banzi 工具:`tools`、`session/tool_call`、`session/set_tools`
 
-banzi 按岗位提供工具。superagent 用 `status`、`list_members` 查阅看板与成员，用 `assign_card` 选人。执行成员使用 `team_info`、`report_task` 和配置授权的命令工具。仅允许投卡的成员可用 `request_delegate`。记忆整理会话只使用记忆工具。工具参数由会话的工具表提供，协议封装不随任务卡变化。
+banzi 按岗位提供工具。superagent 用 `status`、`list_members` 查阅看板与成员，用 `assign_card` 选人。执行成员使用 `team_info`、`report_task` 和配置授权的命令工具。仅允许投卡的成员可用 `request_delegate`。v37 的任务整理会话只使用记忆工具。目标管理员位置见[会话边界](#memory-target)。工具参数由会话的工具表提供，协议封装不随任务卡变化。
 
 **命令工具的目标授权规则。** `[[tools]]` 仅允许当前轮次绑定 `running` 分派且获授权的普通成员调用。无活动分派的任务内对话、任务外直接对话、带队人和记忆管理员均不得调用。会话可能跨卡复用，即使适配器仍展示工具名，banzi 也要按[调用身份和本轮分派](../architecture/sessions-and-prompts.md#27-命令工具的调用资格)重新校验。内带投递与转接采用同一规则，不依赖模型传入身份，也不新增 v4 字段。引擎原生 Shell 和文件工具仍按引擎能力及授权策略处理。
 
@@ -367,7 +371,7 @@ agent 程序把它们登记给模型(怎么命名、怎么呈现由 agent 决定
 
 整表替换,从下一次模型调用开始生效。没有这个能力时,banzi 在实例空闲时重启进程并用 `resume` 接上。
 
-**做不到内带的 agent:** `banzi_tools` 声明为 `"relay"`,banzi 会在 `mcp_servers` 里多放一个名为 `banzi` 的 stdio MCP 服务(`banzi mcp --session … --token …`),agent 按普通 MCP 服务挂上即可,此时 `tools` 为空、不使用 `session/tool_call`。声明为 `"none"` 的 agent 只能用于直接对话,不能当 superagent 或成员。优先内带,转接只是退路。
+**工具转接。** `banzi_tools` 声明为 `"relay"` 时，banzi 会在 `mcp_servers` 中加入名为 `banzi` 的 stdio MCP 服务（`banzi mcp --session … --token …`）。适配器按普通 MCP 服务挂载，此时 `tools` 为空，不使用 `session/tool_call`。声明为 `"none"` 的 agent 只能用于普通直接对话，不能当带队人、任务成员或记忆管理员。优先使用内带通道。
 
 ### 5.10 `shutdown`
 

@@ -56,7 +56,7 @@ banzi 提供两个共享同一后端逻辑（`src/config/editor.rs`）的配置�
 
 [Memory 配置示例](../memory/design.md#storage)给出四类 Block、默认清单和字段定义。配置加载时分开校验以下三类关系。
 
-1. **来源登记。** 全局 `[memory.blocks.<名>]` 登记自定义 Block。`directory` 和 `git` 是两种来源。登记不自动挂载。`MEMORY.md` 的受限键映射须由用户在块外启用对应版本，声明变化后需重新确认。[`authority` 快照](../memory/design.md#authority)只提供手动 Dreaming 的可选依据。
+1. **来源登记。** 全局 `[memory.blocks.<名>]` 登记自定义 Block。`directory` 和 `git` 是两种来源。登记不自动挂载。本地目录、本地 Git 与快照在登记和重载时统一检查[真实路径与根目录重叠](../memory/blocks-and-git.md#source-boundaries)。`MEMORY.md` 的受限键映射须由用户在块外启用对应版本，来源绑定或声明变化后需重新确认。[`authority` 快照](../memory/design.md#authority)只提供手动 Dreaming 的可选依据。
 2. **可见范围。** 项目组 `[memory].blocks` 省略时使用默认清单，显式设置替换默认值，`[]` 禁用全部记忆。位置以 `memory_blocks` 收窄。任务保留创建时的模板限制，后续设置不能越过该限制。解析引用、投递和调用工具都以接收方实际范围为准。
 3. **管理员位置。** 每组可配置一个 `[memory_curator]`，引用全局 Agent 定义。独立于普通成员与模板，禁止作为派卡对象。系统按位置禁用外部 MCP、技能和命令工具。共享同一块的各组可选不同管理员，未配置管理员仍可检索、投稿和人工归档。
 

@@ -46,7 +46,7 @@ banzi 是面向单用户的自托管多智能体协作管理系统。服务端�
 
 ### 2.4 Memory 正式设计
 
-[正式知识](memory/design.md#storage)按 Block 挂载。项目记忆保留在 `meta/memory/`，本组私有的草稿和管理员对话放在与 `meta/` 同级的 `memory/`。普通 Agent 只按用户明确要求交稿。用户可直接审阅，或请本组管理员在[记忆工作台](ui/gui-spec.md#7-记忆与任务记录)辅助整理。需要新证据时，一批问题由[一个普通任务](memory/design.md#dreaming)承接。
+[正式知识](memory/design.md#storage)按 Block 挂载。项目记忆保留在 `meta/memory/`，本组[待审草稿、已采纳原稿与审阅记录](memory/design.md#draft-lifecycle)及管理员对话放在与 `meta/` 同级的 `memory/`。普通 Agent 只按用户明确要求交稿。用户可直接审阅，或请本组管理员在[记忆工作台](ui/gui-spec.md#7-记忆与任务记录)辅助整理。需要新证据时，一批问题由[一个普通任务](memory/design.md#dreaming)承接。
 
 ---
 

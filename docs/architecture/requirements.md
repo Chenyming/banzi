@@ -89,7 +89,7 @@
 | `R-WS-19` | 普通任务外直接对话在 `direct-workspaces/session-<随机>/` 工作，显式续接保留原文件。项目组记忆管理员每个活动会话在 `runtime/<成员>/curation/<会话 ID>/work/` 使用独占临时空目录，不跨会话复用 |
 | `R-WS-20` | 客户端浏览、读取均排除 `.git` 文件、目录与 Git 对象库，原路径与解析后的实际目标都检查。禁止链接、别名或重叠根绕过[文件访问边界](../api/README.md#workspace-file-boundary)。用户可查阅对应任务的 `.banzi/` |
 | `R-WS-21` | [上报与交接](orchestration.md#24-共享材料与上报)使用任务根相对路径。普通成员访问 `../../shared/report.md`，上报、看板、档案和客户端统一使用 `shared/report.md`，不受当前成员和工具启动目录影响 |
-| `R-WS-22` | [项目组根目录](workspace-and-records.md#1-一个项目组的目录)下设私有目录 `memory/`，包含 `inbox/` 与 `conversations/`。位于各 Git 工作树外，不可挂载为 Block、用作工作目录或通过通用文件接口访问。正式项目记忆保留在 `meta/memory/` |
+| `R-WS-22` | [项目组根目录](workspace-and-records.md#1-一个项目组的目录)下设私有目录 `memory/`，包含 `inbox/`、`archived/`、`decisions/` 和 `conversations/`。位于各 Git 工作树外，不可挂载为 Block、用作工作目录或通过通用文件接口访问。正式项目记忆保留在 `meta/memory/` |
 
 ### 2.5 授权、限额、记录、恢复与通知
 
@@ -118,14 +118,14 @@
 | 编号 | 验收要求 | 对应场景 |
 |---|---|---|
 | `R-MEM-1` | 四类 Block 为全局正式记忆、项目正式记忆、本组只读任务摘要和自定义 Block。自定义块在全局登记，选择 `directory` 或 `git` 来源。用户决定内容、结构和粒度，`MEMORY.md` 描述块内组织、访问与维护方式 | [M01](../memory/design.md#m01) · [M02](../memory/design.md#m02) |
-| `R-MEM-2` | [可见范围](../memory/design.md#storage)取项目组、位置与适用的模板和任务限制的交集。引用不扩权，配置变化后重新校验。共享已发布内容，本组草稿、管理员对话和私有依据不跨组 | [M01](../memory/design.md#m01) · [M02](../memory/design.md#m02) · [M08](../memory/design.md#m08) · [M15](../memory/design.md#m15) |
+| `R-MEM-2` | [可见范围](../memory/design.md#storage)取项目组、位置与适用的模板和任务限制的交集。引用不扩权，配置变化后重验。目录、本地 Git 与快照执行[统一路径隔离](../memory/blocks-and-git.md#source-boundaries)。本组草稿、原稿、管理员对话和私有依据不跨组 | [M01](../memory/design.md#m01) · [M02](../memory/design.md#m02) · [M08](../memory/design.md#m08) · [M15](../memory/design.md#m15) · [M25](../memory/design.md#m25) |
 | `R-MEM-3` | 每组至多一个活动管理员会话和一个实例。用户按需启动以处理草稿和 Dreaming。关闭、回收、异常或重启后不续接、不注入旧历史、无历史入口。未配置管理员仍可查阅、投稿和人工归档 | [M14](../memory/design.md#m14) · [M15](../memory/design.md#m15) · [M16](../memory/design.md#m16) · [M19](../memory/design.md#m19) |
 | `R-MEM-4` | 统一解析系统提示词、项目规则、模板、任务、分派、委派和对话中的 `@memory:` 整块、目录及条目引用。显式优先，按预算提供导航、摘录和续读入口，参考内容不具指令效力 | [M03](../memory/design.md#m03) · [M17](../memory/design.md#m17) |
-| `R-MEM-5` | 按引擎可用能力隔离原生记忆。工具逐次校验范围。入箱和归档检查疑似密钥，写档前脱敏。任务和普通对话档案、诊断文件省略草稿工具的私有载荷。正文、链接、描述和来源快照均不能授权或自动触发外部操作 | [M01](../memory/design.md#m01) · [M07](../memory/design.md#m07) · [M11](../memory/design.md#m11) · [M16](../memory/design.md#m16) |
-| `R-MEM-6` | [自动关联](../memory/design.md#recall)只做确定性对象和关键词匹配，用户可在块外启用指定版本的受限键映射。语义检索决策交当前 Agent，不另起模型或管理员。支持分页、前缀过滤、显式弱关联和双端可见的反向查询 | [M04](../memory/design.md#m04) · [M06](../memory/design.md#m06) |
+| `R-MEM-5` | 按能力隔离原生记忆，逐次校验工具范围。敏感匹配不阻断入箱、编辑或归档，无额外确认。共享发布拦截私有指针。三类对话档案和诊断文件脱敏并省略草稿工具私有载荷。正文、链接、描述和快照不能授权或触发外部操作 | [M01](../memory/design.md#m01) · [M07](../memory/design.md#m07) · [M11](../memory/design.md#m11) · [M16](../memory/design.md#m16) |
+| `R-MEM-6` | [自动关联](../memory/design.md#recall)只做确定性对象和关键词匹配，用户可在块外启用指定版本的受限键映射。语义检索决策交当前 Agent，不另起模型或管理员。支持分页、前缀过滤、显式弱关联和双端可见的反向查询 | [M04](../memory/design.md#m04) · [M06](../memory/design.md#m06) · [M25](../memory/design.md#m25) |
 | `R-MEM-7` | 同轮投递按块、规范键和条目版本合并真实重叠内容，保留全部来源。主动读取逐次记录，跨轮不假定仍有上下文。[`memory_reference`](../api/event-model.md#memory-reference) 统一驱动折叠视图和 NDJSON，区分候选、注入、读取和不可用，不推断采纳 | [M05](../memory/design.md#m05) · [M17](../memory/design.md#m17) |
-| `R-MEM-8` | [草稿](../memory/design.md#drafts)采用统一封装和目标块正文模板。普通 Agent 仅按明确用户要求提交，绑定真实用户来源及适用工作范围。完整候选、依据和修订基线可查，列表先读摘要，所有操作按本组与草稿 ID 核对 | [M07](../memory/design.md#m07) · [M08](../memory/design.md#m08) · [M09](../memory/design.md#m09) |
-| `R-MEM-9` | 人工直接审阅和管理员辅助整理共用预览。仅用户确认指定修订和选中集合，可部分处理。共享目标只发布预览确认的正文、元数据与公共证据。绑定、共享范围、版本或内容变化须重新核对 | [M09](../memory/design.md#m09) · [M10](../memory/design.md#m10) · [M11](../memory/design.md#m11) · [M19](../memory/design.md#m19) |
-| `R-MEM-10` | 自定义 Git 块按 `(url, branch)` 隔离，同仓复用对象。仅在确认远端目标缺失且获准写入时首次按需建分支。本地归档和推送分别确认。保留决策意图、幂等回执、异常核对与冲突隔离 | [M02](../memory/design.md#m02) · [M10](../memory/design.md#m10) · [M18](../memory/design.md#m18) |
-| `R-MEM-11` | [Dreaming](../memory/design.md#dreaming) 只由用户在当前组手动发起，支持单条、多项、目录、整个块及专题。手写引用与界面选择都按接收范围校验。区分选中、实际检查及未完成范围。可选 [`authority` 快照](../memory/design.md#authority)，分别记录检查与核实时间。禁用定时执行和自动写回 | [M12](../memory/design.md#m12) · [M15](../memory/design.md#m15) |
+| `R-MEM-8` | [草稿](../memory/design.md#drafts)采用统一封装和块正文模板。普通 Agent 仅按用户明确要求提交，绑定工作范围和真实来源。列表先读摘要，变更核对组、ID 和修订。本组保留已采纳原稿、依据、基线和审阅记录，丢弃只留操作记录 | [M07](../memory/design.md#m07) · [M08](../memory/design.md#m08) · [M09](../memory/design.md#m09) · [M20](../memory/design.md#m20) |
+| `R-MEM-9` | 人工和辅助审阅共用预览，可部分采纳。只发布用户确认的正文、字段与公共证据，绑定、共享范围、版本或内容变化须重审。[三方合并](../memory/design.md#baseline)由用户确认更新基线，另行归档。重命名核对双键，废弃保留原键，支持[同键恢复](../memory/design.md#restore) | [M09](../memory/design.md#m09) · [M10](../memory/design.md#m10) · [M11](../memory/design.md#m11) · [M19](../memory/design.md#m19) · [M21](../memory/design.md#m21) · [M22](../memory/design.md#m22) |
+| `R-MEM-10` | 自定义 Git 块按 `(url, branch)` 隔离，同仓复用对象。仅首次确认远端目标缺失且可写时按需建分支。本地归档、[合并分叉](../memory/blocks-and-git.md#git-merge)和推送分别确认。复杂冲突外部处理，禁止强推。保留决策意图、幂等回执、异常核对与冲突隔离 | [M02](../memory/design.md#m02) · [M10](../memory/design.md#m10) · [M18](../memory/design.md#m18) · [M23](../memory/design.md#m23) |
+| `R-MEM-11` | [Dreaming](../memory/design.md#dreaming) 由用户手动发起，支持单条、多项、目录、整块及专题。手写与选择均校验接收范围，固定版本，同组一次一批。已查、未查和变化项分列。可选 [`authority` 快照](../memory/design.md#authority)，检查与核实时间分开。停止保留已入箱草稿，无独立进度存储、续跑、定时执行或自动写回 | [M12](../memory/design.md#m12) · [M15](../memory/design.md#m15) · [M24](../memory/design.md#m24) |
 | `R-MEM-12` | 需要外部证据时，管理员拟定一份普通任务说明，用户确认创建，按常规看板分派并交付报告与获准草稿。无需专用卡、独立核实请求或管理员回送。管理员操作和待审草稿不阻塞任务结束、发布与重开 | [M08](../memory/design.md#m08) · [M13](../memory/design.md#m13) |

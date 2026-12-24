@@ -92,6 +92,8 @@ banzi memory read demo jira_main PROJ-1234
 
 以下为正式设计的验收示例，v37 不支持 `[memory_curator]`。在全局定义 `librarian` 后，用[项目组位置](../ops/configuration.md#memory-target)指定本组管理员。
 
+> **[D5 来源复核](../memory/design.md#decisions)**　新版取消 `review_hours` 定期复核、`sync_fields` 自动写回和 `review_task` 自动排卡。即使配置了 `authority`，也由用户手动发起检查，快照仅作依据。
+
 ```toml
 # teams/demo.toml 节选，仅用于正式设计
 [memory_curator]
@@ -101,9 +103,9 @@ memory_blocks = ["team:demo", "jira_main", "hardware_specs"]
 
 1. **文字查阅**。在直接对话中输入「先读 @memory:jira_main/PROJ-1234，再对照 @memory:hardware_specs/model-a/ 的规格」。前者提供指定条目，后者提供目录导航。若重复命中同一版本，检查[每轮记忆参考](../ui/gui-spec.md#memory-references)内的合并来源。主动重复读取仍逐次记录。
 2. **明确要求沉淀**。用户说「把刚才的核查结果写成 @memory:jira_main/PROJ-1234 的修订草稿」。普通 Agent 提供完整候选、依据、适用版本和未决问题。系统绑定真实来源与基线。在本组收件箱核对候选内容，正式检索仍返回原版本。
-3. **按需整理**。直接在收件箱审阅，或让管理员合并、拆分和修订。单条详情的「Dreaming」按钮和列表多选进入同一个本组对话。若配置了 `authority`，按[权威快照规则](../memory/design.md#authority)核对证据。没有快照时仍可使用。
+3. **按需整理**。直接在收件箱审阅，或让管理员合并、拆分和修订。单条详情的「Dreaming」按钮和列表多选进入同一个本组对话。确认范围和版本后查看本批进度，版本变化的条目跳过。可选用[权威快照](../memory/design.md#authority)核对证据。
 4. **整批调查**。在管理员对话中提出「把这些工单放在一个普通任务里核实，需要修订的交完整草稿」。确认普通新建任务表单。待执行成员交付后，按任务和工作轮次筛选本组草稿。只读规格或证据不足的项目在报告中说明。
-5. **确认发布**。核对目标、Diff、共享组和可公开字段。用户确认本地归档后，其他已挂载组只看到获准发布的正式内容。需要同步远端时再核对分支与待推提交并确认推送。
+5. **确认发布**。核对目标、Diff、共享组和可公开字段。用户确认本地归档后，其他已挂载组只看到获准发布的正式内容。原稿、基线与审阅依据可在本组查阅。需要推送时另行核对远端分支和待推提交。
 6. **切换工作**。管理员窗口最大化再还原，所选内容不变。点击「新建会话」后以空上下文继续。草稿保留，旧对话仅留本组脱敏 NDJSON。未配置管理员时仍可查阅、生成草稿、手工归档和使用普通任务。
 
-完整边界见 [M01–M19 验收场景](../memory/design.md#tests)和[实现差异](../memory/design.md#implementation)。
+完整边界见 [记忆验收场景](../memory/design.md#tests)和[实现差异](../memory/design.md#implementation)。
