@@ -7,7 +7,7 @@ banzi 通过 **Memory Block 分治**让用户长期维护个人知识库，使�
 | **[定义与挂载 Memory Block Playbook](../playbook/memory-blocks.md)** | **手把手指南**：选型、命名约束、TOML/Web 登记、多层挂载交集、Dreaming 快照配置与验收清单 |
 | [Block 组织、Git 源与挂载](blocks-and-git.md) | Block 存储后端、独立 Git 分支源与版本窗口、组织方式、配置与创建步骤 |
 | [检索、整理、审阅与来源复核](curation-and-review.md) | `memory_*` 工具用法、原地修订与证据追溯、`memory_curator` 整理卡、人工审阅归档与 Dreaming 来源复核 |
-| [创建 MEMORY.md 的 Skill](banzi-create-memory-block/SKILL.md) | 引导 Agent 生成或完善 Block 根目录说明文件及 [Jira](banzi-create-memory-block/references/jira/MEMORY.md) / [源码调查](banzi-create-memory-block/references/research/MEMORY.md) 示例 |
+| [创建 MEMORY.md 的 Skill](../../skills/banzi-create-memory-block/SKILL.md) | 引导 Agent 生成或完善 Block 根目录说明文件及 [Jira](../../skills/banzi-create-memory-block/references/jira/MEMORY.md) / [源码调查](../../skills/banzi-create-memory-block/references/research/MEMORY.md) 示例 |
 
 ---
 

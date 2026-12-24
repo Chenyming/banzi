@@ -81,7 +81,7 @@ blocks = ["team:demo", "tasks:demo", "jira_main", "jira_v2", "global"]
 
 ### 3.2 登记本地只读目录
 
-可将宿主机本地的 Markdown 目录（或使用 [banzi-create-memory-block](banzi-create-memory-block/SKILL.md) 生成说明后的目录）作为只读块登记：
+可将宿主机本地的 Markdown 目录（或使用 [banzi-create-memory-block](../../skills/banzi-create-memory-block/SKILL.md) 生成说明后的目录）作为只读块登记：
 
 ```toml
 [memory.blocks.jira]

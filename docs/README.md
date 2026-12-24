@@ -12,7 +12,7 @@ banzi 是面向单用户的自托管多智能体协作管理系统。服务端�
 |---|---|---|
 | **[architecture/](architecture/orchestration.md)** | **系统核心机制**：[编排与任务看板](architecture/orchestration.md)、[会话与提示词注入](architecture/sessions-and-prompts.md)、[工作区与任务档案](architecture/workspace-and-records.md)、[v36 旧布局](architecture/workspace-current.md)、[配置与共享技能源](architecture/config-and-skills.md)、[核心需求索引](architecture/requirements.md) | 架构师、后端开发、AI 编程助手 |
 | **[adapter/](adapter/README.md)** | **引擎适配层**：[适配器总览](adapter/README.md)、[外置适配器协议 v4](adapter/protocol.md)、[Codex](adapter/codex.md)、[agy](adapter/agy.md)、[Pi](adapter/pi.md)、[Claude](adapter/claude.md)、[external](adapter/external.md)、[fake](adapter/fake.md) | 引擎接入、边车开发 |
-| **[memory/](memory/README.md)** | **知识与记忆系统**：[记忆总览](memory/README.md)、[Memory Block 与 Git 分支隔离](memory/blocks-and-git.md)、[提炼、审阅与来源复核](memory/curation-and-review.md)、[创建 Skill](memory/banzi-create-memory-block/SKILL.md) | 知识库维护、记忆功能开发 |
+| **[memory/](memory/README.md)** | **知识与记忆系统**：[记忆总览](memory/README.md)、[Memory Block 与 Git 分支隔离](memory/blocks-and-git.md)、[提炼、审阅与来源复核](memory/curation-and-review.md)、[创建 Skill](../skills/banzi-create-memory-block/SKILL.md) | 知识库维护、记忆功能开发 |
 | **[api/](api/README.md)** | **协议与事件模型**：[客户端协议 v37](api/README.md)、[会话事件模型](api/event-model.md)、[fake 测试脚本 v2](api/06-fake.md) | Web/App 客户端、CLI、测试开发 |
 | **[ui/](ui/README.md)** | **界面与交互**：[多端定位](ui/README.md)、[GUI 设计规范](ui/gui-spec.md)、[Web 使用与后端接入](ui/web-guide.md)、[离线交互原型](ui/prototypes/task-desk.html) | 前端开发、UI/UX、终端用户 |
 | **[ops/](ops/configuration.md)** | **配置、运维与源码**：[TOML 配置手册](ops/configuration.md)、[部署与恢复](ops/deployment.md)、[运行诊断](ops/diagnostics.md)、[工作区验收](ops/workspace-acceptance.md)、[源码目录导览](ops/source-guide.md) | 运维、排障、代码定位 |

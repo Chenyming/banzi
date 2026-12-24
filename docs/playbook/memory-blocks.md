@@ -45,7 +45,7 @@
 
 ### 3.2 准备 `MEMORY.md`（块根目录说明）
 
-`MEMORY.md` 告诉初次阅读的成员和记忆管理员“该块存什么、如何查、新证据改哪条”。可以用文本编辑器手写，也可以启用仓库内置 Skill [banzi-create-memory-block](../memory/banzi-create-memory-block/SKILL.md) 让 Agent 交互式生成：
+`MEMORY.md` 告诉初次阅读的成员和记忆管理员“该块存什么、如何查、新证据改哪条”。可以用文本编辑器手写，也可以启用仓库内置 Skill [banzi-create-memory-block](../../skills/banzi-create-memory-block/SKILL.md) 让 Agent 交互式生成：
 
 ```markdown
 # Jira 问题与本地调查结论
