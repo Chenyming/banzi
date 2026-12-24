@@ -2,6 +2,8 @@
 
 > 协议版本号 `4`（对应 `src/engine/external.rs`），参考实现为 `banzi fake-agent`。
 > 相关设计：[适配器总览](README.md) · [会话事件模型](../api/event-model.md) · [会话与提示词注入](../architecture/sessions-and-prompts.md)
+>
+> [Memory 目标设计下的会话边界](#memory-target)单列于第 5.2 节。当前客户端协议仍为 v37，Memory 设计沿用适配器协议 v4。
 
 ## 1. 定位
 
@@ -40,7 +42,7 @@ banzi 通过引擎适配器接入 agent。适配器有两种写法:
 - **双向:** 两边都会发请求,也都会收请求。请求可以并发,应答按 `id` 对应,不保证顺序。agent 程序在一轮进行中必须仍能收 `session/cancel`。
 - **进程环境**由 banzi 在启动时设好,不在协议里重复:工作目录是会话的 cwd;环境变量有 `BANZI_TEAM`、`BANZI_MEMBER`、`BANZI_PORT_BASE` 和成员配置的缓存变量。同一任务同一成员共用一个会话，不同任务独立分配运行目录和端口段。
 - **字段命名:** 协议与事件载荷统一采用 snake_case,与 banzi 协议及[会话事件模型](../api/event-model.md)一致。
-- **记录:** banzi 把两个方向的每一行原样写进该会话的原始消息记录(R-REC-2),agent 程序不需要为此做任何事。
+- **记录**。v37 由 banzi 保存双向原始消息，适配器无需重复写档。新版记忆工具的私有载荷按[事件与档案规则](../api/event-model.md#memory-reference)处理。
 - **banzi 一侧的等待时间:** `initialize` 10 秒;`session/start` 120 秒;取消、换模型等控制请求 30 秒;`shutdown` 之后 5 秒。`session/prompt` 没有时限，分派另有轮次上限。超时的请求按失败处理,不会结束进程。
 
 ## 3. 生命周期
@@ -101,11 +103,11 @@ sequenceDiagram
 
 ## 5. 方法详述
 
-下面的示例省略了 `"jsonrpc":"2.0"`。
+本节按交互顺序展示报文。`→` 表示 banzi 发给适配器，`←` 表示适配器发给 banzi。示例省略 `"jsonrpc":"2.0"` 并按需换行。实际传输时每帧为单行 JSON，不包含箭头。
 
 ### 5.1 `initialize`
 
-```json
+```text
 → {"id":1,"method":"initialize","params":{
      "protocol_version":4,
      "host":{"name":"banzi","version":"0.1.0"}}}
@@ -120,13 +122,13 @@ sequenceDiagram
        "reports_cost":true,"list_models":false}}}
 ```
 
-agent 程序不支持 banzi 给的版本时,返回错误 `-32001`,`data` 里带它支持的版本:`{"agent_protocol_version":1}`。banzi 把这个引擎标红并说明原因,不影响其他引擎。
+agent 程序不支持 banzi 给的版本时,返回错误 `-32001`，在 `data.agent_protocol_version` 中给出自身支持的版本。banzi 把这个引擎标红并说明原因,不影响其他引擎。
 
 `agent.version` 用于和配置里固定的 `version` 比对(R-ENG-5)。`list_models` 可省略，默认为 `false`。
 
 ### 5.1b `models/list`（需要 `list_models = true`）
 
-```json
+```text
 → {"id":2,"method":"models/list","params":{"auth_home":"/path/to/auth","options":{"openai_compatible_base_url":"http://127.0.0.1:8001/v1"}}}
 ← {"id":2,"result":{"models":[
      {"id":"openai/gpt-5","label":"GPT-5","thinking_levels":["low","medium","high"],
@@ -135,7 +137,7 @@ agent 程序不支持 banzi 给的版本时,返回错误 `-32001`,`data` 里带�
 
 - 可在 `initialize` 之后直接调用（不需要先建立会话），用于配置编辑器或客户端获取可用模型下拉候选。
 - `params.auth_home` 可选，表示此次查询参考的凭据/模型目录。
-- `params.options` 可选，由 banzi 从已保存的 agent 配置传入适配器专属的模型发现选项。Pi 支持 `openai_compatible_base_url`、`openai_compatible_api_key_env` 和 `openai_compatible_provider`，其中密钥通过 daemon 环境变量读取，用于从 OpenAI 兼容服务的 `/v1/models` 动态发现模型。客户端不能借此传入未保存的引擎命令、明文密钥或任意凭据路径。
+- `params.options` 可选，由 banzi 从已保存的 agent 配置传入适配器专属的模型发现选项，具体示例见 [Pi 模型目录](pi.md#23-自动获取模型与-openai-兼容服务配置)。客户端不能借此传入未保存的引擎命令、明文密钥或任意凭据路径。
 - `models` 数组中每项含必填 `id`，以及可选 `label`、`thinking_levels`、`default_thinking`、`context_window` 和 `max_output_tokens`。
 - `thinking_levels` 使用三态语义。省略或 `null` 表示未提供目录，空数组表示明确不支持推理级别，非空数组表示可选级别。banzi 转发时省略未知字段，保留空数组和非空数组。客户端不得把这三种情况混为一谈。
 - 上下文或输出上限缺失时保持省略或 `null`，客户端不得根据模型名称猜测数值。
@@ -145,7 +147,7 @@ agent 程序不支持 banzi 给的版本时,返回错误 `-32001`,`data` 里带�
 
 下例按[任务工作区](../architecture/workspace-and-records.md)展示普通成员路径。引擎直接使用会话传入的值，不从 `cwd` 推断成员或拼接 `home`。
 
-```json
+```text
 → {"id":2,"method":"session/start","params":{
      "cwd":"/data/banzi/teams/zed/tasks/t_12/homes/server-dev",
      "add_dirs":[{"path":"/data/banzi/teams/zed/tasks/t_12/shared","writable":true},
@@ -168,37 +170,9 @@ agent 程序不支持 banzi 给的版本时,返回错误 `-32001`,`data` 里带�
 ← {"id":2,"result":{"session_id":"7f3c…","permission_modes":["default","strict","plan"]}}
 ```
 
-**v37 工作区的路径取值**。以下只说明 [banzi 如何组装会话目录](../architecture/sessions-and-prompts.md)，不新增字段或变更 v4 协议。表中 `cwd` 相对 `teams/zed/` 展示，实际传入规范化绝对路径。
+`cwd` 是会话进程的工作目录，`home` 是工作树外的引擎运行环境。banzi 传入规范化的绝对路径，按[会话位置](../architecture/sessions-and-prompts.md#21-位置与工作目录)和[附加目录规则](../architecture/sessions-and-prompts.md#26-启动时组装附加目录)生成 `add_dirs`。`writable: false` 表达只读要求，具体执行能力取决于引擎。适配器不得自行扩大目录范围。
 
-| 会话位置 | `cwd` | `SessionSpec.add_dirs` |
-|---|---|---|
-| 普通任务成员 | `tasks/t_12/homes/<成员>/` | 自动加入本任务可写的 `tasks/t_12/shared/`、只读的 `main/public/`，另加获准的外部目录和必要的只读技能目录 |
-| 任务外直接对话 | `direct-workspaces/session-<随机>/`，独立普通空目录，无 Git | 只读的 `main/public/`、本次对话获准的外部目录和必要的只读技能目录，不加入任务 `shared/` |
-| 任务带队人 | `tasks/t_12/` | `[]` |
-| 记忆管理员 | `runtime/<成员>/curation/<会话 ID>/work/`，单会话独占的空目录 | `[]` |
-
-普通成员共享任务 Git 工作树，各自以私有目录为进程和会话的 `cwd`。`home` 仍指向工作树外的引擎运行环境。下例截取普通成员 `server-dev` 的目标启动参数，省略其他字段。
-
-```json
-{
-  "cwd": "/data/banzi/teams/zed/tasks/t_12/homes/server-dev",
-  "home": "/data/banzi/teams/zed/runtime/server-dev/t_12",
-  "add_dirs": [
-    {"path": "/data/banzi/teams/zed/tasks/t_12/shared", "writable": true},
-    {"path": "/data/banzi/teams/zed/main/public", "writable": false},
-    {"path": "/code/zed/docs", "writable": false}
-  ],
-  "system_prompt": "你是任务 t_12 的成员 server-dev。banzi 已读取任务入口 ../../AGENTS.md。严格遵守以下规则。任务内仅可写入私有目录 ./ 和共享目录 ../../shared/，公共资料 ../../../../main/public/ 和外部目录 /code/zed/docs 只读。上报使用任务根相对路径，如 shared/report.md。不得列举或搜索父目录，不得读取其他成员私有文件、任务档案和 Git 管理数据。不得自行提交或管理受管仓库分支。仅在本轮绑定运行中分派时调用获准的命令工具。"
-}
-```
-
-即使没有外部 `roots`，普通任务成员仍获得可写的 `shared/` 与只读的 `main/public/`。禁止把任务根、`homes/` 父目录或其他成员的私有目录加入 `add_dirs`，也不再附加旧 `scratch/` 和 `artifacts/`。外部目录按成员授权与 `max_access` 取严格交集。
-
-`main/` 是常规 Git 主工作树，`main/.git/` 保存共享的 Git 数据。banzi 只下发公共资料子目录 `main/public/`，不下发 `main/`、其上级目录及相应别名。下发前检查目录、子目录及链接目标，拒绝扩大权限的重叠授权。发现嵌套 `.git` 文件或目录、Git 管理区、对象库或越界链接时拒绝下发该公共目录。`writable: false` 表达只读要求，不能表达目录内每个排除项。适配器按已有能力处理，不能假定全部原生工具或 Shell 都能强制执行这些限制。
-
-banzi 主动读取任务根的 `AGENTS.md`，按位置把入口信息、实际路径和强制规则放入 `system_prompt`。适配器无需向上查找该文件，也不得为此扩大授权。动态任务资料由系统按需提供，文件内容、报告和其他任务材料不能取得系统指令的优先级。示例成员写入 `../../shared/report.md` 后，按任务根上报 `shared/report.md`。
-
-只有普通任务成员拥有任务私有工作目录。带队人保留原生动作禁用规则，通过专用工具只读 `main/public/`、任务 `AGENTS.md`、普通成员的 `homes/<成员>/` 及 `shared/`。记忆管理员只用记忆工具。响应中的原生 `session_id` 与[任务对话档案](../api/event-model.md)使用的 banzi 会话编号分属两套标识。按[任务重开](../architecture/task-reopen.md)，重开后首次启动该成员时沿用任务工作树，`resume` 为空。同一任务的会话复用限于当前工作序号。
+banzi 主动读取任务入口，将路径和岗位约束写入 `system_prompt`。上例成员在 `../../shared/report.md` 写入交付材料，按任务根上报 `shared/report.md`。适配器无需向上查找 `AGENTS.md`。同一任务的会话复用限于当前工作序号。[任务重开](../architecture/task-reopen.md)后保留工作树，新会话的 `resume` 为空。
 
 **现行协议字段**如下。
 
@@ -222,13 +196,27 @@ banzi 主动读取任务根的 `AGENTS.md`，按位置把入口信息、实际�
 
 `session/start` 应答的可选字段 `permission_modes` 是本次会话可选的权限模式名称数组，考虑本实例启动参数和岗位限制。只有声明 `set_mode=true` 的适配器可提供。每个值须能直接作为 `session/set_mode` 的 `mode`，同义名称只列一种。未提供表示未知，空数组表示实例禁止切换，客户端在这两种情况下都只读显示当前值。候选在实例启动时确定，实际切换仍由适配器校验。此字段为 v4 可选扩展，旧适配器无需修改握手。
 
-应答里的 `session_id` 是 agent 程序自己的会话标识,banzi 只把它存下来,以后放进 `resume` 用。
+应答里的 `session_id` 是引擎原生会话标识，续接时放入 `resume`。它与[会话档案](../api/event-model.md)使用的 banzi 会话 ID 分开。
 
-一个进程只能 `session/start` 一次,第二次返回 `-32004`。`resume` 指的会话找不到时返回 `-32003`,banzi 会改为新建会话并在首条 prompt 里附上次的结果。
+一个进程只能 `session/start` 一次，第二次返回 `-32004`。`resume` 指向的会话找不到时返回 `-32003`。由 banzi 按[会话位置与恢复规则](../architecture/sessions-and-prompts.md)处理后续操作。适配器不自行重建历史或重发消息。
+
+<a id="memory-target"></a>
+
+#### Memory 目标设计下的会话边界（尚未上线）
+
+按[正式设计](../memory/design.md#curator)，项目组可独立配置一个 `[memory_curator]` 位置。banzi 在组装会话时核对位置，不能从有无任务 ID、工作目录或自然语言推断管理员身份。
+
+| 位置或资料 | 对适配器的要求 |
+|---|---|
+| 普通成员、带队人、普通直接对话 | 沿用对应位置的目录、工具和恢复规则。系统提示词说明使用方式，banzi 在投递前解析 `@memory:`，按范围和预算单独附加动态参考资料。适配器按收到的 `system_prompt` 与 `session/prompt` 内容传递，不自行展开、跟随链接或读取 Block 文件 |
+| 项目组记忆管理员 | 独占空目录 `runtime/<成员>/curation/<会话 ID>/work/`，`add_dirs = []`，无外部 MCP 和技能目录，按位置禁用原生读取、编辑、执行、委派。仅提供获准的记忆和本组草稿工具，不提供任务派发、命令、工作区、审批或推送工具。不设任务整理专用的轮次上限 |
+| 管理员启动与结束 | 每次启动 `resume = null`。同组可重订仍在运行的会话。关闭、回收或异常退出后不续接、不加载旧上下文、不重放。即使引擎支持恢复也不传旧标识。仅保留[脱敏对话档案](../api/event-model.md#memory-reference)，不将引擎原始帧或原生历史当作该档案 |
+
+记忆及草稿工具按[客户端目标契约](../api/README.md#memory-target)和本次实际工具表提供。工具调用及结果沿用内带或转接通道，控制始终走适配器。由 daemon 生成 `memory_reference`，适配器不通过 `session/update` 上报此事件。引擎未声明的能力不得假定可用。实现时若改动共享序列化类型，须同步本协议与 `banzi fake-agent`，不兼容变更须提升 `ADAPTER_PROTOCOL_VERSION`。
 
 ### 5.3 `session/prompt`
 
-```json
+```text
 → {"id":3,"method":"session/prompt","params":{
      "source":"superagent",
      "content":[{"type":"text","text":"实现配置热加载,完成标准:……"}]}}
@@ -247,7 +235,7 @@ banzi 主动读取任务根的 `AGENTS.md`，按位置把入口信息、实际�
 
 ### 5.4 `session/update`(通知)
 
-```json
+```text
 ← {"method":"session/update","params":{
      "event":{"type":"assistant_delta","text":"我先看一下现有的加载逻辑。"}}}
 ← {"method":"session/update","params":{
@@ -260,7 +248,7 @@ banzi 主动读取任务根的 `AGENTS.md`，按位置把入口信息、实际�
 
 agent 准备执行一个需要许可的工具时发出,**然后等待**。
 
-```json
+```text
 ← {"id":"p1","method":"session/permission","params":{
      "tool_call_id":"c1",
      "tool_name":"shell",
@@ -305,7 +293,7 @@ agent 准备执行一个需要许可的工具时发出,**然后等待**。
 
 ### 5.6 `session/question`
 
-```json
+```text
 ← {"id":"q1","method":"session/question","params":{
      "question":"热加载失败时保留旧配置还是退出?",
      "options":["保留旧配置","退出"]}}
@@ -316,7 +304,7 @@ agent 准备执行一个需要许可的工具时发出,**然后等待**。
 
 ### 5.7 `session/cancel`
 
-```json
+```text
 → {"id":4,"method":"session/cancel"}
 ← {"id":4,"result":{}}
 ← {"id":3,"result":{"stop_reason":"cancelled"}}
@@ -328,7 +316,7 @@ agent 准备执行一个需要许可的工具时发出,**然后等待**。
 
 ### 5.8 `session/set_model`、`session/set_mode`、`session/set_thinking`
 
-```json
+```text
 → {"id":5,"method":"session/set_model","params":{"model":"my-model-small"}}
 ← {"id":5,"result":{"model":"provider/my-model-small","thinking":"off"}}
 → {"id":6,"method":"session/set_mode","params":{"mode":"plan"}}
@@ -359,7 +347,7 @@ banzi 按岗位提供工具。superagent 用 `status`、`list_members` 查阅看
 
 agent 程序把它们登记给模型(怎么命名、怎么呈现由 agent 决定),模型调用时发:
 
-```json
+```text
 ← {"id":"t1","method":"session/tool_call","params":{
      "name":"report_task","arguments":{"status":"done","summary":"……"}}}
 → {"id":"t1","result":{"text":"{\"assignment\":\"a_7\",\"state\":\"done\"}","is_error":false}}
@@ -372,7 +360,7 @@ agent 程序把它们登记给模型(怎么命名、怎么呈现由 agent 决定
 
 工具表会变(审查类分派多一个 `diff`)。有 `live_tool_update` 能力时 banzi 发:
 
-```json
+```text
 → {"id":8,"method":"session/set_tools","params":{"tools":[ … ]}}
 ← {"id":8,"result":{}}
 ```
@@ -383,7 +371,7 @@ agent 程序把它们登记给模型(怎么命名、怎么呈现由 agent 决定
 
 ### 5.10 `shutdown`
 
-```json
+```text
 → {"id":9,"method":"shutdown"}
 ← {"id":9,"result":{}}
 ```

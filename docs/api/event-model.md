@@ -2,6 +2,8 @@
 
 本文定义 banzi 自研的统一会话事件模型，供 `banzi` 客户端协议、引擎适配器（内置与外置）、SQLite 会话快照共用。
 
+> 第 1–6 节描述客户端协议 v37 及适配器协议 v4 的现行行为。第 7 节列出 [Memory 目标事件与档案](#memory-reference)，尚未上线。
+
 ---
 
 ## 1. 定位与边界
@@ -49,7 +51,7 @@
 
 ### 任务对话档案与线上信封的对应关系
 
-[独立任务工作区](../architecture/workspace-and-records.md) 中，banzi 将任务会话的统一事件经检查和脱敏后，按写入顺序追加到 `.banzi/conversations/<member>.ndjson`。普通成员各一份，带队人使用 `superagent.ndjson`。关联任务的记忆整理会话使用整理成员自己的文件。任务外的直接对话不归入任务档案。
+在 v37 的[独立任务工作区](../architecture/workspace-and-records.md) 中，banzi 将任务会话的统一事件经检查和脱敏后，按写入顺序追加到 `.banzi/conversations/<member>.ndjson`。普通成员各一份，带队人使用 `superagent.ndjson`。关联任务的记忆整理会话使用整理成员自己的文件。任务外的直接对话不归入任务档案。
 
 每行保存一个事件。档案顶层的 `session_id` 取自线上信封的 `session`，其余字段沿用上表，保留 `event.type` 和脱敏后的载荷。线上协议 v37、适配器输出与 SQLite 快照的字段名不变。下例展示同一成员的两个 banzi 会话如何共用一份文件。
 
@@ -194,4 +196,37 @@
 
 ## 6. 存储与演进原则
 
-SQLite `snapshot_entries` 按 `(session, seq)` 存储合并后的完整信封 JSON，历史分页与断线续传直接按 `seq` 切片返回。版本随客户端协议同步演进，同一主版本内仅允许追加可选字段，客户端与桥接层须忽略未知字段与未知事件类型。
+SQLite `snapshot_entries` 按 `(session, seq)` 存储合并后的完整信封 JSON，历史分页与断线续传按 `seq` 切片返回。客户端与桥接层须忽略未知字段与未知事件类型。线上格式变化时同步更新客户端协议并提升 `api::PROTOCOL_VERSION`，双方握手仍须版本一致。
+
+<a id="memory-reference"></a>
+
+## 7. Memory 目标事件与档案（尚未上线）
+
+### 7.1 记忆参考
+
+按 [Memory 正式设计](../memory/design.md#events)，由 daemon 根据实际匹配、投递与工具返回生成 `memory_reference`。事件经 `sessions/event` 提供给界面，按同一语义写入脱敏对话档案。适配器不发送此事件。用户输入保留确认发送的原文，未发送的管理员受限引用只留在用户编辑区。动态参考区与原文分开，工具展示事件不能代替实际访问记录。
+
+以下为目标 NDJSON 示例。线上信封使用 `session`，档案使用 `session_id`。版本值仅作示意。
+
+```jsonl
+{"session_id":"s_89","seq":42,"ts":"2026-12-24T02:30:00.000Z","source":"system","turn_id":"t_19","event":{"type":"memory_reference","kind":"entry","block":"research","key":"bluetooth/reconnect.md","version":"b2a9f1","origins":["user_message","auto_match"],"action":"injected","coverage":"excerpt","start_char":0,"chars":1600,"deduplicated":1}}
+```
+
+| 字段 | 记录规则 |
+|---|---|
+| 信封与调用归属 | 保留实际存在的 `turn_id`、`assignment`。轮次尚未产生时关联本次投递的本地消息标识。工具访问附 `call_id`。管理员对话无任务分派 |
+| `kind`、`block`、`key` | 整块 `block` 省略键，目录 `directory` 保留尾斜杠，条目 `entry` 使用规范键。未授权时不补充受限信息 |
+| `version`、`commit` | 记录当时条目版本和可选来源提交，未知值省略。不得用整个仓库的提交号代替条目版本 |
+| `origins`、`deduplicated` | 保留所有实际来源和同轮合并次数。一次正文可同时来自用户、系统提示词、规则、模板、任务、分派与自动匹配。工具、关联和 Dreaming 的来源按实际操作记录 |
+| `action` | `matched` 仅列为候选。`injected` 表示参考区已随本次投递交给适配器，排队不计。`read` 表示工具确实返回内容，搜索清单仍按候选记录。`unavailable` 表示不可用，附可安全展示的原因。不可见与不存在统一处理 |
+| `coverage`、`start_char`、`chars` | 按实际覆盖记录 `none`、`summary`、`excerpt` 或 `full`。摘录记录 Unicode 字符偏移与长度，不把分散片段、目录导航或标题计为全文 |
+
+同一轮实际投递按 `(block, canonical_key, entry_version)` 合并重复引用，合并次数附在保留的事件上。不同版本、跨轮再次指定和工具逐次读取分别记录。界面可折叠展示，重连按 `(session, seq)` 去重。投递失败、取消和结果未知沿用投递账本。事件不推断模型是否采纳，不设置 `used`，不附加引用正文、私有草稿、绝对路径或凭据。
+
+### 7.2 对话档案与草稿工具
+
+任务成员、普通直接对话和本组管理员的存储路径、关闭与失败处理由[工作区会话档案](../architecture/workspace-and-records.md#conversation-archives)统一定义。任务来源的草稿只按原任务和 `cycle` 记录必要的审阅事件，不把管理员对话回填任务。
+
+三类档案均执行[写盘前脱敏](#archive-redaction)。检查用户消息、展开参考区、工具参数与结果，逐条核对 `(session_id, seq)`、轮次边界及跨片段遮盖。业务事件只保留必要的来源、草稿 ID、操作与状态，私有依据、原始差异和管理员对话不得复制到普通任务事件、共享 Git 或诊断文件。
+
+**草稿工具优先于通用工具归档规则。** 向任务档案、普通直接对话档案或诊断日志写入 `memory_propose`、`memory_draft_*` 调用时，只保留事件定位、工具名、`call_id`、范围内可见的草稿 ID 与状态。调用参数、结果、错误及增量中的正文、依据、原文、基线和差异均省略，不能只按密钥特征过滤。按 `(session_id, call_id)` 覆盖整次调用，保留事件顺序，不用原始帧或独立日志补回省略内容。无法可靠识别或分离的原始片段不落入诊断文件。

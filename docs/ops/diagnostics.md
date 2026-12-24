@@ -14,10 +14,17 @@
 | `teams/<组>/logs/agents/<成员>-<会话 ID>.log` | 成员进程 stderr 原始输出 | 单份 10 MiB × 4 份轮转，权限 `0600` |
 | `state.sqlite` | 业务事件、会话历史、投递账本与恢复依据 | `banzi tasks trace` / `tasks status` / `sessions log` |
 | `teams/<组>/logs/sessions/<任务>/<会话>.ndjson[.zst]` | 任务内引擎原始协议帧 | 压缩后的原始日志默认保留 90 天，由 `[records].raw_retention_days` 控制 |
+| `sessions/<会话>/raw.ndjson[.zst]` | 普通任务外直接对话的引擎原始协议帧 | 按原始日志策略处理，内容未经档案脱敏 |
 | `teams/<组>/tasks/<任务>/.banzi/tools/` | 登记命令的已检查日志 | 按请求 ID 查找 `r_*.log` |
 | `teams/<组>/tasks/<任务>/.banzi/conversations/` | 按成员保存的统一事件 | 按 `(session_id,seq)` 核对，随任务保留 |
 
-当 `tasks status` 显示 `archive.error` 时，先保留现场，核对任务根、Git 公共目录、`HEAD` 与 `.banzi/`。使用 `banzi tasks check-archive t_1` 显式检查并补齐可验证的完整事件前缀和缺失快照。若末行残缺、文件被手改或 SQLite 历史不全，需先从可靠副本核对恢复，系统不会覆盖未知内容。已生效的重开或完成无需再执行。若提示发布中断，先保留当前公共文件。核对只按目标文件与确认前后两个版本的摘要决定是否补记发布，内容不符时保留待核对状态，不会重新复制成果。`archive.warning` 可提示某些流或日志因中断、超限等原因被遮盖，SQLite、stderr 和原始协议帧需要单独保护。
+### 任务档案异常
+
+- `archive.error` 出现时保留任务根、Git 公共目录、`HEAD`、`.banzi/` 和相关公共文件。运行 `banzi tasks check-archive t_1` 补齐可验证的事件与快照。末行残缺、文件改动或 SQLite 历史不全时，先从可靠副本核对。
+- 发布中断后，核对命令只比对已确认的版本并补记可验证结果。遇到冲突保留现场，不再次复制成果，也无需重做已生效的完成或重开。
+- `archive.warning` 可提示部分流或日志因中断、超限而被遮盖。参照[档案脱敏](../api/event-model.md#archive-redaction)判断影响。SQLite、stderr 和原始协议帧需要单独保护。
+
+### 日志开关
 
 - 启动前设置 `BANZI_LOG=debug` 可输出详细请求与握手诊断（仅启动时读取）。
 - 日志写入使用独立线程与 2048 条有界队列；队列满时丢弃新行并在恢复后记录 `log.dropped.skipped`。
@@ -64,4 +71,30 @@
 - **建议派发未命中**：查看 `delegations[].reason` 与 `assignments[].dispatch_method`。
 - **报告未送达**：核对来源分派是否仍在运行/等待提问、投递账本状态以及重启恢复状态。
 
-> 导出诊断材料前须自行检查并剔除原始日志、配置文件、设备连接链接或数据库中的敏感凭据信息。
+<a id="memory"></a>
+
+## 4. 记忆查阅、归档与对话
+
+### 当前 v37
+
+先用只读命令核对本组挂载、块同步状态和条目。下例假设项目组 `demo` 已挂载 `release`，其中有 `checklist.md`。按实际名称替换。
+
+```sh
+banzi memory blocks demo
+banzi memory search demo "发布" --block release
+banzi memory read demo release checklist
+```
+
+- **用户查得到，成员看不到**　依次检查[项目组、岗位、模板与任务的范围](configuration.md#记忆-memory)，再核对分派引用。组级 CLI 查询不能代表具体会话的权限。检查是否已废弃、隔离、来源离线或索引超限。`search_only` 默认只提供简介。
+- **收件箱与正式版本不同**　草稿不进入正式检索。v37 核对 `memory/_inbox/`、`memory-decisions/` 和目标分支。外部 Git 块若 `archived=true` 但 `pushed=false`，查看 `push_error` 和待推送提交，先核对远端再决定是否补推，避免重复归档。
+
+### Memory 正式设计实施后
+
+| 现象 | 核对方法 |
+|---|---|
+| 引用未展开或重复 | 按[记忆参考事件](../api/event-model.md#memory-reference)对照线上 `(session, seq)` 与档案 `(session_id, seq)`，检查轮次、`call_id`、条目版本和覆盖范围。区分候选、同轮合并与主动重读。向适配器投递后的送达结果另查账本 |
+| 管理员找不到草稿 | 检查本组 `teams/<组>/memory/inbox/`、管理员的有效块、提议目标与来源任务的 `cycle`。共享 Block 的其他组只能查阅正式内容。卸载目标保留本组草稿，失效预览须重新核对 |
+| 归档已生效，远端未更新 | 本地归档与推送分别确认。核对目标绑定、已挂载组、提交和远端版本。分支移动或不可访问时保留现场，不自动合并、强推或重试 |
+| 管理员对话已结束 | 按[会话类别](../architecture/workspace-and-records.md#conversation-archives)定位脱敏档案，核对末行完整性和序号。原生诊断流的保留期与任务的 `check-archive` 不适用于无任务档案。管理员关闭后不恢复、不重放，检查已保存的本组草稿和回执 |
+
+> 导出诊断材料前检查原始日志、配置文件、设备连接链接与数据库。排除凭据、草稿、私有依据、管理员对话和其他无关资料。已脱敏的档案仍可能含项目私有内容。

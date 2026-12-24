@@ -1,0 +1,933 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>记忆工作台 · banzi 项目组交互原型</title>
+<style>
+:root {
+ color-scheme:light; --base:#fff;--nav:#f5f7fb;--panel:#f9faff;--soft:#f6f8fb;--line:#e3e7ef;--edge:#d3dae6;--strong:#8290a7;
+ --ink:#172036;--txt:#38445c;--dim:#606d85;--blue:#255fcf;--fill:#2462da;--on:#fff;--active:#e8f0ff;--hover:#edf1f7;
+ --violet:#714aca;--teal:#037e73;--amber:#985711;--green:#13734f;--red:#bc394f;--shad:0 10px 35px #1d305d12;
+ --side:clamp(186px,15vw,244px);--list:clamp(244px,19.6vw,330px);--chat:clamp(334px,25.7vw,438px);
+ --g:clamp(22px,2.3vw,48px);--h:54px;--ease:.13s ease;
+ font:14px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;color:var(--ink);
+ font-variant-numeric:tabular-nums;background:var(--base)
+}
+:root.dark{
+ color-scheme:dark;--base:#222732;--nav:#1a1e27;--panel:#1e2330;--soft:#2b313e;--line:#363e50;--edge:#485165;--strong:#7584a0;
+ --ink:#f2f5ff;--txt:#d3daeb;--dim:#acb7ce;--blue:#90bcff;--fill:#91beff;--on:#122b46;--active:#283c60;--hover:#323a4a;
+ --violet:#b9a1ff;--teal:#61d4c4;--amber:#ffc277;--green:#74d8a6;--red:#ffa0aa;--shad:0 10px 35px #0002
+}
+*{box-sizing:border-box;min-width:0}
+body,h1,h2,h3,h4,p,ul,figure{margin:0}body{overflow:hidden}
+button,input,textarea{font:inherit;color:inherit}
+button{display:inline-flex;align-items:center;justify-content:center;gap:7px;cursor:pointer;background:none;border:1px solid transparent;min-height:32px;border-radius:7px;padding:5px 10px;font-size:13px;font-weight:500;line-height:1.45;transition:background var(--ease);color:var(--txt)}
+button:hover:not(:disabled){background:var(--hover);color:var(--ink)}
+button:disabled{cursor:default;opacity:.46}
+button[aria-current=true],button.active{background:var(--active);color:var(--blue)}
+button.primary,.primary:hover:not(:disabled){background:var(--fill);color:var(--on)}.primary:hover{filter:brightness(.95)}
+button.soft{background:var(--base);border-color:var(--edge);box-shadow:0 1px 3px #14315d07}
+button.plain{padding:0;min-height:24px;text-align:left;justify-content:start}
+button.ico{padding:0;width:32px;height:32px;flex:none}
+button.small{min-height:27px;padding:3px 7px;font-size:12px}
+button.full{width:100%}button.tone,.badge,.tile,.bullet{background:color-mix(in srgb,currentColor 9%,var(--base))}
+button.tone:hover:not(:disabled){color:var(--blue);background:var(--active)}
+button,code,div,span,p,textarea{overflow-wrap:anywhere}
+input,textarea{border:0;background:none;outline:0;display:block;width:100%;padding:0;resize:none;font-size:14px}
+::placeholder{color:var(--dim);opacity:.85}
+button:focus-visible,summary:focus-visible,.field:focus-within,.composer:focus-within,textarea.edit:focus{outline:2px solid var(--blue);outline-offset:2px}
+input[type=checkbox]{appearance:auto;width:15px;height:15px;accent-color:var(--blue);cursor:pointer}
+h1,h2,h3,h4,b,strong{font-weight:600}h1{font-size:clamp(22px,1.7vw,30px);line-height:1.4;letter-spacing:-.02em}
+h2{font-size:17px;line-height:1.45}h3{font-size:15px}h4{font-size:14px}
+small,time,.small{font-size:12px;color:var(--dim)}code,.mono{font:12px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace}
+svg.ic{width:17px;height:17px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;vertical-align:middle}
+.small .ic,small .ic,.badge .ic,.meta .ic,summary .ic,.path .ic{width:14px;height:14px}
+.row,.wrap,.meta,.badge,.tile,.field,.brand,.chatbar,.bar,.ref,.foot,.navrow,.navhead,.crumb{display:flex;align-items:center;gap:8px}
+.wrap,.meta{flex-wrap:wrap}.gap4{gap:4px}.grow{flex:1}.end{justify-content:flex-end}.between{justify-content:space-between}
+.stack{display:grid;align-content:start;gap:14px}.stack.compact{gap:7px}.smalltxt{font-size:13px;line-height:1.7}
+.dim{color:var(--dim)}.txt{color:var(--txt)}.blue{color:var(--blue)}.teal{color:var(--teal)}.violet{color:var(--violet)}.amber{color:var(--amber)}.red{color:var(--red)}.green{color:var(--green)}
+.badge,.tile,.pill{display:inline-flex;justify-content:center;flex:none;border-radius:6px;font-size:12px;font-weight:500;padding:2px 7px;gap:4px}
+.tile{width:32px;height:32px;padding:0;border-radius:9px}.tile.big{width:40px;height:40px;border-radius:12px}.tile.big .ic{width:22px;height:22px}
+.pill{border-radius:20px;background:var(--soft);color:var(--dim);padding:2px 9px}
+.cut{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:block}.sep{height:19px;width:1px;background:var(--edge);margin:0 6px}
+[hidden]{display:none!important}.dot{flex:none;width:7px;height:7px;border-radius:50%;background:currentColor}
+#app{height:100vh;height:100dvh;display:grid;grid-template-rows:var(--h) minmax(0,1fr)}
+.bar{padding:0 18px;border-bottom:1px solid var(--line);gap:11px;background:var(--base)}
+.brand{font-size:20px;font-weight:680;letter-spacing:-.6px;gap:9px}.brand svg{width:27px;height:27px}
+.bar h2{font-size:15px}.bar .switch{height:34px;padding:0 9px;gap:8px;font-weight:550;color:var(--ink)}
+.bar .switch .ic:first-child{color:var(--blue)}.bar .switch .ic:last-child{width:14px;color:var(--dim)}
+#desk{display:grid;grid-template-columns:var(--side) var(--list) minmax(0,1fr) var(--chat);min-height:0}
+#desk.closed{grid-template-columns:var(--side) var(--list) minmax(0,1fr)}
+#desk.closed #curator{display:none}
+.panel{display:flex;flex-direction:column;overflow:hidden;min-height:0}
+.scroll{min-height:0;overflow:auto;scrollbar-width:thin;scrollbar-color:var(--edge) transparent;overscroll-behavior:contain}
+#nav{background:var(--nav);border-right:1px solid var(--line);padding:17px 12px 12px}
+.navhead{font-size:12px;color:var(--dim);font-weight:500;padding:7px 9px 8px;gap:5px}
+.navhead .ic{width:14px;height:14px}.navrow{width:100%;height:39px;padding:0 10px;font-size:14px;justify-content:flex-start;text-align:left;margin:1px 0;gap:10px}
+.navrow.active{font-weight:600}.navrow .badge{padding:0 6px}.navrow .count{font-size:12px;color:var(--dim)}
+.navgroup{border-top:1px solid var(--line);margin-top:16px;padding-top:13px}
+#nav .bottom{padding-top:11px;border-top:1px solid var(--line);margin-top:12px}.bottom button{font-size:13px}
+#list{border-right:1px solid var(--line);background:var(--base)}
+.listtop{padding:20px 16px 15px;display:grid;gap:15px;border-bottom:1px solid var(--line)}
+.field{border:1px solid var(--edge);background:var(--soft);color:var(--dim);border-radius:8px;padding:7px 10px;gap:7px}
+.field input{font-size:13px;color:var(--ink)}.field .ic{width:16px}
+.listitems{padding:8px}
+.entry{position:relative;display:flex;align-items:start;gap:5px;border:1px solid transparent;border-radius:9px;padding:0;margin-bottom:3px}
+.entry:not(.active):hover{background:var(--soft)}.entry.active{background:var(--active);border-color:color-mix(in srgb,var(--blue) 17%,var(--base))}
+.entry .open{display:grid;text-align:left;justify-content:stretch;gap:6px;flex:1;padding:13px 12px;border-radius:9px;color:var(--ink);font-weight:400}
+.entry .open:hover{background:none}.entry strong{font-size:14px;line-height:1.5;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.entry.active strong{color:var(--blue)}
+.entry small{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;line-height:1.65;font-size:12.5px}
+.entry .row{margin-top:3px;gap:6px}
+.entry .row .ic{width:13px;height:13px}
+.entry label{align-self:stretch;padding:15px 0 0 7px;cursor:pointer}.entry label+.open{padding-left:2px}
+.foot{border-top:1px solid var(--line);padding:12px 14px;background:var(--base);flex:none}
+.mini{width:24px!important;height:24px!important;min-height:24px!important;padding:0!important}
+.empty{display:grid;justify-items:center;gap:9px;text-align:center;padding:48px 18px;color:var(--dim)}
+.empty .ic{width:26px;height:26px}.empty h3{color:var(--txt)}
+#detail{background:var(--base);container-type:inline-size}
+.crumb{padding:13px 18px 13px var(--g);min-height:59px;font-size:13px;color:var(--dim);border-bottom:1px solid var(--line);gap:6px}
+.crumb .ic{width:16px;height:16px}
+.crumb .path{font-weight:500}.crumb button .ic{width:16px}
+.paper{margin:0 auto;padding:25px var(--g) 35px;max-width:810px}
+.meta{color:var(--dim);font-size:12px;gap:6px 12px;margin:10px 0 18px}
+.meta span{display:inline-flex;gap:5px;align-items:center}
+.articletext{color:var(--txt);line-height:1.85;white-space:pre-line;font-size:14.5px}
+.paper h3{margin:22px 0 8px;line-height:1.5;font-size:16px}
+.paper h1{margin:12px 0 5px}
+.tags{display:flex;flex-wrap:wrap;gap:6px;margin:13px 0 21px}
+.label{padding:3px 8px;font-size:12px;color:var(--dim);background:var(--soft);border-radius:5px;font-weight:500}
+.readscope{font-size:12px;padding:0 7px;min-height:26px}
+.note{padding:13px 14px;background:var(--soft);border:1px solid var(--line);border-radius:9px;color:var(--txt);font-size:13px;line-height:1.75}
+.note.warm{background:color-mix(in srgb,var(--amber) 6%,var(--base));border-color:color-mix(in srgb,var(--amber) 22%,var(--base))}
+.note.accent{background:color-mix(in srgb,var(--blue) 5%,var(--base));border-color:color-mix(in srgb,var(--blue) 17%,var(--base))}
+figure{border-radius:12px;background:var(--soft);border:1px solid var(--line);padding:16px 18px;margin:18px 0}
+figure svg{width:100%;height:auto;display:block;margin-top:6px}
+figure .curve{stroke:var(--blue);stroke-width:2;fill:none;stroke-linecap:round}
+figure text{font-size:12px;fill:var(--dim);font-family:inherit}
+figure .legend{font-weight:600;font-size:13px}
+.paper ol{margin:0;padding-left:20px}.paper li{padding-left:3px;line-height:1.8;color:var(--txt);margin:5px 0}
+.paper li::marker{color:var(--dim);font-size:13px}
+.rule{margin:23px 0 17px;border-top:1px solid var(--line)}
+.ref{font-size:13px;text-align:left;width:100%;padding:8px;justify-content:flex-start;color:var(--txt);border-radius:7px}
+.ref .ic:last-child{width:14px;color:var(--dim)}.ref .ic:first-child{color:var(--blue);width:15px}
+.ref+.ref{margin-top:3px}
+#detail .foot{padding:12px var(--g)}
+#detail .foot button{height:35px}
+#detail .foot .dream,.dream{color:var(--violet);border-color:color-mix(in srgb,var(--violet) 34%,var(--base));background:color-mix(in srgb,var(--violet) 6%,var(--base))}
+#curator{border-left:1px solid var(--line);background:var(--panel)}
+.chatbar{min-height:68px;padding:14px 16px;gap:9px;border-bottom:1px solid var(--line)}
+.gem{border-radius:10px;color:white;background:linear-gradient(145deg,#9070ed,#6055dc 70%,#5467d5);box-shadow:inset 0 1px 2px #ffffff63}
+.gem .ic{width:19px;height:19px}
+.chatbar h3{font-size:15px}.chatbar small{display:flex;gap:5px;align-items:center;font-size:11.5px}
+.chatbar small .ic{width:12px;height:12px}
+#stream{padding:18px 18px 8px}
+.msg{font-size:14px;line-height:1.78;margin-bottom:24px;color:var(--txt)}
+.me{display:flex;justify-content:end}.me p{color:var(--ink);background:var(--active);border-radius:13px 13px 3px 13px;padding:10px 14px;max-width:90%;white-space:pre-wrap}
+.msg .who{font-size:13px;font-weight:600;margin-bottom:7px;color:var(--ink)}.who .ic{color:var(--violet)}
+.reply p{white-space:pre-line}.reply strong{color:var(--ink)}
+details{margin:11px 0 12px}summary{display:flex;align-items:center;list-style:none;gap:6px;font-size:12px;font-weight:500;cursor:pointer;min-height:28px;color:var(--dim)}
+summary::-webkit-details-marker{display:none}summary>.ic:last-child{transition:transform .15s}details[open] summary>.ic:last-child{transform:rotate(180deg)}
+details[open] summary{margin-bottom:5px}
+.citebox{border:1px solid var(--line);background:var(--base);border-radius:10px;padding:8px 11px;margin-top:13px}
+.citebox details{margin:0}.citebox .ref{padding:5px 1px;font-size:12px}
+.citebox .ref small{font-size:11px}
+.suggestion{background:var(--base);border:1px solid var(--edge);box-shadow:0 2px 7px #23376606;border-radius:11px;padding:13px;display:grid;gap:9px;margin-top:14px}
+.suggestion h4{line-height:1.55}.suggestion .path{font-size:12px;color:var(--dim)}
+.composewrap{padding:10px 15px 13px}
+.composer{padding:12px 12px 9px;border:1px solid var(--strong);border-radius:12px;background:var(--base);box-shadow:0 4px 18px #12255c08}
+.composer textarea{height:68px;overflow:auto;line-height:1.55}
+.chip{display:inline-flex;align-items:center;max-width:100%;background:var(--active);border-radius:5px;color:var(--blue);padding:1px 5px;font-size:12px}
+.chip button{color:inherit}.chip svg.ic{width:13px}
+.quick{margin-bottom:10px}.quick button{font-size:12px;border-radius:16px;padding:4px 10px;min-height:29px}
+.chat-tip{font-size:11px;text-align:center;margin-top:9px;color:var(--dim)}
+.add{background:color-mix(in srgb,var(--green) 8%,var(--base));color:var(--green);border-left:3px solid var(--green)}
+.del{background:color-mix(in srgb,var(--red) 7%,var(--base));color:var(--red);border-left:3px solid var(--red)}
+.diff{padding:10px 13px;margin:7px 0;line-height:1.8;white-space:pre-wrap;border-radius:0 6px 6px 0}
+.edit{padding:10px;border:1px solid var(--strong);border-radius:7px;min-height:100px;resize:vertical;background:var(--base)}
+.lineinput{min-height:0;padding:8px 10px;border:1px solid var(--strong);border-radius:6px}
+button.icontext .ic{color:var(--blue)}
+dialog{color:var(--ink);background:var(--base);padding:0;border:1px solid var(--line);box-shadow:0 20px 100px #0a193638;width:min(500px,calc(100vw - 28px));border-radius:16px;max-height:90dvh;overflow:auto}
+dialog::backdrop{background:#101d3e52;backdrop-filter:blur(2px)}
+dialog header{padding:19px 22px 12px}dialog footer{padding:14px 22px 19px;border-top:1px solid var(--line)}
+.inside{padding:5px 22px 22px;display:grid;gap:15px}
+.inside label{display:grid;gap:6px;font-size:13px;color:var(--txt)}
+.choice{display:flex;width:100%;align-items:center;justify-content:start;text-align:left;gap:12px;padding:11px;font-size:14px}
+.choice small{display:block;margin-top:3px;font-weight:400}.choice .tile{width:37px;height:37px}
+#toast{position:fixed;bottom:28px;left:50%;transform:translateX(-50%);max-width:min(90vw,690px);background:var(--ink);color:var(--base);border-radius:10px;box-shadow:var(--shad);padding:10px 18px;font-size:13px;z-index:4;pointer-events:none}
+.matrix{width:100%;border-collapse:collapse;table-layout:fixed;font-size:13px}.matrix th,.matrix td{text-align:center;border-bottom:1px solid var(--line);padding:11px 1px}.matrix th:first-child,.matrix td:first-child{width:35%;text-align:left}.matrix th{font-weight:500;color:var(--dim)}
+.matrix tr.mark{background:var(--active)}.matrix .ic{width:16px;height:16px}
+.phone,.drawer,.backdrop{display:none}
+@container(max-width:400px){.foot button{padding:4px 7px}.paper .articletext{font-size:14px}.hide-n{display:none}.crumb{padding-right:9px}}
+@media(min-width:1700px){.articletext,.paper li{font-size:16px}.msg{font-size:15px}.paper{padding-top:35px}}
+@media(max-width:1270px){:root{--side:173px;--list:230px;--chat:319px;--g:21px}#nav{padding-left:8px;padding-right:8px}.navrow{font-size:13px;gap:8px;padding:0 8px}.listtop{padding:16px 13px}.chatbar{padding:12px}.entry .open{padding:11px 9px}#stream{padding:14px}.composewrap{padding:10px}.quick{gap:5px}#detail .foot{padding:11px 14px}.bar{gap:6px}}
+@media(max-width:1139px){:root{--list:238px;--chat:326px}.drawer{display:inline-flex}#desk,#desk.closed{grid-template-columns:var(--list) minmax(0,1fr) var(--chat)}#desk.closed{grid-template-columns:var(--list) minmax(0,1fr)}
+#nav{display:none}#desk.menu #nav{display:flex;position:fixed;top:var(--h);left:0;bottom:0;width:235px;z-index:3;padding:12px}
+#desk.menu .backdrop{display:block;position:fixed;inset:var(--h) 0 0;background:#14213f35;z-index:2}.bar .brand span,.smallhide{display:none}}
+@media(max-width:949px){#desk,#desk.closed{grid-template-columns:var(--list) minmax(0,1fr)}#desk #curator{display:none}#desk.chaton #curator{display:flex;grid-column:2;grid-row:1}#desk.chaton #detail{display:none}.bar{padding:0 12px}.bar .demo-word{display:none}#detail .foot{padding:12px var(--g)}}
+@media(max-width:680px){:root{--h:53px;--g:20px}.phone{display:inline-flex}.bar .wide,.wide{display:none!important}.bar .switch{height:36px;padding:0 6px}.bar{gap:4px;padding:0 9px}.bar .brand{margin-right:4px}
+#desk,#desk.closed{display:flex}#desk>.panel,#desk #curator{flex:1;display:none}
+#desk:not(.chaton)[data-pane=list] #list,#desk:not(.chaton)[data-pane=detail] #detail,#desk.chaton #curator{display:flex}
+#list .entry .open{padding:14px}.entry small{font-size:13px}.listtop{padding:15px 19px}.crumb{padding:9px 11px;min-height:53px}
+.paper{padding-top:19px}.paper h1{font-size:23px}#detail .foot{padding:12px 15px calc(12px + env(safe-area-inset-bottom))}
+.foot button,.bar .ico,.chatbar button{min-height:38px}.bar .ico{width:34px}.composewrap{padding:12px 15px calc(12px + env(safe-area-inset-bottom))}
+#stream{padding:18px}.composer textarea{height:56px}.navrow{height:44px}
+dialog header{padding:14px 15px}.inside{padding:2px 16px 16px}dialog footer{padding:12px}.inside .row{gap:6px}.matrix{font-size:12px}
+}
+</style>
+</head>
+<body>
+<!-- Lucide icons
+ISC License
+
+Copyright (c) for portions of Lucide are held by Cole Bemis 2013-2022 as part of Feather (MIT). All other copyright (c) for Lucide are held by Lucide Contributors 2022.
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+-->
+<svg style="position:absolute;width:0;height:0;overflow:hidden" aria-hidden="true">
+<symbol viewBox="0 0 24 24" id="i-Layers"><path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z"></path><path d="M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12"></path><path d="M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-Inbox"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"></polyline><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-House"><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"></path><path d="M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-FolderLock"><rect width="8" height="5" x="14" y="17" rx="1"></rect><path d="M10 20H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H20a2 2 0 0 1 2 2v2.5"></path><path d="M20 17v-2a2 2 0 1 0-4 0v2"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-Globe2"><path d="M21.54 15H17a2 2 0 0 0-2 2v4.54"></path><path d="M7 3.34V5a3 3 0 0 0 3 3a2 2 0 0 1 2 2c0 1.1.9 2 2 2a2 2 0 0 0 2-2c0-1.1.9-2 2-2h3.17"></path><path d="M11 21.95V18a2 2 0 0 0-2-2a2 2 0 0 1-2-2v-1a2 2 0 0 0-2-2H2.05"></path><circle cx="12" cy="12" r="10"></circle></symbol>
+<symbol viewBox="0 0 24 24" id="i-GitBranch"><line x1="6" x2="6" y1="3" y2="15"></line><circle cx="18" cy="6" r="3"></circle><circle cx="6" cy="18" r="3"></circle><path d="M18 9a9 9 0 0 1-9 9"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-LibraryBig"><rect width="8" height="18" x="3" y="3" rx="1"></rect><path d="M7 3v18"></path><path d="M20.4 18.9c.2.5-.1 1.1-.6 1.3l-1.9.7c-.5.2-1.1-.1-1.3-.6L11.1 5.1c-.2-.5.1-1.1.6-1.3l1.9-.7c.5-.2 1.1.1 1.3.6Z"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-Database"><ellipse cx="12" cy="5" rx="9" ry="3"></ellipse><path d="M3 5V19A9 3 0 0 0 21 19V5"></path><path d="M3 12A9 3 0 0 0 21 12"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-ListChecks"><path d="m3 17 2 2 4-4"></path><path d="m3 7 2 2 4-4"></path><path d="M13 6h8"></path><path d="M13 12h8"></path><path d="M13 18h8"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-Headphones"><path d="M3 14h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a9 9 0 0 1 18 0v7a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-Smartphone"><rect width="14" height="20" x="5" y="2" rx="2" ry="2"></rect><path d="M12 18h.01"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-AudioLines"><path d="M2 10v3"></path><path d="M6 6v11"></path><path d="M10 3v18"></path><path d="M14 8v7"></path><path d="M18 5v13"></path><path d="M22 10v3"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-ChevronsUpDown"><path d="m7 15 5 5 5-5"></path><path d="m7 9 5-5 5 5"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-ChevronDown"><path d="m6 9 6 6 6-6"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-ChevronRight"><path d="m9 18 6-6-6-6"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-ChevronLeft"><path d="m15 18-6-6 6-6"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-ArrowRight"><path d="M5 12h14"></path><path d="m12 5 7 7-7 7"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-ArrowUp"><path d="m5 12 7-7 7 7"></path><path d="M12 19V5"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-ArrowUpRight"><path d="M7 7h10v10"></path><path d="M7 17 17 7"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-ArrowLeft"><path d="m12 19-7-7 7-7"></path><path d="M19 12H5"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-PanelRight"><rect width="18" height="18" x="3" y="3" rx="2"></rect><path d="M15 3v18"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-PanelRightOpen"><rect width="18" height="18" x="3" y="3" rx="2"></rect><path d="M15 3v18"></path><path d="m10 15-3-3 3-3"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-PanelRightClose"><rect width="18" height="18" x="3" y="3" rx="2"></rect><path d="M15 3v18"></path><path d="m8 9 3 3-3 3"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-Rows3"><rect width="18" height="18" x="3" y="3" rx="2"></rect><path d="M21 9H3"></path><path d="M21 15H3"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-BookOpen"><path d="M12 7v14"></path><path d="M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-PanelLeft"><rect width="18" height="18" x="3" y="3" rx="2"></rect><path d="M9 3v18"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-Check"><path d="M20 6 9 17l-5-5"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-CircleCheck"><circle cx="12" cy="12" r="10"></circle><path d="m9 12 2 2 4-4"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-CheckCheck"><path d="M18 6 7 17l-5-5"></path><path d="m22 10-7.5 7.5L13 16"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-Plus"><path d="M5 12h14"></path><path d="M12 5v14"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-Search"><path d="m21 21-4.34-4.34"></path><circle cx="11" cy="11" r="8"></circle></symbol>
+<symbol viewBox="0 0 24 24" id="i-ListFilter"><path d="M3 6h18"></path><path d="M7 12h10"></path><path d="M10 18h4"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-Users"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"></path><path d="M16 3.128a4 4 0 0 1 0 7.744"></path><path d="M22 21v-2a4 4 0 0 0-3-3.87"></path><circle cx="9" cy="7" r="4"></circle></symbol>
+
+<symbol viewBox="0 0 24 24" id="i-UserRound"><circle cx="12" cy="8" r="5"></circle><path d="M20 21a8 8 0 0 0-16 0"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-LockKeyhole"><circle cx="12" cy="16" r="1"></circle><rect x="3" y="10" width="18" height="12" rx="2"></rect><path d="M7 10V7a5 5 0 0 1 10 0v3"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-LockKeyholeOpen"><circle cx="12" cy="16" r="1"></circle><rect width="18" height="12" x="3" y="10" rx="2"></rect><path d="M7 10V7a5 5 0 0 1 9.33-2.5"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-MessageSquare"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-MessagesSquare"><path d="M14 9a2 2 0 0 1-2 2H6l-4 4V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2z"></path><path d="M18 9h2a2 2 0 0 1 2 2v11l-4-4h-6a2 2 0 0 1-2-2v-1"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-Moon"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-MoonStar"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9"></path><path d="M20 3v4"></path><path d="M22 5h-4"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-Sun"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2"></path><path d="M12 20v2"></path><path d="m4.93 4.93 1.41 1.41"></path><path d="m17.66 17.66 1.41 1.41"></path><path d="M2 12h2"></path><path d="M20 12h2"></path><path d="m6.34 17.66-1.41 1.41"></path><path d="m19.07 4.93-1.41 1.41"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-Sparkles"><path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"></path><path d="M20 3v4"></path><path d="M22 5h-4"></path><path d="M4 17v2"></path><path d="M5 18H3"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-WandSparkles"><path d="m21.64 3.64-1.28-1.28a1.21 1.21 0 0 0-1.72 0L2.36 18.64a1.21 1.21 0 0 0 0 1.72l1.28 1.28a1.2 1.2 0 0 0 1.72 0L21.64 5.36a1.2 1.2 0 0 0 0-1.72"></path><path d="m14 7 3 3"></path><path d="M5 6v4"></path><path d="M19 14v4"></path><path d="M10 2v2"></path><path d="M7 8H3"></path><path d="M21 16h-4"></path><path d="M11 3H9"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-PencilLine"><path d="M12 20h9"></path><path d="M16.376 3.622a1 1 0 0 1 3.002 3.002L7.368 18.635a2 2 0 0 1-.855.506l-2.872.838a.5.5 0 0 1-.62-.62l.838-2.872a2 2 0 0 1 .506-.854z"></path><path d="m15 5 3 3"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-SquarePen"><path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path><path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-Copy"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"></rect><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-Clock3"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16.5 12"></polyline></symbol>
+<symbol viewBox="0 0 24 24" id="i-History"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path><path d="M3 3v5h5"></path><path d="M12 7v5l4 2"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-CircleHelp"><circle cx="12" cy="12" r="10"></circle><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path><path d="M12 17h.01"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-FileText"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path><path d="M10 9H8"></path><path d="M16 13H8"></path><path d="M16 17H8"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-FileDiff"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path><path d="M9 10h6"></path><path d="M12 13V7"></path><path d="M9 17h6"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-Ellipsis"><circle cx="12" cy="12" r="1"></circle><circle cx="19" cy="12" r="1"></circle><circle cx="5" cy="12" r="1"></circle></symbol>
+<symbol viewBox="0 0 24 24" id="i-RefreshCw"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"></path><path d="M21 3v5h-5"></path><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"></path><path d="M8 16H3v5"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-Download"><path d="M12 15V3"></path><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><path d="m7 10 5 5 5-5"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-Info"><circle cx="12" cy="12" r="10"></circle><path d="M12 16v-4"></path><path d="M12 8h.01"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-ShieldCheck"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"></path><path d="m9 12 2 2 4-4"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-X"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-Trash2"><path d="M3 6h18"></path><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"></path><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"></path><line x1="10" x2="10" y1="11" y2="17"></line><line x1="14" x2="14" y1="11" y2="17"></line></symbol>
+<symbol viewBox="0 0 24 24" id="i-CircleAlert"><circle cx="12" cy="12" r="10"></circle><line x1="12" x2="12" y1="8" y2="12"></line><line x1="12" x2="12.01" y1="16" y2="16"></line></symbol>
+<symbol viewBox="0 0 24 24" id="i-GitCompareArrows"><circle cx="5" cy="6" r="3"></circle><path d="M12 6h5a2 2 0 0 1 2 2v7"></path><path d="m15 9-3-3 3-3"></path><circle cx="19" cy="18" r="3"></circle><path d="M12 18H7a2 2 0 0 1-2-2V9"></path><path d="m9 15 3 3-3 3"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-FileSearch"><path d="M14 2v4a2 2 0 0 0 2 2h4"></path><path d="M4.268 21a2 2 0 0 0 1.727 1H18a2 2 0 0 0 2-2V7l-5-5H6a2 2 0 0 0-2 2v3"></path><path d="m9 18-1.5-1.5"></path><circle cx="5" cy="14" r="3"></circle></symbol>
+<symbol viewBox="0 0 24 24" id="i-FolderClosed"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"></path><path d="M2 10h20"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-DatabaseZap"><ellipse cx="12" cy="5" rx="9" ry="3"></ellipse><path d="M3 5V19A9 3 0 0 0 15 21.84"></path><path d="M21 5V8"></path><path d="M21 12L18 17H22L19 22"></path><path d="M3 12A9 3 0 0 0 14.59 14.87"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-FolderGit2"><path d="M9 20H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H20a2 2 0 0 1 2 2v5"></path><circle cx="13" cy="12" r="2"></circle><path d="M18 19c-2.8 0-5-2.2-5-5v8"></path><circle cx="20" cy="19" r="2"></circle></symbol>
+<symbol viewBox="0 0 24 24" id="i-BookMarked"><path d="M10 2v8l3-3 3 3V2"></path><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-Link2"><path d="M9 17H7A5 5 0 0 1 7 7h2"></path><path d="M15 7h2a5 5 0 1 1 0 10h-2"></path><line x1="8" x2="16" y1="12" y2="12"></line></symbol>
+<symbol viewBox="0 0 24 24" id="i-Paperclip"><path d="M13.234 20.252 21 12.3"></path><path d="m16 6-8.414 8.586a2 2 0 0 0 0 2.828 2 2 0 0 0 2.828 0l8.414-8.586a4 4 0 0 0 0-5.656 4 4 0 0 0-5.656 0l-8.415 8.585a6 6 0 1 0 8.486 8.486"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-Send"><path d="M14.536 21.686a.5.5 0 0 0 .937-.024l6.5-19a.496.496 0 0 0-.635-.635l-19 6.5a.5.5 0 0 0-.024.937l7.93 3.18a2 2 0 0 1 1.112 1.11z"></path><path d="m21.854 2.147-10.94 10.939"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-Share2"><circle cx="18" cy="5" r="3"></circle><circle cx="6" cy="12" r="3"></circle><circle cx="18" cy="19" r="3"></circle><line x1="8.59" x2="15.42" y1="13.51" y2="17.49"></line><line x1="15.41" x2="8.59" y1="6.51" y2="10.49"></line></symbol>
+<symbol viewBox="0 0 24 24" id="i-ChevronUp"><path d="m18 15-6-6-6 6"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-SquareCheckBig"><path d="M21 10.5V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h12.5"></path><path d="m9 11 3 3L22 4"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-Square"><rect width="18" height="18" x="3" y="3" rx="2"></rect></symbol>
+<symbol viewBox="0 0 24 24" id="i-ExternalLink"><path d="M15 3h6v6"></path><path d="M10 14 21 3"></path><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-Menu"><path d="M4 12h16"></path><path d="M4 18h16"></path><path d="M4 6h16"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-Radio"><path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"></path><path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"></path><circle cx="12" cy="12" r="2"></circle><path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"></path><path d="M19.1 4.9C23 8.8 23 15.1 19.1 19"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-Eye"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"></path><circle cx="12" cy="12" r="3"></circle></symbol>
+<symbol viewBox="0 0 24 24" id="i-Braces"><path d="M8 3H7a2 2 0 0 0-2 2v5a2 2 0 0 1-2 2 2 2 0 0 1 2 2v5c0 1.1.9 2 2 2h1"></path><path d="M16 21h1a2 2 0 0 0 2-2v-5c0-1.1.9-2 2-2a2 2 0 0 1-2-2V5a2 2 0 0 0-2-2h-1"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-ListTree"><path d="M21 12h-8"></path><path d="M21 6H8"></path><path d="M21 18h-8"></path><path d="M3 6v4c0 1.1.9 2 2 2h3"></path><path d="M3 10v6c0 1.1.9 2 2 2h3"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-Network"><rect x="16" y="16" width="6" height="6" rx="1"></rect><rect x="2" y="16" width="6" height="6" rx="1"></rect><rect x="9" y="2" width="6" height="6" rx="1"></rect><path d="M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3"></path><path d="M12 12V8"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-ClipboardList"><rect width="8" height="4" x="8" y="2" rx="1" ry="1"></rect><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"></path><path d="M12 11h4"></path><path d="M12 16h4"></path><path d="M8 11h.01"></path><path d="M8 16h.01"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-FilePlus2"><path d="M4 22h14a2 2 0 0 0 2-2V7l-5-5H6a2 2 0 0 0-2 2v4"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path><path d="M3 15h6"></path><path d="M6 12v6"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-Archive"><rect width="20" height="5" x="2" y="3" rx="1"></rect><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"></path><path d="M10 12h4"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-Boxes"><path d="M2.97 12.92A2 2 0 0 0 2 14.63v3.24a2 2 0 0 0 .97 1.71l3 1.8a2 2 0 0 0 2.06 0L12 19v-5.5l-5-3-4.03 2.42Z"></path><path d="m7 16.5-4.74-2.85"></path><path d="m7 16.5 5-3"></path><path d="M7 16.5v5.17"></path><path d="M12 13.5V19l3.97 2.38a2 2 0 0 0 2.06 0l3-1.8a2 2 0 0 0 .97-1.71v-3.24a2 2 0 0 0-.97-1.71L17 10.5l-5 3Z"></path><path d="m17 16.5-5-3"></path><path d="m17 16.5 4.74-2.85"></path><path d="M17 16.5v5.17"></path><path d="M7.97 4.42A2 2 0 0 0 7 6.13v4.37l5 3 5-3V6.13a2 2 0 0 0-.97-1.71l-3-1.8a2 2 0 0 0-2.06 0l-3 1.8Z"></path><path d="M12 8 7.26 5.15"></path><path d="m12 8 4.74-2.85"></path><path d="M12 13.5V8"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-FolderOpen"><path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-Unlink"><path d="m18.84 12.25 1.72-1.71h-.02a5.004 5.004 0 0 0-.12-7.07 5.006 5.006 0 0 0-6.95 0l-1.72 1.71"></path><path d="m5.17 11.75-1.71 1.71a5.004 5.004 0 0 0 .12 7.07 5.006 5.006 0 0 0 6.95 0l1.71-1.71"></path><line x1="8" x2="8" y1="2" y2="5"></line><line x1="2" x2="5" y1="8" y2="8"></line><line x1="16" x2="16" y1="19" y2="22"></line><line x1="19" x2="22" y1="16" y2="16"></line></symbol>
+<symbol viewBox="0 0 24 24" id="i-Zap"><path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-AtSign"><circle cx="12" cy="12" r="4"></circle><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-NotepadText"><path d="M8 2v4"></path><path d="M12 2v4"></path><path d="M16 2v4"></path><rect width="16" height="18" x="4" y="4" rx="2"></rect><path d="M8 10h6"></path><path d="M8 14h8"></path><path d="M8 18h5"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-ListTodo"><rect x="3" y="5" width="6" height="6" rx="1"></rect><path d="m3 17 2 2 4-4"></path><path d="M13 6h8"></path><path d="M13 12h8"></path><path d="M13 18h8"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-Files"><path d="M20 7h-3a2 2 0 0 1-2-2V2"></path><path d="M9 18a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h7l4 4v10a2 2 0 0 1-2 2Z"></path><path d="M3 7.6v12.8A1.6 1.6 0 0 0 4.6 22h9.8"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-PackageCheck"><path d="m16 16 2 2 4-4"></path><path d="M21 10V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l2-1.14"></path><path d="m7.5 4.27 9 5.15"></path><polyline points="3.29 7 12 12 20.71 7"></polyline><line x1="12" x2="12" y1="22" y2="12"></line></symbol>
+<symbol viewBox="0 0 24 24" id="i-CircleDot"><circle cx="12" cy="12" r="10"></circle><circle cx="12" cy="12" r="1"></circle></symbol>
+<symbol viewBox="0 0 24 24" id="i-ListFilterPlus"><path d="M10 18h4"></path><path d="M11 6H3"></path><path d="M15 6h6"></path><path d="M18 9V3"></path><path d="M7 12h8"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-UserRoundCheck"><path d="M2 21a8 8 0 0 1 13.292-6"></path><circle cx="10" cy="8" r="5"></circle><path d="m16 19 2 2 4-4"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-MoveUpRight"><path d="M13 5H19V11"></path><path d="M19 5L5 19"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-CalendarDays"><path d="M8 2v4"></path><path d="M16 2v4"></path><rect width="18" height="18" x="3" y="4" rx="2"></rect><path d="M3 10h18"></path><path d="M8 14h.01"></path><path d="M12 14h.01"></path><path d="M16 14h.01"></path><path d="M8 18h.01"></path><path d="M12 18h.01"></path><path d="M16 18h.01"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-RotateCcw"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path><path d="M3 3v5h5"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-Tag"><path d="M12.586 2.586A2 2 0 0 0 11.172 2H4a2 2 0 0 0-2 2v7.172a2 2 0 0 0 .586 1.414l8.704 8.704a2.426 2.426 0 0 0 3.42 0l6.58-6.58a2.426 2.426 0 0 0 0-3.42z"></path><circle cx="7.5" cy="7.5" r=".5" fill="currentColor"></circle></symbol>
+<symbol viewBox="0 0 24 24" id="i-CirclePlus"><circle cx="12" cy="12" r="10"></circle><path d="M8 12h8"></path><path d="M12 8v8"></path></symbol>
+<symbol viewBox="0 0 24 24" id="i-FileCheck2"><path d="M4 22h14a2 2 0 0 0 2-2V7l-5-5H6a2 2 0 0 0-2 2v4"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path><path d="m3 15 2 2 4-4"></path></symbol>
+</svg>
+<template id="logo"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192">
+  <rect width="192" height="192" rx="36" fill="#282c34"/>
+  <rect x="42" y="47" width="108" height="98" rx="12" fill="none" stroke="#61afef" stroke-width="9"/>
+  <path d="M42 74h108M82 74v71" fill="none" stroke="#61afef" stroke-width="9"/>
+  <circle cx="112" cy="108" r="9" fill="#98c379"/>
+</svg>
+</template>
+<div id="app">
+ <header class="bar" id="bar"></header>
+ <div id="desk" data-pane="detail">
+  <div class="backdrop" data-act="menu"></div>
+  <nav class="panel" id="nav" aria-label="项目记忆范围"></nav>
+  <section class="panel" id="list" aria-label="条目列表"></section>
+  <main class="panel" id="detail"></main>
+  <aside class="panel" id="curator" aria-label="记忆管理员"></aside>
+ </div>
+</div>
+<dialog id="modal" aria-labelledby="modal-title"></dialog>
+<div id="toast" hidden role="status"></div>
+
+<script>
+
+'use strict'
+// 原型的所有修改保留在当前页面。每个项目组拥有独立的草稿、临时选中项和一份当前对话。
+const $=id=>document.getElementById(id)
+const esc=v=>String(v??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
+const I=(n,c='')=>n?`<svg class="ic ${c}" aria-hidden="true"><use href="#i-${n}"/></svg>`:''
+const B=(act,text='',icon='',cls='',v='',title='',attr='')=>`<button data-act="${act}" data-id="${esc(v)}" class="${cls}" ${title?`aria-label="${esc(title)}" title="${esc(title)}"`:''} ${attr}>${I(icon)}${text}</button>`
+const ico=(act,icon,title,v='',cls='')=>B(act,'',icon,`ico ${cls}`,v,title)
+const badge=(t,i,c='dim')=>`<span class="badge ${c}">${I(i)}${t}</span>`
+const teams={
+ fw:{name:'耳机固件组',short:'固件组',icon:'Headphones',tone:'blue',project:'耳机固件',desc:'固件研发、版本验证与 Bluetooth 调试'},
+ app:{name:'移动客户端组',short:'客户端组',icon:'Smartphone',tone:'violet',project:'移动客户端',desc:'iOS 与 Android 设备连接体验'},
+ lab:{name:'声学算法组',short:'算法组',icon:'AudioLines',tone:'teal',project:'声学算法',desc:'声学模型与音频质量评测'}
+}
+const teamIds=Object.keys(teams)
+const blocks={
+ team:{name:'项目记忆',icon:'FolderLock',tone:'blue',desc:'仅当前项目组使用的项目决策和工作经验。'},
+ tasks:{name:'任务记录',icon:'ListChecks',tone:'dim',ro:true,desc:'本组任务的只读摘要，按任务编号或标题查阅。'},
+ global:{name:'全局记忆',icon:'Globe2',tone:'teal',groups:teamIds,desc:'各组共享的个人偏好与协作约定。',type:'全局'},
+ research:{name:'蓝牙技术库',icon:'GitBranch',tone:'blue',groups:['fw','app'],desc:'蓝牙连接、配对与低功耗调查。按主题查找，区分型号和版本。',type:'外部 Git'},
+ specs:{name:'产品规格库',icon:'BookOpen',tone:'violet',groups:teamIds,ro:true,desc:'各产品公开规格与测试条件，仅供查阅。',type:'外部目录'}
+}
+const docs={}
+function doc(id,block,key,title,text,tag,date,extra={}){
+ docs[id]={id,block,key,title,text,tag,date,rev:1,notes:[],...extra}
+}
+doc('bt1','research','bluetooth/reconnect','出盒回连超时排查','双耳出盒后，主耳会先恢复配对信息，再向手机发起回连。排查超时前，先确定回连请求是否已经发出。','回连','今天 10:32',{
+ rev:7,tags:['蓝牙','回连','固件 2.1'],source:'A1 · 回连测试报告',review:'核对主耳发出首个连接请求的时间，以及超时计时的起点。',
+ steps:['确认开盖事件已经到达主耳，排除充电触点抖动。','比对主耳发起请求与手机首次响应的时间戳。','如果系统已经连接，继续检查音频通道的建立状态。'],related:['bt2','bt4']})
+doc('bt2','research','bluetooth/pairing','多设备配对信息同步','切换主耳时需要核对配对记录的版本号，避免旧记录覆盖最近一次连接。','配对','昨天 16:18',{rev:4,source:'多设备切换测试 · A1',review:'核对两耳同时写入时的版本选择顺序。',related:['bt1','bt6']})
+doc('bt3','research','bluetooth/low-power','低功耗模式下的广播策略','在低电量场景下降低广播频率，回归时需要分别测量首次发现和二次发现的耗时。','功耗','12 月 21 日',{rev:3,source:'低功耗实验记录',review:'核实休眠后的广播间隔与测量环境。',related:['bt5']})
+doc('bt4','research','bluetooth/channel','音频通道建立时序','设备连接成功和音频通道可用是两个独立事件。用同一时间基准比较两者的回调。','音频','12 月 20 日',{rev:6,review:'核对系统回调与首帧播放时间是否分别记录。',related:['bt1']})
+doc('bt5','research','bluetooth/scan','扫描窗口与发现延迟','将扫描窗口、广播间隔和首次扫描时间一起记录，避免只追踪平均耗时。','扫描','12 月 18 日',{related:['bt3']})
+doc('bt6','research','bluetooth/multipoint','双设备连接优先级','验证双设备回连时应分别记录最后使用的设备和当前媒体播放设备。','多点连接','12 月 15 日',{related:['bt2']})
+doc('bt7','research','bluetooth/firmware','升级后的配对兼容性','升级前后复用同一台手机验证，保留原始配对记录以便复查。','升级','12 月 12 日',{related:['bt2']})
+doc('g1','global','writing/reports','调查报告的书写偏好','先给结论，再列依据。明确记录涉及的产品版本、验证环境和仍未解决的问题。','协作','昨天 11:20',{rev:3})
+doc('g2','global','writing/names','版本命名约定','内部资料统一记录产品型号和固件主次版本，正文保留发布标签和验证日期。','约定','12 月 21 日')
+doc('g3','global','writing/notes','会议纪要模板','分别记录已确认的决定、待办事项和仍有争议的问题，注明负责人与复核时间。','模板','12 月 19 日')
+doc('s1','specs','headphones/model-a1','A1 耳机规格','双耳连接测试使用 A1 标准版和随附充电盒。测试前确认电量并记录样机批次。','A1','12 月 22 日',{source:'产品规格库 · 只读目录'})
+doc('s2','specs','headphones/model-a2','A2 样机测试条件','记录样机硬件版本、配套充电盒、环境温度和背景噪声，按测试批次留存数据。','A2','12 月 17 日')
+const localInfo={
+ fw:['A1 回连日志采集清单','打开主耳日志，标记开盖、恢复配对和首个连接请求的时间。内部样机编号仅保留在本组。','2.1 分支发布检查','耳机固件回连专项回归','耳机功耗测试'],
+ app:['iOS 连接回调日志','用当前客户端的前后台状态标记连接回调，保留系统版本、蓝牙权限状态和页面变化。','Android 扫描回归清单','移动端连接状态回归','客户端配对验证'],
+ lab:['降噪标定流程','按样机批次完成声学标定。测试人员核对麦克风方向和工装位置，分别留存静音与环境噪声基线。','声学样本命名规范','降噪样本一致性验证','音频信号回归']
+}
+for(const [t,[title,txt,second,work,work2]] of Object.entries(localInfo)){
+ const extra={owner:t,source:teams[t].name+' · 内部记录'}
+ doc(t+'1','team','notes/checklist',title,txt,'内部','今天 09:21',extra)
+ doc(t+'2','team','notes/release',second,'提交结果前核对基准版本、测试范围与未完成项目，结论附上本组验证记录。','流程','昨天 14:06',extra)
+ doc(t+'3','tasks','t_126',work,'已完成本轮验证并提交记录。复核时请区分已确认的现象和仍然需要调查的问题。','已完成','今天 10:10',extra)
+ doc(t+'4','tasks','t_110',work2,'本次验证完成，测试结果和环境说明已归档至任务工作树。','已完成','12 月 20 日',extra)
+}
+let team='fw',serial=0
+const state={}
+const T=()=>teams[team], S=()=>state[team]
+const allowed=(b,t=team)=>blocks[b]&&(!blocks[b].groups||blocks[b].groups.includes(t))
+const visible=(d,t=team)=>d&&allowed(d.block,t)&&(!d.owner||d.owner===t)
+const record=(id)=>visible(docs[id])?docs[id]:null
+const fullKey=d=>`${blocks[d.block].groups?d.block:d.block+':'+d.owner}/${d.key}`
+const groupNames=b=>(blocks[b].groups||[team]).map(k=>teams[k].name).join('、')
+function createDraft(t,target,change,source,why,actor='developer'){
+ const d=docs[target]
+ const draft={id:'p_'+(++serial),target,team:t,base:d.rev,change,source,why,actor,prev:d.text,previousNotes:[...d.notes]}
+ state[t].drafts.unshift(draft)
+ return draft
+}
+for(const t of teamIds){
+ const id=t==='lab'?'lab1':'bt1'
+ state[t]={block:docs[id].block,id,q:'',multi:false,checked:[],drafts:[],tasks:[],session:1,input:'',refs:[],messages:[],events:[],scroll:0}
+}
+createDraft('fw','fw2','在清单中增加出盒、关盒、跨设备切换三个回归场景。','2.1 分支发布检查','固件回归记录 · 样机 A1')
+createDraft('fw','g1','每个结论后附一条可复查的依据。','报告格式整理','用户明确要求补充统一书写约定','用户')
+createDraft('fw','bt2','比对两耳的配对记录时，同时保留各自最后一次同步的时间。','耳机固件回连专项回归','双耳配对回归测试 · 12 月 23 日','tester')
+const mainDraft=createDraft('fw','bt1','在 A1 固件 2.1 上，回连超时从主耳发出首个连接请求时开始计时，开盖到发出请求的准备时间需单独统计。','耳机固件回连专项回归','A1 回归报告 · 主耳连接时序对照')
+createDraft('app','app1','补充前台切换到后台时的回调顺序。','移动端连接状态回归','客户端运行记录')
+createDraft('app','bt1','在客户端侧，分别记录收到系统连接回调和页面状态刷新的时间，避免把界面延迟计入设备回连。','移动端连接状态回归','A1 客户端回连记录 · iOS 版本','ios-dev')
+createDraft('lab','lab1','标定前先确认环境噪声基线，并把基线测量时间写入报告。','降噪样本一致性验证','声学标定记录')
+const activeDraft=()=>S().drafts.find(x=>x.id===S().id)
+function current(){
+ return S().block==='inbox'?record(activeDraft()?.target):record(S().id)
+}
+function log(event){
+ const s=S()
+ s.events.push({session_id:`${team}_demo_${s.session}`,seq:s.events.length+1,ts:new Date().toISOString(),source:event.type==='user_message'?'me':event.type==='assistant_message'?'agent':'system',event})
+}
+function message(text,refs=[],action='',data='',mine=false){
+ if(!S().events.length)log({type:'session_started',team})
+ const seen=new Map()
+ let r=refs.map(x=>typeof x==='string'?{id:x,origin:'显式引用',coverage:'全文'}:x)
+ for(const a of r){
+  const d=record(a.id)
+  if(!d)continue
+  const version=d.rev,key=fullKey(d)+'@'+version
+  const item=seen.get(key)||{id:a.id,version,origins:[],coverage:a.coverage}
+  if(!item.origins.includes(a.origin))item.origins.push(a.origin)
+  if(a.coverage==='全文')item.coverage='全文'
+  seen.set(key,item)
+ }
+ const list=[...seen.values()]
+ S().messages.push({text,refs:list,action,data,mine})
+ if(mine)log({type:'user_message',text})
+ for(const a of list){
+  const d=record(a.id)
+  log({type:'memory_reference',block:d.owner?d.block+':'+d.owner:d.block,key:d.key,version:a.version,origins:a.origins,action:a.origins.includes('主动查阅')?'read':'injected',coverage:a.coverage==='全文'?'full':'excerpt'})
+ }
+ if(!mine)log({type:'assistant_message',text})
+}
+message('回连记录还有什么需要补充？',[],'','',true)
+message('建议补充超时的计时起点。根据回归记录，计时从主耳发出首个连接请求开始。样机编号留在本组。',[
+ {id:'bt1',origin:'显式引用',coverage:'全文'},
+ {id:'bt1',origin:'自动匹配',coverage:'摘录'},
+ {id:'fw1',origin:'主动查阅',coverage:'全文'},
+ {id:'fw3',origin:'主动查阅',coverage:'摘录'}
+],'draft',mainDraft.id)
+team='app'
+message('帮我检查客户端回连的验证结果。',[],'','',true)
+message('本组记录了系统连接回调与界面刷新的时间差。可以把两者的区别补充到已有的共享条目，原始客户端日志保留在本组。',['bt1','app1'],'draft',S().drafts[0].id)
+team='fw'
+const isSmall=()=>matchMedia('(max-width:949px)').matches
+const phone=()=>matchMedia('(max-width:680px)').matches
+const desk=$('desk'),modal=$('modal')
+let pending=null,toastTimer
+function toast(t){
+ $('toast').hidden=false;$('toast').textContent=t;clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').hidden=true,3000)
+}
+function show(title,content,foot=''){
+ modal.innerHTML=`<header class="between row"><h2 id="modal-title">${title}</h2>${ico('close','X','关闭')}</header><div class="inside">${content}</div>${foot?`<footer class="row end">${foot}</footer>`:''}`
+ if(!modal.open)modal.showModal()
+}
+const cancel=B('close','取消','','soft')
+const tIcon=k=>`<span class="tile ${teams[k].tone}">${I(teams[k].icon)}</span>`
+function header(){
+ const panelVisible=isSmall()?desk.classList.contains('chaton'):!desk.classList.contains('closed')
+ $('bar').innerHTML=`
+  ${ico('menu','Menu','记忆块与草稿','','drawer')}
+  <div class="brand">${$('logo').innerHTML}<span>banzi</span></div>
+  <i class="sep wide"></i><h2 class="wide">记忆工作台</h2>
+  ${B('teams',`${T().name}${I('ChevronsUpDown')}`,T().icon,'soft switch','','切换项目组 · '+T().name)}
+  <span class="grow"></span>
+  ${B('help','<span class="demo-word">交互演示</span>','CircleHelp','dim','','演示说明与操作提示')}
+  <i class="sep wide"></i>
+  ${B('tasks',`<span class="wide">任务${S().tasks.length?' · '+S().tasks.length:''}</span>`,'ListTodo','','','查看本组任务')}
+  ${ico('theme',document.documentElement.classList.contains('dark')?'Sun':'Moon','切换亮暗主题','','wide')}
+  ${ico('chat',panelVisible?'PanelRightClose':'PanelRightOpen',panelVisible?'收起管理员':'打开记忆管理员','','wide '+(panelVisible?'active':''))}
+  ${ico('chat',panelVisible?'X':'Sparkles',panelVisible?'关闭对话':'记忆管理员','','phone violet')}`
+}
+function nav(){
+ const s=S(), block=s.block
+ const row=(b,title,i,count)=>B(b==='inbox'?'inbox':'block',`<span class="grow cut">${title}</span>${b==='inbox'&&count?badge(count,'','amber'):`<span class="count">${count}</span>`}`,i,'navrow'+(b===block?' active':''),b,'',`aria-current="${b===block}"`)
+ const rows=shared=>Object.entries(blocks).filter(([k,v])=>!!v.groups===shared&&allowed(k)).map(([k,b])=>row(k,b.name,b.icon,Object.values(docs).filter(x=>visible(x)&&x.block===k).length)).join('')
+ $('nav').innerHTML=`<div class="grow scroll">
+ <div class="navhead">工作台</div>
+ ${row('all','全部记忆','Layers',Object.values(docs).filter(d=>visible(d)).length)}
+ ${row('inbox','草稿收件箱','Inbox',s.drafts.length)}
+ <div class="navgroup"><div class="navhead">${I('LockKeyhole')}本组私有</div>${rows(false)}</div>
+ <div class="navgroup"><div class="navhead">${I('Users')}共享记忆块</div>${rows(true)}</div>
+ </div><div class="bottom">
+ ${B('scope','<span class="grow">共享范围</span>'+I('ChevronRight'),'Network','navrow')}
+ </div>`
+}
+function entries(){
+ const s=S()
+ const list=s.block==='inbox'?s.drafts.map(dr=>({...record(dr.target),id:dr.id,dr})):Object.values(docs).filter(d=>visible(d)&&(s.block==='all'||s.block===d.block))
+ return list.filter(d=>s.q.trim().toLowerCase().split(/\s+/).every(q=>[d.title,d.text,d.key,d.tag,blocks[d.block].name,d.dr?.change,d.dr?.source,...d.notes].join(' ').toLowerCase().includes(q.replace(/^#/,''))))
+}
+function list(){
+ const s=S(), inbox=s.block==='inbox', name=inbox?'草稿收件箱':s.block==='all'?'全部记忆':blocks[s.block].name
+ $('list').innerHTML=`<div class="listtop"><div class="row"><h2 class="grow">${name}</h2>
+ ${!inbox&&s.block!=='all'?ico('describe','Info','查看块说明'):''}
+ ${B('multi',s.multi?'取消':'多选',s.multi?'':'SquareCheckBig',s.multi?'small blue':'small dim')}</div>
+ <label class="field">${I('Search')}<input id="query" type="search" autocomplete="off" placeholder="${inbox?'搜索草稿、来源任务':'搜索条目或 #标签'}" aria-label="搜索" value="${esc(s.q)}"></label>
+ ${inbox?`<span class="row small">${I('LockKeyhole')}仅${T().name}可见</span>`:''}
+ </div><div class="listitems scroll grow" id="results"></div><div id="listfooter"></div>`
+ rows()
+}
+function rows(){
+ const s=S(), data=entries()
+ $('results').innerHTML=data.map(d=>{
+ const b=blocks[d.block],dr=d.dr,active=d.id===s.id
+ return `<div class="entry ${active?'active':''}">
+ ${s.multi?`<label><input type="checkbox" aria-label="选择${esc(d.title)}" data-pick="${d.id}" ${s.checked.includes(d.id)?'checked':''}></label>`:''}
+ <button class="open" data-act="open" data-id="${d.id}" aria-current="${active}">
+ <strong>${esc(d.title)}</strong><small>${esc(dr?dr.change:[...d.notes,d.text][0])}</small>
+ <span class="row small"><span class="grow cut">${dr||s.block==='all'?I(b.icon)+' '+b.name:'# '+esc(d.tag)}</span>${dr?dr.base!==record(dr.target).rev?badge('版本变化','','amber'):badge('待审','','amber'):`<time>${esc(d.date)}</time>`}</span>
+ </button></div>`
+ }).join('')||`<div class="empty">${I(s.q?'Search':'Inbox')}${s.q?'没有找到匹配项':'本组暂无待审草稿'}${s.q?B('clear','清除搜索','','blue'):''}</div>`
+ const footer=$('listfooter')
+ footer.innerHTML=s.multi?`<div class="foot wrap">
+ ${B('all-check',s.checked.length?'清除选择':'全选当前结果','','small blue')}
+ <span class="grow"></span><small>已选 ${s.checked.length} 项</small>
+ ${B('batch',s.block==='inbox'?'交给管理员整理':'批量 Dreaming',s.block==='inbox'?'Sparkles':'MoonStar','full dream','','',s.checked.length?'':'disabled')}
+ ${s.block==='inbox'?'':B('batch-task','合为一个任务','ListTodo','full soft','','',s.checked.length?'':'disabled')}
+ </div>`:`<div class="foot between small"><span>共 ${data.length} ${s.block==='inbox'?'份草稿':'条记忆'}</span>${s.block==='inbox'?I('LockKeyhole'):B('batch-all','整批检查','MoonStar','small dim','','选择当前结果进行 Dreaming',data.length?'':'disabled')}</div>`
+}
+
+
+function chart(){
+ return `<figure>
+ <div class="between row"><div class="row legend">${I('AudioLines','blue')}回连时序</div>${badge('A1 · 示例','', 'dim')}</div>
+ <svg viewBox="0 0 410 108" role="img" aria-label="从开盖到主耳发起请求，之后等待手机响应，最后恢复音频连接">
+ <defs><linearGradient id="fade" x1="0" x2="1"><stop stop-color="var(--blue)" stop-opacity=".06"/><stop offset="1" stop-color="var(--blue)" stop-opacity=".17"/></linearGradient></defs>
+ <rect x="120" y="9" width="160" height="60" rx="6" fill="url(#fade)"/>
+ <path d="M16 47H395" stroke="var(--edge)" stroke-width="2"/>
+ <path d="M120 14V69M280 14V69" stroke="var(--blue)" opacity=".53" stroke-dasharray="3 3"/>
+ <path class="curve" d="M26 47H60l4 -7 5 14 6 -19 5 12H145l4 -5 7 10 6 -17 6 20 5 -8H226l4 -7 6 13 6 -17 6 11H390"/>
+ <path d="M280 47H324l4 -8 5 16 6 -22 5 24 6 -10H390" fill="none" stroke="var(--teal)" stroke-width="2"/>
+ ${[[26,'开盖唤醒','0 ms'],[120,'发起请求','350 ms'],[280,'手机响应','820 ms'],[390,'音频就绪','1.2 s']].map(([x,t,ms],i)=>`
+ <circle cx="${x}" cy="47" r="9" fill="${i>1?'var(--teal)':'var(--blue)'}" opacity=".13"/>
+ <circle cx="${x}" cy="47" r="4.5" fill="var(--base)" stroke="${i>1?'var(--teal)':'var(--blue)'}" stroke-width="2.3"/>
+ <text x="${i===0?29:i===3?379:x}" y="84" text-anchor="middle" style="fill:var(--txt);font-size:13px">${t}</text>
+ <text x="${i===0?29:i===3?379:x}" y="103" text-anchor="middle">${ms}</text>`).join('')}
+ <text x="200" y="27" text-anchor="middle" style="fill:var(--blue);font-weight:500">等待响应 · 470 ms</text>
+ </svg></figure>`
+}
+const visibility=(b)=>blocks[b].groups?B('scope',`${blocks[b].groups.length} 个项目组共享`+I('ChevronRight'),'Users','readscope tone teal',b):B('scope','仅本组可见','LockKeyhole','readscope tone blue',b)
+function reference(id,desc=''){
+ const d=record(id)
+ return d?B('locate',`<span class="grow cut">${esc(d.title)}</span><small>${esc(desc||blocks[d.block].name)}</small>${I('ChevronRight')}`,'FileText','ref',d.id,'@memory:'+fullKey(d)):''
+}
+function detail(){
+ const d=current(),s=S(),dr=activeDraft(),back=B('back','','ArrowLeft','phone ico','','返回列表')
+ if(!d){
+  $('detail').innerHTML=`<div class="crumb">${back} ${s.block==='inbox'?'草稿收件箱':'记忆详情'}</div><div class="empty">${I('Inbox')}<h3>${s.block==='inbox'&&!s.drafts.length?'本组草稿已全部处理':'请从列表中选择一项'}</h3>${B('browse','浏览记忆','LibraryBig','soft')}</div>`;return
+ }
+ const b=blocks[d.block]
+ const crumb=`<div class="crumb">${back}${I(dr?'Inbox':b.icon,b.tone)}<span class="path cut">${dr?'草稿收件箱':b.name}</span>${I('ChevronRight')}<span class="grow cut mono">${esc(dr?d.key:d.key+'.md')}</span>
+ ${!dr?ico('copy','Copy','复制文字引用',d.id):badge('本组私有','LockKeyhole','blue')}</div>`
+ if(dr){
+ const stale=dr.base!==d.rev
+ $('detail').innerHTML=crumb+`<div class="grow scroll"><div class="paper">
+ <div class="row between">${badge(stale?'正式版本已变化':'待审阅','FileDiff','amber')}${B('locate','查看正式条目','ArrowUpRight','plain blue',d.id)}</div>
+ <h1>${esc(d.title)}</h1><div class="meta"><span>${I('UserRound')}${esc(dr.actor)}</span><span>${I('ListTodo')}${esc(dr.source)}</span></div>
+ <div class="note ${b.groups?'warm':'accent'} stack compact">
+ <div class="row"><b>归档至 ${b.name}</b>${visibility(d.block)}</div>
+ <div>归档后，${groupNames(d.block)}可读取正式条目。${b.groups?'原始草稿和本组对话仍为私有。':''}</div></div>
+ <h3>拟归档的补充内容</h3>
+ <div class="row small">基于 v${dr.base} ${I('ArrowRight')} 当前 v${d.rev}</div>
+ ${stale?`<div class="diff del">正式内容已经更新。请先核对最新版本，再决定是否保留本次补充。</div>`:''}
+ <div class="note">${esc([d.text,...d.notes].join('\n'))}</div>
+ <div class="diff add">＋ ${esc(dr.change)}</div>
+ <h3>本组审阅依据</h3><div class="smalltxt txt">${esc(dr.why)}</div>
+ <div class="rule"></div><div class="small row">${I('LockKeyhole')}此草稿仅保存在${T().name}的收件箱</div>
+ </div></div>
+ <div class="foot"><span class="grow">${ico('discard','Trash2','丢弃本组草稿',dr.id,'red')}</span>
+ ${stale?'':B('assist','辅助整理','Sparkles','soft',dr.id)}${stale?B('rebase','核对新版本','GitCompareArrows','primary',dr.id):B('preview','预览归档','Archive','primary',dr.id)}</div>`
+ return
+ }
+ const steps=d.steps||[d.review||'核对原始记录、产品型号和适用版本。','如有新证据，请保留原有上下文，并在修订中注明差异。']
+ $('detail').innerHTML=crumb+`<div class="grow scroll"><div class="paper">
+ <div class="wrap">${visibility(d.block)}${b.ro?badge('只读','Eye'):''}<span class="grow"></span>
+ <span class="small">${b.type||'本组'} · v${d.rev}</span></div>
+ <h1>${esc(d.title)}</h1>
+ <div class="meta"><span>${I('Clock3')}${esc(d.date)} 更新</span><span>${I('BookMarked')}${esc(d.source||b.name)}</span></div>
+ <div class="tags">${(d.tags||[d.tag]).map(t=>`<span class="label"># ${esc(t)}</span>`).join('')}</div>
+ <p class="articletext">${esc(d.text)}</p>
+ ${d.notes.map(n=>`<p class="articletext" style="margin-top:12px">${esc(n)}</p>`).join('')}
+ ${d.id==='bt1'?chart():''}
+ ${d.block!=='tasks'?`<h3>${d.id==='bt1'?'排查步骤':'查阅要点'}</h3><ol>${steps.map(t=>`<li>${esc(t)}</li>`).join('')}</ol>`:''}
+ ${d.related?`<div class="rule"></div><div class="row small">${I('Link2')}关联记忆</div>${d.related.map(id=>reference(id)).join('')}`:''}
+ </div></div>
+ <div class="foot"><div class="grow">${b.ro?badge('只读','LockKeyhole'):B('write','<span class="hide-n">写草稿</span>','SquarePen','',d.id,'为此条目写草稿')}</div>
+ ${B('attach','加入对话','MessageSquare','soft',d.id)}
+ ${B('dream','Dreaming','MoonStar','dream',d.id,'对这条记忆发起 Dreaming')}</div>`
+}
+function chatPart(m,i){
+ if(m.mine)return `<div class="msg me"><p>${esc(m.text)}</p></div>`
+ const n=m.refs.length
+ let action=''
+ if(m.action==='draft'){
+  const dr=S().drafts.find(x=>x.id===m.data)
+  if(dr)action=`<div class="suggestion">
+  <div class="row between">${badge('本组草稿','FileDiff','amber')}<span class="small">${blocks[record(dr.target).block].groups?'拟更新共享条目':'仅本组可见'}</span></div>
+  <h4>${esc(record(dr.target).title)}</h4>
+  <span class="path row">${I('ArrowRight')}${blocks[record(dr.target).block].name} / ${esc(record(dr.target).key)}</span>
+  ${B('review','查看草稿差异','GitCompareArrows','tone blue full',dr.id)}</div>`
+  else action='<p class="small">这份草稿已处理。</p>'
+ }else if(m.action==='task'){
+  action=`<div class="suggestion"><b>核实清单 · ${m.data.length} 条记忆</b><small>合并到一个普通任务，交付结果为记忆草稿和核实报告。</small>${B('prepare','创建一个任务','ListTodo','soft blue full',i)}</div>`
+ }else if(m.action==='organize'){
+  action='<div class="suggestion">'+m.data.map(id=>S().drafts.find(p=>p.id===id)).filter(Boolean).map(dr=>B('review',`<span class="grow cut">${esc(record(dr.target).title)}</span>${I('ChevronRight')}`,'FileDiff','ref',dr.id)).join('')+B('inbox','打开本组收件箱','Inbox','full soft')+'</div>'
+ }else if(m.action==='created')action=B('tasks','查看本组任务','ListTodo','soft blue')
+ return `<div class="msg reply">
+ <div class="who row">${I('Sparkles')}记忆管理员</div><p>${esc(m.text)}</p>
+ ${n?`<div class="citebox"><details ${i===1 && innerHeight>=900?'open':''}><summary>${I('BookOpen')}<span class="grow">记忆参考 · ${n} 条</span>${I('ChevronDown')}</summary>
+ ${m.refs.map(a=>reference(a.id,(blocks[record(a.id).block].groups?'共享':'私有')+' · '+a.coverage)).join('')}
+ ${B('ref-info','查看来源与版本','Info','plain small blue',i)}</details></div>`:''}
+ ${action}</div>`
+}
+function chat(scrollEnd=false){
+ const s=S(),old=$('stream')?.scrollTop||0
+ if(!s.events.length)log({type:'session_started',team})
+ $('curator').innerHTML=`<div class="chatbar"><span class="tile gem">${I('Sparkles')}</span>
+ <div class="grow"><h3>记忆管理员</h3><small>${I('LockKeyhole')}${T().name} · 私有对话</small></div>
+ ${B('new-session','新会话','Plus','soft small','','新建会话')}${ico('chat','PanelRightClose','收起管理员','','mini wide')}</div>
+ <div class="grow scroll" id="stream">
+ ${s.messages.map(chatPart).join('')||`<div class="empty"><span class="tile violet big">${I('Sparkles')}</span><h3>整理${T().name}的记忆</h3><p class="smalltxt">可以查阅本组 ${s.drafts.length} 份草稿和已挂载的记忆。选择条目后，点击 Dreaming 开始检查。</p>${B('inbox','查看本组草稿','Inbox','soft')}</div>`}
+ </div>
+ <div class="composewrap">
+ <div class="wrap quick">${B('organize','整理草稿','Inbox','soft')}${B('task','创建任务','ListTodo','soft')}</div>
+ <div class="composer">
+ ${s.refs.length?`<div class="wrap" style="max-height:84px;overflow:auto;margin-bottom:9px">${s.refs.map(id=>`<span class="chip"><span class="cut">${esc(record(id).title)}</span>${ico('detach','X','移除引用',id,'mini')}</span>`).join('')}</div>`:''}
+ <textarea id="question" aria-label="给本组记忆管理员发消息" placeholder="输入消息，使用 @memory: 引用记忆…">${esc(s.input)}</textarea>
+ <div class="row">${ico('pick','Paperclip','关联当前条目')}${ico('export','Download','导出当前会话 NDJSON')}<span class="grow"></span><span class="small dim">↵ 发送</span>${ico('send','ArrowUp','发送消息','','primary')}</div>
+ </div><div class="chat-tip">演示对话 · 仅用户可以确认归档</div></div>`
+ $('stream').scrollTop=scrollEnd?$('stream').scrollHeight:old
+}
+function render(){
+ header();nav();list();detail();chat()
+}
+function openChat(focus=false,scroll=true){
+ desk.classList.remove('closed','menu');desk.classList.add('chaton')
+ header();chat(scroll);if(focus)$('question').focus()
+}
+function toContent(pane='detail'){
+ desk.classList.remove('menu','chaton');desk.dataset.pane=pane;header()
+}
+function openBlock(b,id){
+ if(b!=='inbox'&&b!=='all'&&!allowed(b))return
+ const s=S()
+ Object.assign(s,{block:b,q:'',checked:[],multi:false,id:id||''})
+ if(!s.id)s.id=entries()[0]?.id||''
+ toContent(id?'detail':'list');nav();list();detail()
+}
+function locate(id){
+ if(record(id))openBlock(record(id).block,id)
+}
+function teamsDialog(){
+ show('切换项目组',`<div class="smalltxt dim">管理员对话、草稿和待发送的内容按组隔离。目标组也挂载当前共享条目时，保留阅读位置。</div><div class="stack compact">${teamIds.map(t=>`
+ <button data-act="switch" data-team="${t}" class="choice ${t===team?'active':''}">${tIcon(t)}
+ <span class="grow">${teams[t].name}<small>${teams[t].desc}</small></span>${I(team===t?'Check':'ChevronRight')}</button>`).join('')}</div>`)
+}
+function switchTeam(t){
+ modal.close();if(!teams[t]||team===t)return
+ const prev=current(),wasInbox=S().block==='inbox',carry=!wasInbox&&prev&&blocks[prev.block].groups&&visible(prev,t)
+ S().scroll=$('stream').scrollTop
+ team=t
+ if(carry)Object.assign(S(),{block:prev.block,id:prev.id,q:'',checked:[],multi:false})
+ else if(wasInbox)Object.assign(S(),{block:'inbox',id:S().drafts[0]?.id||'',q:'',checked:[],multi:false})
+ else if(prev&&!visible(prev,t))Object.assign(S(),{block:'team',id:t+'1',q:'',checked:[],multi:false})
+
+ toContent();render();$('stream').scrollTop=S().scroll
+ toast(`已切至${T().name} · ${carry?'保留共享条目，已切换管理员和草稿':'已切换到本组工作区'}`)
+}
+function scope(b=''){
+ show('共享范围',`<p class="smalltxt dim">当前为${T().name}。私有行仅表示本组的项目记忆和任务记录。</p>
+ <table class="matrix"><thead><tr><th>记忆块</th>${teamIds.map(t=>`<th class="${team===t?'blue':''}">${teams[t].short}</th>`).join('')}</tr></thead>
+ <tbody>${Object.entries(blocks).map(([k,v])=>`<tr class="${b===k?'mark':''}"><td>${v.name}</td>${teamIds.map(t=>`<td>${!v.groups?(t===team?'<span class="blue">本组</span>':'—'):!allowed(k,t)?'未挂载':v.ro?'只读':I('Check','teal')+' 可见'}</td>`).join('')}</tr>`).join('')}</tbody></table>
+ <div class="note stack compact"><b class="row">${I('LockKeyhole','blue')} 本组私有内容</b>项目记忆、任务记录、草稿和管理员对话均为本组私有。共享条目归档时，只发布你确认的正文。</div>
+ <div class="smalltxt dim">外部记忆按项目组挂载。固件组和客户端组可以共同维护蓝牙技术库，产品规格库仅支持查阅。</div>`,B('teams','切换项目组','ChevronsUpDown','soft')+B('close','知道了','','primary'))
+}
+function describe(){
+ const key=S().block,b=blocks[key]
+ show(b.name,`<div class="wrap">${visibility(key)}${b.ro?badge('只读','Eye'):''}</div><div class="stack compact"><h4>${key==='tasks'?'查阅说明':'MEMORY.md'}</h4><p>${b.desc}</p>
+ <code class="note">@memory:${b.groups?key:key+':'+team}</code></div><p class="smalltxt dim">按条目路径查阅，目录以 / 结尾。引用不会改变当前挂载范围。</p><div class="note">正式内容可见范围<br><b>${groupNames(key)}</b></div>`,B('close','关闭','','soft'))
+}
+
+
+function draftForm(id,mode){
+ const dr=S().drafts.find(p=>p.id===id),d=record(dr?.target||id)
+ if(!d||blocks[d.block].ro)return
+ const publish=mode==='preview',rebase=mode==='rebase',shared=!!blocks[d.block].groups
+ if(publish&&(!dr||dr.base!==d.rev)){toast('条目已有变化，请先核对最新版本');return}
+ const label=mode==='edit'?'编辑本组草稿':mode==='assist'?'管理员辅助整理':publish?'确认归档范围':rebase?'核对最新版本':'写一份本组草稿'
+ const rev=d.rev
+ pending={id,mode,rev}
+ const suggested=mode==='assist'&&dr&&!dr.change.startsWith('补充说明（')?`补充说明（${d.tag}）\n${dr.change}`:dr?.change||''
+ show(label,`
+ <div class="stack compact"><div class="row"><b>${esc(d.title)}</b>${badge(`v${d.rev}`,'')}</div>
+ <code>${esc('@memory:'+fullKey(d))}</code></div>
+ ${publish?`<div class="note ${shared?'warm':'accent'}"><b class="row">${I(shared?'Users':'LockKeyhole')}归档后可见 · ${groupNames(d.block)}</b>
+ <p>仅向${blocks[d.block].name}写入下方补充内容。草稿、对话和内部依据留在${T().name}。</p></div>`:''}
+ ${rebase?`<div class="note warm">原草稿基于 v${dr.base}，当前已更新到 v${d.rev}。核对补充内容是否还适用，保存后再审阅。</div><div class="diff add">其他更新<br>${esc(d.notes.slice(dr.previousNotes.length).join('\n'))}</div>`:''}
+ ${mode==='assist'?'<div class="note accent">管理员给出一份按主题标注的示例改稿。你可以直接修改。保存只更新本组草稿，仍需单独确认归档。</div>':''}
+ ${publish?`<div><b>即将追加到正式条目</b><div class="diff add">${esc(dr.change)}</div></div>
+ <p class="small">演示仅更新当前页面的示例数据，不执行 Git 操作。</p>`:
+ `<label>补充正文<textarea class="edit" id="prose" placeholder="写下要补充到条目中的内容…" rows="5">${esc(suggested)}</textarea></label>
+ <label>审阅依据 · 本组私有<input class="lineinput" id="why" value="${esc(dr?.why||'')}" placeholder="例如回归报告或代码位置"></label>`}
+ <span id="warn" class="small red" hidden role="alert"></span>`,
+ cancel+(publish?B('edit','编辑草稿','SquarePen','soft',id):'')+B('save',publish?(shared?'确认共享归档':'确认归档'):'保存到草稿箱',publish?'Archive':'Inbox','primary'))
+}
+function warning(t){$('warn').hidden=false;$('warn').textContent=t}
+function save(){
+ const {id,mode,rev}=pending,dr=S().drafts.find(p=>p.id===id),d=record(dr?.target||id)
+ if(!d||blocks[d.block].ro||d.rev!==rev)return warning('目标版本或可见范围已变化，请重新打开。')
+ if(mode==='preview'){
+  if(!dr||dr.base!==d.rev)return warning('条目已更新，请重新检查。')
+  d.rev++;d.notes.push(dr.change);d.date='刚刚'
+  S().drafts=S().drafts.filter(p=>p.id!==id)
+  modal.close();locate(d.id);chat()
+  toast(blocks[d.block].groups?`已归档 · ${groupNames(d.block)}可见`:'已归档 · 仅本组可见')
+  return
+ }
+ const change=$('prose').value.trim(),why=$('why').value.trim()
+ if(!change||!why)return warning('请补充正文和审阅依据。')
+ if(blocks[d.block].groups&&/@memory:\{?(team|tasks):/.test(change))return warning('共享正文中含有私有引用，请移除引用并检查正文。')
+ let result=dr
+ if(dr)Object.assign(dr,{change,why,base:d.rev,previousNotes:[...d.notes]})
+ else result=createDraft(team,d.id,change,'用户手工记录',why,'用户')
+ modal.close();openBlock('inbox',result.id);chat()
+ toast('已保存到本组草稿箱，正式条目未变化')
+}
+function note(text){message(text,[],'','',true)}
+function reviewDrafts(ids,asked=false){
+ const ds=S().drafts.filter(p=>ids.includes(p.id))
+ if(!asked)note(`帮我整理选中的 ${ds.length} 份本组草稿。`)
+ if(!ds.length){message('本组没有待审的草稿。');openChat();return}
+ const shared=ds.filter(dr=>blocks[record(dr.target).block].groups).length,conflicts=ds.filter(dr=>record(dr.target).rev!==dr.base).length
+ message(`共 ${ds.length} 份，${shared} 份涉及共享记忆，${ds.length-shared} 份留在本组。${conflicts?'其中 '+conflicts+' 份的正式版本已有变化，请先核对。':'请先检查归档范围和拟补充的正文。'}点击草稿可以辅助整理或直接归档。`,ds.map(dr=>dr.target),'organize',ds.map(p=>p.id))
+ openChat()
+}
+function inspect(ids,asked=false){
+ const items=[...new Set(ids)].map(record).filter(Boolean)
+ if(!items.length)return toast('请先选择要检查的记忆')
+ if(!asked)note(`Dreaming · 检查${items.length===1?'《'+items[0].title+'》':items.length+' 条记忆'}，整理需要复核的问题。`)
+ const list=items.map(d=>`${d.title}：${d.review||'复查现有记录中的适用范围和依据。'}`)
+ const ro=items.filter(d=>blocks[d.block].ro).length
+ message(`建议核对以下内容。\n\n${list.slice(0,4).map((x,i)=>`${i+1}. ${x}`).join('\n')}${items.length>4?`\n另有 ${items.length-4} 项，完整清单见任务预览。`:''}${ro?'\n\n只读条目仅在报告中记录核实结果。':''}\n\n可以把本次检查合为一个普通任务。`,items.map(d=>({id:d.id,origin:'Dreaming',coverage:'全文'})),'task',items.map(d=>d.id))
+ openChat()
+}
+function targets(){
+ const s=S()
+ if(s.refs.length)return [...s.refs]
+ if(s.checked.length)return s.checked.map(id=>s.drafts.find(p=>p.id===id)?.target||id)
+ const last=s.messages.findLast(m=>!m.mine)
+ if(last?.action==='task')return last.data
+ return [current()?.id].filter(Boolean)
+}
+function prepare(ids){
+ const items=[...new Set(ids)].map(record).filter(Boolean)
+ if(!items.length){toast('请先关联需要核实的条目');return}
+ const title=items.length===1?`${items[0].title} · 复核`:`${items.length} 条记忆集中复核`
+ const content=`核实下面 ${items.length} 条记忆，按实际需要拆分卡片。\n\n${items.map((d,i)=>`${i+1}. @memory:${fullKey(d)}\n${d.review||'检查适用范围和记录依据。'}`).join('\n\n')}\n\n请为需要修订的可写条目提交记忆草稿。无需改动、只读或证据不足的项目，请在任务报告里说明。`
+ show('创建普通任务',`
+ <div class="note accent">${T().name} · ${items.length} 条记忆合为一个任务，沿用普通任务看板和分派流程。</div>
+ <label>任务标题<input id="tasktitle" class="lineinput" value="${esc(title)}"></label>
+ <label>任务说明<textarea id="taskbody" class="edit" rows="10">${esc(content)}</textarea></label>
+ <div class="small">创建后可在顶部「任务」查看。当前为本地演示，不会实际派发。</div>
+ <span id="warn" hidden role="alert" class="small red"></span>`,cancel+B('submit-task','创建 1 个任务','Plus','primary'))
+}
+function tasks(){
+ const s=S()
+ show('本组任务',`<div class="smalltxt dim">${T().name} · 本次演示中创建的普通任务</div>
+ ${s.tasks.length?s.tasks.map(task=>`<details class="note"><summary>${I('ListTodo')}<span class="grow">${esc(task.title)}</span>待派发 ${I('ChevronDown')}</summary><p style="white-space:pre-wrap">${esc(task.body)}</p></details>`).join(''):'<div class="note">还没有新任务。多选记忆或直接告诉管理员「把这些条目合成一个任务」。</div>'}
+ `,B('close','关闭','','soft')+B('task','创建任务','Plus','primary'))
+}
+function send(){
+ const s=S(),text=s.input.trim()
+ if(!text){$('question').focus();return}
+ const attached=[...s.refs],references=Array.from(text.matchAll(/@memory:(?:\{([^}]+)\}|([^\s，。；、？！：,!?;]+))/g),m=>m[1]||m[2])
+ const extra=[],unknown=[]
+ for(const r of references){
+  const names=Object.values(docs).filter(d=>{
+   if(!visible(d))return false
+   const k=fullKey(d)
+   return k===r.replace(/\.md$/,'')||k.split('/')[0]===r||(r.endsWith('/')&&k.startsWith(r))
+  })
+  if(!names.length)unknown.push(r)
+  else names.forEach(d=>extra.push(d.id))
+ }
+ const match=Object.values(docs).filter(d=>visible(d)&&(text.includes(d.key)||text.includes(d.title))).map(d=>d.id)
+ const ids=[...new Set([...attached,...extra,...match])]
+ note((attached.length?attached.map(id=>'@memory:'+fullKey(record(id))).join(' ')+'\n':'')+text)
+ s.input='';s.refs=[]
+ if(unknown.length)message('以下引用未找到或当前组无法访问，请检查挂载和路径。\n'+unknown.join('\n'))
+ else if(/任务|派发/.test(text)){
+  openChat();prepare(ids.length?ids:targets());return
+ }else if(/草稿|收件箱/.test(text)){
+  reviewDrafts(s.drafts.filter(d=>!ids.length||ids.includes(d.target)).map(d=>d.id),true);return
+ }else if(/dream|复核|检查|核实/i.test(text))return inspect(ids.length?ids:targets(),true)
+ else if(ids.length){
+  const refs=[...attached,...extra].map(id=>({id,origin:'显式引用',coverage:'全文'})).concat(match.map(id=>({id,origin:'自动匹配',coverage:'摘录'})))
+  message('已找到 '+ids.length+' 条记忆。'+(ids.length===1?record(ids[0]).text:'可以输入「批量复核」继续检查。'),refs,ids.length>1?'task':'',ids)
+ }else message('这是离线交互演示。可以输入「整理草稿」「创建任务」或「检查当前条目」，也可以用 @memory: 引用已挂载的记忆。')
+ openChat()
+}
+function exportLog(end=false){
+ const s=S()
+ if(end)log({type:'session_closed'})
+ const ndjson=s.events.map(e=>JSON.stringify(e)).join('\n')+'\n'
+ const a=document.createElement('a')
+ const url=URL.createObjectURL(new Blob([ndjson],{type:'application/x-ndjson'}))
+ a.href=url;a.download=`${team}-curator-${s.session}.ndjson`;a.click();setTimeout(()=>URL.revokeObjectURL(url),2000)
+}
+function resetChat(){
+ show('新建管理员会话',`<p>结束${T().name}当前对话，清空待发送内容和引用。草稿、正式记忆和普通任务都保留。</p>
+ <div class="note">旧会话只留存 NDJSON，不提供历史列表或恢复入口。离线演示会下载当前对话的 NDJSON 文件。</div>`,cancel+B('reset','导出并新建','Plus','primary'))
+}
+function help(){
+ show('体验记忆工作台',`<div class="note accent">离线演示 · 全部为示例数据。对话使用预设响应，刷新页面可重置。不会连接模型、仓库或 daemon。</div>
+ <div class="stack">
+ <div><h3>1　切换项目组</h3><p class="smalltxt txt">打开蓝牙技术库，再切换至移动客户端组。正文共用，两边的草稿和管理员对话独立。</p></div>
+ <div><h3>2　试一次跨组归档</h3><p class="smalltxt txt">在固件组归档「出盒回连超时排查」草稿。切到客户端组，查看另一份草稿的版本提醒。</p></div>
+ <div><h3>3　集中复核</h3><p class="smalltxt txt">多选记忆，发起 Dreaming，再把结果合成一个普通任务。也可以在管理员对话里输入「创建任务」。</p></div>
+ </div>`,B('scope','共享范围','Network','soft')+B('close','开始体验','','primary'))
+}
+
+
+function attach(id){
+ const d=record(id)
+ if(!d)return toast('请先选择记忆条目')
+ if(!S().refs.includes(id))S().refs.push(id)
+ openChat(true,false)
+}
+function refInfo(at){
+ const m=S().messages[at]
+ show('本轮记忆参考',`<div class="smalltxt dim">相同条目、相同版本在本轮只注入一次，保留各个命中来源。只记录可观测的访问行为。</div>
+ ${m.refs.map(r=>{
+ const d=record(r.id)
+ return `<div class="note stack compact"><b>${esc(d.title)}</b><code>${esc(fullKey(d))}</code>
+ <div class="wrap">${r.origins.map(x=>badge(esc(x),'','blue')).join('')}${badge(r.coverage,'','teal')}</div>
+ <div class="small">当时 v${r.version} · 当前 v${d.rev} · ${blocks[d.block].groups?'共享':'本组私有'}</div></div>`
+ }).join('')}`,B('export','导出 NDJSON','Download','soft')+B('close','关闭','','primary'))
+}
+async function copyRef(id){
+ const d=record(id);if(!d)return
+ const text='@memory:'+fullKey(d)
+ try{await navigator.clipboard.writeText(text);toast('已复制 '+text)}
+ catch{show('复制引用',`<input class="lineinput" id="copyfield" readonly value="${esc(text)}">`,B('close','关闭','','soft'));$('copyfield').select()}
+}
+function act(el){
+ const a=el.dataset.act,id=el.dataset.id,s=S()
+ if(['edit','assist','teams','tasks','scope','task','inbox'].includes(a)&&modal.open)modal.close()
+ switch(a){
+ case 'theme':document.documentElement.classList.toggle('dark');header();break
+ case 'menu':desk.classList.toggle('menu');break
+ case 'chat':
+  if(isSmall()?desk.classList.contains('chaton'):!desk.classList.contains('closed')){
+   desk.classList.remove('chaton');if(!isSmall())desk.classList.add('closed')
+   header()
+  }else openChat(false,false)
+  break
+ case 'back':toContent('list');break
+ case 'close':modal.close();break
+ case 'teams':teamsDialog();break
+ case 'switch':switchTeam(el.dataset.team);break
+ case 'scope':scope(id||current()?.block);break
+ case 'describe':describe();break
+ case 'help':help();break
+ case 'block':openBlock(id);break
+ case 'browse':openBlock('all');break
+ case 'inbox':openBlock('inbox');break
+ case 'open':
+  s.id=id;toContent();rows();detail();break
+ case 'clear':s.q='';$('query').value='';$('query').focus();rows();break
+ case 'multi':s.multi=!s.multi;s.checked=[];list();break
+ case 'all-check':s.checked=s.checked.length?[]:entries().map(d=>d.id);rows();break
+ case 'locate':locate(id);break
+ case 'review':openBlock('inbox',id);break
+ case 'copy':copyRef(id);break
+ case 'pick':attach(current()?.id);break
+ case 'attach':attach(id);break
+ case 'detach':s.refs=s.refs.filter(x=>x!==id);chat();break
+ case 'send':send();break
+ case 'export':exportLog();break
+ case 'new-session':resetChat();break
+ case 'reset':
+  exportLog(true);modal.close()
+  Object.assign(s,{messages:[],refs:[],events:[],input:'',session:s.session+1})
+  openChat(true);toast('新会话已开始 · 本组草稿仍在收件箱');break
+ case 'ref-info':refInfo(+id);break
+ case 'organize':reviewDrafts(s.drafts.map(x=>x.id));break
+ case 'edit':case 'assist':case 'preview':case 'write':case 'rebase':draftForm(id,a);break
+ case 'save':save();break
+ case 'discard':show('丢弃这份草稿？',`<p>从${T().name}的收件箱移除「${esc(current().title)}」草稿。正式条目不会变化。</p>`,cancel+B('confirm-discard','丢弃草稿','Trash2','red soft',id));break
+ case 'confirm-discard':s.drafts=s.drafts.filter(x=>x.id!==id);modal.close();openBlock('inbox');chat();toast('已丢弃本组草稿');break
+ case 'dream':inspect([id]);break
+ case 'batch':if(s.block==='inbox')reviewDrafts(s.checked);else inspect(s.checked);break
+ case 'batch-all':inspect(entries().map(x=>x.id));break
+ case 'batch-task':prepare(s.checked);break
+ case 'prepare':prepare(s.messages[+id].data);break
+ case 'task':prepare(targets());break
+ case 'tasks':tasks();break
+ case 'submit-task':{
+  const title=$('tasktitle').value.trim(),body=$('taskbody').value.trim()
+  if(!body||!title)return warning('请补充任务标题和说明。')
+  s.tasks.unshift({title,body})
+  modal.close()
+  message(`已创建普通任务「${title}」。可在本组任务中查看。此演示不会实际派发。`,[],'created')
+  openChat();toast('已创建 1 个普通任务 · 演示数据');break
+ }
+ }
+}
+document.addEventListener('click',e=>{
+ const el=e.target.closest('[data-act]')
+ if(el)act(el)
+ else if(e.target===modal){
+  const r=modal.getBoundingClientRect()
+  if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)modal.close()
+ }
+})
+document.addEventListener('input',e=>{
+ if(e.target.id==='query'){S().q=e.target.value;rows()}
+ if(e.target.id==='question')S().input=e.target.value
+})
+document.addEventListener('change',e=>{
+ const id=e.target.dataset.pick
+ if(!id)return
+ const s=S();s.checked=e.target.checked?[...s.checked,id]:s.checked.filter(x=>x!==id)
+ rows();document.querySelector(`[data-pick="${id}"]`)?.focus({preventScroll:true})
+})
+document.addEventListener('keydown',e=>{
+ if(e.key==='Escape'&&!modal.open)desk.classList.remove('menu')
+ if(e.target.id==='question'&&e.key==='Enter'&&!e.isComposing&&!e.shiftKey){
+  e.preventDefault();send()
+ }
+})
+window.matchMedia('(max-width:949px)').addEventListener('change',()=>{desk.classList.remove('chaton','closed');header()})
+render()
+
+
+</script>
+</body></html>

@@ -1,6 +1,6 @@
 # banzi 源码说明
 
-本文对应客户端协议 v37 与 SQLite v24。运行数据目录见[工作区与任务档案](../architecture/workspace-and-records.md)，系统总览见[设计总览](../README.md)。
+本文对应客户端协议 v37 与 SQLite v24。运行数据目录见[工作区与任务档案](../architecture/workspace-and-records.md)，系统总览见[设计总览](../README.md)。[新版 Memory 实施索引](#memory-target)列出正式设计涉及的改动，其余文件表按当前源码说明。
 
 ## 仓库入口
 
@@ -31,9 +31,20 @@
 | 处理权限请求或提问 | 适配器将请求转成 `EngineEvent` → `orchestrator/sessions.rs` 和 `orchestrator/policy.rs` → 需要人工处理时由 `router/attention.rs` 登记。应答回到编排层，再经适配器写回引擎。 |
 | 分派和回送 | `api/dispatch.rs` 或 `tools/mod.rs` → `orchestrator/assign_flow.rs` 登记卡片并排队。成员投递委派后，`delegation.rs` 跟踪执行并向来源会话回送结果 |
 | 按任务预览提交与发布 | `orchestrator/commit.rs` 和 `orchestrator/publish.rs` 校验用户选择，`workspace/worktree.rs` 创建临时索引和确认后提交 |
+| 记忆查阅与草稿 | `orchestrator/{sessions,task_flow,assign_flow}.rs` 组装参考区。工具经 `tools/mod.rs` 和 `Orchestrator::session_memory` 取得有效范围。`memory.rs` 与 `memory/blocks.rs` 处理检索、读取、提议和版本，`orchestrator/task_flow.rs` 处理审核 |
 | 离线或在线编辑配置 | 独立命令 `banzi config` 或主 SPA `#/config` 共用 `src/config/editor/`（文件索引、路径校验、TOML 补丁与并发保存），运行中的服务通过 `daemon/reload` 热重载磁盘配置。 |
 
 依赖顺序以 [`src/lib.rs`](../../src/lib.rs) 为准，由 [`script/check-layers.py`](../../script/check-layers.py) 检查。任务、分派、授权等业务决定及业务事件集中在 `orchestrator/`。Router 管理会话流和待处理项，Host 托管实例，Engine 把引擎协议转换为统一接口。CLI、API 和工具层调用同一组编排操作。
+
+<a id="memory-target"></a>
+
+### 新版 Memory 实施索引
+
+[正式设计及模块职责](../memory/design.md#implementation)是实施依据。以下三个跨模块检查点容易遗漏。
+
+- **位置识别**　`src/host/spec.rs` 与 `src/orchestrator/sessions.rs` 在 v37 中按 `Direct` 是否带任务 ID 识别整理会话。调整时同步检查 `src/tools/catalog.rs`、`web/src/components/session.tsx` 和配置校验。
+- **任务解耦**　从 `src/orchestrator/{curation,memory_review}.rs` 追踪整理卡、复核和调度。联查 `assign_flow.rs`、`recovery.rs`、`reopen.rs`、`publish.rs`、`board.rs` 及 Router 的特殊投递条件。
+- **无任务档案**　`src/orchestrator/archive.rs` 和 `src/store/workspace-v24.sql` 的现行投影依赖任务 ID。按[会话事件与档案](../architecture/workspace-and-records.md#conversation-archives)区分任务、普通直接对话和管理员对话。
 
 ## `src/` Rust 后端与客户端
 
@@ -48,7 +59,7 @@
 | `paths.rs` | 配置、数据、socket、项目仓库、任务目录和实例目录等路径的统一构造与解析。 |
 | `wire.rs` | 有大小上限的 NDJSON 输入读取，处理未结束的行及异步取消后续读。 |
 | `event.rs` | 统一会话事件和引擎控制类型，包括 prompt 内容块、事件信封、投递状态、工具、提问、权限与轮次结果。 |
-| `memory.rs`、`memory/{blocks,git_source,recovery,review,task_records}.rs` | 管理全局/项目记忆、Block 分治挂载、Git 记忆源与分支隔离、提议草稿审阅、恢复凭据、Dreaming 来源复核与本组任务只读视图。 |
+| `memory.rs`、`memory/{blocks,git_source,recovery,review,task_records}.rs` | 管理 Block 挂载、Git 来源与分支隔离、草稿审阅、恢复凭据、来源复核与本组任务只读视图。 |
 | `skills.rs` | 管理具名 Git 技能源 checkout、Skill 包规范与密钥校验、按位置配置选择及原子同步到成员私有目录。 |
 | `notify.rs` | 根据通知配置向 ntfy 发送人工待处理等通知。 |
 
@@ -70,30 +81,11 @@
 | `mod.rs` | 打开数据库、配置连接与 WAL、按顺序应用迁移，提供连接锁和事务入口。 |
 | `devices.rs` | 生成并验证设备令牌，保存令牌摘要与持久服务器标识，支持设备查询和吊销。 |
 | `events.rs` | 定义业务事件的种类、操作者、序号和持久化读写。 |
-| `schema.sql` | v1 基线，创建任务、会话、分派、工具请求、待处理项、设备、实例、租约、熔断及恢复意图等表。 |
-| `sessions-v2.sql` | 增加精确回放的会话事件、待发送 prompt、会话轮次状态和全局元数据。 |
-| `orchestration-v3.sql` | 增加分派的开始与结束检查点，以及命令请求的执行数据。 |
-| `notifications-v4.sql` | 增加独立的待处理项事件流，以及会话停止原因和轮次错误。 |
-| `curation-v5.sql` | 增加任务结束后的记忆整理运行记录。 |
-| `resume-v6.sql` | 保存会话启动签名和工具 schema，供恢复时核对。 |
-| `requests-v7.sql` | 增加能力请求、任务级历史代分派开关和模板快照引用。 |
-| `session-model-v8.sql` | 保存会话轮次 ID 和设置，增加按事件、工具调用和卡片定位快照的索引。 |
-| `turn-source-v9.sql` | 保存当前轮次的来源。 |
-| `session-overrides-v10.sql` | 保存用户为单个会话设置的覆盖值。 |
-| `deliveries-v11.sql` | 增加会话代次、投递状态、历史、核查与重发关联，保存委派信封和幂等键，扩展卡片快照索引。 |
-| `orchestration-v16.sql` | 保存显式恢复许可、任务合并状态和中断时的会话暂停规则。 |
-| `board-review-v19.sql` | 任务级会话策略、执行会话占用、工作树快照和验证记录。下列迁移按历史版本说明建表用途，现行派发逻辑见 `orchestrator/` |
-| `tasks-v21.sql` | 任务设置、派发方式和按任务计卡的视图 |
-| `delegations-v20.sql` | 统一委派和回送状态，移除业务能力字段、源码快照表、验证记录和会话策略 |
-| `decisions-v18.sql` | 独立保存人工暂停，记录待办关闭原因和成员分支最近通过检查的源提交，汇总待回答或确认的请求。 |
-| `recovery-v17.sql` | 独立保存重启待确认标记和暂缓投递的回答，按当前发布卡片确定中断执行。 |
-| `memory-board-v15.sql` | 将整理队列迁入任务板，保存整理状态和会话。 |
-| `task-scope-v14.sql` | 记录用户发布、产物目录布局，扩展收尾依赖与派发事件索引。 |
-| `board-v13.sql` | 建立草稿、发布版本和暂停点集合，将历史分派与待处理委派信封映射为任务卡。 |
-| `member-sessions-v12.sql` | 移除旧任务计划状态与字段，增加显式关闭标记、按成员查询未终态分派的视图和固定端口段。 |
-| `desk-v22.sql` | 持久化派发前全板/单卡暂停控制、单次放行及阶段时间记录。 |
-| `memory-v23.sql` | 持久化任务记忆选择、Block 复核状态与周期复核调度记录。 |
-| `workspace-v24.sql` | 任务工作序号与完成历史、补充需求、档案写入顺序与关闭位置、工具调用归属、首条消息与历史投递限制。 |
+| `schema.sql`、`*-v*.sql` | 初始结构和按版本追加的迁移。顺序见 [`MIGRATIONS`](../../src/store/mod.rs)。核对当前状态时需考虑后续迁移 |
+| `sessions-v2.sql`、`session-model-v8.sql`、`deliveries-v11.sql` | 会话事件与快照、轮次标识、投递账本和幂等键 |
+| `board-v13.sql`、`memory-board-v15.sql`、`delegations-v20.sql`、`desk-v22.sql` | 看板版本、整理卡、委派回送、暂停与放行 |
+| `memory-v23.sql` | v37 任务记忆选择、块复核状态和定时调度 |
+| `workspace-v24.sql` | 工作序号与完成历史、补充需求、归档顺序、工具及投递归属 |
 
 ### `src/engine/` 引擎适配器
 
@@ -191,7 +183,7 @@
 | `reopen.rs` | 核对工作序号、在途操作和额度，保留历次完成记录，处理重开与补充需求。 |
 | `publish.rs` | 预览并确认公共区发布，处理非破坏性打包。 |
 | `inspection.rs` | 为带队人提供独立的只读目录与文件检查。 |
-| `sessions.rs` | 创建和恢复直接会话，处理成员会话的关闭和重开、会话级控制权、权限请求及提问。 |
+| `sessions.rs` | 管理普通直接对话的创建、恢复、关闭与重开，处理权限请求、提问和会话结束。 |
 | `policy.rs` | 将统一工具动作归类，并按角色、路径、登记命令和配置判定放行、拒绝或询问。 |
 | `prompts.rs` | 组装成员和 superagent 的系统提示词、分派首条消息以及恢复时的上下文。 |
 | `wake.rs` | 定义唤醒消息及其格式，将同批待投递消息合并。 |
@@ -200,9 +192,9 @@
 | `breaker.rs` | 判断故障窗口是否达到熔断阈值，读取或记录成员熔断状态。 |
 | `template.rs` | 渲染模板参数，从分派记录生成分工示例 |
 | `recovery.rs` | 启动时核对中断状态和未完成意图，处理显式任务恢复、周期维护和记录清理。 |
-| `curation.rs` | 用户手动发布专用整理卡，按段收集材料，维护整理状态、会话和清理。 |
+| `curation.rs` | v37 任务整理卡的创建、材料收集、状态更新与会话清理。 |
 | `member_chat.rs` | 处理任务内休眠成员唤醒、无活动分派的用户对话与上下文恢复确认。 |
-| `memory_desk.rs`、`memory_review.rs` | 管理记忆工作台块登记、挂载/策略保存、Git 分支同步推送及 Dreaming 来源复核调度。 |
+| `memory_desk.rs`、`memory_review.rs` | 管理记忆块登记、挂载与策略、Git 同步与推送及 v37 来源复核调度。 |
 | `skills_flow.rs` | 处理 Skill 目录查询、位置级保存、同步成员副本及提议审核/发布/重命名迁移恢复。 |
 | `devices.rs` | 校验外部连接地址，注册设备并返回设备令牌及包含该令牌的连接链接。 |
 
@@ -423,44 +415,8 @@
 | `fake/` | `session.json` 是覆盖流式事件、权限应答及工具分支的 fake 脚本样本。 |
 | `acp/` | `tool-wait/` 保存 ACP 工具等待测试的辅助程序，`tool-wait/git` 拦截测试进程的 Git 调用并构造等待场景。 |
 | `faults/` | `banzi-p1-enospc-flush-before.log` 和 `banzi-p1-enospc-flush-after.log` 记录修复前后的磁盘写满日志刷新实验，`SHA256SUMS` 保存证据校验值。 |
-| `agy/` | 按版本保存 agy headless 录制，当前版本目录为 `1.5.20/`。 |
-| `codex/` | 按版本保存 Codex app-server 录制和验收输出，当前版本目录为 `0.156.0/`。 |
-
-#### `tests/fixtures/agy/1.5.20/`
-
-| 文件 | 职责 |
-| --- | --- |
-| `README.md` | 记录实测环境、脱敏规则和各录制场景。 |
-| `multiturn-and-tools.ndjson` | 记录握手、多轮步骤事件、工具拒绝和超时。 |
-| `resume.ndjson` | 记录新进程恢复原会话后的流式输出。 |
-| `mcp-relay.ndjson` | 记录经 stdio MCP 转接调用工具的结果。 |
-| `sigint-cancel.ndjson` | 记录发送 SIGINT 后的取消结果和进程退出。 |
-
-#### `tests/fixtures/codex/0.156.0/`
-
-下面以文件名模式合列一组证据。对于同一场景，`.ndjson` 保存协议帧，`.stderr` 保存诊断输出，`*-results.json` 保存探针结果，`.log` 保存实测或 Rust 测试输出。详细场景与结论见 [录制说明](../../tests/fixtures/codex/0.156.0/README.md)。
-
-| 文件或文件名模式 | 记录内容 |
-| --- | --- |
-| `README.md`、`SHA256SUMS` | 记录场景、脱敏规则及复测结果，提供已归档文件的校验值。 |
-| `initial.*` | 握手、建线程、文本和 token 用量。 |
-| `controls.*` | 审批允许和拒绝、内带工具、等待时取消和后续轮次。 |
-| `extra.*` | 线程设置修改与附加交互探测。 |
-| `resume.*` | 新进程恢复先前的线程。 |
-| `boundaries.*`、`boundaries-retry.*` | 只读限制、后台命令、取消和 Plan 模式提问边界。 |
-| `remaining.*`、`remaining-results.json` | 活动命令时关闭 stdin 后的退出情况和子进程检查。 |
-| `isolation.*`、`isolation-results.json` | 独立目录下的技能发现与隔离探测。 |
-| `skills-disabled.*`、`skills-disabled-results.json` | 按路径禁用技能后的目录和模型响应。 |
-| `files-mcp.*`、`files-mcp-results.json` | 外部 MCP 调用、附加目录写入和文件审批。 |
-| `rust-compare*.ndjson`、`rust-live-number.log`、`rust-final-before-rotation.log` | Rust 适配器与直接探针的真实会话对照，以及日志轮转前的回归。 |
-| `luna-tasks-*.log` | 最小任务闭环的多次实测。 |
-| `luna-parallel-*.log`、`luna-guided.log`、`live-v4-failed.log` | 并行分派、只读审查、命令审批、续接与合并的通过和失败记录。 |
-| `rules-profile.*`、`rules-profile-baseline.*` | 命名权限 profile 的规则文件保护探针及基线。 |
-| `p0-baseline*.ndjson`、`p0-baseline*.stderr`、`banzi-p0-baseline-20261115.log`、`banzi-p0-valid-config.log` | 初始无效配置和补齐配置后的基线对照。 |
-| `p0-rules-*.ndjson`、`p0-rules-*.stderr`、`banzi-p0-rules-*.log` | 规则文件、精确嵌套路径、权限匹配和提权场景。 |
-| `p0-rename-20261115.*`、`banzi-p0-rename.log` | 文件移动的协议字段与翻译探针。 |
-| `p0-memory-v1-*`、`p0-memory-v2-*`、`p0-memory-override-v1-*`、`p0-memory-generation-state.json`、`banzi-p0-memory*.log` | 原生记忆开关、线程覆盖、生成状态及恢复时的隔离探测。 |
-| `banzi-p1-luna-adapter.log`、`banzi-p1-luna-tasks.log` | 真实适配器控制与编排任务的后续回归。 |
+| [`agy/1.5.20/`](../../tests/fixtures/agy/1.5.20/README.md) | headless 协议录制、续接、MCP 转接、取消与退出 |
+| [`codex/0.156.0/`](../../tests/fixtures/codex/0.156.0/README.md) | app-server 实测记录、复测说明、原生记忆隔离和 P0/P1 回归证据。目录中的 `SHA256SUMS` 用于核对已归档文件 |
 
 ## 配置示例、脚本与 CI
 
@@ -477,15 +433,4 @@
 | `script/` | `dev.banzi.plist` 是 macOS launchd 用户服务模板。 |
 | `.github/workflows/` | `check.yml` 在 Linux 和 macOS 检查 Rust 格式、测试、Clippy、分层、工作区 CLI、Web 单元测试和 Pi 适配器，并在 Linux 回归工作台和独立配置页。 |
 
-## `docs/` 文档索引
-
-完整文档索引见 [设计总览](../README.md)：
-- [`architecture/`](../architecture/orchestration.md)：任务看板与编排、会话与提示词注入、工作区与运行记录、配置与共享技能源、核心需求索引。
-- [`adapter/`](../adapter/README.md)：外置适配器协议 v4 与内置适配器说明。
-- [`memory/`](../memory/README.md)：Memory Block 分治、Git 分支源、整理与来源复核。
-- [`api/`](../api/README.md)：banzi 客户端协议 v37、会话事件模型与 fake 脚本格式。
-- [`ui/`](../ui/README.md)：GUI 规范、Web 使用与后端接入及交互原型。
-- [`ops/`](configuration.md)：TOML 配置手册、部署、运行诊断与源码说明。
-- [`playbook/`](../playbook/README.md)：常用配置套路、任务模板与项目组模板实战手册。
-
-仓库级技能位于 [`skills/`](../../skills/)（含 `banzi-debug` 与 `banzi-config-recommender`）。
+更多入口见 [文档索引](../README.md) 和[仓库技能](../../skills/)。

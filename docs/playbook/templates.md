@@ -11,7 +11,8 @@ banzi 提供两类模板：**任务模板**（运行时直接用于创建任务�
 | 作用 | 解决的问题 | 生效阶段 |
 |---|---|---|
 | **参数化复用任务目标** | 避免每次重复写发版检查、回归验证、故障排查等固定任务说明 | 创建任务时（`tasks/create`） |
-| **预置驱动方与运行上限** | 固化该类任务默认的 `driver`、`max_turns`、`max_cards`、`hint_dispatch` 与记忆挂载 | 创建任务时（可被单次显式参数覆盖） |
+| **预置驱动方与运行上限** | 固化该类任务默认的 `driver`、`max_turns`、`max_cards`、`hint_dispatch` | 创建任务时（可被单次显式参数覆盖） |
+| **限定记忆范围** | `memory.blocks` 限定可见块，`memory.refs` 指定关注条目 | v37 采用下文的创建参数优先级，正式设计保留模板范围上限 |
 | **约束任务内可执行成员** | 通过 `members` 白名单限制任务只能派给指定岗位，防止误派或越权 | **整个任务运行期**（所有派发/改派/建议入口强制校验） |
 | **沉淀既有任务的分工参考** | 通过 `save-template` 将成功跑通的任务导出为 TOML 与 `reference_flow` 分工示例 | 导出后供人工编辑模板参考 |
 
@@ -40,14 +41,18 @@ banzi 提供两类模板：**任务模板**（运行时直接用于创建任务�
 2. **设置覆盖优先级**（均为 **创建时显式参数 > 模板设置 > 默认值**）：
    - `driver`：显式 `--driver` > `template.driver` > `"me"`。
    - `max_turns` / `max_cards` / `hint_dispatch`：显式参数 > 模板配置 > 全局 `[limits]`。
-   - `memory`（`blocks` 与 `refs`）：显式参数 > `template.memory` > 项目组默认 `[memory].blocks`。
+   - v37 按整个 `memory` 对象选择显式设置或 `template.memory`。未设置时继承项目组挂载，运行时仍受实际挂载和成员范围限制。
 3. **固化入库**：解析结果连同 `template` 名称一起写入 SQLite `tasks` 表。
+
+**[Memory 正式设计](../memory/design.md#storage)的模板规则**。建任务时保留模板规定的记忆范围，投递按当前项目组、接收位置、模板限制和本次任务限制取交集。`memory.blocks = []` 显式禁用，省略则继承。即使改写任务说明也不能扩大模板允许的范围。
+
+例如模板允许 `team:demo`、`jira_main`，本次任务只选 `jira_main`。执行成员若只获准查 `team:demo`，两者交集为空，`@memory:jira_main/PROJ-1234` 只能提示不可用。带空格的完整引用与模板参数并存时，遵循[模板中的引用语法](../memory/design.md#reference)。
 
 ### 3.2 运行期约束：`members` 白名单强制生效
 
 只要模板设置了非空的 `members` 数组，banzi 在任务**整个生命周期**的每一处选人节点都会校验目标成员是否属于该范围（不在范围内报错 `"成员不在任务模板范围内"`）：
 
-- 任务树返回的 `eligible_members` 仅保留白名单内的普通成员（自动排除 `memory_curator`）；
+- 任务树返回的 `eligible_members` 只保留白名单内的普通成员。记忆管理员不参与普通派卡。
 - 用户手工/批量 `tasks/assign`、带队人 `assign_card` 与启动前复检；
 - 看板改派 `tasks/control_card`；
 - 开启 `hint_dispatch` 时成员提交的 `target_hint` 自动匹配。
@@ -134,3 +139,5 @@ banzi tasks create --team demo --template release-check \
 - **作用**：在「新建项目组」时选择某份项目组模板作为初始副本，生成独立的 `teams/<新项目组>.toml`。
 - **与任务模板的合并**：若从现有项目组生成项目组模板，系统会将其 `teams/<组>.templates.d/*.toml` 中的独立任务模板一并合入蓝图的 `[[templates]]`，并在复制记忆挂载时自动将原 `team:<旧组>` / `tasks:<旧组>` 映射为新组名。
 - **隔离性**：`daemon` 加载活跃项目组时**只读取 `teams/*.toml`**，不会把 `team-templates/*.toml` 作为项目组运行；生成后修改蓝图不影响已创建的项目组。
+
+按[正式设计](../memory/design.md#curator)，蓝图可以复用管理员位置配置。每个新组独立创建自己的草稿箱和会话，不复制原组草稿、私有证据、对话或运行实例。挂载相同的 `global` 或自定义 Block 时，共用该块的正式知识。复制后核对模板正文中的显式引用，旧组的私有引用不能作为访问原组数据的授权。

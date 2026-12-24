@@ -2,21 +2,19 @@
 
 banzi 是面向单用户的自托管多智能体协作管理系统。服务端（daemon）、CLI、Web 指挥台、ACP 编辑器桥接与内置 Pi 运行环境打包在同一个 `banzi` 二进制中。它将现成的编码智能体（Codex、Antigravity CLI、Pi、外置自定义 Agent 等）组织为可复用的**项目组**，围绕**任务看板**、**工作树隔离**、**统一授权**与**分治记忆**展开可控协作。
 
-> **工作区已切换到协议 v37。** 新任务使用[独立任务工作树与版本档案](architecture/workspace-and-records.md)，支持[重开已完成任务](architecture/task-reopen.md)。升级前请按[迁移说明](ops/configuration.md#升级到-v37)备份并核对旧布局。SQLite 升级不会移动 Git 仓库或工作文件。
+> **阅读版本**　[Memory 正式设计](memory/design.md)与[需求验收索引](architecture/requirements.md#memory-requirements)规定开发目标。现行客户端协议为 [v37](api/README.md)，运行与部署请使用[配置手册](ops/configuration.md)和 [Web 使用指南](ui/web-guide.md)。尚未上线的契约单独标注。
 
----
+## 1. 文档导航
 
-## 1. 文档导航（人与 AI 快速索引）
-
-| 目录 / 文档 | 定位 | 适用读者 |
+| 我要查什么 | 主要依据 | 相关参考 |
 |---|---|---|
-| **[architecture/](architecture/orchestration.md)** | **系统核心机制**：[编排与任务看板](architecture/orchestration.md)、[会话与提示词注入](architecture/sessions-and-prompts.md)、[工作区与任务档案](architecture/workspace-and-records.md)、[v36 旧布局](architecture/workspace-current.md)、[配置与共享技能源](architecture/config-and-skills.md)、[核心需求索引](architecture/requirements.md) | 架构师、后端开发、AI 编程助手 |
-| **[adapter/](adapter/README.md)** | **引擎适配层**：[适配器总览](adapter/README.md)、[外置适配器协议 v4](adapter/protocol.md)、[Codex](adapter/codex.md)、[agy](adapter/agy.md)、[Pi](adapter/pi.md)、[Claude](adapter/claude.md)、[external](adapter/external.md)、[fake](adapter/fake.md) | 引擎接入、边车开发 |
-| **[memory/](memory/README.md)** | **知识与记忆系统**：[记忆总览](memory/README.md)、[Memory Block 与 Git 分支隔离](memory/blocks-and-git.md)、[提炼、审阅与来源复核](memory/curation-and-review.md)、[创建 Skill](../skills/banzi-create-memory-block/SKILL.md) | 知识库维护、记忆功能开发 |
-| **[api/](api/README.md)** | **协议与事件模型**：[客户端协议 v37](api/README.md)、[会话事件模型](api/event-model.md)、[fake 测试脚本 v2](api/06-fake.md) | Web/App 客户端、CLI、测试开发 |
-| **[ui/](ui/README.md)** | **界面与交互**：[多端定位](ui/README.md)、[GUI 设计规范](ui/gui-spec.md)、[Web 使用与后端接入](ui/web-guide.md)、[离线交互原型](ui/prototypes/task-desk.html) | 前端开发、UI/UX、终端用户 |
-| **[ops/](ops/configuration.md)** | **配置、运维与源码**：[TOML 配置手册](ops/configuration.md)、[部署与恢复](ops/deployment.md)、[运行诊断](ops/diagnostics.md)、[工作区验收](ops/workspace-acceptance.md)、[源码目录导览](ops/source-guide.md) | 运维、排障、代码定位 |
-| **[playbook/](playbook/README.md)** | **实战手册**：[Playbook 总览](playbook/README.md)、[任务模板与项目组模板](playbook/templates.md)、[定义与挂载 Memory Block](playbook/memory-blocks.md) | 日常配组、流程沉淀、AI 辅助配置 |
+| 系统约束、编排与会话 | [核心需求索引](architecture/requirements.md) | [任务看板](architecture/orchestration.md) · [会话与提示词](architecture/sessions-and-prompts.md) · [重开任务](architecture/task-reopen.md) |
+| 项目目录、文件权限和档案 | [工作区与任务档案](architecture/workspace-and-records.md) | [工作区验收](ops/workspace-acceptance.md) · [升级前检查](ops/configuration.md#升级到-v37) |
+| 配置、技能源与模板 | [配置与共享技能源](architecture/config-and-skills.md) | [TOML 字段](ops/configuration.md) · [任务和项目组模板](playbook/templates.md) |
+| 查阅、整理与发布知识 | [Memory 正式设计](memory/design.md) | [模块导航](memory/README.md) · [Block 与 Git 来源](memory/blocks-and-git.md) · [定义和挂载示例](playbook/memory-blocks.md) |
+| 客户端与引擎协议 | [客户端协议](api/README.md) · [会话事件模型](api/event-model.md) | [适配器索引](adapter/README.md) · [适配器协议](adapter/protocol.md) · [fake 测试脚本](api/06-fake.md) |
+| 客户端界面与交互 | [GUI 规范](ui/gui-spec.md) | [多端定位与原型](ui/README.md) · [Web 使用与接入](ui/web-guide.md) |
+| 日常运行与排障 | [实战手册](playbook/README.md) | [部署与备份](ops/deployment.md) · [运行诊断](ops/diagnostics.md) · [源码导览](ops/source-guide.md) |
 
 ---
 
@@ -33,27 +31,22 @@ banzi 是面向单用户的自托管多智能体协作管理系统。服务端�
 
 > 无论人类阅读源码还是 AI 修改代码，都必须遵守以下系统级不变量：
 
-1. **派发入口统一（`R-TASK-12`）**：用户通过 CLI/Web 调用 `tasks/assign`，`superagent` 调用 `assign_card` 工具，二者均在 `Orchestrator` 内校验身份、成员与队列，共用 `queue_card_assignment` 落库和写业务事件。
-2. **并发模型：锁内决策，锁外执行**：权威状态保存在 SQLite（WAL，单连接同步锁）；`Orchestrator::runtime` 仅保存可重建/可丢弃的运行时状态（待回答 `oneshot`、取消句柄等）。操作分三步：① 同步锁 + SQLite 事务内校验、状态机迁移、写业务事件与 `intents` 意图；② 锁外执行异步副作用（启进程、Git、发 prompt）；③ 结果经 `on_*` 回调重新进锁推进。`MutexGuard` 非 `Send` 由编译器禁止持锁 `.await`。
+1. **派发入口统一（`R-TASK-12`）**。用户的 `tasks/assign` 与带队人的 `assign_card` 共用 `queue_card_assignment`。委派中的 `hint_dispatch` 在委派事务内处理。身份、成员、队列与业务事件均由 [`Orchestrator`](architecture/orchestration.md) 管理。
+2. **并发模型采用锁内决策、锁外执行**：权威状态保存在 SQLite（WAL，单连接同步锁）；`Orchestrator::runtime` 仅保存可重建/可丢弃的运行时状态（待回答 `oneshot`、取消句柄等）。操作分三步：① 同步锁 + SQLite 事务内校验、状态机迁移、写业务事件与 `intents` 意图；② 锁外执行异步副作用（启进程、Git、发 prompt）；③ 结果经 `on_*` 回调重新进锁推进。`MutexGuard` 非 `Send` 由编译器禁止持锁 `.await`。
 3. **自研统一会话事件模型（`R-ENG-1`）**：内核、适配器、SQLite 快照与客户端协议共用自研 `src/event.rs` 事件模型（`docs/api/event-model.md`），零外部 ACP schema 耦合。ACP v1 投影仅收敛在 `src/acp_bridge.rs` 边缘模块中。
 4. **Prompt 单入口与唤醒合批**：所有发往 Agent 的消息均经 `Router::prompt`（入库并按会话忙碌排队）。`Orchestrator` 按会话收集系统唤醒，空闲时由 `wake::merge` 合并为单条消息投递。
 5. **控制直连，不经 MCP 转发（`R-ENG-9`）**：banzi 对 Agent 的所有控制（prompt、取消、换模型/模式/思考强度、权限请求回答、提问回答）直接走适配器与引擎间的官方通道。banzi 提供的编排/记忆/命令工具默认内带（`ToolDelivery::InBand`），仅对不支持内带工具的引擎回退到 `banzi mcp` stdio 转接（`ToolDelivery::Relay`），两条路径在 `tools::ToolService::call` 汇合。
 6. **待处理项分离登记与生效**：`router::attention` 只负责登记、先到者生效与推送广播；回答生效后的业务动作（放行工具、恢复任务等）由 `Orchestrator::answer_attention` 统一执行。
 7. **上游按能力降级，不认引擎名（`R-ENG-10`）**：引擎特有类型和工具名只允许存在于 `src/engine/<adapter>/` 内部。适配器通过 `engine::Capabilities` 如实声明能力；`host` 与 `orchestrator` 仅按能力字段降级，缺失的能力不伪造、不补做。
-8. **定义与位置分离；`superagent` 是一个位置（`R-TEAM-8`、`R-TEAM-9`）**：全局 `[agents.<名>]` 描述 Agent 能力配置（引擎、模型、思考强度、系统提示词、MCP）；项目组中的 `[superagent]` 与 `[[members]]` 是位置，负责引用 Agent 定义并绑定项目级目录权限、命令工具、委派开关和技能清单。`superagent` 与 `memory_curator` 的工具限制与 `deny_actions` 由系统按位置强制执行，不写入 Agent 定义。
+8. **定义与位置分离（`R-TEAM-8` 至 `R-TEAM-10`）**。全局 `[agents.<名>]` 描述引擎、模型、思考强度、系统提示词和 MCP。项目组的 `[superagent]` 与 `[[members]]` 引用定义并绑定项目级目录权限、命令工具、委派开关和技能清单。Memory 正式设计增加独立可选的 `[memory_curator]` 位置，每组最多一位。工具表和 `deny_actions` 由系统按位置强制执行。
 
 ### 2.3 工作区与版本管理
 
-项目组只用一个受管 Git 仓库保存 banzi 数据。任务只支持 `independent`，每个任务有自己的 orphan 分支和工作树。**同一任务共用工作树，普通成员各自从私有目录启动。** 系统按位置、工具校验与目录约定划分逻辑边界。用户决定何时提交，结束任务保留未提交现场。
+[每个项目组](architecture/workspace-and-records.md#1-一个项目组的目录)用一个受管 Git 仓库保存项目资料与任务分支。每个任务独占一个分支和工作树，普通成员从各自的 `homes/<成员>/` 启动，交接使用任务根相对路径 `shared/`。用户分别决定提交哪些文件、将哪些成果发布到 `main/public/`。外部源码通过 `roots` 接入。结束或重开任务保留工作现场。
 
-| 范围 | v36 历史布局 | v37 当前实现 |
-|---|---|---|
-| 项目资料与源码 | `repo/` 的业务分支派生成员工作树 | `main/` 是 Git 主工作树。公共资料和正式成果放在 `main/public/`。普通成员与直接对话自动获得只读 `main/public/`，带队人用专用工具查阅。源码一律经 `roots` 接入 |
-| 规则与记忆 | `meta/` 独立资料分支 | 保留 `meta/`，按规则和记忆工具边界访问 |
-| 任务与分派 | `tasks/t_1/worktrees/<成员>/`，成员分支逐个合并 | 带队人的 `cwd` 为任务根 `tasks/t_1/`，普通成员的 `cwd` 为其下的 `homes/<成员>/`。系统主动加载任务入口，给普通成员附加可写 `shared/`。交付路径[相对任务根](architecture/workspace-and-records.md#13-会话与命令工具的起始目录)，用户选择正式成果发布到 `main/public/` |
-| 任务档案 | 分派附件及 `records/`，引擎原始帧按会话存放 | `AGENTS.md` 为任务入口，`.banzi/` 保存任务快照、业务事件、按成员追加的统一会话事件和命令日志。写入前脱敏，均纳入版本管理。终态后整理与发布可产生新差异 |
-| 直接对话和记忆整理 | 分别使用 `direct-worktrees/` 下的独立检出和任务 `records/curation/` | 直接对话使用 `direct-workspaces/` 下可保留的普通目录。记忆整理使用 `runtime/` 下按会话分配的临时空目录 |
-| 引擎环境 | 项目组级 `homes/` | 迁至项目组级 `runtime/`，与任务私有工作文件分开 |
+### 2.4 Memory 正式设计
+
+[正式知识](memory/design.md#storage)按 Block 挂载。项目记忆保留在 `meta/memory/`，本组私有的草稿和管理员对话放在与 `meta/` 同级的 `memory/`。普通 Agent 只按用户明确要求交稿。用户可直接审阅，或请本组管理员在[记忆工作台](ui/gui-spec.md#7-记忆与任务记录)辅助整理。需要新证据时，一批问题由[一个普通任务](memory/design.md#dreaming)承接。
 
 ---
 
@@ -79,13 +72,13 @@ flowchart LR
         host["host (实例进程/home/cache/端口段)"]
         engine["engine (codex / agy / external / fake)"]
         ws["workspace / memory / skills / records"]
-        store[("store (SQLite v23 WAL)")]
+        store[("store (SQLite WAL)")]
     end
 
     subgraph runtimes["外部进程与存储"]
         agent["Agent 子进程 / Pi 边车 (banzi pi)"]
         relay["banzi mcp (仅 Relay 引擎)"]
-        git["受管仓库 repo + meta / 记忆源 / 技能源"]
+        git["受管仓库 main + meta + 任务分支 / 记忆源 / 技能源"]
     end
 
     cli & bridge --> gw
@@ -120,7 +113,7 @@ flowchart LR
 ```text
  1  error  ids  paths  wire           基础错误、强类型 ID、路径解析、有界协议读取
  2  config  event                     配置模型与快照；自研会话事件与引擎控制类型
- 3  store                             SQLite (WAL) 存储、追加式迁移 (v1–v23)、事件与设备表
+ 3  store                             SQLite (WAL) 存储、追加式迁移、事件与设备表
  4  engine                            适配器边界 trait 与各引擎实现 (codex/agy/external/fake/pi_runtime)
  5  records  workspace  skills  memory  notify   运行记录、Git 工作区、共享技能源、分治记忆、ntfy 通知
  6  host                              实例进程托管、独立 home/cache、端口分配、resume 签名
@@ -140,14 +133,14 @@ flowchart LR
 |---|---|
 | **引擎 (`[engines.<名>]`)** | 对接底层 Agent 运行时的适配器配置（`codex-app-server`、`agy-headless`、`pi`、`external`、`fake`、`claude-headless`）。 |
 | **Agent 定义 (`[agents.<名>]`)** | 全局可复用的能力模板：绑定引擎、默认模型、权限模式、思考深度、`options`、系统提示词文件与外部 MCP。不含项目特定路径与技能。 |
-| **项目组 (`teams/<组>.toml`)** | 协作单元：绑定唯一受管 Git 仓库 `[repo]`、外部可读/写目录 `[roots]`、1 个 `[superagent]` 位置、多个 `[[members]]` 位置、命令工具 `[[tools]]` 与任务模板 `[[templates]]`。 |
-| **受管仓库** | 由 `[repo]` 标识。升级前后的目录差异见第 2.3 节。外部目录的 Git 历史由其所属仓库管理。 |
+| **项目组 (`teams/<组>.toml`)** | 协作单元：绑定唯一受管 Git 仓库 `[repo]`、外部可读/写目录 `[roots]`、`[superagent]`、`[[members]]`、命令工具 `[[tools]]` 与任务模板 `[[templates]]`。 |
+| **受管仓库** | 由 `[repo]` 标识。资料与任务分支的分工见第 2.3 节。外部目录的 Git 历史由其所属仓库管理。 |
 | **任务 (`t_<n>`)** | 一次完整需求及其看板、分派与委派、成员会话、工作文件、交付材料和执行记录。 |
 | **分派 (`a_<n>`)** | 任务内向某位成员发出的一次具体工作指派（包括续接）。同一工作轮次内同一成员复用会话且串行执行卡片。重开后，下一轮沿用文件并新建会话。 |
 | **委派 (`c_<n>`)** | 成员通过 `request_delegate` 提交的后续卡片，支持 `assist`（等报告返回后继续）和 `handoff`（独立移交，来源可先完成）。 |
 | **驱动方式 (`driver`)** | `me`（默认手动，`superagent` 仅响应直接对话）、`collab`（自动唤醒 `superagent` 并同步用户操作摘要）、`superagent`（由带队人自动接管派发）。 |
 | **Skill (`source/name`)** | 由具名 Git 技能源 `[skill_sources.<源>]` 管理的可复用工作方法，在项目组位置显式配置 `skill_sources`、`skills` 和 `allow_skill_propose`，手动同步至成员私有目录原生加载。 |
-| **Memory Block** | 独立命名、挂载和护盘的知识块（内置 `team:<组>`、`tasks:<组>`、`global`，以及只读目录或同仓按分支隔离的独立 Git 记忆源）。 |
+| **Memory Block** | 独立命名和挂载的知识块。[四类 Block](memory/design.md#22-四类-block)包括项目记忆、任务摘要、全局记忆和自定义 Block。目录与 Git 为自定义 Block 的两种来源。 |
 
 ---
 

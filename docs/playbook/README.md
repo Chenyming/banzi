@@ -5,27 +5,17 @@
 | Playbook | 适用场景 |
 |---|---|
 | **[任务模板与项目组模板](templates.md)** | 复用重复任务流程、参数化提示词、限定可执行成员范围、从跑通的任务沉淀模板、复制项目组蓝图 |
-| **[定义与挂载 Memory Block](memory-blocks.md)** | 选型（本地只读目录 / Git 分支源）、命名规则、`MEMORY.md` 编写、多层挂载裁剪与 Dreaming 来源复核 |
+| **[定义与挂载 Memory Block](memory-blocks.md)** | 选择自定义块来源、编写 `MEMORY.md`、验证 v37 挂载，按正式设计演练文字引用、手动 Dreaming 与批量核实 |
 
 ---
 
-## 1. Agent 定义与成员岗位的分工套路
+## 1. 配置成员
 
-### 1.1 能力模板放 `[agents.<名>]`，岗位职责只写 `[[members]]`
+1. 在 `[agents.<名>]` 中保存要复用的引擎、模型和权限模式。运行时能否临时切换模型由该会话的 `Capabilities` 决定。
+2. 在项目组 `[[members]]` 中用 `agent` 引用定义，填写岗位 `description`，再绑定 `add_dirs`、`tools` 和需要的技能。岗位说明优先于全局描述，带队人据此选择执行人。
+3. 通过[配置检查与重载](../ops/configuration.md#检查与重载)核对实际位置。记忆管理员的[岗位配置](../ops/configuration.md#memory-target)与普通执行成员分开。
 
-- **全局 `[agents.<名>]`** 只负责描述“用什么引擎、默认模型、权限模式、思考深度与引擎参数”。`description` 在全局是可选项，**推荐省略**。
-- **项目组 `[[members]]`** 不能直接配置 `model`、`thinking` 或 `mode`（受 `deny_unknown_fields` 约束），而是通过 `agent = "<名>"` 引用全局定义；同时在成员条目中填写具体 `description`、外部目录 `add_dirs`、命令工具 `tools` 和技能清单。
-- **原因**：`member.description` 会覆盖 `agent.description`；如果只写在全局而成员留空，`superagent` 的系统提示词列表会显示 `"见 list_members"`，无法一目了然地选人。拆开后，同一个模型能力定义可被多个不同岗位复用。
-- **运行时临时换模型**：若引擎支持 `set_model`（如 Codex、agy、Pi），可在单个会话空闲时通过 Web 下拉框或 `banzi sessions set-model <会话> <模型>` 临时切换，不影响配置文件和其他任务会话。
-
-### 1.2 引擎选型速查
-
-- **Pi（`adapter = "pi"`）自动获取模型**：无需手写模型列表。
-  - 使用本地凭据：读取 `options.auth_home`（默认 `~/.pi/agent`）下的 `auth.json` 与 `models.json`。
-  - 对接 OpenAI 兼容服务（如 oMLX / vLLM）：配置 `options = { openai_compatible_base_url = "http://127.0.0.1:8001/v1" }`（需鉴权时配环境变量名 `openai_compatible_api_key_env`），省略 `model` 即自动选用服务返回的首个模型。详情见 [Pi 适配器](../adapter/pi.md#23-自动获取模型与-openai-兼容服务配置)。
-- **Antigravity CLI（`adapter = "agy-headless"`）权限模式**：
-  - `mode` 仅支持 4 个值：`full-access`（默认，无限制规则时传 `--dangerously-skip-permissions`）、`accept-edits`、`auto`、`plan`。
-  - `agy` 声明 `set_mode = false`，只能在启动配置时确定模式，不能在会话中切换。详情见 [agy 适配器](../adapter/agy.md)。
+具体能力见[适配器索引](../adapter/README.md)，包括 [Pi 模型目录](../adapter/pi.md#23-自动获取模型与-openai-兼容服务配置)及 [agy 权限模式](../adapter/agy.md#会话权限模式)。
 
 ---
 
@@ -37,7 +27,7 @@
 
 ---
 
-## 3. 任务执行与收尾标准节奏
+## 3. 创建、执行和结束任务
 
 本地可用 `python3 script/orchestration-acceptance.py` 在 `tmp/board-*/` 下生成隔离验收项目。脚本先运行清单应用的测试，再检查 fake 配置。`seed/` 是独立数据仓库，`source/` 是外部源码。开发与测试成员可在 `root:source` 运行 `check`，审查成员只读源码。生成配置本身不启动任务。
 
@@ -81,7 +71,7 @@ banzi tasks assign t_1 developer --brief "补充移动端结果" --expected-cycl
 
 按[命令工具迁移示例](../ops/configuration.md#命令工具迁移示例)，开发成员按需显式调用准备和检查工具。`workdir = "root:source"` 只让命令子进程在外部代码目录执行，`dev` 的会话 `cwd` 仍为 `tasks/t_1/homes/dev/`。若工具使用默认的 `workdir = "home"`，命令从该成员的私有目录启动。
 
-只读审查成员可查阅源码和说明。如需重新构建，通过看板交由获准写入源码且已启用工具的成员执行。不同任务共用同一份外部源码时，不在每次任务启动时通过 `repo.setup_hook` 重复初始化，也不依赖任务结束或成果发布自动执行 `check`。
+只读审查成员可查阅源码和说明。如需重新构建，通过看板交由获准写入源码且已启用工具的成员执行。不同任务共用同一份外部源码时，先协调准备和构建步骤。需要校验时显式调用 `check`。
 
 例如任务重开后，与 `dev` 讨论上次的结果并不会获得 `check_source` 的调用资格。需给 `dev` 派卡，在当前工作序号和会话中，由绑定该 `running` 分派的轮次调用。这个限制针对项目命令工具，引擎原生工具另受对应策略约束。
 

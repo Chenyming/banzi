@@ -152,15 +152,13 @@ codex_home = "~/.codex"       # 已登录账号的凭据来源
 
 | 配置项 | 写法和生效范围 |
 | --- | --- |
-| agent 和 superagent | 在 `[agents.<名称>]` 指定 `engine`，可加 `model`、`thinking`、`prompt_file`、`skills`。项目组的 `[superagent].agent` 可覆盖全局默认。 |
+| agent 和 superagent | 在 `[agents.<名称>]` 指定 `engine`，可加 `model`、`thinking`、`prompt_file`。项目组的 `[superagent].agent` 可覆盖全局默认。 |
 | 项目路径和规则 | `[roots.<名称>].path` 使用存在的绝对路径或 `~/`。项目规则只读取资料分支的 `rules.md`，在项目组页面编辑。Agent 的 `prompt_file` 相对全局配置目录解析。 |
 | 成员工作目录与外部目录 | 每个任务共用一个独立 Git worktree。普通成员从各自的 `homes/<成员>/` 启动，交付引用统一写作 `shared/<文件>`，只读公共资料在 `main/public/`。可在 `banzi config` 的成员页勾选已登记的外部目录，并逐项选只读或读写。TOML 用 `add_dirs = { source = "read" }`。 |
 | 命令工具和委派 | 在 `[repo.commands]` 登记命令，由 `[[tools]]` 引用。命令的 `workdir` 默认是 `home`，也可选择 `shared` 或获准写入的 `root:<名称>`。成员用 `tools = ["check"]` 声明工具。设置 `allow_delegate = false` 可禁止该成员投卡，仍可接单和上报。 |
-| 技能、记忆和运行策略 | 项目技能按名称优先从 `meta/skills/` 读取，缺少时从 skit 获取，成员通过引擎原生目录加载已同步的技能，`[memory.blocks.<名称>]` 登记记忆块，项目组 `[memory].blocks` 选择挂载项。并发与运行上限在 `[limits]`，授权在 `[policies.*]`，中断恢复在 `[recovery]`。 |
+| 技能、记忆和运行策略 | 在 `[skill_sources.<源>]` 登记 Git 技能源，项目组位置通过 `skill_sources` 和 `skills` 选择后手动同步。`[memory.blocks.<名称>]` 登记记忆块，项目组 `[memory].blocks` 选择挂载项。并发与运行上限在 `[limits]`，授权在 `[policies.*]`，中断恢复在 `[recovery]`。 |
 
-从主导航或项目组概览进入[记忆工作台](docs/ui/web-guide.md)，按项目组查阅、修订、审核和复核来源。独立 Git 记忆块按分支登记，共享同一块的项目组可以查阅相同的正式内容。保存与推送分开确认。参见[记忆系统设计](docs/memory/README.md)。
-
-项目任务记录自动按组可查。任务结束后可用 `banzi memory extract <任务ID>` 手动发布整理卡，专用成员提议，用户审核归档。派发历史独立保留。[整理、审阅与来源复核](docs/memory/curation-and-review.md)
+[记忆工作台](docs/ui/web-guide.md#memory-v37)按项目组展示已挂载的正式记忆和任务摘要。使用 v37 时，批准外部 Git 草稿归档可能随即触发推送。请核对本地提交与远端结果。项目组管理员、手动 Dreaming 和单独确认推送的规则见 [Memory 正式设计](docs/memory/design.md)。
 
 普通成员按 Agent 定义的权限运行。附加目录的只读标记不会自动降低全权限，原生命令能否受到限制取决于引擎。superagent 和记忆管理员使用各自的工具限制。新会话使用 agent 定义的 `model` 和 `thinking`。在 Web 会话页可以修改当前会话的模型和思考强度，也可以运行 `banzi sessions set-model s_1 <模型ID>` 和 `banzi sessions set-thinking s_1 high`。修改在空闲时保存，下一轮生效。
 

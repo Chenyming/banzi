@@ -2,6 +2,10 @@
 
 适用于 banzi 协议 v37、SQLite v24 和任务档案格式 v1。验收目标见[工作区核对清单](../architecture/workspace-and-records.md#6-实施核对清单)、[任务重开](../architecture/task-reopen.md#6-实施和验收)和[档案脱敏](../api/event-model.md#archive-redaction)。
 
+<a id="memory-target"></a>
+
+新版记忆功能的[验收场景 M01–M19](../memory/design.md#tests)另列。下方命令与历史结果只覆盖 v37，不能据此判定新版设计已经通过验收。
+
 ## 在临时项目组复现
 
 从仓库根目录运行。需要 Rust、Node.js、Python 3 和支持 `git worktree add --orphan` 的 Git。新检出先按[源码构建说明](../../README.md#编译并安装)安装依赖。
@@ -15,12 +19,7 @@ python3 -B script/workspace-acceptance.py -v
 
 [CLI 验收脚本](../../script/workspace-acceptance.py)读取 README 中的三份示例，使用独立的配置、数据目录、Git 仓库、本机 socket 和回环端口。脚本只在临时仓库内设置提交身份。结束后关闭测试进程并清理本次创建的临时目录。
 
-| 操作 | 通过条件 |
-|---|---|
-| 创建、分派、上报、完成 | 在无外部目录的项目组内，成员通过 fake 引擎上报。任务分支名称确定，首次提交前无历史 |
-| 预览、提交、发布 | 首次提交没有父提交，提交本身不产生档案差异。仅预览不会写入公共区。确认后只发布所选文件，任务档案产生新差异 |
-| 归档、重启、重开 | 任务 ID 不变，工作序号变为 2。旧结束请求被拒绝。重开和保存补充需求不产生新会话或投递 |
-| 首次对话、再次完成、导出 | 新会话不复用旧 ID。同一键和参数只产生一条投递，两次完成结论均可查。两份压缩包分别保留对应轮次、中文文件名与文件内容，均不含 Git 管理数据 |
+脚本覆盖首个孤立提交、按文件发布、归档、重启、重开和首次消息幂等。还会对照两次完成记录与导出包，核对工作序号、中文文件名及文件内容，并检查包内没有 Git 管理数据。
 
 ## 回归检查
 
@@ -39,12 +38,14 @@ npm --prefix adapters/banzi-pi run test:daemon
 
 浏览器测试需要 [Playwright Chromium](../ui/web-guide.md)。已有本机 Chromium 时可通过 `BANZI_WEB_CHROMIUM` 指定可执行文件。Pi 测试使用真实 SDK 和本地模拟模型，验证新会话能读到上一轮文件且不接收旧对话。上述命令无需发送真实模型请求。
 
-| 重点 | 对应检查 |
+按故障范围选择专项检查。
+
+| 现象 | 用例 |
 |---|---|
-| 目录、授权、共享交接 | [工作区集成测试](../../tests/task_flow/workspace.rs)覆盖两个任务使用同名文件、待分派卡、交付路径与实际执行成员。带队人可省略路径或用 `""`、`"."` 列根目录。共享目录在会话启动后或命令排队期间发生变化时仍须检查。另见[文件接口](../../tests/walking_skeleton.rs)、[配置](../../tests/config_safety.rs)和[会话](../../tests/session_flow.rs) |
-| 重开、历史投递与限额 | `cargo test --test task_flow workspace::` 覆盖三种驱动、并发重开与首条消息、核查旧投递、拒绝重发、累计额度、重载撤权、事务回滚和中断后核对 |
-| 提交与发布 | `cargo test --test task_flow board_review::` 覆盖暂存区保护、失效预览、二进制文件、忽略规则和凭据检查。工作区集成测试另验证等价目标冲突、失败时空目录回收，以及发布中断不会二次写入公共文件。浏览器测试按 RPC 次数验证连续触发与失败后的手动重试 |
-| 档案与故障 | `cargo test --lib records::redact` 检查交错增量、遮盖状态、重启边界与迟到输出。工作区集成测试检查残缺末行、被修改的文件、重建日志和中断时保留已生效的重开结果 |
+| 目录授权、共享交接或会话归属异常 | [工作区](../../tests/task_flow/workspace.rs)、[文件接口](../../tests/walking_skeleton.rs)、[配置](../../tests/config_safety.rs)、[会话](../../tests/session_flow.rs) |
+| 重开、额度、历史投递或中断恢复异常 | `cargo test --test task_flow workspace::` |
+| 提交、预览失效或发布冲突 | `cargo test --test task_flow board_review::` 和工作区集成测试 |
+| 对话归档缺行、迟到增量或遮盖异常 | `cargo test --lib records::redact` 和工作区集成测试 |
 
 默认测试会跳过真实模型和独立故障卷等需要特殊环境的用例。真实磁盘满测试会**填满指定卷**，只能在专门新建、不含其他文件且不超过 64 MiB 的一次性挂载卷上显式执行。日常回归通过 SQLite 页数上限与事务故障注入覆盖回滚路径。
 
