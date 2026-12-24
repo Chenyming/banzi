@@ -4,25 +4,25 @@ import type { Root, Session, TaskTree, Team } from './types'
 export function deliveryReviews({ deliveries, sessions }: Pick<TaskTree, 'deliveries' | 'sessions'>) {
   const pending = deliveries.filter(item => item.state === 'uncertain' || item.retry_allowed)
   const byId = new Map(sessions.map(session => [session.id, session]))
-  return pending.map(item => ({ ...item, session: byId.get(item.session_id) }))
+  return pending.flatMap(item => {
+    const session = byId.get(item.session_id)
+    const retry_allowed = item.retry_allowed && !!session && session.status !== 'closed'
+    return item.state === 'uncertain' || retry_allowed ? [{ ...item, session, retry_allowed }] : []
+  })
 }
 
-export type WorkspaceRoot = Root & { branch?: string; key?: string }
+export type WorkspaceRoot = Root & { key?: string }
 export function teamRoots(team?: Team, tree?: TaskTree, direct?: Session): WorkspaceRoot[] {
   const roots: WorkspaceRoot[] = []
-  if (direct?.role === 'direct' && direct.team === team?.name && direct.cwd) {
+  if (direct?.role === 'direct' && !direct.task && direct.team === team?.name && direct.cwd) {
     roots.push({name:'直接对话 · '+direct.member, key:'direct:'+direct.id, path:direct.cwd})
   }
-  if (tree) {
-    for (const { id, member, cwd, branch } of tree.assignments) {
-      if (cwd && branch) roots.push({ name: member + ' · ' + branch, path: cwd, branch, key: `member:${id}` })
-    }
+  if (tree?.task.workspace_mode === 'independent') {
+    roots.push({ name: '任务工作区 · ' + tree.task.id, path: tree.task.task_dir, key: 'task' })
   }
   if (team?.repo) {
-    const { path, branch } = team.repo
-    roots.push({ name: '@repo · ' + branch + (tree ? '（基准只读）' : '（受管仓库 · 只读）'), path, key: '@repo' })
+    roots.push({ name: '公共资料 · main/public（只读）', path: team.repo.path, key: 'public' })
   }
-  if (tree) roots.push({ name: '任务共享与产物', path: tree.task.task_dir, key: "task" })
   for (const { name, path, max_access } of team?.roots ?? []) {
     roots.push({ name: name + (max_access === 'write' ? '（可授权读写）' : '（只读）'), path, key: `root:${name}` })
   }
@@ -34,12 +34,12 @@ export function locateFile(roots: WorkspaceRoot[], path: string) {
     .sort((a,b) => b.path.length - a.path.length)[0]
   if (!root) return
   const relative = path.slice(root.path.length).replace(/^\//, '')
-  if (relative.split('/').some(part => part === '..' || part === '.')) return
+  if (relative.split('/').some(part => part === '..' || part === '.' || part.toLowerCase() === '.git')) return
   return { root, relative }
 }
 
 export function resolveFile(roots: WorkspaceRoot[], key: string, relative: string) {
   const root = roots.find(r => r.key === key)
-  if (!root || relative.startsWith('/') || relative.split('/').some(part => part === '..' || part === '.')) return
+  if (!root || relative.startsWith('/') || relative.split('/').some(part => part === '..' || part === '.' || part.toLowerCase() === '.git')) return
   return { root, path: relative ? root.path.replace(/\/$/, '') + '/' + relative : undefined }
 }

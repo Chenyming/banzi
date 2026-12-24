@@ -53,15 +53,15 @@ pub(super) fn suggested_assignment(
         request: Some(req.id.clone()),
         brief: req.envelope.brief.clone(),
         done_criteria: req.envelope.done_criteria.clone(),
-        workdir: Some(crate::config::MANAGED_REPO.to_owned()),
         continue_of: None,
         review_of: None,
         max_turns: None,
     })
 }
 
-fn read_request(row: &Row<'_>) -> rusqlite::Result<DelegationInfo> {
+pub(super) fn read_request(row: &Row<'_>) -> rusqlite::Result<DelegationInfo> {
     Ok(DelegationInfo {
+        cycle: row.get("cycle")?,
         delivered: row.get("delivered")?,
         envelope: decode(row.get("envelope")?)?,
         id: DelegationId::from_seq(row.get("id")?),
@@ -146,7 +146,7 @@ pub(super) fn session_cards(
     ) {
         return Ok(out);
     }
-    let mut stmt=conn.prepare("SELECT c.*, a.member AS from_member, a.session_id AS requester_session, e.member AS executor, (SELECT max(s.id) FROM sessions s WHERE s.task_id=c.task_id AND s.role='superagent' AND t.driver<>'me') AS lead FROM delegation_status c JOIN assignments a ON a.id=c.requester_id JOIN tasks t ON t.id=c.task_id LEFT JOIN assignments e ON e.id=c.assignment_id WHERE c.task_id=?")?;
+    let mut stmt=conn.prepare("SELECT c.*, a.member AS from_member, a.session_id AS requester_session, e.member AS executor, (SELECT max(s.id) FROM sessions s WHERE s.task_id=c.task_id AND s.cycle=t.cycle AND s.role='superagent' AND t.driver<>'me') AS lead FROM delegation_status c JOIN assignments a ON a.id=c.requester_id JOIN tasks t ON t.id=c.task_id LEFT JOIN assignments e ON e.id=c.assignment_id WHERE c.task_id=? AND c.cycle=t.cycle")?;
     let rows = stmt.query_map([id(task.as_str(), "t_")?], |r| {
         Ok((
             read_request(r)?,
@@ -280,14 +280,7 @@ impl Orchestrator {
         }
         let root = self.dirs.task(&task.team, &task.id);
         for path in &envelope.refs {
-            let file = crate::workspace::shared::checked_path(&root, Path::new(path))?;
-            let task_root = root.canonicalize()?;
-            if !file.is_file()
-                || !(file.starts_with(task_root.join("artifacts"))
-                    || file.starts_with(task_root.join("records")))
-            {
-                return Err(Error::Denied("refs 必须引用交付文件或任务记录".into()));
-            }
+            crate::workspace::shared::delivery(&root, Path::new(path))?;
         }
         let task_seq = id(task.id.as_str(), "t_")?;
         let requester_seq = id(assignment.as_str(), "a_")?;
@@ -402,7 +395,7 @@ impl Orchestrator {
         let task_seq = id(task.id.as_str(), "t_")?;
         let requests = {
             let conn = self.store.conn();
-            conn.prepare("SELECT * FROM delegation_status WHERE task_id=? AND (status IN ('pending','assigned') OR delivered=0) ORDER BY id")?
+            conn.prepare("SELECT * FROM delegation_status WHERE task_id=?1 AND cycle=(SELECT cycle FROM tasks WHERE id=?1) AND (status IN ('pending','assigned') OR delivered=0) ORDER BY id")?
                 .query_map([task_seq], |row| Ok((read_request(row)?, row.get::<_, Option<String>>("notified_driver")?)))?
                 .collect::<rusqlite::Result<Vec<_>>>()?
         };

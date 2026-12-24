@@ -8,9 +8,9 @@ import type { AttentionActions } from '../components/attention'
 import type { TaskTree } from '../protocol/types'
 
 const sizes = new Map<string, { top: number; files: number; agents: number }>()
-export function Workspace({ tree, roots, session, select, changes, actions }: {
+export function Workspace({ tree, roots, session, select, changes, start, actions }: {
   tree: TaskTree; roots: WorkspaceRoot[]; session?: string; select: (s?: string) => void
-  changes: (assignment?: string) => void; actions: AttentionActions
+  changes: () => void; start?: (member: string) => void; actions: AttentionActions
 }) {
   const root = useRef<HTMLDivElement>(null)
   const conversations = useRef<HTMLDivElement>(null)
@@ -64,9 +64,8 @@ export function Workspace({ tree, roots, session, select, changes, actions }: {
     '--file-width': `${layout.files}%`, '--agent-width': `${layout.agents}%`,
   } as CSSProperties}>
     <section className="workspace-top" aria-label="项目文件" hidden={max === 'agents'}>
-      <WorkspaceFiles roots={roots} openFile={actions.openFile} divider={separator('files', '调整文件侧栏宽度')} tools={current => <>
-        {current.branch && <Button className="workspace-commit-link" onClick={() => changes([...tree.assignments].reverse()
-          .find(a => a.branch && a.branch === current.branch)?.id)}>查看改动并提交</Button>}
+      <WorkspaceFiles roots={roots} initial={roots[0]?.key === 'task' ? { root: roots[0], path: roots[0].path + '/AGENTS.md' } : undefined} openFile={actions.openFile} divider={separator('files', '调整文件侧栏宽度')} tools={current => <>
+        {current.key === 'task' && <Button className="workspace-commit-link" onClick={changes}>查看改动并提交</Button>}
         <IconButton label={max === 'files' ? '还原文件区' : '最大化文件区'} onClick={() => setMax(max === 'files' ? undefined : 'files')}>
           {max === 'files' ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
         </IconButton>
@@ -74,7 +73,7 @@ export function Workspace({ tree, roots, session, select, changes, actions }: {
     </section>
     {!max && separator('top', '调整文件与会话区高度')}
     <section className="workspace-bottom" aria-label="Agent 会话区" hidden={max === 'files'}>
-      <Agents tree={tree} selected={session} select={select} actions={actions} sidebar={side}
+      <Agents tree={tree} start={start} selected={session} select={select} actions={actions} sidebar={side}
         divider={separator('agents', '调整 Agent 侧栏宽度')} conversations={conversations}
         remember={top => { if (!session) reading.current = top }}
         tools={<>

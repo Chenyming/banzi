@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Driver {
-    /// 我驱动。superagent 常驻，仅在用户直接发起的轮次内执行编排。
+    /// 我驱动。superagent 只在用户发起的轮次内执行编排，重开后按需启动。
     #[default]
     Me,
     /// superagent 驱动。
@@ -34,7 +34,7 @@ pub enum TaskState {
     New,
     /// 执行中。
     Running,
-    /// 等待我处理 ask_me、合并待确认、中断。原因记在 `wait_reason`。
+    /// 等待我处理 ask_me 或中断。原因记在 `wait_reason`。
     WaitingForMe,
     Done,
     Failed,
@@ -66,6 +66,7 @@ pub enum TaskEvent {
     Suspended,
     /// 我处理后继续。
     Resumed,
+    Reopened,
     Finished,
     Failed,
     Cancelled,
@@ -85,6 +86,7 @@ pub fn transition(state: TaskState, event: TaskEvent) -> Result<TaskState> {
         (S::Running | S::WaitingForMe, E::Suspended) => S::WaitingForMe,
         (S::WaitingForMe, E::Resumed) => S::Running,
         (S::Running, E::Finished) => S::Done,
+        (S::Done, E::Reopened) => S::Running,
         (S::Running, E::Failed) => S::Failed,
         (state, E::Cancelled) if !state.is_terminal() => S::Cancelled,
         _ => {

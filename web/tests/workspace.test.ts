@@ -57,29 +57,36 @@ test('工具交错更新与排队等待，不把授权或下一轮当作之前�
   assert.equal(turnActivity(next, 'running')?.title, '正在等待 Agent 响应')
 })
 
-const team = { repo: { path: '/repo', branch: 'main' }, roots: [] } as unknown as Team
-const tree = { task: { task_dir: '/task' }, assignments: [] } as unknown as TaskTree
+const team = { repo: { path: '/main/public', branch: 'main' }, roots: [] } as unknown as Team
+const tree = { task: { id: 't_1', workspace_mode: 'independent', task_dir: '/task' }, assignments: [] } as unknown as TaskTree
 
-test('没有外部目录时，独立文件页与未分派任务默认展示业务仓库', () => {
-  assert.deepEqual(teamRoots(team), [{ key: '@repo', name: '@repo · main（受管仓库 · 只读）', path: '/repo' }])
-  assert.deepEqual(teamRoots(team, tree).map(root => root.path), ['/repo', '/task'])
+test('独立文件页只展示公共资料，任务页以任务工作区为首选', () => {
+  assert.deepEqual(teamRoots(team), [{ key: 'public', name: '公共资料 · main/public（只读）', path: '/main/public' }])
+  assert.deepEqual(teamRoots(team, tree).map(root => root.path), ['/task', '/main/public'])
   assert.deepEqual(teamRoots({ ...team, repo: null }), [])
 })
 
-test('成员工作树按路径去重，基准、产物和外部目录按顺序排列', () => {
+test('任务外直接对话可选原目录，记忆整理目录不作为文件根', () => {
+  const direct = { role: 'direct', team: 'demo', member: 'dev', cwd: '/direct', id: 's_1' } as TaskTree['sessions'][number]
+  const demo = { ...team, name: 'demo' }
+  assert.equal(teamRoots(demo, undefined, direct)[0].key, 'direct:s_1')
+  assert.deepEqual(teamRoots(demo, tree, { ...direct, task: 't_1' }), teamRoots(demo, tree))
+})
+
+test('分派不改变文件根，可另选公共资料和外部目录', () => {
   const member = { member: 'dev', branch: 'work', cwd: '/dev' } as TaskTree['assignments'][number]
   const roots = teamRoots({ ...team, roots: [
     { name: 'src', path: '/src', max_access: 'write' },
     { name: 'docs', path: '/docs', max_access: 'read' },
   ] }, { ...tree, assignments: [member, member] })
   assert.deepEqual(roots.map(root => root.name), [
-    'dev · work', '@repo · main（基准只读）', '任务共享与产物', 'src（可授权读写）', 'docs（只读）',
+    '任务工作区 · t_1', '公共资料 · main/public（只读）', 'src（可授权读写）', 'docs（只读）',
   ])
 })
 
 test('任务文件按根定位，保留特殊字符，不回退到同名文件', () => {
   const roots = teamRoots(team,tree)
-  const path = '/task/artifacts/测试 #100%/报告.md'
+  const path = '/task/shared/测试 #100%/报告.md'
   const result = locateFile(roots,path)!
   assert.equal(result.root.key,'task')
   assert.equal(resolveFile(roots,'task',decodeURIComponent(encodeURIComponent(result.relative)))?.path,path)
@@ -88,10 +95,12 @@ test('任务文件按根定位，保留特殊字符，不回退到同名文件',
   assert.equal(resolveFile(roots,'removed','报告.md'),undefined)
 })
 
-test('同一成员的多个工作树各有独立标识，不会跳到另一份同名文件', () => {
-  const assignments = ['x', 'y'].map(id => ({id, member: 'dev', cwd: '/'+id, branch: id})) as TaskTree['assignments']
-  const roots = teamRoots(team, { ...tree, assignments })
-  const second = locateFile(roots, '/y/report.md')!
-  assert.equal(resolveFile(roots, second.root.key!, second.relative)?.path, '/y/report.md')
-  assert.equal(resolveFile(roots.slice(0, 1), second.root.key!, second.relative), undefined)
+test('成员文件只按任务根打开，旧链接和 Git 内部路径不可用', () => {
+  const roots = teamRoots(team, tree)
+  assert.equal(locateFile(roots, '/task/homes/dev/report.md')?.root.key, 'task')
+  assert.equal(resolveFile(roots, 'member:a_1', 'report.md'), undefined)
+  assert.equal(locateFile(roots, '/task/homes/dev/.git/HEAD'), undefined)
+  assert.equal(resolveFile(roots, 'public', '.GIT/config'), undefined)
+  assert.equal(locateFile(roots, '/main/README.md'), undefined)
+  assert.equal(locateFile(roots, '/task/.banzi/events.ndjson')?.relative, '.banzi/events.ndjson')
 })

@@ -76,6 +76,7 @@ impl ToolService {
         &self,
         session: &SessionId,
         generation: i64,
+        turn: Option<String>,
         caller: Result<Caller>,
         request: ToolCallRequest,
     ) {
@@ -100,7 +101,10 @@ impl ToolService {
             _ if !self.router.is_current_generation(session, generation) => {
                 Err(Error::Denied("会话代次已失效".into()))
             }
-            _ => self.call(session, &request.name, request.arguments).await,
+            _ => {
+                self.call_observed(session, &request.name, request.arguments, generation, turn)
+                    .await
+            }
         };
         let result = match outcome {
             Ok(value) => ToolCallResult::ok(&value),
@@ -230,7 +234,30 @@ impl ToolService {
 
     /// 工具名 → 编排操作。返回值序列化后作为工具结果的文本。两条投递路径都到这里。
     pub async fn call(&self, session: &SessionId, name: &str, arguments: Value) -> Result<Value> {
+        self.call_observed(
+            session,
+            name,
+            arguments,
+            self.router.generation(session)?,
+            self.router.active_turn(session)?,
+        )
+        .await
+    }
+
+    async fn call_observed(
+        &self,
+        session: &SessionId,
+        name: &str,
+        arguments: Value,
+        generation: i64,
+        turn: Option<String>,
+    ) -> Result<Value> {
         use catalog as c;
+        if !self.router.is_current_generation(session, generation)
+            || self.router.get_session(session)?.status == crate::router::SessionStatus::Closed
+        {
+            return Err(Error::Denied("工具调用会话已失效".into()));
+        }
         if !self.tools(session)?.iter().any(|tool| tool.name == name) {
             return Err(Error::Denied(format!("工具 {name} 不在当前会话工具表中")));
         }
@@ -472,8 +499,14 @@ impl ToolService {
                 ),
             };
         }
-        let caller = self.caller(session)?;
         let orch = &self.orchestrator;
+        if name == c::TEAM_INFO {
+            return json_of(orch.member_team_info(session)?);
+        }
+        let caller = self.caller(session)?;
+        if matches!(name, c::WORKSPACE_LIST | c::WORKSPACE_READ) {
+            return orch.inspect_workspace(caller, parse(arguments)?, name == c::WORKSPACE_READ);
+        }
         if name == c::REQUEST_DELEGATE {
             let request = orch.request_delegate(caller, parse(arguments)?).await?;
             return Ok(serde_json::json!({"request_id":request.id}));
@@ -498,12 +531,10 @@ impl ToolService {
             c::GET_RESULT => json_of(orch.lookup_result(caller, parse(arguments)?).await?),
             c::ASK_ME => json_of(orch.ask_me(caller, parse(arguments)?).await?),
             c::REQUEST_ACCESS => json_of(orch.request_access(caller, parse(arguments)?).await?),
-            c::DIFF => json_of(orch.diff(caller, parse(arguments)?).await?),
             c::GET_TEAM => orch.get_team(caller).await,
             c::LIST_MEMBERS => Ok(orch.get_team(caller).await?["members"].clone()),
             // ---- 成员 ----
             c::REPORT => json_of(orch.report(caller, parse(arguments)?).await?),
-            c::TEAM_INFO => json_of(orch.team_info(caller).await?),
             // ---- 其余:成员的命令工具(名字来自项目组配置)----
             // 是否有权调用由 orchestrator 判断;`task` 是上面填进去的,不算工具参数。
             tool => {
@@ -511,7 +542,10 @@ impl ToolService {
                 if let Some(object) = arguments.as_object_mut() {
                     object.remove("task");
                 }
-                json_of(orch.call_tool(caller, tool, arguments).await?)
+                json_of(
+                    orch.enqueue_command(caller, tool, arguments, generation, turn)
+                        .await?,
+                )
             }
         }
     }

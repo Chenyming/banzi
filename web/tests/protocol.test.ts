@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { Connection, PROTOCOL, parseDeviceLink, socketUrl } from '../src/protocol/connection'
 import type { ConnectionStatus } from '../src/protocol/connection'
-import { assignmentDiffSelection, diffGroups, parseDiff } from '../src/protocol/diff'
+import { diffGroups, parseDiff } from '../src/protocol/diff'
 import { applyFrames, emptyTranscript, prependHistory } from '../src/protocol/transcript'
 import type { EventData, SessionEvent } from '../src/protocol/types'
 
@@ -188,16 +188,4 @@ test('统一 Diff 保留删除行旧坐标、新增行新坐标与非 ASCII 路�
   const changed = diffGroups(files[0].lines)[1]
   assert.equal(changed[0].before, 11)
   assert.equal(changed[1].after, 15)
-})
-
-test('旧分派链接选中同一分支的最新分派', () => {
-  const unrelated = { id: 'a_1', branch: 'main-work', mode: 'worktree' }
-  const original = { id: 'a_2', branch: 'fix', mode: 'worktree' }
-  const continued = { ...original, id: 'a_3' }
-  const direct = { id: 'a_4', branch: null, mode: 'direct' }
-  const assignments = [unrelated, original, continued, direct]
-  assert.deepEqual(assignmentDiffSelection(assignments, original.id), {
-    eligible: [unrelated, continued, direct], selected: continued,
-  })
-  assert.equal(assignmentDiffSelection(assignments, direct.id).selected, direct)
 })

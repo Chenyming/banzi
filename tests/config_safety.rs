@@ -164,6 +164,11 @@ fn roots_are_checked_before_clone_with_a_linked_data_directory() {
     assert!(load().team(&id).unwrap_err().to_string().contains("重叠"));
     assert!(!dirs.team_repo(&id).exists());
     write_root(&dirs.config.join("fixture"));
+    assert!(load().team(&id).unwrap_err().to_string().contains("重叠"));
+    assert!(!dirs.team_repo(&id).exists());
+    let outside = dir.path().join("public-reference");
+    std::fs::create_dir(&outside).unwrap();
+    write_root(&outside);
     assert!(load().team(&id).is_ok());
     write_root(&real);
     assert!(load().team(&id).unwrap_err().to_string().contains("重叠"));
@@ -528,37 +533,19 @@ async fn existing_metadata_updates_rules_and_keeps_business_history_separate() {
             .unwrap()
             .success
     );
-    let tree = dirs.team(&team).join("tasks/t_1/worktrees/dev");
-    worktree::ensure_detached(&repo, &tree, "main", Some(first))
-        .await
-        .unwrap();
-    let base = git::run_ok(&tree, &["rev-parse", "HEAD"]).await.unwrap();
+    let task = "t_1".into();
+    let tree = worktree::create_task(&dirs, &team, &task).await.unwrap();
+    assert!(git::run_ok(&tree, &["rev-parse", "HEAD"]).await.is_err());
+    std::fs::write(tree.join("AGENTS.md"), "任务入口").unwrap();
     std::fs::write(meta.join("rules.md"), "项目规则二").unwrap();
     let updated = managed::load(&dirs).unwrap();
     assert_eq!(updated.team(&team).unwrap().rules_text, "项目规则二");
     assert_eq!(
         std::fs::read_to_string(tree.join("AGENTS.md")).unwrap(),
-        "项目规则二"
+        "任务入口"
     );
-    assert_eq!(
-        git::run_ok(&tree, &["rev-parse", "HEAD"]).await.unwrap(),
-        base
-    );
-    assert!(git::is_clean(&tree).await.unwrap());
-    std::fs::write(tree.join("AGENTS.md"), "手动编辑").unwrap();
-    managed::load(&dirs).unwrap();
-    assert_eq!(
-        std::fs::read_to_string(tree.join("AGENTS.md")).unwrap(),
-        "手动编辑"
-    );
-    let other = dirs.team(&team).join("tasks/t_2/worktrees/dev");
-    worktree::ensure_detached(&repo, &other, "main", None)
-        .await
-        .unwrap();
-    std::fs::write(other.join(".gitignore"), "!/AGENTS.md\n").unwrap();
-    managed::load(&dirs).unwrap();
-    assert!(!other.join("AGENTS.md").exists());
-
+    assert_eq!(git::current_branch(&tree).await.unwrap(), "task/t_1");
+    assert!(!git::is_clean(&tree).await.unwrap());
     git::run_ok(&meta, &["reset", "--hard", "main"])
         .await
         .unwrap();
@@ -573,7 +560,7 @@ async fn existing_metadata_updates_rules_and_keeps_business_history_separate() {
 }
 
 #[tokio::test]
-async fn empty_rules_only_remove_unmodified_generated_copies() {
+async fn reloading_rules_never_changes_task_exclusions_or_creates_missing_public() {
     use banzi::workspace::{git, managed, worktree};
     let (_dir, dirs) = files();
     std::fs::write(
@@ -582,52 +569,28 @@ async fn empty_rules_only_remove_unmodified_generated_copies() {
     )
     .unwrap();
     let team = "demo".into();
-    let load = || managed::load(&dirs).unwrap().team(&team).unwrap().clone();
-    let config = load();
-    let repo = dirs.team_repo(&team);
-    let mut trees = Vec::new();
-    let exclude = repo.join(".git/info/exclude");
-    let initial_exclude = std::fs::read(&exclude).unwrap();
-    for member in ["generated", "edited", "tracked"] {
-        let path = dirs.team(&team).join("tasks/t_1/worktrees").join(member);
-        worktree::ensure_detached(&repo, &path, "main", Some(&config.rules_text))
-            .await
-            .unwrap();
-        let git_dir = git::run_ok(&path, &["rev-parse", "--absolute-git-dir"])
-            .await
-            .unwrap();
-        let stamp = std::path::Path::new(git_dir.trim()).join("banzi-rules.sha256");
-        assert!(!stamp.exists() && !path.join("AGENTS.md").exists());
-        trees.push((path, stamp));
-    }
-    assert_eq!(std::fs::read(&exclude).unwrap(), initial_exclude);
-    let rules = dirs.team_meta(&team).join("rules.md");
-    std::fs::write(&rules, "初始规则").unwrap();
-    load();
-    let shared_exclude = std::fs::read(&exclude).unwrap();
-    for (tree, stamp) in &trees {
-        assert!(stamp.is_file());
-        assert_eq!(
-            std::fs::read_to_string(tree.join("AGENTS.md")).unwrap(),
-            "初始规则"
-        );
-    }
-    std::fs::write(trees[1].0.join("AGENTS.md"), "手工说明").unwrap();
-    git::run_ok(&trees[2].0, &["add", "-f", "AGENTS.md"])
+    managed::load(&dirs).unwrap().team(&team).unwrap();
+    let exclude = dirs.team_repo(&team).join(".git/info/exclude");
+    let initial = std::fs::read(&exclude).unwrap();
+    let root = worktree::create_task(&dirs, &team, &"t_1".into())
         .await
         .unwrap();
-    std::fs::write(&rules, " \n").unwrap();
-    load();
-    load();
-    assert!(!trees[0].0.join("AGENTS.md").exists());
-    assert_eq!(
-        std::fs::read_to_string(trees[1].0.join("AGENTS.md")).unwrap(),
-        "手工说明"
-    );
-    assert_eq!(
-        std::fs::read_to_string(trees[2].0.join("AGENTS.md")).unwrap(),
-        "初始规则"
-    );
-    assert!(trees.iter().all(|(_, stamp)| !stamp.exists()));
-    assert_eq!(std::fs::read(&exclude).unwrap(), shared_exclude);
+    std::fs::write(root.join("AGENTS.md"), "手工说明").unwrap();
+    std::fs::write(root.join(".banzi/task.json"), "{}").unwrap();
+    for rules in ["初始规则", " "] {
+        std::fs::write(dirs.team_meta(&team).join("rules.md"), rules).unwrap();
+        managed::load(&dirs).unwrap().team(&team).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(root.join("AGENTS.md")).unwrap(),
+            "手工说明"
+        );
+        assert_eq!(std::fs::read(&exclude).unwrap(), initial);
+        let status = git::run_ok(&root, &["status", "--porcelain", "-uall"])
+            .await
+            .unwrap();
+        assert!(status.contains("AGENTS.md") && status.contains(".banzi/task.json"));
+    }
+    std::fs::remove_dir(dirs.public(&team)).unwrap();
+    assert!(managed::load(&dirs).unwrap().team(&team).is_err());
+    assert!(!dirs.public(&team).exists());
 }

@@ -133,7 +133,11 @@ async fn handle_frame(services: &Services, conn: &mut Conn, frame: &str) -> Opti
         | m::TASKS_CANCEL
         | m::TASKS_RECOVER
         | m::TASKS_REVIEW_DELIVERY
-        | m::TASKS_MERGE
+        | m::TASKS_REOPEN
+        | m::TASKS_ADD_REQUIREMENT
+        | m::TASKS_PROMPT_MEMBER
+        | m::TASKS_COMMIT_WORKTREE
+        | m::TASKS_PUBLISH
         | m::TASKS_FINISH
         | m::TASKS_ASSIGN
         | m::TASKS_SEND_MESSAGE

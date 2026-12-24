@@ -52,6 +52,10 @@ impl Orchestrator {
         block: Option<&str>,
         review: Option<&Investigation>,
     ) -> Result<()> {
+        let _workspace = self
+            .workspace_ops
+            .try_lock()
+            .map_err(|_| Error::InvalidState("请等待工作区操作完成".into()))?;
         let task = self.task_info(task_id)?;
         if !task.state.is_terminal() {
             return Err(Error::InvalidState("结束任务后可提炼记忆".into()));
@@ -81,7 +85,11 @@ impl Orchestrator {
             EventKind::BoardChanged,
             json!({"action":"extract","block":block,"member":curator.id,"state":"queued"}),
         );
+        self.verify_archive(&task)?;
         self.mutate_event(event, |tx, event| {
+            if !tx.query_row("SELECT EXISTS(SELECT 1 FROM tasks WHERE id=? AND cycle=? AND ended_at IS NOT NULL)",params![seq,task.cycle],|r|r.get::<_,bool>(0))? {
+                return Err(Error::InvalidState("任务已变化，请刷新后核对".into()));
+            }
             let old: Option<(String, String)> = tx.query_row(
                 "SELECT card,curation_state FROM board_cards WHERE task_id=? AND current=1 AND curation_state IS NOT NULL
                  ORDER BY curation_state IN ('queued','starting','running') DESC,version DESC LIMIT 1",
@@ -324,11 +332,7 @@ impl Orchestrator {
             member: run.member.clone(),
             index: 1,
         };
-        let cwd = self
-            .dirs
-            .task_records(&task.team, &task.id)
-            .join("curation");
-        std::fs::create_dir_all(&cwd)?;
+        let cwd = std::path::PathBuf::new();
         let info = self.router.create_session(NewSession {
             team: task.team.clone(),
             instance: instance.clone(),
@@ -339,6 +343,20 @@ impl Orchestrator {
             title: Some(format!("记忆整理 · {}", task.title)),
         })?;
         run.session = Some(info.id.clone());
+        let cwd = self.dirs.curation_work(&task.team, &run.member, &info.id);
+        let parent = cwd
+            .parent()
+            .ok_or_else(|| Error::InvalidState("整理目录缺少父目录".into()))?;
+        let parent = crate::workspace::access::owned_dir(&self.dirs, parent, true)?;
+        let cwd = parent.join("work");
+        std::fs::create_dir(&cwd)?;
+        self.store.conn().execute(
+            "UPDATE sessions SET cwd=? WHERE id=?",
+            rusqlite::params![
+                cwd.to_string_lossy(),
+                super::db::id(info.id.as_str(), "s_")?
+            ],
+        )?;
         self.router
             .launch(LaunchRequest {
                 session: info.id.clone(),
@@ -366,7 +384,19 @@ impl Orchestrator {
             self.host.stop(session).await?;
         }
         self.clear_pending(session)?;
-        self.router.close_session(session)
+        self.router.close_session(session)?;
+        let info = self.router.get_session(session)?;
+        let work = self.dirs.curation_work(&info.team, &info.member, session);
+        if let Ok(cwd) = crate::workspace::access::owned_dir(&self.dirs, &work, false)
+            && cwd == info.cwd
+            && let Err(error) = std::fs::remove_dir(&cwd)
+        {
+            tracing::warn!(%session,%error,"保留非空整理目录，不复用");
+        }
+        if let Some(task) = info.task {
+            self.archive_changed(&task);
+        }
+        Ok(())
     }
     pub(super) async fn finish_curation(
         &self,
@@ -405,25 +435,34 @@ impl Orchestrator {
     async fn curation_material(&self, task: &TaskInfo) -> Result<String> {
         let seq = id(task.id.as_str(), "t_")?;
         let board = self.board_plan(&task.id)?;
-        let mut assignments = self.task_assignments(&task.id)?;
-        self.refresh_merges(task, &mut assignments).await?;
+        let assignments = self.task_assignments(&task.id)?;
+        let goal = self.task_overview(&task.id)?;
+        let current_deliverables = self
+            .completions(&task.id)?
+            .into_iter()
+            .find(|c| c.cycle == task.cycle)
+            .map(|c| c.deliverables)
+            .unwrap_or_default();
         let mut outcomes = String::new();
         let mut past = String::new();
         for a in assignments.iter().rev() {
-            let current = board
+            let card = board
                 .published
                 .iter()
+                .chain(&board.history)
                 .find(|c| c.assignment.as_ref() == Some(&a.id));
-            let replaced = board
-                .history
-                .iter()
-                .any(|c| c.assignment.as_ref() == Some(&a.id));
-            let dest = if replaced { &mut past } else { &mut outcomes };
-            if dest.len() > if replaced { 15000 } else { 75000 } {
+            // 看板保留往期已发布卡。仅本轮尚未替换的报告可用于本次结论。
+            let current = a.cycle == task.cycle
+                && board
+                    .published
+                    .iter()
+                    .any(|c| c.assignment.as_ref() == Some(&a.id));
+            let dest = if current { &mut outcomes } else { &mut past };
+            if dest.len() > if current { 75000 } else { 15000 } {
                 continue;
             }
             let report = a.report.as_ref();
-            let record = json!({"card":current.map(|c|(&c.card.key,c.version)),"assignment":a.id,"state":a.state,"merged":a.merged,
+            let record = json!({"cycle":a.cycle,"card":card.map(|c|(&c.card.key,c.version)),"assignment":a.id,"state":a.state,
                 "brief":excerpt(&a.brief,500),"summary":report.map(|r|excerpt(&r.summary,1500)),
                 "artifacts":report.map(|r|excerpt(&json!(r.artifacts).to_string(),800)),
                 "result":report.map(|r|excerpt(&r.result.to_string(),2000))});
@@ -431,8 +470,6 @@ impl Orchestrator {
             dest.push('\n');
         }
         let conn = self.store.conn();
-        let goal: String =
-            conn.query_row("SELECT prompt FROM tasks WHERE id=?", [seq], |r| r.get(0))?;
         let collect = |sql: &str| -> Result<String> {
             let mut stmt = conn.prepare(sql)?;
             let rows = stmt.query_map([seq], |r| r.get::<_, String>(0))?;
@@ -449,11 +486,12 @@ impl Orchestrator {
         let changes=collect("SELECT json_object('reason',json_extract(data,'$.reason'),'redo',json_extract(data,'$.redo'))
              FROM events WHERE task_id=? AND kind='board_changed' AND actor='me'
              AND (json_extract(data,'$.reason') IS NOT NULL OR json_array_length(data,'$.redo')>0) ORDER BY seq DESC LIMIT 12")?;
-        let merges = collect(
-            "SELECT kind||' '||data FROM events WHERE task_id=? AND kind IN ('merge_step_done','merge_stopped') ORDER BY seq DESC LIMIT 12",
+        let publications = collect(
+            "SELECT json_object('cycle',cycle,'publication',json(data)) FROM events
+             WHERE task_id=? AND kind='outcome_published' ORDER BY seq DESC LIMIT 12",
         )?;
         Ok(format!(
-            "任务 {} {} {:?}\n最终结论或失败原因\n{}\n原始目标\n{}\n用户补充（新到旧）\n{}\n暂停和重做\n{}\n合并记录\n{}\n当前分派结果（新到旧）\n{}\n已替换的历史结果，仅作纠错依据\n{}",
+            "任务 {} {} {:?}\n最终结论或失败原因\n{}\n目标与各次工作要求\n{}\n用户补充（新到旧）\n{}\n暂停和重做\n{}\n本次完成的交付引用\n{}\n历次发布记录（新到旧）\n{}\n本次分派结果（新到旧）\n{}\n往期和已替换的历史结果，仅作纠错依据\n{}",
             task.id,
             excerpt(&task.title, 300),
             task.state,
@@ -461,7 +499,8 @@ impl Orchestrator {
             excerpt(&goal, 5000),
             excerpt(&user, 8000),
             excerpt(&changes, 4000),
-            excerpt(&merges, 4000),
+            excerpt(&json!(current_deliverables).to_string(), 4000),
+            excerpt(&publications, 4000),
             excerpt(&outcomes, 25000),
             excerpt(&past, 5000)
         ))

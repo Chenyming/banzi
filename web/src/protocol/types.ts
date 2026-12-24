@@ -35,13 +35,20 @@ export interface Team {
   superagent: string | null
   members: Member[]
   templates: string[]
-  repo?: { path: string; url: string; branch: string; meta_branch: string; setup_hook?: string; commands: Record<string,string> } | null
+  repo?: { path: string; url: string; branch: string; meta_branch: string; commands: Record<string,string> } | null
   roots: (Root & { max_access: 'read' | 'write' })[]
 }
 
 export type Driver = 'me' | 'collab' | 'superagent'
 
+export interface Quota { used: number; limit: number; remaining: number }
+export interface ArchiveStatus { pending: boolean; warning: string | null; error: string | null }
+
 export interface Task {
+  cycle: number
+  cycle_started_at: string
+  workspace_mode: 'legacy' | 'independent'
+  archive: ArchiveStatus
   memory?: { blocks?: string[] | null; refs: { block: string; key: string }[] } | null
   max_turns: number
   max_cards: number
@@ -83,6 +90,7 @@ export interface Report {
 }
 
 export interface Assignment {
+  cycle: number
   unreported: boolean
   id: string
   member: string
@@ -94,12 +102,8 @@ export interface Assignment {
   brief: string
   done_criteria: string | null
   branch: string | null
-  mode: string | null
-  workdir: string | null
   activity: string | null
   report: Report | null
-  merged: boolean
-  commit_sha?: string | null
   dispatch_method?: 'explicit' | 'target_hint'
   created_by?: string
   created_at: string
@@ -109,6 +113,7 @@ export interface Assignment {
 }
 
 export interface Delegation {
+  cycle: number
   delivered: boolean
   envelope: { summary: string; brief: string; done_criteria?: string | null; refs: string[]; target_hint?: string; mode: 'assist' | 'handoff' }
   id: string
@@ -160,6 +165,9 @@ export interface BoardCard {
 }
 
 export interface TaskTree {
+  requirements: { cycle: number; created_at: string; text: string; done_criteria: string | null }[]
+  completion_history: { cycle: number; started_at: string; ended_at: string | null; summary: string | null; event_seq: number | null; deliverables: string[] }[]
+  reopen_preview?: { blocked: string | null; cards: Quota; tools: Record<string, Quota>; uncertain: number } | null
   eligible_members: string[]
   approvals: Attention[]
   board: {
@@ -168,8 +176,8 @@ export interface TaskTree {
     controls: {card:string; paused:boolean; released:boolean; brief:string|null; done_criteria:string|null; changed_at:string}[]
     phases: {card:string; state:string; at:string}[]
     revision: number
-    published: {card: BoardCard; version: number; curation_state?: string | null; curation_session?: string | null; assignment?: string; issue?: string; basis?: string}[]
-    history: {card: BoardCard; version: number; curation_state?: string | null; curation_session?: string | null; assignment?: string}[]
+    published: {cycle: number; card: BoardCard; version: number; curation_state?: string | null; curation_session?: string | null; assignment?: string; issue?: string; basis?: string}[]
+    history: {cycle: number; card: BoardCard; version: number; curation_state?: string | null; curation_session?: string | null; assignment?: string}[]
     hold?: string
     reason?: string
     edit_blocked?: string | null
@@ -204,6 +212,7 @@ export interface ModelInfo {
 export interface Settings { model?: string; mode?: string; thinking?: string | null }
 
 export interface Session {
+  cycle: number | null
   id: string
   team: string
   member: string
@@ -284,7 +293,7 @@ export interface Directory {
 }
 export interface FilePage { path: string; content: string; offset: number; next_offset: number; size: number; truncated: boolean }
 export interface Trace {
-  entries: { seq: number; ts: string; kind: string; actor: string; title: string; assignment: string | null; data?: unknown }[]
+  entries: { cycle: number; seq: number; ts: string; kind: string; actor: string; title: string; assignment: string | null; data?: unknown }[]
   turns: number
   tool_calls: number
   cost_usd: number | null

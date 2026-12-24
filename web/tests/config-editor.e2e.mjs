@@ -72,6 +72,8 @@ try {
   const save = async () => {
     await page.getByRole('button', { name: '保存', exact: true }).click()
     await page.waitForFunction(() => document.querySelector('#status')?.textContent === '已保存')
+    // 磁盘保存后还会异步载入目录索引。键盘导航要等按钮解除禁用。
+    await page.getByRole('button', { name: '重读', disabled: false }).waitFor()
   }
 
   // 1. 全局配置表单：新增引擎 test(fake) + ext(fake-agent 外置适配器)、Agent lead/worker、默认带队人 lead
@@ -403,9 +405,63 @@ workdir = "spec"
     assert.ok(await page.locator('.page-body').evaluate(el => el.scrollWidth <= el.clientWidth), String(name))
   }
 
-  // 校验项目组路径。第二个成员名为 0，不能把 members[0] 定位到该成员。
+  // 停用的命令不被默默迁移。只有可写的外部目录能成为命令工作目录。
   await page.setViewportSize({width: 1280, height: 840})
   const secondPath = join(config, 'teams/second.toml')
+  const reload = () => page.getByRole('button', { name: '重读' }).click()
+  await writeFile(secondPath, `
+name = "second"
+[repo]
+url = ${JSON.stringify(repo)}
+setup_hook = "echo old"
+commands.build = "echo build"
+[roots.notes]
+path = ${JSON.stringify(join(folder, 'notes'))}
+max_access = "write"
+commands = { legacy = "echo old" }
+[roots.spec]
+path = ${JSON.stringify(join(folder, 'spec'))}
+max_access = "read"
+[[members]]
+id = "reviewer"
+agent = "worker"
+description = "复核"
+add_dirs = { notes = "write" }
+tools = ["compile"]
+[[tools]]
+name = "compile"
+command = "build"
+description = "构建"
+`)
+  await reload()
+  await page.getByRole('tab', { name: /仓库与外部目录/ }).click()
+  await page.getByRole('button', { name: '全部展开' }).click()
+  await page.getByRole('button', { name: '移除 setup_hook' }).click()
+  await page.getByRole('button', { name: '移除 notes 旧命令' }).click()
+  await page.getByRole('tab', { name: /^命令工具/ }).click()
+  await page.getByRole('button', { name: '全部展开' }).click()
+  const workdir = page.getByRole('combobox', { name: '命令工作目录' })
+  assert.equal(await workdir.innerText(), '成员私有目录（默认）')
+  await workdir.click()
+  assert.equal(await page.getByRole('option', { name: '外部目录 · spec' }).count(), 0)
+  await page.getByRole('option', { name: '任务共享目录' }).click()
+  await save()
+  const migrated = await readFile(secondPath, 'utf8')
+  assert.doesNotMatch(migrated, /setup_hook|legacy/)
+  assert.match(migrated, /workdir = "shared"/)
+  assert.match(migrated, /echo build/)
+  await pickOption('命令工作目录', '外部目录 · notes')
+  await save()
+  const external = await readFile(secondPath, 'utf8')
+  assert.match(external, /workdir = "root:notes"/)
+  assert.equal((await (await api('check')).json()).ok, true)
+  await writeFile(secondPath, external.replace('"root:notes"', '"root:spec"'))
+  await reload()
+  await page.getByRole('button', { name: '全部展开' }).click()
+  await page.getByText(/已保存的命令工作目录无效/).waitFor()
+  assert.equal(await workdir.innerText(), 'root:spec（当前已存）')
+
+  // 校验项目组路径。第二个成员名为 0，不能把 members[0] 定位到该成员。
   const invalidTeam = [
     'name = "second"', 'repo.url = ' + JSON.stringify(repo),
     'repo.commands.build = "echo build"',
@@ -428,7 +484,7 @@ workdir = "spec"
   }
   await locateIssue('成员 ID 无效:bad id', 2, '成员 ID')
   // 不同 TOML 解析器的诊断格式不同，固定三组带下标的路径检验定位和聚焦。
-  const paths = ['members[0].agent', 'tools[0].command', 'templates[0].title']
+  const paths = ['members[0].agent', 'tools[0].command', 'templates[0].title', 'tools[0].workdir']
   const checkPaths = route => route.request().postDataJSON().op === 'check'
     ? route.fulfill({ json: { ok: false, errors: paths } }) : route.continue()
   await page.route('**/api', checkPaths)
@@ -436,6 +492,7 @@ workdir = "spec"
   await locateIssue(paths[0], 0, 'Agent 定义')
   await locateIssue(paths[1], 0, '引用命令键')
   await locateIssue(paths[2], 0, '模板标题')
+  await locateIssue(paths[3], 0, '命令工作目录')
   await page.unroute('**/api', checkPaths)
   // 空 ID 展开后会触发必填校验，单独重读并验证回退标题对应的原始 ID。
   await writeFile(secondPath, invalidTeam.replace('id = "bad id"', 'id = ""'))
@@ -459,7 +516,7 @@ workdir = "spec"
   assert.deepEqual(errors, [])
   await assert.rejects(access(data))
   console.log(
-    '独立配置页验证通过：表单编辑（全局/项目组/模板）、项目组模板复制、外部修改冲突、TOML 修复与注释保留、主题同步和移动适配。',
+    '独立配置页验证通过：表单编辑（全局/项目组/模板）、旧命令迁移与目录选择、项目组模板复制、外部修改冲突、TOML 修复与注释保留、主题同步和移动适配。',
   )
 } finally {
   await browser?.close()

@@ -26,6 +26,8 @@ event_kinds! {
     // 任务
     TaskSettingsChanged => "task_settings_changed",
     TaskCreated => "task_created",
+    RequirementAdded => "requirement_added",
+    OutcomePublished => "outcome_published",
     TaskStateChanged => "task_state_changed",
     PlanSubmitted => "plan_submitted",
     PlanDecided => "plan_decided",

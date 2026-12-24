@@ -29,13 +29,14 @@ async fn harness(turns: Value) -> Harness {
     };
     std::fs::create_dir_all(dirs.teams_config_dir()).unwrap();
     support::init_repo(&dirs.config.join("fixture"));
+    std::fs::create_dir_all(dir.path().join("src")).unwrap();
     std::fs::write(dirs.global_config(),"[engines.fake]\nadapter='fake'\nscript='scenario.json'\n[agents.dev]\nengine='fake'\ndescription='测试'\n[superagent]\nagent='dev'\n").unwrap();
     std::fs::write(
         dirs.config.join("scenario.json"),
         json!({"version":2,"turns":turns}).to_string(),
     )
     .unwrap();
-    std::fs::write(dirs.teams_config_dir().join("demo.toml"),format!("name='demo'\nrepo.url='./fixture'\n[roots.src]\npath='{}'\nmax_access='write'\n[[members]]\nid='dev'\nagent='dev'\nworkdir='src'\nmode='read'\n",dir.path().display())).unwrap();
+    std::fs::write(dirs.teams_config_dir().join("demo.toml"),format!("name='demo'\nrepo.url='./fixture'\n[roots.src]\npath='{}/src'\nmax_access='write'\n[[members]]\nid='dev'\nagent='dev'\nworkdir='src'\nmode='read'\n",dir.path().display())).unwrap();
     let config = Config::load_with(&dirs, false, banzi::workspace::managed::prepare).unwrap();
     let store = Store::open(&dirs.sqlite()).unwrap();
     let services = banzi::daemon::build(dirs.clone(), ConfigHandle::fixed(dirs, config), store);
@@ -600,6 +601,7 @@ async fn acp_restart_case(mode: &str, real_codex: bool) {
     std::fs::create_dir_all(&repo).unwrap();
     std::fs::create_dir_all(dirs.teams_config_dir()).unwrap();
     support::init_repo(&dirs.config.join("fixture"));
+    std::fs::create_dir_all(dir.path().join("src")).unwrap();
     let engine = if real_codex {
         "[engines.test]\nadapter='codex-app-server'\nversion='0.156.0'\n[agents.dev]\nengine='test'\nmodel='gpt-5.6-luna'\nthinking='low'\nmode='read-only'\noptions={project_doc_max_bytes=0}\n"
     } else {
@@ -948,6 +950,7 @@ async fn daemon_drain_rejects_new_rounds_accepts_answer_and_flushes_before_exit(
     std::fs::create_dir_all(&repo).unwrap();
     std::fs::create_dir_all(dirs.teams_config_dir()).unwrap();
     support::init_repo(&dirs.config.join("fixture"));
+    std::fs::create_dir_all(dir.path().join("src")).unwrap();
     let socket = dir.path().join("daemon.sock");
     std::fs::write(dirs.global_config(),format!("[gateway]\nlisten='127.0.0.1:0'\nsocket={socket:?}\n[engines.fake]\nadapter='fake'\nscript='scenario.json'\n[agents.dev]\nengine='fake'\ndescription='测试'\n[superagent]\nagent='dev'\n")).unwrap();
     std::fs::write(dirs.teams_config_dir().join("demo.toml"),format!("name='demo'\nrepo.url='./fixture'\n[roots.src]\npath={repo:?}\nmax_access='read'\n[[members]]\nid='dev'\nagent='dev'\nworkdir='src'\nmode='read'\n")).unwrap();
@@ -1140,6 +1143,13 @@ async fn launch_requires_a_registered_session_before_contacting_the_engine() {
     use banzi::ids::{InstanceId, SessionId};
 
     let h = harness(json!([])).await;
+    let cwd = h
+        .services
+        .orchestrator
+        .dirs
+        .direct_workspaces(&"demo".into())
+        .join("session-unregistered");
+    std::fs::create_dir_all(&cwd).unwrap();
     let request = LaunchRequest {
         session: SessionId::from_seq(1),
         team: "demo".into(),
@@ -1149,7 +1159,7 @@ async fn launch_requires_a_registered_session_before_contacting_the_engine() {
         },
         role: SessionRole::Direct,
         task: None,
-        cwd: h._dir.path().into(),
+        cwd,
         add_dirs: vec![],
         system_prompt: String::new(),
         extra_deny_tools: vec![],
@@ -1166,7 +1176,7 @@ async fn launch_requires_a_registered_session_before_contacting_the_engine() {
 }
 
 #[tokio::test]
-async fn standalone_worktree_session_keeps_its_working_directory_on_resume() {
+async fn standalone_empty_session_keeps_its_working_directory_on_resume() {
     let mut h = harness(json!([{"steps":[{"type":"message","text":"已继续"}]}])).await;
     let orch = &h.services.orchestrator;
     std::fs::write(
@@ -1193,7 +1203,7 @@ async fn standalone_worktree_session_keeps_its_working_directory_on_resume() {
         .unwrap();
     assert_eq!(trees().await.unwrap(), before);
     assert_eq!(
-        std::fs::read_dir(orch.dirs.team(&team).join("direct-worktrees"))
+        std::fs::read_dir(orch.dirs.direct_workspaces(&team))
             .unwrap()
             .count(),
         0
@@ -1206,10 +1216,9 @@ async fn standalone_worktree_session_keeps_its_working_directory_on_resume() {
     .await;
     let cwd = &std::path::PathBuf::from(session["cwd"].as_str().unwrap());
     let id = &session["id"].as_str().unwrap().to_owned();
-    assert_eq!(
-        banzi::workspace::git::current_branch(cwd).await.unwrap(),
-        "HEAD"
-    );
+    assert!(cwd.starts_with(orch.dirs.direct_workspaces(&team)));
+    assert_eq!(std::fs::read_dir(cwd).unwrap().count(), 0);
+    assert_eq!(trees().await.unwrap(), before);
     assert!(
         h.client
             .call::<_, Value>(m::SESSIONS_CREATE, &json!({"team":"demo","member":"dev"}))
@@ -1217,23 +1226,6 @@ async fn standalone_worktree_session_keeps_its_working_directory_on_resume() {
             .is_err()
     );
     std::fs::write(cwd.join("private.txt"), "第一份工作区").unwrap();
-    let head = |path| banzi::workspace::git::run_ok(path, &["rev-parse", "HEAD"]);
-    banzi::workspace::git::run_ok(
-        cwd,
-        &[
-            "-c",
-            "user.name=test",
-            "-c",
-            "user.email=test@example.invalid",
-            "commit",
-            "--allow-empty",
-            "-m",
-            "Session work",
-        ],
-    )
-    .await
-    .unwrap();
-    let commit = head(cwd).await.unwrap();
     h.services.host.stop(&id.as_str().into()).await.unwrap();
     prompt(&mut h, id, "继续").await;
     let resumed = call(&mut h.client, m::SESSIONS_GET, json!({"session":id})).await;
@@ -1242,7 +1234,8 @@ async fn standalone_worktree_session_keeps_its_working_directory_on_resume() {
         std::fs::read_to_string(cwd.join("private.txt")).unwrap(),
         "第一份工作区"
     );
-    assert_eq!(head(cwd).await.unwrap(), commit);
+    assert!(!cwd.join(".git").exists());
+    assert_eq!(trees().await.unwrap(), before);
     h.services.host.stop(&id.as_str().into()).await.unwrap();
     std::fs::rename(cwd, cwd.with_file_name("saved")).unwrap();
     let error = h
@@ -1253,7 +1246,7 @@ async fn standalone_worktree_session_keeps_its_working_directory_on_resume() {
         )
         .await
         .unwrap_err();
-    assert!(error.to_string().contains("私有工作树缺失"), "{error}");
+    assert!(error.to_string().contains("工作区目录缺失"), "{error}");
     assert!(!cwd.exists());
 }
 

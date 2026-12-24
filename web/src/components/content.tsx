@@ -1,6 +1,6 @@
 import { Copy, FileCode2 } from 'lucide-react'
 import { toast } from 'sonner'
-import { memo, useMemo, useState } from 'react'
+import { memo, useEffect, useMemo, useState } from 'react'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import highlight from 'highlight.js/lib/core'
@@ -42,14 +42,24 @@ export function PathChip({ path, open, label, resolve }: {
   path: string; open: (path: string) => void; label?: React.ReactNode
   resolve?: (path: string) => Promise<string>
 }) {
-  const [manual, setManual] = useState('')
+  const [result, setResult] = useState<{ path: string; manual?: string }>()
+  const current = result?.path === path ? result : undefined
+  useEffect(() => {
+    if (!current || current.manual) return
+    const timer = window.setTimeout(() => setResult(undefined), 2000)
+    return () => window.clearTimeout(timer)
+  }, [current])
   async function act(copyOnly: boolean) {
     try {
       const absolute = resolve ? await resolve(path) : path
       if (!absolute.startsWith('/')) throw new Error('无法定位该文件的根目录')
       if (!copyOnly) return open(absolute)
-      try { await navigator.clipboard.writeText(absolute); toast.success('已复制绝对路径') }
-      catch { setManual(absolute) }
+      try {
+        await navigator.clipboard.writeText(absolute)
+        setResult({ path })
+      } catch {
+        setResult({ path, manual: absolute })
+      }
     } catch (error) { toast.error(String(error)) }
   }
   const parent = path.slice(0, path.lastIndexOf('/')).split('/').slice(-2).join('/')
@@ -57,8 +67,10 @@ export function PathChip({ path, open, label, resolve }: {
     <button type="button" className="path-chip mono" title={path} onClick={() => void act(false)}>
       <FileCode2 size={14} /><span>{label ?? basename(path)} {parent && <small className="muted">（{parent}/）</small>}</span>
     </button>
-    <button type="button" className="path-chip" onClick={() => void act(true)}>复制绝对路径</button>
-    {manual && <input readOnly aria-label="手动复制绝对路径" value={manual} autoFocus onFocus={e => e.target.select()} />}
+    <button type="button" className="path-chip" aria-label="复制绝对路径" onClick={() => void act(true)}>
+      <span aria-live="polite">{current && !current.manual ? '路径已复制' : '复制绝对路径'}</span>
+    </button>
+    {current?.manual && <input readOnly aria-label="手动复制绝对路径" value={current.manual} autoFocus onFocus={e => e.target.select()} />}
   </span>
 }
 

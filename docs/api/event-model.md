@@ -8,7 +8,7 @@
 
 - **单一真相源**：客户端协议的会话流（`sessions/event`、`sessions/history`）、引擎适配器输出（`src/event.rs` 与 `docs/adapter/protocol.md`）、SQLite 会话快照（`snapshot_entries`）全部共用本模型。
 - **单向边缘投影**：编辑器侧的 ACP v1 仅在 `src/acp_bridge.rs`（`banzi acp`）中作为纯函数单向投影，不反向约束内核、存储或客户端。
-- **与原始消息流分离**：引擎与适配器之间的原生消息（如 Codex app-server JSON-RPC、`agy` headless stream-json）原样压缩写入 `records/sessions/<会话>.ndjson.zst`，用于排错与按需统计，不与本模型混用。
+- **与原始消息流分离**：引擎与适配器之间的原生消息（如 Codex app-server JSON-RPC、`agy` headless stream-json）保存在任务工作树外。任务内路径为 `teams/<项目组>/logs/sessions/<任务>/<会话>.ndjson`，任务外直接对话为 `sessions/<会话>/raw.ndjson`，正常关闭后压缩为 `.ndjson.zst`。这些诊断数据未经档案脱敏。
 
 ---
 
@@ -47,11 +47,11 @@
 
 **任务内无活动分派轮次归属**：有活动分派时，用户插话沿用该分派的 `assignment`；无活动分派时，消息、工具、审批和用量事件保留任务与会话归属，省略 `assignment`，且以接收消息时确定的归属贯穿整轮（含迟到事件与历史回放），不从最近卡片补齐。上下文恢复或确认切换新上下文后，原 `session` 不变，`seq` 继续递增。
 
-### 任务对话档案与线上信封的对应关系（目标设计）
+### 任务对话档案与线上信封的对应关系
 
 [独立任务工作区](../architecture/workspace-and-records.md) 中，banzi 将任务会话的统一事件经检查和脱敏后，按写入顺序追加到 `.banzi/conversations/<member>.ndjson`。普通成员各一份，带队人使用 `superagent.ndjson`。关联任务的记忆整理会话使用整理成员自己的文件。任务外的直接对话不归入任务档案。
 
-每行保存一个事件。档案顶层的 `session_id` 取自线上信封的 `session`，其余字段沿用上表，保留 `event.type` 和脱敏后的载荷。线上协议 v36、适配器输出与 SQLite 快照的字段名不变。下例展示同一成员的两个 banzi 会话如何共用一份文件。
+每行保存一个事件。档案顶层的 `session_id` 取自线上信封的 `session`，其余字段沿用上表，保留 `event.type` 和脱敏后的载荷。线上协议 v37、适配器输出与 SQLite 快照的字段名不变。下例展示同一成员的两个 banzi 会话如何共用一份文件。
 
 ```jsonl
 {"session_id":"s_2","seq":38,"ts":"2026-12-24T02:30:00.000Z","source":"agent","assignment":"a_7","turn_id":"t_19","event":{"type":"turn_completed","reason":"completed"}}
@@ -60,13 +60,13 @@
 
 - 读取时按 `(session_id, seq)` 识别事件。切换模型、分派或原生上下文不自行分配新的 banzi 会话 ID。出现新 ID 时仍向同一个文件追加，不能按 `seq` 对整份文件重新排序。
 - 逐条事件以 SQLite `session_events` 为准。`snapshot_entries` 和 `sessions/history` 已经合并文本与工具更新，不能据此反推增量。引擎原生帧用于诊断，任务业务事件另写入 `.banzi/events.ndjson`。
-- 文件由系统维护，写入档案不触发 Git 提交。客户端在线读取会话仍遵循 [v36 订阅与断线续传](README.md#订阅与断线续传)，不能将档案行号当成订阅游标。
+- 文件由系统维护，写入档案不触发 Git 提交。客户端在线读取会话仍遵循 [v37 订阅与断线续传](README.md#订阅与断线续传)，不能将档案行号当成订阅游标。
 
 <a id="archive-redaction"></a>
 
-### 流式事件的档案脱敏（目标设计）
+### 流式事件的档案脱敏
 
-**实时订阅与写入任务分支的时机分开。** 在线事件仍实时送达。任务档案使用 SQLite 中逐条持久化的事件，按轮次缓冲、检查，再逐行追加。不得把未检查的片段先写进工作树、临时文件或 Git 对象库再覆盖。这套规则仅约束任务档案，不能据此推断在线会话、SQLite 或诊断记录已脱敏。
+**实时订阅与写入任务分支的时机分开。** 在线事件仍实时送达。任务档案使用 SQLite 中逐条持久化的事件，按轮次缓冲、检查，再逐行追加。单个文本流或命令日志的检查上限为 1 MiB。SQLite 的 `archive_order` 记下会话事件的顺序和关闭位置，恢复进程后仍按当时的边界重放。不得把未检查的片段先写进工作树、临时文件或 Git 对象库再覆盖。这套规则仅约束任务档案，不能据此推断在线会话、SQLite 或诊断记录已脱敏。
 
 #### 按输出流确定检查范围
 

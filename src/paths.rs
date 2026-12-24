@@ -16,14 +16,18 @@
 //! ├─ logs/banzi.log
 //! └─ teams/<项目组>/
 //!    ├─ meta/memory/                     项目组记忆
-//!    ├─ homes/<成员>/<任务>/             成员运行目录(CLAUDE_CONFIG_DIR / CODEX_HOME)
-//!    ├─ logs/agents/<成员>-<会话>.log           成员进程日志
+//!    ├─ main/public/                      项目公共资料
+//!    ├─ direct-workspaces/session-*/       直接对话
+//!    ├─ runtime/<成员>/<任务>/              成员引擎运行环境
+//!    ├─ runtime/<成员>/curation/<会话>/work/ 记忆整理与复核
+//!    ├─ logs/agents/<实例>.log              成员进程日志
+//!    ├─ logs/sessions/<任务>/<会话>.ndjson  任务内原始协议帧
 //!    ├─ cache/<成员>/<任务>/     构建缓存,同一任务内复用
 //!    └─ tasks/<任务>/
-//!       ├─ artifacts/            任务交付物
-//!       ├─ worktrees/<成员>/
-//!       ├─ scratch/<成员>/
-//!       └─ records/{sessions/<会话>.ndjson[.zst], tools/<请求>.log, transcript.md, manifest.json}
+//!       ├─ AGENTS.md
+//!       ├─ homes/<成员>/
+//!       ├─ shared/
+//!       └─ .banzi/{task.json,events.ndjson,conversations/,tools/}
 //! ```
 
 use crate::ids::{InstanceId, MemberId, SessionId, TaskId, TeamId, ToolRequestId};
@@ -105,7 +109,19 @@ impl Dirs {
         self.data.join("teams").join(team.as_str())
     }
     pub fn team_repo(&self, team: &TeamId) -> PathBuf {
-        self.team(team).join("repo")
+        self.team(team).join("main")
+    }
+    pub fn public(&self, team: &TeamId) -> PathBuf {
+        self.team_repo(team).join("public")
+    }
+    pub fn direct_workspaces(&self, team: &TeamId) -> PathBuf {
+        self.team(team).join("direct-workspaces")
+    }
+    pub fn curation_work(&self, team: &TeamId, member: &MemberId, session: &SessionId) -> PathBuf {
+        self.member_home(team, member)
+            .join("curation")
+            .join(session.as_str())
+            .join("work")
     }
     pub fn team_meta(&self, team: &TeamId) -> PathBuf {
         self.team(team).join("meta")
@@ -114,7 +130,7 @@ impl Dirs {
         self.team_meta(team).join("memory")
     }
     pub fn member_home(&self, team: &TeamId, member: &MemberId) -> PathBuf {
-        self.team(team).join("homes").join(member.as_str())
+        self.team(team).join("runtime").join(member.as_str())
     }
     pub fn member_skills(&self, team: &TeamId, member: &MemberId) -> PathBuf {
         self.member_home(team, member).join("synced-skills")
@@ -142,35 +158,30 @@ impl Dirs {
     pub fn task(&self, team: &TeamId, task: &TaskId) -> PathBuf {
         self.team(team).join("tasks").join(task.as_str())
     }
-    pub fn worktree(&self, team: &TeamId, task: &TaskId, instance: &InstanceId) -> PathBuf {
-        self.task(team, task)
-            .join("worktrees")
-            .join(instance.to_string())
+    pub fn task_home(&self, team: &TeamId, task: &TaskId, member: &MemberId) -> PathBuf {
+        self.task(team, task).join("homes").join(member.as_str())
     }
-    pub fn scratch(&self, team: &TeamId, task: &TaskId, instance: &InstanceId) -> PathBuf {
-        self.task(team, task)
-            .join("scratch")
-            .join(instance.to_string())
+    pub fn shared(&self, team: &TeamId, task: &TaskId) -> PathBuf {
+        self.task(team, task).join("shared")
     }
     pub fn task_records(&self, team: &TeamId, task: &TaskId) -> PathBuf {
-        self.task(team, task).join("records")
+        self.task(team, task).join(".banzi")
+    }
+    pub fn raw_sessions(&self, team: &TeamId, task: &TaskId) -> PathBuf {
+        self.team(team).join("logs/sessions").join(task.as_str())
     }
     pub fn raw_session_log(&self, team: &TeamId, task: &TaskId, session: &SessionId) -> PathBuf {
-        self.task_records(team, task)
-            .join(format!("sessions/{session}.ndjson"))
+        self.raw_sessions(team, task)
+            .join(format!("{session}.ndjson"))
     }
     pub fn tool_log(&self, team: &TeamId, task: &TaskId, request: &ToolRequestId) -> PathBuf {
         self.task_records(team, task)
             .join(format!("tools/{request}.log"))
     }
-    pub fn transcript(&self, team: &TeamId, task: &TaskId) -> PathBuf {
-        self.task_records(team, task).join("transcript.md")
-    }
 }
 
-/// 任务分支名(R-WS-2):`banzi/<项目组>/<任务>/<成员>`。
-pub fn branch_name(team: &TeamId, task: &TaskId, instance: &InstanceId) -> String {
-    format!("banzi/{team}/{task}/{instance}")
+pub fn task_branch(task: &TaskId) -> String {
+    format!("task/{task}")
 }
 
 /// 展开配置里的 `~/`。配置中的相对路径(prompt_file)相对配置目录,由调用方拼接。
@@ -200,17 +211,19 @@ mod tests {
         };
         let team = TeamId::from("zed");
         let task = TaskId::from_seq(3);
-        let instance = InstanceId {
-            member: "server-dev".into(),
-            index: 1,
-        };
+        let member = MemberId::from("server-dev");
         assert_eq!(
-            dirs.worktree(&team, &task, &instance),
-            PathBuf::from("/d/teams/zed/tasks/t_3/worktrees/server-dev")
+            dirs.task_home(&team, &task, &member),
+            PathBuf::from("/d/teams/zed/tasks/t_3/homes/server-dev")
         );
         assert_eq!(
-            branch_name(&team, &task, &instance),
-            "banzi/zed/t_3/server-dev"
+            dirs.member_home(&team, &member),
+            PathBuf::from("/d/teams/zed/runtime/server-dev")
         );
+        assert_eq!(
+            dirs.public(&team),
+            PathBuf::from("/d/teams/zed/main/public")
+        );
+        assert_eq!(task_branch(&task), "task/t_3");
     }
 }

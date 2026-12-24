@@ -36,6 +36,7 @@
 //! | [`template`] | 模板渲染、从任务生成模板(方案 4.9,2b) |
 //! | [`recovery`] | 重启后的恢复步骤(方案第 9 节,2b) |
 
+mod archive;
 mod assign_flow;
 pub mod assignment;
 mod board;
@@ -47,15 +48,17 @@ mod db;
 mod decision;
 mod delegation;
 mod devices;
+mod inspection;
 pub mod limits;
 mod member_chat;
 pub mod memory_desk;
 mod memory_review;
-mod merge_flow;
 pub mod ops;
 pub mod policy;
 pub mod prompts;
+mod publish;
 pub mod recovery;
+mod reopen;
 mod schedule_log;
 mod sessions;
 mod skills_flow;
@@ -65,7 +68,6 @@ pub mod template;
 mod wait_graph;
 pub mod wake;
 mod wake_flow;
-mod worktree_setup;
 
 use crate::config::watch::ConfigHandle;
 use crate::error::Result;
@@ -98,7 +100,6 @@ pub struct Runtime {
     pending_questions:
         std::collections::HashMap<AttentionId, (SessionId, tokio::sync::oneshot::Sender<String>)>,
     tool_workers: std::collections::HashMap<SessionId, tokio::task::AbortHandle>,
-    worktree_setups: std::collections::HashMap<AssignmentId, worktree_setup::WorktreeSetup>,
     command_cancellations: std::collections::HashMap<
         crate::ids::ToolRequestId,
         tokio::sync::oneshot::Sender<tokio::sync::oneshot::Sender<()>>,
@@ -120,7 +121,8 @@ pub struct Orchestrator {
     flushing_wakes: tokio::sync::Mutex<()>,
     scheduling: tokio::sync::Mutex<schedule_log::ScheduleLog>,
     launching: tokio::sync::Mutex<()>,
-    merging: tokio::sync::Mutex<()>,
+    workspace_ops: tokio::sync::Mutex<()>,
+    recording: Mutex<()>,
     memory_reviews: tokio::sync::Mutex<()>,
     memory_decisions: tokio::sync::Mutex<()>,
     skill_migrations: tokio::sync::Mutex<()>,
@@ -231,6 +233,7 @@ impl Orchestrator {
         );
         if outcome.ok {
             self.notifier.reload(&self.config.current().global.notify);
+            self.refresh_rosters()?;
         }
         let mut event = crate::store::events::BusinessEvent::new(
             crate::store::events::EventKind::ConfigChanged,
@@ -269,7 +272,8 @@ impl Orchestrator {
             scheduling: Default::default(),
             reloading: std::sync::Mutex::new(()),
             launching: tokio::sync::Mutex::new(()),
-            merging: tokio::sync::Mutex::new(()),
+            workspace_ops: tokio::sync::Mutex::new(()),
+            recording: Mutex::new(()),
             memory_reviews: tokio::sync::Mutex::new(()),
             memory_decisions: tokio::sync::Mutex::new(()),
             skill_migrations: tokio::sync::Mutex::new(()),
@@ -282,10 +286,8 @@ impl Orchestrator {
     // 任务管理(只给我)
     // =====================================================================
 
-    /// R-TASK-1、9、11。步骤:校验项目组和模板 → 定驱动方(参数里写了用参数的;否则用模板的
-    /// `driver`;都没有就是我)→ 写 `tasks` 行(New)和 `TaskCreated` →
-    /// 记录各路径的基准分支 → 建任务目录(`workspace::shared::create_task_dir`)→
-    /// 等待启动时停在 New。superagent 就绪后，手动任务进入 Running。
+    /// R-TASK-1、9、11。按参数、模板、默认值确定驱动方。在 New 阶段登记意图，
+    /// 为整个任务建立独立分支与工作树、写入入口和档案，再交调度器启动。
     pub async fn create_task(
         &self,
         _caller: Caller,
@@ -303,9 +305,20 @@ impl Orchestrator {
     }
 
     /// 我随时可以取消(R-TASK-6):取消所有非终态分派和工具请求,结束 superagent 会话,清理。
-    pub async fn cancel_task(&self, _caller: Caller, _task: TaskId) -> Result<TaskInfo> {
-        self.end_task_flow(_caller, _task, task::TaskEvent::Cancelled, "已取消".into())
-            .await
+    pub async fn cancel_task(
+        &self,
+        _caller: Caller,
+        _task: TaskId,
+        expected_cycle: u32,
+    ) -> Result<TaskInfo> {
+        self.end_task_flow(
+            _caller,
+            _task,
+            expected_cycle,
+            task::TaskEvent::Cancelled,
+            "已取消".into(),
+        )
+        .await
     }
 
     /// 切换驱动方(R-TASK-14;方案 4.8)。我和 superagent 是对等的编排者,驱动方就是一个可变的字段。
@@ -374,7 +387,7 @@ impl Orchestrator {
     ///
     /// `assign`(R-TASK-2、3、5;R-LIM-1、2):
     /// 1. 任务状态必须 `accepts_assignments`;成员在名单内;工具和技能由配置决定;
-    ///    工作树由系统分配;`max_turns` 不能超过任务设置;
+    ///    成员目录由系统分配;`max_turns` 不能超过任务设置;
     /// 2. 检查任务的卡片总数上限;`continue_of` 必须指向本任务同一成员的、可续接状态的分派;
     /// 3. 写 `assignments` 行(Queued)和 `AssignmentCreated`(data 里存 params 原文),立即返回;
     /// 4. 调度([`Self::schedule`]):本任务成员可用时启动,否则留在 Queued 并写明 `wait_reason`。
@@ -385,9 +398,8 @@ impl Orchestrator {
     /// 调度排队中的分派和任务。在成员可能空闲时调用:分派进入终态、实例退出、任务结束、
     /// 熔断重置、配置热加载。同任务同成员串行。
     ///
-    /// 启动一个 worktree 分派:写意图 → `workspace::worktree::ensure` →
-    /// `router.create_session` → `host.launch`(或续接时复用 / resume 原会话)→
-    /// `router.prompt(首条 prompt)` → 迁移到 Running。
+    /// 分派前核对原工作树和成员目录，只复用本次工作的会话。
+    /// 对新实例记录启动意图，投递分派后迁移到 Running。
     pub async fn schedule(&self) -> Result<()> {
         self.schedule_flow().await
     }
@@ -415,10 +427,7 @@ impl Orchestrator {
 
     /// 任务树。superagent 的 `status` 能看到我创建的分派(R-TASK-13)。
     pub async fn status(&self, _caller: Caller, _params: TaskRef) -> Result<TaskTree> {
-        let mut tree = self.task_tree(_caller, _params.task)?;
-        self.refresh_merges(&tree.task, &mut tree.assignments)
-            .await?;
-        Ok(tree)
+        self.task_tree(_caller, _params.task)
     }
 
     /// 分派最后一次 report 的结构化结果。superagent 不读成员全文(R-TASK-10)。
@@ -427,11 +436,9 @@ impl Orchestrator {
         _caller: Caller,
         _params: AssignmentRef,
     ) -> Result<AssignmentInfo> {
-        let mut a = self.assignment_info(&_params.assignment)?;
+        let a = self.assignment_info(&_params.assignment)?;
         let task = self.task_info(&a.task)?;
         self.authorize_task_lookup(&_caller, &task)?;
-        self.refresh_merges(&task, std::slice::from_mut(&mut a))
-            .await?;
         Ok(a)
     }
 
@@ -444,21 +451,7 @@ impl Orchestrator {
         self.assignment_transcript(_caller, _params)
     }
 
-    /// worktree 模式:分支相对基准分支的 diff;直接写入模式:检查点 diff(2b)。
-    /// 成员调用时只允许审查类分派读它 `review_of` 里的分派。
-    pub async fn diff(&self, _caller: Caller, _params: AssignmentRef) -> Result<String> {
-        self.assignment_diff(_caller, _params.assignment).await
-    }
-
-    /// 用户手动触发合并(R-WS-5)。
-    /// 前提:成员分支属于本任务、无活动执行且尚未合并。
-    pub async fn merge(&self, _caller: Caller, _params: MergeParams) -> Result<()> {
-        Self::require_me(&_caller)?;
-        self.merge_flow(_caller, _params).await
-    }
-
-    /// 结束任务(R-TASK-6):有未终态的分派时返回 `InvalidState`。结束后:保留工作树和草稿、
-    /// 结束 superagent 会话、生成 transcript.md(2b)、触发记忆管理员(3)、调度排队的任务。
+    /// 结束任务时保留现场和历次结论，关闭本轮会话。
     pub async fn finish(&self, _caller: Caller, _params: FinishParams) -> Result<TaskInfo> {
         Self::require_me(&_caller)?;
         self.end_task_flow(
@@ -466,6 +459,7 @@ impl Orchestrator {
             _params
                 .task
                 .ok_or_else(|| crate::Error::InvalidParams("缺少 task".into()))?,
+            _params.expected_cycle,
             task::TaskEvent::Finished,
             _params.summary,
         )
@@ -479,6 +473,7 @@ impl Orchestrator {
             _params
                 .task
                 .ok_or_else(|| crate::Error::InvalidParams("缺少 task".into()))?,
+            _params.expected_cycle,
             task::TaskEvent::Failed,
             _params.reason,
         )
@@ -508,9 +503,8 @@ impl Orchestrator {
     /// 成员唯一的上报途径(R-TASK-7)。
     /// - progress:只写事件、更新任务树;
     /// - blocked:分派 → Blocked;有 superagent 可唤醒时排唤醒,否则新建 `Question` 待处理项;
-    /// - done / failed:校验产出文件(`workspace::shared::archive_artifacts`)→ 迁移 →
-    ///   保留工作树，向来源回送报告和已归档的附件路径。
-    ///   实例不立即回收,留给 `continue_of`。
+    /// - done / failed 时校验 `shared/` 交付引用，再向来源回送报告和相对路径。
+    ///   同次工作内可以继续复用该成员的实例。
     pub async fn report(&self, _caller: Caller, _params: ReportParams) -> Result<ReportReceipt> {
         let Caller::Member { session, .. } = &_caller else {
             return Err(crate::Error::Denied("只有成员可以上报".into()));
@@ -530,8 +524,12 @@ impl Orchestrator {
             .await;
         if let Err(reason) = &result
             && let Caller::Member {
-                task, assignment, ..
+                task,
+                assignment,
+                session,
             } = &caller
+            && self.router.is_current_generation(session, generation)
+            && !self.task_info(task)?.state.is_terminal()
         {
             self.mutate(self.event(&caller,&self.task_info(task)?,Some(assignment.clone()),
                 crate::store::events::EventKind::ReportRejected,serde_json::json!({"generation":generation,"request_id":report.request_id,"reason":reason.to_string()})),|_|Ok(()))?;
@@ -540,7 +538,19 @@ impl Orchestrator {
     }
 
     pub async fn team_info(&self, _caller: Caller) -> Result<TeamInfo> {
-        self.member_team_info(_caller)
+        let Caller::Member {
+            session,
+            task,
+            assignment,
+        } = _caller
+        else {
+            return Err(crate::Error::Denied("仅限普通成员".into()));
+        };
+        let info = self.member_team_info(&session)?;
+        if info.task != task || info.assignment.as_ref() != Some(&assignment) {
+            return Err(crate::Error::Denied("当前分派已经变化".into()));
+        }
+        Ok(info)
     }
 
     /// 命令工具(方案 4.3)。校验:工具在本次分派可用、参数符合 `input_schema`、
@@ -553,7 +563,13 @@ impl Orchestrator {
         _tool: &str,
         _args: serde_json::Value,
     ) -> Result<ToolAccepted> {
-        self.enqueue_command(_caller, _tool, _args).await
+        let Caller::Member { session, .. } = &_caller else {
+            return Err(crate::Error::Denied("只有普通成员能调用命令工具".into()));
+        };
+        let generation = self.router.generation(session)?;
+        let turn = self.router.active_turn(session)?;
+        self.enqueue_command(_caller, _tool, _args, generation, turn)
+            .await
     }
 
     // =====================================================================
@@ -596,7 +612,7 @@ impl Orchestrator {
 
     /// 待处理项的统一应答入口(R-API-5)。外部操作先占用，成功后结清。
     /// Permission → 回 `responder`;Question → 回 `responder` 或唤醒 superagent;
-    /// MergeConfirm → `run_merge`;TaskWaiting → Resumed / 取消 / recover;
+    /// TaskWaiting → Resumed / 取消 / recover;
     /// 其余 → 仅确认已读。全部写事件(N-SEC-3)。
     pub async fn answer_attention(
         &self,
@@ -629,6 +645,17 @@ impl Orchestrator {
     ) -> Result<()> {
         Self::require_me(&_caller)?;
         let info = self.router.get_session(&_session)?;
+        if let Some(task) = &info.task {
+            let task = self.task_info(task)?;
+            if info.cycle != Some(task.cycle)
+                || task.state.is_terminal()
+                || info.role == crate::host::SessionRole::Direct
+            {
+                return Err(crate::Error::InvalidState(
+                    "旧会话和整理会话仅供查阅".into(),
+                ));
+            }
+        }
         if self.session_was_closed(&_session)? {
             return Err(crate::Error::InvalidState(
                 "该会话已关闭，请使用新会话".into(),
@@ -763,12 +790,7 @@ impl Orchestrator {
     // =====================================================================
 
     pub async fn board(&self) -> Result<Board> {
-        let mut board = self.board_view()?;
-        for tree in &mut board.running {
-            self.refresh_merges(&tree.task, &mut tree.assignments)
-                .await?;
-        }
-        Ok(board)
+        self.board_view()
     }
 
     pub async fn breakers(&self) -> Result<Vec<breaker::BreakerInfo>> {

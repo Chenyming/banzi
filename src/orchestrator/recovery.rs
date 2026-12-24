@@ -13,6 +13,11 @@ pub async fn recover_on_start(orch: &Orchestrator) -> Result<usize> {
     {
         let conn = orch.store.conn();
         let tx = conn.unchecked_transaction()?;
+        // 先标记进程中断时尚未落盘的版本，防止下方的恢复事件顺带覆盖原现场。
+        tx.execute("UPDATE task_archives SET error=coalesce(error,'上次档案写入未完成，请显式核对'),writing=0
+            WHERE writing OR pending OR saved<>revision",[])?;
+        tx.execute("UPDATE task_archives SET error=coalesce(error,'成果发布中断，请核对公共文件和任务档案')
+            WHERE EXISTS(SELECT 1 FROM intents WHERE kind='publish' AND json_extract(data,'$.task')='t_'||task_id)",[])?;
         tx.execute("UPDATE session_prompts SET state='uncertain',reason='daemon 重启，投递结果待核查' WHERE state='in_flight'",[])?;
         tx.execute("UPDATE session_prompts SET state='fenced',reason='原会话已结束' WHERE state IN ('pending','queued')",[])?;
         tx.execute("UPDATE task_boards SET merging=0 WHERE merging<>0", [])?;
@@ -42,6 +47,7 @@ pub async fn recover_on_start(orch: &Orchestrator) -> Result<usize> {
     }
     orch.reconcile_local_intents().await?;
     orch.interrupt_curations()?;
+    orch.refresh_rosters()?;
     let mut interrupted = 0;
     for task in orch.list_task_rows(None, false)? {
         let assignments = orch.task_assignments(&task.id)?;
@@ -61,7 +67,7 @@ pub async fn recover_on_start(orch: &Orchestrator) -> Result<usize> {
             }
             let task_seq = id(task.id.as_str(), "t_")?;
             tx.execute("UPDATE delegations SET state='interrupted',reason='daemon 重启',delivered=1 WHERE task_id=? AND state='pending' AND mode='assist' AND NOT EXISTS(SELECT 1 FROM current_interruptions WHERE assignment_id=delegations.requester_id)", [task_seq])?;
-            tx.execute("UPDATE tool_requests SET state='interrupted',ended_at=? WHERE task_id=? AND state IN ('queued','running')",params![chrono::Utc::now().to_rfc3339(),id(task.id.as_str(),"t_")?])?;
+            tx.execute("UPDATE tool_requests SET checked_output=CASE WHEN state='running' THEN ? END,state='interrupted',ended_at=? WHERE task_id=? AND state IN ('queued','running')",params![crate::workspace::command::INCOMPLETE,chrono::Utc::now().to_rfc3339(),id(task.id.as_str(),"t_")?])?;
             tx.execute("UPDATE tasks SET recovery_pending=1,state='waiting_for_me',wait_reason='daemon 重启,等待恢复',updated_at=? WHERE id=?",params![chrono::Utc::now().to_rfc3339(),id(task.id.as_str(),"t_")?])?;
             tx.execute("UPDATE task_boards SET hold='interrupted',reason='等待确认中断执行',revision=revision+1 WHERE task_id=?1 AND hold IS NULL AND EXISTS(SELECT 1 FROM current_interruptions WHERE task_id=?1)",[task_seq])?;
             tx.execute("DELETE FROM leases WHERE assignment_id IN (SELECT id FROM assignments WHERE task_id=?)",[id(task.id.as_str(),"t_")?])?;Ok(())
@@ -98,6 +104,7 @@ pub async fn recover_on_start(orch: &Orchestrator) -> Result<usize> {
         orch.clear_pending(&session.id)?;
         orch.router.close_session(&session.id)?;
     }
+    orch.flush_archives()?;
     Ok(interrupted)
 }
 
@@ -239,54 +246,18 @@ impl Orchestrator {
             let task = self.task_info(&TaskId::from(task_id))?;
             let result = async {
                 match kind.as_str() {
-                    "task_dir" => crate::workspace::shared::create_task_dir(&self.dirs.task(&task.team,&task.id))?,
-                    "launch" => {}, // orphan 清理已先完成;恢复时显式创建新进程。
-                    // 旧版自动清理意图已废弃。即使已终态也不得自动移除工作树。
-                    "worktree_remove" => {}
-                    "worktree_add" if data["setup_required"] == true => return Ok(false),
-                    "worktree_add" => {
-                        let (Some(path),Some(repo),Some(base)) = (data["path"].as_str(),data["repo"].as_str(),data["base"].as_str()) else { return Ok(false); };
-                        if !std::path::Path::new(path).join(".git").exists() { return Ok(false); }
-                        if let Some(branch) = data["branch"].as_str() {
-                            crate::workspace::worktree::ensure(&crate::workspace::worktree::Worktree {path:path.into(),branch:branch.into(),repo:repo.into(),base:base.into()},None).await?;
-                        } else {
-                            crate::workspace::worktree::ensure_detached(std::path::Path::new(repo), std::path::Path::new(path), base, None).await?;
-                        }
+                    "task_dir" => {
+                        crate::workspace::worktree::verify_task(&self.dirs, &task.team, &task.id)
+                            .await?;
+                        self.refresh_archive(&task.id)?;
                     }
-                    "merge" => {
-                        use crate::workspace::git;
-                        let (Some(repo),Some(base),Some(commit),Some(aid)) = (data["repo"].as_str(),data["base"].as_str(),data["branch_commit"].as_str(),data["assignment"].as_str()) else { return Ok(false); };
-                        let repo = std::path::Path::new(repo);
-                        let aid = AssignmentId::from(aid);
-                        let assignment = self.assignment_info(&aid)?;
-                        if assignment.task != task.id { return Err(Error::InvalidState("合并意图的分派归属不一致".into())); }
-                        let last:Option<String>=self.store.conn().query_row("SELECT max(source_commit) FROM branch_merges WHERE task_id=? AND branch=?",params![id(task.id.as_str(),"t_")?,assignment.branch],|r|r.get(0))?;
-                        if let Some(last)=last && (last==commit || git::run(repo,&["merge-base","--is-ancestor",commit,&last]).await?.success) {
-                            return Ok(true);
-                        }
-                        let current = git::current_branch(repo).await?;
-                        let clean = git::is_clean(repo).await?;
-                        let included = git::run(repo, &["merge-base", "--is-ancestor", commit, "HEAD"]).await?.success;
-                        let completed = current == base && clean && included && data.get("check").is_some_and(|v| v.is_null());
-                        let mut reconciled = data.clone();
-                        reconciled["git_observation"] = json!({"current_branch":current,"clean":clean,"included":included,"check_unknown":!completed});
-                        if completed {
-                            self.mutate(self.event(&Caller::System,&task,Some(aid.clone()),EK::MergeStepDone,json!({"recovered":true,"commit":commit,"source_commit":commit,"member":assignment.member,"check":null})), |tx| {
-                                super::merge_flow::mark_branch_merged(tx,&aid,commit)?;
-                                tx.execute("DELETE FROM intents WHERE id=?",[intent])?;
-                                Ok(())
-                            })?;
-                        } else {
-                            self.store.conn().execute("UPDATE intents SET data=? WHERE id=?",params![reconciled.to_string(),intent])?;
-                            return Ok(false);
-                        }
-                    }
-                    "worktree_commit" => return self.check_manual_commit(&task,intent,&data).await,
-                    "auto_commit" if data.get("report").is_some() => return self.check_commit(&task,intent,&data,false).await,
+                    "launch" => {} // orphan 清理已先完成，恢复时显式创建新进程。
+                    // 保留旧版工作树意图供迁移时人工核对。
                     _ => return Ok(false),
                 }
-                Ok::<bool,Error>(true)
-            }.await;
+                Ok::<bool, Error>(true)
+            }
+            .await;
             match result {
                 Ok(true) => self.intent_done(intent)?,
                 Ok(false) => {}
@@ -360,13 +331,15 @@ impl Orchestrator {
                 }
             }
         }
-        // 未启动的任务仍由调度器启动带队会话。
-        let target = if task.superagent_session.is_none() {
+        // 重开后尚未需要带队人的任务应继续等待用户动作，恢复不能代为启动。
+        let has_lead = task.superagent_session.is_some();
+        let target = if !has_lead && task.cycle == 1 {
             TS::New
         } else {
             TS::Running
         };
-        if target == TS::Running {
+        crate::workspace::worktree::verify_task(&self.dirs, &task.team, &task.id).await?;
+        if has_lead {
             self.start_lead(&task, allow_fresh).await?;
         }
         let target=self.mutate_event(self.event(&caller,&task,None,EK::TaskStateChanged,json!({"state":target,"recovered":true,"allow_fresh":allow_fresh})),|tx,event|{
@@ -390,6 +363,7 @@ impl Orchestrator {
         })?;
 
         if target == TS::Running
+            && has_lead
             && task.driver.auto_wake()
             && self.board_plan(&task.id)?.hold.is_none()
             && let Err(error) = self.prompt_superagent(&task.id).await
@@ -445,6 +419,7 @@ impl Orchestrator {
                 self.router.close_session(&instance.session)?;
             }
         }
+        self.flush_archives()?;
         self.schedule().await?;
         self.cleanup_storage().await
     }
@@ -461,7 +436,7 @@ impl Orchestrator {
         let config = self.config.current();
         for session in self.router.list_sessions(None, None)? {
             let path = match &session.task {
-                Some(task) => self.dirs.task_records(&session.team, task).join("sessions"),
+                Some(task) => self.dirs.raw_sessions(&session.team, task),
                 None => self.dirs.direct_session(&session.id),
             };
             crate::records::raw::purge_expired(&path, config.global.records.raw_retention_days)?;
@@ -482,19 +457,6 @@ impl Orchestrator {
                     limit,
                     &busy,
                 )?;
-            }
-            if self
-                .list_task_rows(Some(team_id.clone()), false)?
-                .is_empty()
-            {
-                for root in team
-                    .roots
-                    .values()
-                    .filter(|r| r.direct_write != crate::config::DirectWrite::Off)
-                {
-                    crate::workspace::direct::purge(&crate::paths::expand_tilde(&root.path))
-                        .await?;
-                }
             }
         }
         *last = Some(std::time::Instant::now());

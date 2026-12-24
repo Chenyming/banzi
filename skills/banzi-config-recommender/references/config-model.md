@@ -68,6 +68,10 @@ branch = "main"
 meta_branch = "banzi/meta"
 commands = { check = "<command>", test = "<command>", build = "<command>" }
 
+[roots.source]
+path = "<absolute-source-path>"
+max_access = "write"
+
 [roots.reference]
 path = "<absolute-or-home-path>"
 max_access = "read"
@@ -85,23 +89,24 @@ preload = ["common/<skill-name>"]
 id = "developer"
 agent = "developer"
 description = "修改代码并运行验证"
-tools = ["check", "test"]
+tools = ["check"]
 skill_sources = ["common"]
 skills = ["common/<skill-name>"]
 preload = ["common/<skill-name>"]
-add_dirs = { reference = "read" }
+add_dirs = { source = "write", reference = "read" }
 allow_delegate = true
 
 [[members]]
 id = "reviewer"
 agent = "reviewer"
 description = "只读审查改动并报告风险"
-add_dirs = { reference = "read" }
+add_dirs = { source = "read", reference = "read" }
 
 [[tools]]
 name = "check"
 description = "执行项目静态检查"
 command = "check"
+workdir = "root:source"
 input_schema = { type = "object", properties = {}, additionalProperties = false }
 tail_lines = 200
 max_calls_per_task = 20
@@ -123,13 +128,13 @@ prompt = "审查 {target}，修复确认的问题并报告验证结果"
 - `preload` 中的 Skill 必须同时出现在同一位置的 `skills` 中，Skill 身份必须是 `source/name`。
 - 同一成员位置的 Skill 名称部分必须唯一。`superagent` 和 `memory_curator` 不配置 `allow_skill_propose`。
 - `mode = "read-only"` 的成员不要配置会产生写入的命令工具。agy 不接受 `read-only`，应使用 `mode = "plan"`。
-- 项目组使用的仓库必须是可定位的 Git 工作区。全新空目录先初始化并创建初始提交。
+- `repo.url` 指向受管数据仓库，需有初始提交。业务源码由 `roots` 独立登记。一个任务一个工作树，普通成员从 `homes/<成员>/` 启动，交付使用 `shared/`，`main/public/` 只读。
 
 ## 高频字段与校验陷阱
 
-- 工具名称不能使用系统保留名，例如 `report_task`、`request_delegate`、`team_info`、`assign`、`assign_card`、`status`、`diff`、`cancel`、`finish_task`、`get_result`、`propose_merge` 和 `memory_*`。
+- 工具名称不能使用系统保留名，例如 `report_task`、`request_delegate`、`team_info`、`assign_card`、`workspace_list`、`workspace_read`、`status`、`cancel`、`finish_task`、`get_result` 和 `memory_*`。
 - agent 定义名称和成员 `id` 不能使用 `superagent`。外部目录名称 `@repo` 是受管仓库保留名，不能在 `[roots.<name>]` 中使用。`skill_sources` 名称只能包含小写 ASCII 字母、数字、`-` 和 `_`。
-- `repo.setup_hook` 是创建任务 worktree 时执行的一次性命令。成员的 `cache_env` 可使用 `{cache}`，例如 `CARGO_TARGET_DIR = "{cache}/target"`。`[superagent].extra_rules` 追加带队人提示词正文。
+- `repo.setup_hook` 与 `roots.<名>.commands` 已停用。工具的 `workdir` 默认 `home`，还可用 `shared` 或有写授权的 `root:<名>`。`check` 只随显式调用执行。成员的 `cache_env` 可使用 `{cache}`，例如 `CARGO_TARGET_DIR = "{cache}/target"`。`[superagent].extra_rules` 追加带队人提示词正文。
 - `members.allow_skill_propose` 默认关闭，只能出现在普通成员位置。superagent 和 `memory_curator` 不配置该字段。
 - 记忆块在全局配置中登记，项目组按顺序挂载，成员或 superagent 可用 `memory_blocks` 进一步收窄：
 

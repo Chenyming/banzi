@@ -142,7 +142,7 @@ impl SessionSink for EventWiring {
                                 .clone()
                                 .ok_or_else(|| crate::Error::Denied("原会话身份已失效".into()));
                             tools
-                                .on_tool_call(&session, generation, caller, request)
+                                .on_tool_call(&session, generation, turn, caller, request)
                                 .await;
                         }
                         if exited {
@@ -213,7 +213,7 @@ impl SessionSink for EventWiring {
                             });
                             tokio::spawn(async move {
                                 tools
-                                    .on_tool_call(&session, generation, caller, request)
+                                    .on_tool_call(&session, generation, turn, caller, request)
                                     .await;
                             });
                             Ok(())
@@ -251,8 +251,11 @@ impl SessionSink for EventWiring {
             });
             sender
         });
-        // 在接收结束事件时绑定轮次，队列积压后的旧回执不能确认下一条投递。
-        let turn = if matches!(event, EngineEvent::TurnEnded { .. }) {
+        // 在收到工具或结束事件时固定轮次，避免积压的旧请求借用下一次投递。
+        let turn = if matches!(
+            event,
+            EngineEvent::TurnEnded { .. } | EngineEvent::ToolCall(_)
+        ) {
             self.router.active_turn(session).unwrap_or_else(|error| {
                 tracing::warn!(%session,%error,"读取轮次失败");
                 None
@@ -417,6 +420,7 @@ async fn serve_locked(dirs: Dirs, lock: &mut std::fs::File) -> Result<()> {
     {
         tracing::error!("退出时事件落盘超时");
     }
+    services.orchestrator.flush_archives()?;
     services
         .store
         .conn()

@@ -2,7 +2,7 @@
 
 banzi 是面向单用户的自托管多智能体协作管理系统。服务端（daemon）、CLI、Web 指挥台、ACP 编辑器桥接与内置 Pi 运行环境打包在同一个 `banzi` 二进制中。它将现成的编码智能体（Codex、Antigravity CLI、Pi、外置自定义 Agent 等）组织为可复用的**项目组**，围绕**任务看板**、**工作树隔离**、**统一授权**与**分治记忆**展开可控协作。
 
-> **工作区设计正在调整。** 设计评审请看[工作区与任务档案](architecture/workspace-and-records.md)、[重开已完成任务并沿用工作文件](architecture/task-reopen.md)和[待确认事项](architecture/workspace-and-records.md#7-待确认的实施细节)。部署、排障与核对现有数据请看[现行工作区](architecture/workspace-current.md)。本文的协议版本与运行链路仍对应当前实现。
+> **工作区已切换到协议 v37。** 新任务使用[独立任务工作树与版本档案](architecture/workspace-and-records.md)，支持[重开已完成任务](architecture/task-reopen.md)。升级前请按[迁移说明](ops/configuration.md#升级到-v37)备份并核对旧布局。SQLite 升级不会移动 Git 仓库或工作文件。
 
 ---
 
@@ -10,12 +10,12 @@ banzi 是面向单用户的自托管多智能体协作管理系统。服务端�
 
 | 目录 / 文档 | 定位 | 适用读者 |
 |---|---|---|
-| **[architecture/](architecture/orchestration.md)** | **系统核心机制**：[编排与任务看板](architecture/orchestration.md)、[会话与提示词注入](architecture/sessions-and-prompts.md)、[工作区与任务档案](architecture/workspace-and-records.md)、[现行目录与恢复](architecture/workspace-current.md)、[配置与共享技能源](architecture/config-and-skills.md)、[核心需求索引](architecture/requirements.md) | 架构师、后端开发、AI 编程助手 |
+| **[architecture/](architecture/orchestration.md)** | **系统核心机制**：[编排与任务看板](architecture/orchestration.md)、[会话与提示词注入](architecture/sessions-and-prompts.md)、[工作区与任务档案](architecture/workspace-and-records.md)、[v36 旧布局](architecture/workspace-current.md)、[配置与共享技能源](architecture/config-and-skills.md)、[核心需求索引](architecture/requirements.md) | 架构师、后端开发、AI 编程助手 |
 | **[adapter/](adapter/README.md)** | **引擎适配层**：[适配器总览](adapter/README.md)、[外置适配器协议 v4](adapter/protocol.md)、[Codex](adapter/codex.md)、[agy](adapter/agy.md)、[Pi](adapter/pi.md)、[Claude](adapter/claude.md)、[external](adapter/external.md)、[fake](adapter/fake.md) | 引擎接入、边车开发 |
 | **[memory/](memory/README.md)** | **知识与记忆系统**：[记忆总览](memory/README.md)、[Memory Block 与 Git 分支隔离](memory/blocks-and-git.md)、[提炼、审阅与来源复核](memory/curation-and-review.md)、[创建 Skill](memory/banzi-create-memory-block/SKILL.md) | 知识库维护、记忆功能开发 |
-| **[api/](api/README.md)** | **协议与事件模型**：[客户端协议 v36](api/README.md)、[会话事件模型](api/event-model.md)、[fake 测试脚本 v2](api/06-fake.md) | Web/App 客户端、CLI、测试开发 |
+| **[api/](api/README.md)** | **协议与事件模型**：[客户端协议 v37](api/README.md)、[会话事件模型](api/event-model.md)、[fake 测试脚本 v2](api/06-fake.md) | Web/App 客户端、CLI、测试开发 |
 | **[ui/](ui/README.md)** | **界面与交互**：[多端定位](ui/README.md)、[GUI 设计规范](ui/gui-spec.md)、[Web 使用与后端接入](ui/web-guide.md)、[离线交互原型](ui/prototypes/task-desk.html) | 前端开发、UI/UX、终端用户 |
-| **[ops/](ops/configuration.md)** | **配置、运维与源码**：[TOML 配置手册](ops/configuration.md)、[部署与恢复](ops/deployment.md)、[运行诊断](ops/diagnostics.md)、[源码目录导览](ops/source-guide.md) | 运维、排障、代码定位 |
+| **[ops/](ops/configuration.md)** | **配置、运维与源码**：[TOML 配置手册](ops/configuration.md)、[部署与恢复](ops/deployment.md)、[运行诊断](ops/diagnostics.md)、[工作区验收](ops/workspace-acceptance.md)、[源码目录导览](ops/source-guide.md) | 运维、排障、代码定位 |
 | **[playbook/](playbook/README.md)** | **实战手册**：[Playbook 总览](playbook/README.md)、[任务模板与项目组模板](playbook/templates.md)、[定义与挂载 Memory Block](playbook/memory-blocks.md) | 日常配组、流程沉淀、AI 辅助配置 |
 
 ---
@@ -38,15 +38,15 @@ banzi 是面向单用户的自托管多智能体协作管理系统。服务端�
 3. **自研统一会话事件模型（`R-ENG-1`）**：内核、适配器、SQLite 快照与客户端协议共用自研 `src/event.rs` 事件模型（`docs/api/event-model.md`），零外部 ACP schema 耦合。ACP v1 投影仅收敛在 `src/acp_bridge.rs` 边缘模块中。
 4. **Prompt 单入口与唤醒合批**：所有发往 Agent 的消息均经 `Router::prompt`（入库并按会话忙碌排队）。`Orchestrator` 按会话收集系统唤醒，空闲时由 `wake::merge` 合并为单条消息投递。
 5. **控制直连，不经 MCP 转发（`R-ENG-9`）**：banzi 对 Agent 的所有控制（prompt、取消、换模型/模式/思考强度、权限请求回答、提问回答）直接走适配器与引擎间的官方通道。banzi 提供的编排/记忆/命令工具默认内带（`ToolDelivery::InBand`），仅对不支持内带工具的引擎回退到 `banzi mcp` stdio 转接（`ToolDelivery::Relay`），两条路径在 `tools::ToolService::call` 汇合。
-6. **待处理项分离登记与生效**：`router::attention` 只负责登记、先到者生效与推送广播；回答生效后的业务动作（放行工具、合并分支、恢复任务等）由 `Orchestrator::answer_attention` 统一执行。
+6. **待处理项分离登记与生效**：`router::attention` 只负责登记、先到者生效与推送广播；回答生效后的业务动作（放行工具、恢复任务等）由 `Orchestrator::answer_attention` 统一执行。
 7. **上游按能力降级，不认引擎名（`R-ENG-10`）**：引擎特有类型和工具名只允许存在于 `src/engine/<adapter>/` 内部。适配器通过 `engine::Capabilities` 如实声明能力；`host` 与 `orchestrator` 仅按能力字段降级，缺失的能力不伪造、不补做。
 8. **定义与位置分离；`superagent` 是一个位置（`R-TEAM-8`、`R-TEAM-9`）**：全局 `[agents.<名>]` 描述 Agent 能力配置（引擎、模型、思考强度、系统提示词、MCP）；项目组中的 `[superagent]` 与 `[[members]]` 是位置，负责引用 Agent 定义并绑定项目级目录权限、命令工具、委派开关和技能清单。`superagent` 与 `memory_curator` 的工具限制与 `deny_actions` 由系统按位置强制执行，不写入 Agent 定义。
 
-### 2.3 工作区的设计方向
+### 2.3 工作区与版本管理
 
 项目组只用一个受管 Git 仓库保存 banzi 数据。任务只支持 `independent`，每个任务有自己的 orphan 分支和工作树。**同一任务共用工作树，普通成员各自从私有目录启动。** 系统按位置、工具校验与目录约定划分逻辑边界。用户决定何时提交，结束任务保留未提交现场。
 
-| 范围 | 当前实现 | 目标设计 |
+| 范围 | v36 历史布局 | v37 当前实现 |
 |---|---|---|
 | 项目资料与源码 | `repo/` 的业务分支派生成员工作树 | `main/` 是 Git 主工作树。公共资料和正式成果放在 `main/public/`。普通成员与直接对话自动获得只读 `main/public/`，带队人用专用工具查阅。源码一律经 `roots` 接入 |
 | 规则与记忆 | `meta/` 独立资料分支 | 保留 `meta/`，按规则和记忆工具边界访问 |
@@ -67,7 +67,7 @@ flowchart LR
         cli["CLI (banzi ...)"]
         bridge["ACP 桥接 (banzi acp)"]
         web["内置 Web SPA (/ws)"]
-        app["外部客户端 (banzi 协议 v36)"]
+        app["外部客户端 (banzi 协议 v37)"]
     end
 
     subgraph daemon["banzi serve (Rust 单体 daemon)"]
@@ -109,7 +109,7 @@ flowchart LR
 2. **权限请求与人工裁决**：
    引擎发出工具授权请求 → 适配器归一成 `EngineEvent::Permission`（含 `ToolAction` 与 `oneshot` 应答通道）→ `Orchestrator::on_engine_event` → `policy::classify` / `decide`。命中自动放行则直接回复；禁止规则文件编辑则直接拒绝；否则创建 `AttentionItem` 并推送各客户端，等待首个 `attention/answer` 回写适配器。
 3. **任务分派与成员委派回送**：
-   用户（`tasks/assign`）或带队人（`assign_card`）在 `queue_card_assignment` 创建分派（同任务同成员串行）。成员执行时可用 `request_delegate` 投递协助（`assist`）或独立移交（`handoff`）；执行方调用 `report_task` 上报并归档附件到 `artifacts/<分派 ID>/`，系统将报告经 `wake` 机制送回原来源会话。
+   用户通过 `tasks/assign`、带队人通过 `assign_card` 创建分派。同一任务同一成员串行处理。成员可用 `request_delegate` 发起协助或独立移交。`report_task` 与委派均使用任务根相对路径 `shared/文件名`。协助结果经 `wake` 回送给来源会话。
 
 ---
 
@@ -127,7 +127,7 @@ flowchart LR
  7  router                            会话流、历史快照合并、attention 待处理项、投递账本与推送
  8  orchestrator                      核心编排：状态机、看板、委派、授权、限额、唤醒、恢复、熔断
  9  tools                             按角色/位置生成的 banzi 工具目录与 InBand/Relay 统一分发
-10  api                               banzi 客户端协议 v36 定义、方法分发、文件读取与 socket 客户端
+10  api                               banzi 客户端协议 v37 定义、方法分发、文件读取与 socket 客户端
 11  gateway  daemon                   Unix socket / WebSocket 网关、内置 Web 服务、daemon 装配与维护循环
 12  acp_bridge  cli                   客户端侧：ACP v1 投影桥接、CLI 命令、fake-agent、adapter-check、独立配置服务
 ```
@@ -141,9 +141,9 @@ flowchart LR
 | **引擎 (`[engines.<名>]`)** | 对接底层 Agent 运行时的适配器配置（`codex-app-server`、`agy-headless`、`pi`、`external`、`fake`、`claude-headless`）。 |
 | **Agent 定义 (`[agents.<名>]`)** | 全局可复用的能力模板：绑定引擎、默认模型、权限模式、思考深度、`options`、系统提示词文件与外部 MCP。不含项目特定路径与技能。 |
 | **项目组 (`teams/<组>.toml`)** | 协作单元：绑定唯一受管 Git 仓库 `[repo]`、外部可读/写目录 `[roots]`、1 个 `[superagent]` 位置、多个 `[[members]]` 位置、命令工具 `[[tools]]` 与任务模板 `[[templates]]`。 |
-| **受管仓库** | 由 `[repo]` 标识。当前分支布局与目标数据仓库的差异见第 2.3 节。外部目录的 Git 历史由其所属仓库管理。 |
+| **受管仓库** | 由 `[repo]` 标识。升级前后的目录差异见第 2.3 节。外部目录的 Git 历史由其所属仓库管理。 |
 | **任务 (`t_<n>`)** | 一次完整需求及其看板、分派与委派、成员会话、工作文件、交付材料和执行记录。 |
-| **分派 (`a_<n>`)** | 任务内向某位成员发出的一次具体工作指派（包括续接）。同一工作轮次内同一成员复用会话且串行执行卡片。按重开草案，下一轮沿用文件并新建会话。 |
+| **分派 (`a_<n>`)** | 任务内向某位成员发出的一次具体工作指派（包括续接）。同一工作轮次内同一成员复用会话且串行执行卡片。重开后，下一轮沿用文件并新建会话。 |
 | **委派 (`c_<n>`)** | 成员通过 `request_delegate` 提交的后续卡片，支持 `assist`（等报告返回后继续）和 `handoff`（独立移交，来源可先完成）。 |
 | **驱动方式 (`driver`)** | `me`（默认手动，`superagent` 仅响应直接对话）、`collab`（自动唤醒 `superagent` 并同步用户操作摘要）、`superagent`（由带队人自动接管派发）。 |
 | **Skill (`source/name`)** | 由具名 Git 技能源 `[skill_sources.<源>]` 管理的可复用工作方法，在项目组位置显式配置 `skill_sources`、`skills` 和 `allow_skill_propose`，手动同步至成员私有目录原生加载。 |
@@ -153,9 +153,9 @@ flowchart LR
 
 ## 6. 核心协议与版本基线
 
-- **客户端协议**：`banzi` JSON-RPC 2.0 协议版本 **36**（`src/api/mod.rs::PROTOCOL_VERSION`），本机 Unix socket 采用 NDJSON，远程 WebSocket（`/ws`）采用文本帧，单帧上限 16 MiB UTF-8。握手严格校验版本，不做跨版本兼容。
+- **客户端协议**：`banzi` JSON-RPC 2.0 协议版本 **37**（`src/api/mod.rs::PROTOCOL_VERSION`），本机 Unix socket 采用 NDJSON，远程 WebSocket（`/ws`）采用文本帧，单帧上限 16 MiB UTF-8。握手严格校验版本，不做跨版本兼容。
 - **外置适配器协议**：版本 **4**（`src/engine/external.rs::ADAPTER_PROTOCOL_VERSION`），stdio JSON-RPC 2.0，供自研 Agent 与 `banzi pi` 等边车实现。
-- **数据库 Schema**：SQLite WAL，迁移至 **v23**（`src/store/mod.rs::MIGRATIONS`）。
+- **数据库 Schema**：SQLite WAL，迁移至 **v24**（`src/store/mod.rs::MIGRATIONS`）。
 - **常用命令速览**：
   ```sh
   banzi config check                 # 离线校验全局配置、项目组与模板

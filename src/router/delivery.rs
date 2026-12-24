@@ -17,7 +17,7 @@ impl Router {
     ) -> Result<()> {
         let mut changes = Vec::new();
         {
-            let mut query=tx.prepare("SELECT h.seq,p.id,p.session_id,p.assignment_id,h.generation,h.turn_id,h.state,h.reason,p.retry_of,p.retry_allowed,substr(json_extract(p.prompt,'$.content[0].text'),1,240),h.reviewed,s.team,s.task_id
+            let mut query=tx.prepare("SELECT h.seq,p.id,p.session_id,p.assignment_id,h.generation,h.turn_id,h.state,h.reason,p.retry_of,(p.retry_allowed AND EXISTS(SELECT 1 FROM live_task_deliveries l WHERE l.id=p.id)),substr(json_extract(p.prompt,'$.content[0].text'),1,240),h.reviewed,s.team,s.task_id,s.closed_at IS NULL AND s.cycle=(SELECT cycle FROM tasks WHERE id=s.task_id AND ended_at IS NULL)
                 FROM delivery_history h JOIN session_prompts p ON p.id=h.delivery_id JOIN sessions s ON s.id=p.session_id WHERE h.published=0 ORDER BY h.seq")?;
             let rows = query
                 .query_map([], |row| {
@@ -27,23 +27,27 @@ impl Router {
                         row.get::<_, bool>(11)?,
                         row.get::<_, String>(12)?,
                         row.get::<_, Option<i64>>(13)?.map(TaskId::from_seq),
+                        row.get::<_, Option<bool>>(14)?.unwrap_or(false),
                     ))
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
-            for (seq, delivery, reviewed, team, task) in rows {
+            for (seq, delivery, reviewed, team, task, live) in rows {
                 if let Some(record) = self.delivery_recorder.get()
                     && let Some((task, cursor)) = record(&tx, &delivery, reviewed)?
                 {
                     pushes.push(Push::TaskUpdated { task, seq: cursor });
                     pushes.push(Push::BoardUpdated { seq: cursor });
-                    let card = Self::append_event(
-                        &tx,
-                        &delivery.session_id,
-                        Source::System,
-                        delivery.assignment_id.as_ref(),
-                        EventPayload::DeliveryStateChanged(delivery.clone()),
-                    )?;
-                    pushes.push(Push::SessionEvent(Arc::new(card)));
+                    // 历史送达核查只追加业务事件，不再修改已经封存的会话。
+                    if !reviewed || live {
+                        let card = Self::append_event(
+                            &tx,
+                            &delivery.session_id,
+                            Source::System,
+                            delivery.assignment_id.as_ref(),
+                            EventPayload::DeliveryStateChanged(delivery.clone()),
+                        )?;
+                        pushes.push(Push::SessionEvent(Arc::new(card)));
+                    }
                 }
                 changes.push((delivery, team, task));
                 tx.execute("UPDATE delivery_history SET published=1 WHERE seq=?", [seq])?;
@@ -78,7 +82,7 @@ impl Router {
 
     pub fn deliveries(&self, task: &TaskId) -> Result<Vec<Delivery>> {
         let conn = self.store.conn();
-        let mut stmt=conn.prepare("SELECT p.id,p.session_id,p.assignment_id,p.generation,p.turn_id,p.state,p.reason,p.retry_of,p.retry_allowed,substr(json_extract(p.prompt,'$.content[0].text'),1,240)
+        let mut stmt=conn.prepare("SELECT p.id,p.session_id,p.assignment_id,p.generation,p.turn_id,p.state,p.reason,p.retry_of,(p.retry_allowed AND EXISTS(SELECT 1 FROM live_task_deliveries l WHERE l.id=p.id)),substr(json_extract(p.prompt,'$.content[0].text'),1,240)
             FROM session_prompts p JOIN sessions s ON s.id=p.session_id WHERE s.task_id=? ORDER BY p.id")?;
         Ok(stmt
             .query_map([seq_of(task.as_str())], |row| read_delivery(row, 0))?

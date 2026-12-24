@@ -69,18 +69,17 @@ banzi --json sessions log s_19
 | --- | --- | --- |
 | 启动、调度和轮次 | `logs/banzi.log` | 20 MiB 一份，旧日志按新到旧为 `.1` 到 `.4`。 |
 | 成员或适配器进程报错 | `teams/<项目组>/logs/agents/<实例>.log` | 子进程 stderr 按实例追加。每个文件上限 10 MiB，较早内容依次在 `.log.1` 至 `.log.3`。文件名不含会话 ID，结合同时段的会话记录判断归属。 |
-| 任务内某次会话的原始收发 | `teams/<项目组>/tasks/<任务>/records/sessions/<会话>.ndjson` | 每行包含 `ts`、`dir`、`msg`。`out` 表示 banzi 发给引擎，`in` 表示引擎回给 banzi。 |
+| 任务内某次会话的原始收发 | `teams/<项目组>/logs/sessions/<任务>/<会话>.ndjson` | 每行包含 `ts`、`dir`、`msg`。`out` 表示 banzi 发给引擎，`in` 表示引擎回给 banzi。 |
 | 独立于任务的直接对话 | `sessions/<会话>/raw.ndjson` | 与任务内 raw 格式相同。两类 raw 在记录器正常关闭后压缩为 `.ndjson.zst`。 |
-| 登记的命令工具失败 | `teams/<项目组>/tasks/<任务>/records/tools/<请求>.log` | 从任务时间线或工具事件取得请求 ID，如 `r_3`。这个文件保留命令的完整输出，引擎自己调用 shell 则查对应会话。 |
-| worktree 初始化失败 | `teams/<项目组>/tasks/<任务>/records/tools/setup-<分派>.log` | 文件用分派 ID 命名，如 `setup-a_12.log`。hook 可能在成员会话创建前就失败。 |
-| 任务结束后的摘要 | `teams/<项目组>/tasks/<任务>/records/transcript.md` | 包含任务计划、分派说明和上报结果。进行中的任务优先看 `tasks status` 和 `tasks trace`。 |
+| 登记的命令工具失败 | `teams/<项目组>/tasks/<任务>/.banzi/tools/<请求>.log` | 从任务时间线或工具事件取得请求 ID，如 `r_3`。这里保存经检查的输出，敏感内容会被遮盖，超限或无法检查的输出仅留提示。引擎自己调用 shell 则查对应会话。 |
+| 任务状态与历次完成摘要 | `teams/<项目组>/tasks/<任务>/.banzi/task.json` | 对照同目录的 `events.ndjson` 和 `conversations/<成员>.ndjson`。先用 `tasks status` 检查档案保存情况，保留差异，按需执行 `tasks check-archive`。 |
 | daemon 离线时查状态 | `state.sqlite` | 用只读连接查询。任务业务事件在 `events`，会话增量在 `session_events`，实例、工作目录和最后更新时间可从 `sessions` 取得。 |
 
 例如，检查项目组 `demo` 的 `reader` 最近日志，并离线读某个已压缩会话的末尾 5 帧。第二条命令适用于装有 `zstd` 的主机。
 
 ```sh
 tail -n 80 "$BANZI_DATA_DIR/teams/demo/logs/agents/reader.log"
-zstd -dc "$BANZI_DATA_DIR/teams/demo/tasks/t_7/records/sessions/s_19.ndjson.zst" | tail -n 5
+zstd -dc "$BANZI_DATA_DIR/teams/demo/logs/sessions/t_7/s_19.ndjson.zst" | tail -n 5
 ```
 
 daemon 离线时，下面的查询能把 `s_19` 对应到项目组、成员及实例序号。CLI 标识中的数字对应数据库整数主键。
@@ -96,7 +95,7 @@ sqlite3 -readonly "$BANZI_DATA_DIR/state.sqlite" \
 | --- | --- |
 | 卡片待分派 | 用 `banzi tasks status t_7 --json` 查看 `delegations`。请求为 `pending` 时核对驱动方式、来源与待办，手动模式需用户指定或直接要求带队人派发。 |
 | 结果尚未回送 | 用请求 ID 找到 `requester` 和执行分派。核对来源会话是否结束本轮并进入等待、任务是否待恢复、任务容量与投递记录。其他协助未完成不会拦住这张卡的回送。 |
-| 分派没有开始 | `member_busy`、`turn_active` 查占用，`lease_busy` 查检出目录，`worktree_setup` 查初始化日志。`scheduler.cleared` 仅表示扫描时旧等待已消失，结合 `assignment.state` 验证是否启动。 |
+| 分派没有开始 | `member_busy`、`turn_active` 查占用，检查当前轮次、任务工作树和成员的目录授权。`scheduler.cleared` 仅表示扫描时旧等待已消失，结合 `assignment.state` 验证是否启动。 |
 | 投递停在队列 | 由 `delivery.state` 对照任务树的 `deliveries`，检查当前轮次、代次与暂停点。`uncertain` 先核实外部效果，再由用户决定如何处理。 |
 | 引擎尚无输出 | 看 `engine.launch_result.ok`、`prompt.submitted.ok`、`turn.first_update` 和 `turn.first_text`。提交成功只说明适配器已接受调用。首个更新可以是思考、工具或用量。 |
 | 工具或审批等待 | `tool.completed.start_seq` 对应同轮 `tool.started.seq`。查 `attention.pending` 是否已有相同 `attention_id` 的 `attention.resolved`，并对照待办。 |
@@ -107,6 +106,6 @@ sqlite3 -readonly "$BANZI_DATA_DIR/state.sqlite" \
 - **任务一直等待。** 在 `tasks trace` 中找最后一个有进展的分派，再看 `banzi attention list` 和 `banzi breakers list`。前者可识别待审批或待回答的问题，后者可定位已熔断的成员或工具。若分派仍在队列，检查本任务中同一成员的活动分派、初始化和待回送记录。
 - **成员无回复或突然退出。** 先从会话和实例 stderr 找到同一轮最后一条记录。raw 中有出站 prompt 但迟迟没有入站结果时，查引擎进程、凭据或上游错误。已有入站结果而 UI 空白时，对比 CLI 会话记录。CLI 也缺失则查适配器翻译与 daemon 记录错误，CLI 已有则查 Web 订阅或重连。进程内 fake 引擎没有子进程 stderr，raw 也只在适配器实际产生协议帧时创建。
 - **配置、模型或技能看起来没生效。** 区分磁盘配置、运行时加载的配置和当前会话的设置。`teams check` 可校验磁盘内容，Web 会话设置或 `sessions list` 的 `settings` 可核对实际已知的模型和思考强度。项目组手动重载配置和发布成员技能是两个步骤。已发布的清单位于 `teams/<项目组>/homes/<成员>/synced-skills/current/.manifest.json`。直接读清单即可判断成员拿到哪一版。
-- **历史 raw 找不到。** 检查任务归属、明文及压缩后缀。已归档任务还可查看同级的 `<任务>.tar.gz`。压缩 raw 按 `[records].raw_retention_days` 清理，默认 90 天。仍可从 SQLite 和任务时间线追溯已记录的业务事件。
+- **历史 raw 找不到。** 检查任务归属、明文及压缩后缀。原始收发位于任务工作树外，不进入任务档案和导出包。压缩 raw 按 `[records].raw_retention_days` 清理，默认 90 天。仍可从 SQLite 和任务时间线追溯已记录的业务事件。
 
 报告中写明故障时间和时区、项目组、`boot_id`、关联 ID、最后成功阶段和首个异常阶段。附最小证据及尚无法确认的部分。截取 raw 时只保留相关帧，遮盖设备令牌、认证头和私有 prompt。重载配置、重启服务、重置熔断或重新分派会改变现场，先记录原始状态。

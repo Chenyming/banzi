@@ -82,17 +82,23 @@ pub(super) fn task_on(
 ) -> Result<TaskInfo> {
     let seq = id(task.as_str(), "t_")?;
     conn.query_row(
-        "SELECT t.*, (SELECT used FROM card_counts WHERE id=t.id) AS card_count, (SELECT s.id FROM sessions s WHERE s.task_id=t.id AND s.role='superagent'
+        "SELECT t.*, (SELECT used FROM card_counts WHERE id=t.id) AS card_count, (SELECT s.id FROM sessions s WHERE s.task_id=t.id AND s.role='superagent' AND s.cycle=t.cycle AND (s.generation>0 OR s.closed_at IS NULL)
          ORDER BY s.id DESC LIMIT 1) AS lead,
          t.ended_at IS NULL AND (t.recovery_pending=1 OR
              (t.state='waiting_for_me' AND COALESCE(t.wait_reason,'') NOT IN ('等待回答','等待合并确认'))
              OR EXISTS(SELECT 1 FROM current_interruptions i WHERE i.task_id=t.id)
              OR EXISTS(SELECT 1 FROM task_boards b WHERE b.task_id=t.id AND b.hold='interrupted')
-         ) AS recovery_available FROM tasks t WHERE t.id=?",
+         ) AS recovery_available, coalesce(ar.saved<>ar.revision OR ar.writing OR ar.pending OR ar.error IS NOT NULL,0) AS archive_pending,
+           ar.error AS archive_error,ar.warning AS archive_warning
+           FROM tasks t LEFT JOIN task_archives ar ON ar.task_id=t.id WHERE t.id=?",
         [seq],
         |row| {
             let team = row.get::<_, String>("team")?.into();
             Ok(TaskInfo {
+                cycle: row.get("cycle")?,
+                cycle_started_at: row.get::<_,Option<String>>("cycle_started_at")?.unwrap_or(row.get("created_at")?),
+                workspace_mode: row.get("workspace_mode")?,
+                archive: ArchiveStatus {pending:row.get("archive_pending")?,error:row.get("archive_error")?,warning:row.get("archive_warning")?},
                 memory: row.get::<_,Option<String>>("memory")?.map(decode).transpose()?,
                 max_turns: row.get("max_turns")?, max_cards: row.get("max_cards")?,
                 hint_dispatch: row.get("hint_dispatch")?, card_count: row.get("card_count")?,
@@ -131,7 +137,7 @@ pub(super) fn assignment_on(
             FROM assignments a LEFT JOIN sessions s ON a.session_id=s.id WHERE a.id=?",[seq],|r| {
         let p:AssignParams=decode(r.get("params")?)?;
         let member:String=r.get("member")?;
-        Ok(AssignmentInfo {commit_sha:r.get("commit_sha")?,dispatch_method:r.get("dispatch_method")?,id:assignment.clone(),task:TaskId::from_seq(r.get("task_id")?),member:member.into(),cwd:r.get("cwd")?,session:r.get::<_,Option<i64>>("session_id")?.map(SessionId::from_seq),continue_of:r.get::<_,Option<i64>>("continue_of")?.map(AssignmentId::from_seq),created_by:r.get("created_by")?,created_at:r.get("created_at")?,request:p.request,done_criteria:p.done_criteria,state:decode_name(r.get("state")?)?,wait_reason:r.get("wait_reason")?,brief:p.brief,workdir:r.get("workdir")?,mode:r.get::<_,Option<String>>("mode")?.map(decode_name).transpose()?,branch:r.get("branch")?,turns:r.get("turns")?,unreported:r.get("unreported")?,report:r.get::<_,Option<String>>("report")?.map(decode).transpose()?,merged:r.get::<_,Option<String>>("merged_at")?.is_some(),activity:r.get("activity")?,started_at:r.get("started_at")?,ended_at:r.get("ended_at")?,tool_requests:vec![]})
+        Ok(AssignmentInfo {cycle:r.get("cycle")?,dispatch_method:r.get("dispatch_method")?,id:assignment.clone(),task:TaskId::from_seq(r.get("task_id")?),member:member.into(),cwd:r.get("cwd")?,session:r.get::<_,Option<i64>>("session_id")?.map(SessionId::from_seq),continue_of:r.get::<_,Option<i64>>("continue_of")?.map(AssignmentId::from_seq),created_by:r.get("created_by")?,created_at:r.get("created_at")?,request:p.request,done_criteria:p.done_criteria,state:decode_name(r.get("state")?)?,wait_reason:r.get("wait_reason")?,brief:p.brief,branch:r.get("branch")?,turns:r.get("turns")?,unreported:r.get("unreported")?,report:r.get::<_,Option<String>>("report")?.map(decode).transpose()?,activity:r.get("activity")?,started_at:r.get("started_at")?,ended_at:r.get("ended_at")?,tool_requests:vec![]})
     }).optional()?.ok_or_else(||Error::NotFound(format!("分派 {assignment}")))?;
     info.tool_requests = conn
         .prepare("SELECT * FROM tool_requests WHERE assignment_id=? ORDER BY id")?
@@ -294,6 +300,7 @@ impl Orchestrator {
         mut event: BusinessEvent,
         write: impl FnOnce(&Connection, &mut BusinessEvent, &mut Vec<BusinessEvent>) -> Result<T>,
     ) -> Result<T> {
+        let archived = event.task.clone();
         let mut following = Vec::new();
         let value = {
             let conn = self.store.conn();
@@ -355,6 +362,12 @@ impl Orchestrator {
                 super::board::record_phases(&tx, id(task.as_str(), "t_")?)?;
             }
             let mut seq = Store::append_event_on(&tx, &event)?;
+            if event.kind == EventKind::TaskStateChanged
+                && event.data["state"] == "done"
+                && let Some(task) = &event.task
+            {
+                reopen::record_completion(&tx, task, seq)?;
+            }
             for extra in following {
                 seq = Store::append_event_on(&tx, &extra)?;
             }
@@ -371,6 +384,9 @@ impl Orchestrator {
             self.router.commit_with_pushes(tx, pushes)?;
             value
         };
+        if let Some(task) = archived {
+            self.archive_changed(&task);
+        }
         Ok(value)
     }
     /// 终态状态变更必须与待办失效同事务。保留记忆审核和项目组熔断。

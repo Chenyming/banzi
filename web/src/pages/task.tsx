@@ -10,6 +10,7 @@ import { display, PathChip, RichText } from '../components/content'
 import { rowsFor } from '../protocol/task-desk'
 import { deliveryReviews, teamRoots } from '../protocol/workspace'
 import { Workspace } from './workspace'
+import { CycleForm, CycleHistory, useWorktreeStatus, type CycleDialog } from './task-cycles'
 
 import { Blank, Button, Modal, PageHeader, Picker, namedOptions, clock, dollars, explain, Problem, Status, terminalTask } from '../components/ui'
 import type { TaskTree, Trace } from '../protocol/types'
@@ -24,7 +25,7 @@ export const taskTabs = [
 export type TaskTab = typeof taskTabs[number][0]
 type TaskDialog = { kind: 'settings' } | { kind: 'assign'; request?: string; continueOf?: string }
   | { kind: 'cancel-assignment' | 'cancel-request'; id: string }
-  | { kind: 'recover' | 'cleanup_worktrees' | 'cancel' | 'finish' | 'fail' }
+  | { kind: 'recover' | 'cancel' | 'finish' | 'fail' }
 
 function Timeline({ tree, actions }: { tree: TaskTree; actions: AttentionActions }) {
   const id = tree.task.id
@@ -56,7 +57,7 @@ function Timeline({ tree, actions }: { tree: TaskTree; actions: AttentionActions
         const decision = entry.kind === 'attention_resolved' && data?.answer?.option
         const permission = decision === 'allow' || decision === 'deny'
         return <li className="timeline-event" key={entry.seq}>
-          <time className="mono muted">{clock(entry.ts)}</time>
+          <time className="mono muted">第 {entry.cycle} 次工作<br/>{clock(entry.ts)}</time>
           <div className="stack"><div className="row wrap"><strong>{permission ? '权限审批' : entry.title}</strong><code className="muted small">{actor}{card && ` · ${card.member} · ${card.summary}`}</code></div>
             {permission && <span>{data?.by} · {decision === 'allow' ? '允许执行' : '拒绝执行'}</span>}
             {entry.kind === 'access_requested' && <code>{data?.member} 请求登记 {data?.path}</code>}
@@ -71,12 +72,14 @@ function Timeline({ tree, actions }: { tree: TaskTree; actions: AttentionActions
   </div>
 }
 
-export function TaskPage({ id, tab, session, branch, pendingRequest, clearRequest, navigate, teamPage, nav, actions }: {
-  id: string; tab: TaskTab; session?: string; branch?: string; pendingRequest?: string; clearRequest: () => void
+export function TaskPage({ id, tab, session, pendingRequest, clearRequest, navigate, teamPage, nav, actions }: {
+  id: string; tab: TaskTab; session?: string; pendingRequest?: string; clearRequest: () => void
   navigate: (tab: TaskTab, session?: string) => void; teamPage: (team: string) => void
   nav: React.ReactNode; actions: AttentionActions
 }) {
   const [dialog, setDialog] = useState<TaskDialog>()
+  const [cycleDialog, setCycleDialog] = useState<CycleDialog>()
+  const [expected, setExpected] = useState(0)
   const operations = useRef<HTMLDivElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
   const [menuOpen, setMenuOpen] = useState(false)
@@ -111,6 +114,8 @@ export function TaskPage({ id, tab, session, branch, pendingRequest, clearReques
   const attention = useMemo(() => visibleAttention.filter(item => item.task === id), [visibleAttention, id])
   useEffect(() => openResource(`task:${id}`), [id])
   const task = tree?.task
+  const changes = useWorktreeStatus(tree, tab)
+  function start(member?: string) { setCycleDialog({ kind: 'chat', member }) }
   function chat(id: string) { navigate('agents', id) }
   const [targetBlock, setTargetBlock] = useState('')
   const [blocks, setBlocks] = useState<string[]>([])
@@ -123,15 +128,23 @@ export function TaskPage({ id, tab, session, branch, pendingRequest, clearReques
   }, [ready, id, task?.state])
   const [approvalFor, setApprovalFor] = useState<string>()
   const [allowFresh, setAllowFresh] = useState(false)
-  function show(value: TaskDialog) { setMenuOpen(false); setAllowFresh(false); setNote(''); setDialog(value) }
+  function show(value: TaskDialog) { setMenuOpen(false); setExpected(task?.cycle ?? 0); setAllowFresh(false); setNote(''); setDialog(value) }
 
   const current = pendingRequest ? { kind: 'assign' as const, request: pendingRequest } : dialog
   const close = () => { clearRequest(); setDialog(undefined) }
   async function mutate(method: string, params: object = {}) {
     if (!ready || busy) return
     setBusy(true)
-    try { await rpc(method, { task: id, ...params }); reloadResource(`task:${id}`); if (method === "memory/extract") toast.success("记忆提炼已排队") }
-    catch (error) { toast.error(explain(error)) } finally { setBusy(false) }
+    try {
+      const result = await rpc<{path?: string}>(method, { task: id, ...params })
+      if (method === 'memory/extract') toast.success('记忆提炼已排队')
+      if (method === 'tasks/check_archive') toast.success('任务档案已核对')
+      if (method === 'tasks/archive') toast.success('已归档到 ' + result.path)
+    } catch (error) { toast.error(explain(error)) } finally {
+      reloadResource(`task:${id}`)
+      changes.refresh()
+      setBusy(false)
+    }
   }
 
   if (!tree || !task) return <><PageHeader><div className="row">{nav}<h1>任务</h1></div></PageHeader>
@@ -145,17 +158,18 @@ export function TaskPage({ id, tab, session, branch, pendingRequest, clearReques
     (i.kind === 'task_waiting' && (i.payload.manual_commit_intent != null || i.options.some(o => o.id !== 'ack'))) ||
     i.kind === 'breaker_opened' ||
     (i.kind === 'question' && !tree.sessions.some(s => s.id === i.session && s.status !== 'closed'))))
-  const merges = attention.filter(i => !i.resolution && i.kind === 'merge_confirm')
+  const independent = task.workspace_mode === 'independent'
+  const running = independent && task.state === 'running' && !task.recovery_pending
+  const changeCount = changes.status?.changed ?? 0
   const cardProps={tree:{...tree,approvals:pending,attention},team,chat,openFile:actions.openFile,approvals:(assignment?:string)=>setApprovalFor(assignment??''),
     assign:(request?:string)=>show({kind:'assign',request}),cancel:(kind:'cancel-assignment'|'cancel-request',id:string)=>show({kind,id})}
-  const changeCount = new Set(tree.assignments.filter(item => item.branch || item.mode === 'direct').map(a => a.branch || a.id)).size
   const configuredRequest = current?.kind === 'assign' && current.request ? tree.delegations.find(item => item.id === current.request) : undefined
-  const titles = { cleanup_worktrees: '清理工作树', recover: '恢复任务', cancel: '取消任务', finish: '结束任务', fail: '标记任务失败',
+  const titles = { recover: '恢复任务', cancel: '取消任务', finish: '结束任务', fail: '标记任务失败',
     'cancel-request': '取消请求', 'cancel-assignment': '取消分派' }
-  const bottlenecks=[...new Set(tree.assignments.filter(a=>a.state==='queued' && a.wait_reason).map(a=>a.wait_reason))]
+  const bottlenecks=[...new Set(tree.assignments.filter(a=>a.cycle===task.cycle && a.state==='queued' && a.wait_reason).map(a=>a.wait_reason))]
   const reviews = deliveryReviews(tree)
   function reviewDelivery(item: typeof reviews[number]) {
-    navigate('agents', item.session?.status === 'closed' ? undefined : item.session?.id)
+    navigate('agents', item.session?.id)
     requestAnimationFrame(() => requestAnimationFrame(() => {
       const row = document.getElementById('review-'+item.delivery_id)
       row?.closest('details')?.setAttribute('open','')
@@ -163,12 +177,12 @@ export function TaskPage({ id, tab, session, branch, pendingRequest, clearReques
       row?.scrollIntoView({block:'center'})
     }))
   }
-  const awaiting=tree.delegations.filter(r=>r.state==='pending').length
+  const awaiting=tree.delegations.filter(r=>r.cycle===task.cycle && r.state==='pending').length
   const worktreeActions = <>
-    {end && changeCount > 0 && <Button disabled={!ready || busy} onClick={() => show({ kind: 'cleanup_worktrees' })}>清理工作树</Button>}
+    {task.state === 'done' && <Button variant="primary" disabled={!ready || busy} onClick={() => setCycleDialog({ kind: 'reopen' })}>重开任务</Button>}
     {end && !!blocks.length && <Picker label="指定整理记忆块" value={targetBlock} change={setTargetBlock}
       options={[{ value: '', label: '默认整理范围' }, ...namedOptions(blocks)]} />}
-    {end && <Button disabled={!ready || busy || tree.board?.published.some(c => ['queued', 'starting', 'running'].includes(c.curation_state ?? ''))} onClick={() => void mutate("memory/extract", { block: targetBlock || undefined })}>提炼记忆草稿</Button>}
+    {end && independent && <Button disabled={!ready || busy || tree.board?.published.some(c => ['queued', 'starting', 'running'].includes(c.curation_state ?? ''))} onClick={() => void mutate("memory/extract", { block: targetBlock || undefined })}>提炼记忆草稿</Button>}
     {!end && <div className="task-operations" ref={operations}>
       <button type="button" ref={trigger} className="button button-outline" aria-expanded={menuOpen}
         aria-controls="task-operations" onClick={() => setMenuOpen(open => !open)}>任务操作</button>
@@ -188,16 +202,21 @@ export function TaskPage({ id, tab, session, branch, pendingRequest, clearReques
         {nav}<Button variant="ghost" onClick={()=>teamPage(task.team)}><ArrowLeft size={15}/>{task.team}</Button>
         <h1 className="ellipsis" title={task.title}>{task.title}</h1>
         <Status state={task.state==='new' && task.wait_reason==='queued'?'queued':task.state}/>
-        <code className="muted small">{dollars(task.cost_usd)}</code>
+        <code className="muted small">第 {task.cycle} 次工作 · {dollars(task.cost_usd)}</code>
       </div>
       <div className="row wrap"><Button variant={pending.length?'primary':'outline'} onClick={()=>setApprovalFor('')}>权限审批 {pending.length}</Button>{worktreeActions}</div>
     </PageHeader>
     {approvalFor!==undefined && <Modal wide title="权限审批" close={()=>setApprovalFor(undefined)}>
       <AttentionList items={pending.filter(i=>!approvalFor || i.assignment===approvalFor)} actions={actions}/>
     </Modal>}
+    {!independent && <p className="notice warning">旧版成员工作树尚未迁移，保留原任务历史。</p>}
+    {independent && (task.archive.pending || task.archive.error || task.archive.warning) && <div className="notice warning row wrap">
+      <span>{task.archive.error ? '档案待核对 · ' + task.archive.error : task.archive.pending ? '档案尚待写入' : ''} {task.archive.warning}</span>
+      <Button disabled={!ready || busy} onClick={() => void mutate('tasks/check_archive')}>核对档案</Button>
+    </div>}
     {!!reviews.length && <div className="notice warning row wrap">
       {reviews.map((item,i) => <Button key={item.delivery_id} onClick={() => reviewDelivery(item)}>
-        {item.retry_allowed ? '投递可重发' : '投递待核查'} · {item.session?.member ?? '原会话不可用'} {i+1}
+        {item.retry_allowed ? '投递可重发' : '投递待核查'} · {item.session?.cycle && `第 ${item.session.cycle} 次工作 · `}{item.session?.member ?? '原会话不可用'} {i+1}
       </Button>)}
     </div>}
     {tab !== 'summary' && tab !== 'plan' && (awaiting>0 || bottlenecks.length>0) && <button className="notice warning" onClick={()=>navigate('plan')}>
@@ -225,43 +244,64 @@ export function TaskPage({ id, tab, session, branch, pendingRequest, clearReques
                   {option.value === 'collab' ? '开启协作' : '交给带队人'}
                 </Button>)
               : <Button disabled={!ready || busy || task.state === 'new'} onClick={() => void mutate('tasks/take_over')}>切回由我驱动</Button>)}
+            {running && <>
+              <Button disabled={!ready} onClick={() => setCycleDialog({ kind: 'requirement' })}>补充需求</Button>
+              <Button disabled={!ready} onClick={() => start()}>发起对话</Button>
+            </>}
             {!end && <Button variant="primary" disabled={!ready || !!tree.board.edit_blocked} onClick={()=>show({kind:'assign'})}>分派任务</Button>}
-            {task.superagent_session && <Button variant="ghost" onClick={() => chat(task.superagent_session!)}><Bot size={16} />与 superagent 对话</Button>}
+            {task.superagent_session && <Button variant="ghost" onClick={() => chat(task.superagent_session!)}><Bot size={16} />{end ? '查看 superagent 历史' : '与 superagent 对话'}</Button>}
           </div>
         </div>
         {task.wait_reason && task.wait_reason !== 'queued' && <Problem message={task.wait_reason} />}
         {task.card_count >= task.max_cards && !end && <p className="notice warning">任务卡已达上限，已受理的卡片继续执行。<Button onClick={() => show({kind:'settings'})}>调整上限</Button></p>}
-        {task.summary && <section className="card padded stack"><h2>任务总结</h2><RichText text={task.summary} /></section>}
+        {independent && task.state !== 'new' && <section className="card padded stack">
+          <div className="row spread wrap">
+            <strong>任务工作区</strong>
+            <div className="row wrap">
+              {changes.status && <span className="muted">{changeCount ? `${changeCount} 项未提交改动` : '暂无未提交改动'}{changes.status.ignored > 0 && ` · 已忽略 ${changes.status.ignored} 项`}</span>}
+              <Button onClick={() => navigate('changes')}>查看改动</Button>
+              <Button disabled={!ready || busy} onClick={() => void mutate('tasks/check_archive')}>核对任务档案</Button>
+              {end && <Button disabled={!ready || busy || task.archive.pending} onClick={() => void mutate('tasks/archive')}>创建归档副本</Button>}
+            </div>
+          </div>
+          <Problem message={changes.error} retry={changes.refresh} />
+          <PathChip path={task.task_dir + '/AGENTS.md'} open={actions.openFile} />
+          {end && <small className="muted">任务结束后原工作区和未提交改动均保留。归档副本包含本地文件，不会提交、发布或删除工作区。</small>}
+        </section>}
+        {task.summary && task.state !== 'done' && <section className="card padded stack"><h2>任务总结</h2><RichText text={task.summary} /></section>}
+        <CycleHistory tree={tree} open={actions.openFile} />
         {pending.length>0 && <section className="stack"><h2>权限审批</h2><AttentionList items={pending} actions={actions}/></section>}
         <AttentionList items={others} empty={false} actions={actions}/>
-        <AgentOverview tree={cardProps.tree} team={team} open={chat}/>
-        <TaskKanban {...cardProps} overview/>
+        <AgentOverview tree={cardProps.tree} team={team} open={chat} start={running ? start : undefined}/>
+        <TaskKanban key={task.cycle} {...cardProps} overview/>
       </Tabs.Content>
       <Tabs.Content value="plan" className="page-body">
-        <TaskKanban {...cardProps}/>
+        <TaskKanban key={task.cycle} {...cardProps}/>
       </Tabs.Content>
       <Tabs.Content forceMount value="agents" className="page-body task-workspace-page">
         {(visited || tab === 'agents') && <Workspace tree={cardProps.tree} roots={roots} session={session} select={id => navigate('agents', id)}
-          changes={assignment => navigate('changes', assignment)} actions={actions} />}
+          changes={() => navigate('changes')} start={running ? start : undefined} actions={actions} />}
       </Tabs.Content>
-      <Tabs.Content value="changes" className="page-body"><AttentionList items={merges} actions={actions} empty={false}/><Changes tree={tree} initialAssignment={branch} /></Tabs.Content>
+      <Tabs.Content value="changes" className="page-body"><Changes tree={tree} key={task.cycle} saved={changes.refresh} /></Tabs.Content>
       <Tabs.Content value="timeline" className="page-body stack"><Timeline tree={tree} actions={actions} /></Tabs.Content>
     </Tabs.Root>
     {current?.kind === 'assign' && (!current.request || configuredRequest) && <AssignDialog key={current.request ?? current.continueOf ?? 'assign'}
       tree={tree} team={team} request={configuredRequest || undefined} continuation={current.continueOf} close={close} />}
     {current?.kind === 'assign' && current.request && !configuredRequest && <FormDialog title="请求已失效" close={close} disabled submit={async () => {}}><p>该委派请求无法在当前任务中找到。</p></FormDialog>}
+    {cycleDialog && <CycleForm tree={tree} dialog={cycleDialog} close={() => setCycleDialog(undefined)} chat={chat}
+      edit={() => actions.editConfig(task.team)} review={() => { if (reviews.length) reviewDelivery(reviews[0]) }} />}
     {current?.kind === 'settings' && <EditTaskSettings task={task} close={close} />}
     {current && current.kind !== 'assign' && current.kind !== 'settings' && <FormDialog title={titles[current.kind]} close={close} label={(current.kind.startsWith('cancel') ? '确认' : '') + titles[current.kind]}
       description={current.kind === 'recover' ? task.wait_reason ?? undefined : undefined}
-      danger={['cleanup_worktrees', 'cancel', 'fail', 'cancel-assignment', 'cancel-request'].includes(current.kind)}
+      danger={['cancel', 'fail', 'cancel-assignment', 'cancel-request'].includes(current.kind)}
       disabled={['finish', 'fail'].includes(current.kind) && !note.trim()}
       submit={() => {
         if (current.kind === 'cancel-assignment') return rpc('tasks/cancel_assignment', { assignment: current.id })
         if (current.kind === 'cancel-request') return rpc('tasks/cancel_tool', { request: current.id })
-        return rpc(`tasks/${current.kind}`, { task: id, allow_fresh: current.kind === 'recover' ? allowFresh : undefined, summary: current.kind === 'finish' ? note.trim() : undefined, reason: current.kind === 'fail' ? note.trim() : undefined })
+        return rpc(`tasks/${current.kind}`, { task: id, expected_cycle: current.kind === 'recover' ? undefined : expected, allow_fresh: current.kind === 'recover' ? allowFresh : undefined, summary: current.kind === 'finish' ? note.trim() : undefined, reason: current.kind === 'fail' ? note.trim() : undefined })
       }} complete={() => { reloadResource(`task:${id}`); toast.success('任务状态已更新') }}>
       {current.kind === 'recover' && <label><input type="checkbox" checked={allowFresh} onChange={e => setAllowFresh(e.target.checked)} />原会话无法恢复时，允许用原工作树新建会话</label>}
-      {current.kind === 'cleanup_worktrees' && <p>清理会永久删除成员工作树目录，包括 Git 忽略的本地文件、环境配置和构建缓存。含有未提交改动或未跟踪且未忽略文件的工作树会跳过。成员分支、任务产物和历史记录会保留。</p>}
+      {['finish','fail','cancel'].includes(current.kind) && <p className="muted">保留原工作区和所有未提交内容，不自动提交、发布或清理。{changes.status && `当前有 ${changeCount} 项未提交改动。`}</p>}
       {['finish', 'fail'].includes(current.kind)
         ? <label>{current.kind === 'finish' ? '任务总结' : '失败原因'}<textarea rows={3} value={note} onChange={e => setNote(e.target.value)} required /></label>
         : <p className="muted">确认{titles[current.kind]}「{current.kind === 'cancel-request' ? tree.delegations.find(r => r.id === current.id)?.envelope.summary : current.kind === 'cancel-assignment' ? tree.assignments.find(a => a.id === current.id)?.brief : task.title}」？</p>}

@@ -418,6 +418,18 @@ button.pulse-chip:hover { background: var(--hover); color: var(--text); }
 .dialog-head { display: flex; justify-content: space-between; gap: 10px; align-items: center; }
 .dialog.sheet { inset: 0 0 0 auto; transform: none; width: min(610px, 96vw); height: 100dvh; max-height: 100dvh; border-radius: 8px 0 0 8px; align-content: start; }
 .form { gap: 12px; }
+.commit-form .file-choices {
+  max-height: min(23dvh, 18rem); overflow: auto; gap: 2px;
+  border-block: 1px solid var(--border); padding-block: 5px; scrollbar-width: thin;
+}
+.commit-form .check-line { flex: none; }
+.commit-form .check-line code { min-width: 0; overflow-wrap: anywhere; }
+.commit-form .check-line small { margin-inline-start: auto; flex-shrink: 0; }
+.commit-form > .actions {
+  position: sticky; bottom: -14px; z-index: 1; background: var(--surface);
+  border-top: 1px solid var(--border); padding-block: 10px 14px; margin-bottom: -14px;
+}
+.commit-form textarea { scroll-margin-block-end: 5rem; }
 .driver-options { display: grid; gap: 5px; min-width: 0; }
 .driver-options label { display: flex !important; align-items: center; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; min-height: var(--hit); }
 .driver-options label:has(input:checked) { background: color-mix(in srgb, var(--brand) 8%, var(--surface)); border-color: color-mix(in srgb, var(--brand) 35%, var(--border)); }
@@ -447,6 +459,8 @@ button.pulse-chip:hover { background: var(--hover); color: var(--text); }
 
 @media (max-width: 599px) {
   :root { --pad: 11px; }
+  .commit-form { gap: 8px; }
+  .commit-form:has(textarea) .file-choices { max-height: 13dvh; }
   h1 { font-size: 21px; }
   .app-shell { display: block; height: 100dvh; }
   .stage { height: 100%; }

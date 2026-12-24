@@ -102,6 +102,12 @@ export function TeamForm({
     .map((t) => (isRecord(t) && typeof t.name === 'string' ? t.name : ''))
     .filter(Boolean)
   const commandKeys = Object.keys(asRecord(repo.commands))
+  const toolDirectories = [
+    { value: 'home', label: '成员私有目录（默认）' },
+    { value: 'shared', label: '任务共享目录' },
+    ...rootNames.filter(name => asRecord(roots[name]).max_access === 'write')
+      .map(name => ({ value: 'root:' + name, label: '外部目录 · ' + name })),
+  ]
 
   const toggleCollapse = (key: string) =>
     setCollapsed((prev) => ({ ...prev, [key]: !prev[key] }))
@@ -250,18 +256,22 @@ export function TeamForm({
   if (tab === 'roots') {
     return (
       <div className="stack">
-        <SectionCard title="受管 Git 仓库" subtitle="成员在业务分支的独立工作树中执行任务。项目规则与项目记忆存放在资料分支。">
+        <SectionCard title="受管 Git 仓库" subtitle="每个任务使用独立的空分支。公共资料存放在 main/public，项目规则与记忆存放在资料分支。">
           <div className="form-grid">
-            {([['url', '仓库地址', 'Git URL 或本地路径'], ['branch', '业务分支', 'main'], ['meta_branch', '项目资料分支', 'banzi/meta'], ['setup_hook', '工作树初始化命令', '可选']] as const).map(([key,label,placeholder]) => (
+            {([['url', '仓库地址', 'Git URL 或本地路径'], ['branch', '数据分支', 'main'], ['meta_branch', '项目资料分支', 'banzi/meta']] as const).map(([key,label,placeholder]) => (
               <TextField key={key} label={label} value={typeof repo[key] === 'string' ? String(repo[key]) : undefined}
                 required={key === 'url'} placeholder={placeholder} monospace
                 onChange={(v) => onChange(['repo', key], v, v === undefined ? null : tomlLiteral(v))} />
             ))}
           </div>
           {(repo.branch ?? 'main') === (repo.meta_branch ?? 'banzi/meta') &&
-            <p className="field-error" role="alert">业务分支和项目资料分支必须不同。</p>}
+            <p className="field-error" role="alert">数据分支和项目资料分支必须不同。</p>}
+          {Object.hasOwn(repo, 'setup_hook') && <div className="notice warning">
+            工作树初始化命令已停用。请先将需要的操作登记为命令工具。
+            <Button onClick={() => onChange(['repo','setup_hook'], undefined, null)}>移除 setup_hook</Button>
+          </div>}
           <KeyValueField label="仓库命令" entries={asRecord(repo.commands) as Record<string,string>}
-            help="合并每个分派后执行 check。"
+            help="仅供显式调用的命令工具引用。check 不会自动运行。"
             onSet={(k,v) => onChange(['repo','commands',k], v, tomlLiteral(v))}
             onRemove={(k) => onChange(['repo','commands',k], undefined, null)} />
         </SectionCard>
@@ -284,10 +294,11 @@ export function TeamForm({
           {!rootNames.length && <Blank>暂未登记任何项目路径。</Blank>}
           {rootNames.map((name) => {
             const root = asRecord(roots[name])
+            const oldCommands = Object.keys(asRecord(root.commands))
             const key = `root:${name}`
             const isCollapsed = !!collapsed[key]
             return (
-              <div key={name} className={`config-item-card ${isCollapsed ? 'collapsed' : ''}`}>
+              <div key={name} data-config-name={name} className={`config-item-card ${isCollapsed ? 'collapsed' : ''}`}>
                 <div className="row spread config-item-head">
                   <button
                     type="button"
@@ -317,6 +328,13 @@ export function TeamForm({
                 {!isCollapsed && (
                   <div className="stack config-item-body">
                     <div className="form-grid">
+                      {!!oldCommands.length && <div className="notice warning">
+                        <p>roots.{name}.commands 已停用。请先将需要的命令移入仓库命令，并为工具选择工作目录。</p>
+                        <div className="row wrap">
+                          {oldCommands.map(command => <code key={command}>{command}</code>)}
+                          <Button onClick={() => onChange(['roots', name, 'commands'], undefined, null)}>移除 {name} 旧命令</Button>
+                        </div>
+                      </div>}
                       <TextField
                         label="宿主机目录路径"
                         value={asString(root.path)}
@@ -353,7 +371,7 @@ export function TeamForm({
           title="项目组成员"
           items={members.map((_, name) => 'member:' + name)} setCollapsed={setCollapsed}
           itemNames={members.map((item, i) => asString(asRecord(item).id) || `成员 #${i+1}`)}
-          subtitle="普通成员在独立 Git worktree 中工作。在这里配置可访问的外部目录和命令工具。"
+          subtitle="普通成员在任务内各有私有工作目录，可共同读写 shared/。在这里配置可访问的外部目录和命令工具。"
           badge={<span className="badge muted mono">{members.length} 名成员</span>}
           actions={
             <Button
@@ -567,7 +585,7 @@ export function TeamForm({
                             label="可用命令工具"
                             values={asStringArray(member.tools)}
                             suggestions={toolNames}
-                            help="命令在当前成员的 worktree 中运行。"
+                            help="工作目录由工具指定。使用外部目录时，成员必须拥有该目录的写权限。"
                             onChange={(next, remove) =>
                               onChange(
                                 ['members', idx, 'tools'],
@@ -644,7 +662,7 @@ export function TeamForm({
           title="命令工具"
           items={tools.map((_, name) => 'tool:' + name)} setCollapsed={setCollapsed}
           itemNames={tools.map((item, i) => asString(asRecord(item).name) || `工具 #${i+1}`)}
-          subtitle="由系统在成员工作目录直接执行在 repo.commands 中登记的命令，不经过模型解析。"
+          subtitle="由系统执行 repo.commands 中登记的命令。每次调用前都会核对成员与工作目录权限。"
           badge={<span className="badge muted mono">{tools.length} 个工具</span>}
           actions={
             <Button
@@ -667,6 +685,8 @@ export function TeamForm({
           {tools.map((rawTool, idx) => {
             const tool = asRecord(rawTool)
             const name = asString(tool.name)
+            const directory = tool.workdir === undefined ? 'home' : asString(tool.workdir)
+            const validDirectory = toolDirectories.some(option => option.value === directory)
             const key = `tool:${idx}`
             const isCollapsed = !!collapsed[key]
             return (
@@ -717,6 +737,18 @@ export function TeamForm({
                           onChange(['tools', idx, 'command'], v ?? '', tomlLiteral(v ?? ''))
                         }
                       />
+                      <SelectField
+                        label="命令工作目录"
+                        value={directory}
+                        options={toolDirectories}
+                        help="只改变命令的启动目录。外部目录还需要执行成员有写权限。"
+                        onChange={value => onChange(['tools', idx, 'workdir'], value, value === undefined ? null : tomlLiteral(value))}
+                      />
+                      {!validDirectory && (
+                        <p className="field-error" role="alert">
+                          已保存的命令工作目录无效或不再允许写入。请核对目录授权或重新选择。
+                        </p>
+                      )}
                       <TextField
                         label="参数模板"
                         value={typeof tool.args_template === 'string' ? tool.args_template : undefined}

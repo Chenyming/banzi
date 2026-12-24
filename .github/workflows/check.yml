@@ -17,21 +17,24 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal --component rustfmt --component clippy
           rustup default stable
-          mkdir -p tmp docs/tmp
-          echo "TMPDIR=$PWD/docs/tmp" >> "$GITHUB_ENV"
-          echo "TEMP=$PWD/docs/tmp" >> "$GITHUB_ENV"
-          echo "TMP=$PWD/docs/tmp" >> "$GITHUB_ENV"
+          mkdir -p tmp
+          echo "TMPDIR=$PWD/tmp" >> "$GITHUB_ENV"
+          echo "TEMP=$PWD/tmp" >> "$GITHUB_ENV"
+          echo "TMP=$PWD/tmp" >> "$GITHUB_ENV"
       - run: npm --prefix web ci
       - run: npm --prefix adapters/banzi-pi ci
       - run: cargo fmt --check
       - run: cargo test --locked --tests
+      - run: python3 -B script/workspace-acceptance.py -v
+      - run: npm --prefix web test
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: python3 script/check-layers.py
-      - name: 独立配置页浏览器回归
+      - name: 工作台和独立配置页浏览器回归
         if: runner.os == 'Linux'
         working-directory: web
         run: |
           npx --no-install playwright install --with-deps chromium
           npm run test:config
+          npm run test:e2e
       - run: npm --prefix adapters/banzi-pi test
       - run: npm --prefix adapters/banzi-pi run test:daemon

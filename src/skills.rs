@@ -402,11 +402,24 @@ pub(crate) fn copy_package(source: &Path, target: &Path, limits: &SkillsConfig) 
 }
 
 pub(crate) fn read_manifest(root: &Path) -> Result<Option<Manifest>> {
-    match std::fs::read(root.join("current/.manifest.json")) {
+    use std::os::unix::fs::MetadataExt;
+    let Some(version) = crate::workspace::access::skill_version(root)? else {
+        return Ok(None);
+    };
+    let dir = root.join(version);
+    let path = dir.join(".manifest.json");
+    let meta = path.symlink_metadata()?;
+    if !meta.is_file() || meta.nlink() != 1 {
+        return Err(Error::Config("技能清单必须是无硬链接的普通文件".into()));
+    }
+    match std::fs::read(path) {
         Ok(bytes) => {
             let manifest: Manifest = serde_json::from_slice(&bytes)?;
             for skill in &manifest.skills {
                 parse_manifest_ref(&skill.source, &skill.name)?;
+                if !dir.join(&skill.name).symlink_metadata()?.is_dir() {
+                    return Err(Error::Config("私有技能目录不能是链接".into()));
+                }
             }
             Ok(Some(manifest))
         }
@@ -441,9 +454,15 @@ pub fn private_preload(root: &Path, names: &[String]) -> Result<Vec<LoadedSkill>
                 .find(|v| v.source == source && v.name == name)
                 .ok_or_else(|| Error::Config(format!("技能 {full} 尚未同步到成员目录")))?;
             let path = root.canonicalize()?.join("current").join(name);
+            let entry = path.join("SKILL.md");
+            let meta = entry.symlink_metadata()?;
+            use std::os::unix::fs::MetadataExt;
+            if !meta.is_file() || meta.nlink() != 1 {
+                return Err(Error::Denied("技能入口必须是无硬链接的普通文件".into()));
+            }
             Ok(LoadedSkill {
                 name: full.clone(),
-                content: std::fs::read_to_string(path.join("SKILL.md"))?,
+                content: std::fs::read_to_string(entry)?,
                 path,
                 digest: version.digest.clone(),
                 commit: version.commit.clone(),
@@ -469,8 +488,11 @@ pub fn read_resource(
     let base = root.canonicalize()?.join("current").join(name);
     let path = base.join(relative_path);
     let raw_metadata = std::fs::symlink_metadata(&path)?;
-    if !raw_metadata.is_file() {
-        return Err(Error::InvalidParams("Skill 资源必须是普通文件".into()));
+    use std::os::unix::fs::MetadataExt;
+    if !raw_metadata.is_file() || raw_metadata.nlink() != 1 {
+        return Err(Error::InvalidParams(
+            "Skill 资源必须是无硬链接的普通文件".into(),
+        ));
     }
     let base = base.canonicalize()?;
     let canonical = path.canonicalize()?;
@@ -770,7 +792,7 @@ pub(crate) struct PreparedSkills {
     stage: tempfile::TempDir,
     manifest: Manifest,
 }
-fn display_ref(skill: &SkillVersion) -> String {
+pub(crate) fn display_ref(skill: &SkillVersion) -> String {
     if skill.source.is_empty() {
         skill.name.clone()
     } else {

@@ -57,42 +57,10 @@ fn default_meta_branch() -> String {
     "banzi/meta".into()
 }
 
-/// 分派记录中标记受管仓库的工作目录名。
+/// 旧版分派记录使用的保留名称，不可用作外部目录名。
 pub const MANAGED_REPO: &str = "@repo";
 
 impl TeamConfig {
-    pub(crate) fn import_legacy_commands(&mut self) -> Vec<String> {
-        let mut errors = Vec::new();
-        for tool in &self.tools {
-            if self.repo.commands.contains_key(&tool.command) {
-                continue;
-            }
-            let commands: std::collections::BTreeSet<_> = self
-                .roots
-                .values()
-                .filter_map(|root| root.commands.get(&tool.command))
-                .collect();
-            if commands.len() > 1 {
-                errors.push(format!(
-                    "旧工具 {} 的同名命令定义不一致，请在 repo.commands 中指定",
-                    tool.name
-                ));
-            } else if let Some(command) = commands.first() {
-                self.repo
-                    .commands
-                    .insert(tool.command.clone(), (*command).clone());
-            }
-        }
-        errors
-    }
-    pub fn commands_for(&self, workdir: &str) -> Option<&BTreeMap<String, String>> {
-        if workdir == MANAGED_REPO {
-            Some(&self.repo.commands)
-        } else {
-            self.roots.get(workdir).map(|root| &root.commands)
-        }
-    }
-
     pub fn member(&self, id: &str) -> Option<&MemberConfig> {
         self.members.iter().find(|member| member.id == id)
     }
@@ -134,7 +102,7 @@ pub struct RootConfig {
     #[serde(default, skip_serializing, rename = "require_clean")]
     #[schemars(skip)]
     _require_clean: bool,
-    /// 旧工作区使用的命令，同时用来补齐 repo.commands。
+    /// 旧工作区字段，只用于提示手工迁移到 repo.commands。
     #[serde(default, skip_serializing)]
     #[schemars(skip)]
     pub commands: BTreeMap<String, String>,
@@ -164,15 +132,12 @@ pub struct TeamSuperagentConfig {
     pub preload: Vec<String>,
 }
 
-/// 历史分派的工作区类型；新分派固定为 Worktree。
+/// 仅用于解析旧配置中的外部路径授权，新任务始终使用独立工作树。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum WriteMode {
-    /// 只读;cwd 是源码路径本身,不能配置命令工具(R-TOOL-2)。
     Read,
-    /// 每个任务、每个成员实例一个 worktree 和分支。
     Worktree,
-    /// 直接写源码路径,独占租约,用检查点审阅(阶段 2b)。
     Direct,
 }
 
@@ -265,7 +230,7 @@ impl MemberConfig {
     }
 }
 
-/// 命令工具:登记过的命令由系统在调用方自己的工作目录里执行,不经过模型(方案 4.3)。
+/// 命令工具按实际执行成员和授权解析工作目录，默认在成员私有目录执行。
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CommandToolConfig {
@@ -273,6 +238,9 @@ pub struct CommandToolConfig {
     pub description: String,
     /// 引用受管仓库 `repo.commands` 中的键。
     pub command: String,
+    /// 命令子进程的起始目录。home、shared 或 root:<名>。
+    #[serde(default = "default_tool_workdir")]
+    pub workdir: String,
     /// JSON Schema;作为 MCP 工具的 inputSchema,并用于校验参数(R-TOOL-1)。
     #[serde(default = "empty_object_schema")]
     pub input_schema: serde_json::Value,
@@ -284,6 +252,10 @@ pub struct CommandToolConfig {
     pub max_calls_per_task: u32,
     /// 默认不限时。
     pub timeout_minutes: Option<u32>,
+}
+
+fn default_tool_workdir() -> String {
+    "home".into()
 }
 
 fn empty_object_schema() -> serde_json::Value {

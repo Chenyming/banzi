@@ -7,7 +7,7 @@
 | 工作流特征 | banzi 配置落点 |
 | --- | --- |
 | 统一理解目标、拆分工作、收集报告 | `[superagent]` 位置引用的 agent 定义 |
-| 持续修改受管仓库 | 普通成员 + 独立 worktree + `mode = "full-access"` |
+| 持续修改外部源码 | 普通成员 + `[roots.source]` + `add_dirs = { source = "write" }` |
 | 只读调查或审查 | 成员 + 按引擎选择只读/计划模式，配合只读附加目录 |
 | 固定构建、测试、检查命令 | `repo.commands` + `[[tools]]` + 成员 `tools` |
 | 需要外部资料目录 | `[roots.<name>]` + 成员 `add_dirs` |
@@ -18,15 +18,15 @@
 
 ## 岗位设计规则
 
-- `superagent` 只负责理解目标、按卡选人、接收报告和汇总，不把提交、合并和推送权限写成它的隐含能力。
-- 开发岗位负责修改自己的 worktree。构建岗位若只运行登记命令，可以禁止继续投卡并只配置需要的工具。
-- 审查岗位读成员工作树或指定附加目录。若需审查多个目录，逐项登记 `roots` 和 `add_dirs`，不要把整个主目录写成无界限路径。
+- `superagent` 只负责理解目标、按卡选人、接收报告和汇总，通过 `workspace_list` 和 `workspace_read` 检查任务材料与公共资料。提交和发布由用户确认。
+- 开发岗位在任务的私有目录工作，通过 `shared/` 交付。对外部源码的写入会直接影响该目录，不随任务切换或重开而撤销。构建岗位若只运行登记命令，可以禁止继续投卡并只配置需要的工具。
+- 审查岗位看报告、共享交付件或获授权的外部源码，不因 `review_of` 获得其他成员的私有目录。若需审查多个目录，逐项登记 `roots` 和 `add_dirs`，不要把整个主目录写成无界限路径。
 - 文档岗位只有在确实需要外部笔记目录时才获得写权限。不存在的目录不要作为“可能有用”而加入。
 - `memory_curator` 是系统岗位，不能通过普通职责说明扩大为代码开发岗位。
 
 ## 工具设计规则
 
-登记工具前确认三件事：命令已存在、命令在受管仓库中登记、参数可用 JSON Schema 校验。自定义工具名称不能使用系统保留名，例如 `status`、`diff`、`cancel`、`assign`、`report_task` 和 `memory_*`。推荐把确定性检查交给工具，把判断和总结留给 agent。
+登记工具前确认命令在目标工作目录内可以运行、已在 `repo.commands` 登记、参数可用 JSON Schema 校验。工具的 `workdir` 可选 `home`（默认）、`shared` 或有写授权的 `root:<名>`。下例要求成员有 `source` 写授权。自定义工具名称不能使用系统保留名，例如 `status`、`workspace_list`、`workspace_read`、`cancel`、`assign_card`、`report_task` 和 `memory_*`。推荐把确定性检查交给工具，把判断和总结留给 agent。
 
 ```toml
 [repo]
@@ -36,6 +36,7 @@ commands = { check = "./scripts/check.sh", test = "cargo test" }
 name = "check"
 description = "运行静态检查并返回退出码和日志尾部"
 command = "check"
+workdir = "root:source"
 input_schema = { type = "object", properties = {}, additionalProperties = false }
 tail_lines = 200
 max_calls_per_task = 10

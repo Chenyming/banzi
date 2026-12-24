@@ -52,3 +52,11 @@ test('无效成员 ID 使用原始值定位，不将 ID 或值内的配置路径
     assert.deepEqual(teamErrorTarget('demo · 成员 ID 无效:' + id), { page: 'members', name: id, label: '成员 ID' })
   }
 })
+
+test('工作区升级提示定位旧命令或需要核对工作目录的工具', () => {
+  assert.deepEqual(teamErrorTarget('repo.setup_hook 已停用'), { page: 'roots' })
+  assert.deepEqual(teamErrorTarget('roots.src.commands 已停用'), { page: 'roots', name: 'src' })
+  assert.deepEqual(teamErrorTarget('tools[1].workdir'), { page: 'tools', index: 1, label: '命令工作目录' })
+  assert.deepEqual(teamErrorTarget('工具 build 的 workdir 必须为 home、shared 或已登记的可写 root:<名>'),
+    { page: 'tools', name: 'build', label: '命令工作目录' })
+})

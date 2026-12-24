@@ -14,7 +14,6 @@
 //! (superagent 的会话只属于一个任务)。所以这里统一写成 `Option`,进入 `Orchestrator`
 //! 之前由入口层保证为 `Some`。
 
-use crate::config::WriteMode;
 use crate::ids::{AssignmentId, DelegationId, MemberId, SessionId, TaskId, TeamId, ToolRequestId};
 use crate::orchestrator::assignment::{AssignmentState, ToolRequestState};
 use crate::orchestrator::task::{Driver, TaskState};
@@ -73,6 +72,7 @@ pub struct CreateTaskParams {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct TaskSettings {
     pub memory: Option<crate::config::MemorySelection>,
     pub task: TaskId,
@@ -99,12 +99,12 @@ pub struct SaveTemplateParams {
     pub id: String,
 }
 
-/// `sessions/create`:只用于不属于任务的直接对话;任务内的成员会话一律经 `assign` 创建(R-TASK-15)。
+/// 任务外直接对话的工作目录由系统独立分配。
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct CreateSessionParams {
     pub team: TeamId,
     pub member: MemberId,
-    /// 旧请求字段。系统为直接对话分配独立 worktree，有值时拒绝。
+    /// 不接受通过调用方指定工作目录。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workdir: Option<String>,
     pub title: Option<String>,
@@ -117,6 +117,7 @@ pub struct CreateSessionParams {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DirectCard {
+    pub expected_cycle: u32,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub memory_refs: Vec<crate::config::MemoryRef>,
     pub task: TaskId,
@@ -169,13 +170,9 @@ pub struct AssignParams {
     pub brief: String,
     /// 完成标准。
     pub done_criteria: Option<String>,
-    /// 内部记录中的工作目录标识。新分派由系统分配独立 worktree。
-    #[schemars(skip)]
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub workdir: Option<String>,
-    /// 续接本任务中同一成员的上一次分派(已完成或失败),保留它的会话上下文和分支。
+    /// 关联同一成员的终态分派。跨次工作只保留关联，不复用旧会话或投递旧报告。
     pub continue_of: Option<AssignmentId>,
-    /// 审查类分派:要读哪些分派的 worktree(只读加入目录列表,R-WS-4)。
+    /// 审查类分派:指定需要核对其共享成果的分派，不额外授权。
     pub review_of: Option<Vec<AssignmentId>>,
     /// 轮次上限,不得超过任务设置。
     pub max_turns: Option<u32>,
@@ -223,6 +220,7 @@ impl DelegationState {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DelegationInfo {
+    pub cycle: u32,
     #[serde(default)]
     pub delivered: bool,
     pub envelope: DelegateParams,
@@ -284,18 +282,9 @@ pub struct ReadTranscriptParams {
     pub limit: Option<u32>,
 }
 
-/// 用户通过 `tasks/merge` 合并指定成员分支。
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct MergeParams {
-    pub task: Option<TaskId>,
-    /// 通过成员名选择任务内成员分支及顺序。省略时合并全部待合并分支。
-    #[serde(default)]
-    pub members: Vec<MemberId>,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct FinishParams {
+    pub expected_cycle: u32,
     pub task: Option<TaskId>,
     /// 任务总结。
     pub summary: String,
@@ -303,6 +292,7 @@ pub struct FinishParams {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct FailParams {
+    pub expected_cycle: u32,
     pub task: Option<TaskId>,
     pub reason: String,
 }
@@ -364,12 +354,12 @@ pub struct ReportParams {
     /// 可选的结构化结果，由来源方解释。
     #[serde(default)]
     pub result: serde_json::Value,
-    /// 本次分派 outbox 中的相对文件或子目录名。
+    /// 相对任务根的 shared/ 文件引用。
     #[serde(default)]
     pub artifacts: Vec<String>,
 }
 
-/// 已归档的路径相对于任务的 artifacts 目录。
+/// 已核实的交付引用，指向文件当前内容。
 #[derive(Debug, Clone, Serialize)]
 pub struct ReportReceipt {
     pub artifacts: Vec<String>,
@@ -378,14 +368,17 @@ pub struct ReportReceipt {
 /// `team_info` 的返回:供上下文压缩后重新读取(方案 4.2)。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TeamInfo {
-    pub outbox: String,
+    pub cycle: u32,
+    pub cwd: String,
+    pub public: String,
+    pub shared: String,
     pub overview: String,
     pub team: TeamId,
     pub rules: String,
     pub task: TaskId,
     pub task_dir: String,
-    pub assignment: AssignmentId,
-    pub brief: String,
+    pub assignment: Option<AssignmentId>,
+    pub brief: Option<String>,
     pub done_criteria: Option<String>,
     pub allow_delegate: bool,
     pub handoff: Option<Handoff>,
@@ -427,6 +420,10 @@ pub struct ToolAccepted {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TaskInfo {
+    pub cycle: u32,
+    pub cycle_started_at: String,
+    pub workspace_mode: String,
+    pub archive: ArchiveStatus,
     pub memory: Option<crate::config::MemorySelection>,
     pub max_turns: u32,
     pub max_cards: u32,
@@ -453,8 +450,7 @@ pub struct TaskInfo {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AssignmentInfo {
-    /// 以本次分派为入口完成的最近一次用户提交。
-    pub commit_sha: Option<String>,
+    pub cycle: u32,
     pub dispatch_method: String,
     pub id: AssignmentId,
     pub task: TaskId,
@@ -471,15 +467,12 @@ pub struct AssignmentInfo {
     pub state: AssignmentState,
     pub wait_reason: Option<String>,
     pub brief: String,
-    pub workdir: Option<String>,
-    pub mode: Option<WriteMode>,
     pub branch: Option<String>,
     pub turns: u32,
     /// 轮次已结束，没有报告终态或待办。
     pub unreported: bool,
     /// 最后一次 report。
     pub report: Option<ReportParams>,
-    pub merged: bool,
     /// 当前活动:最近一次工具调用的标题(R-API-6)。
     pub activity: Option<String>,
     pub started_at: Option<String>,
@@ -503,6 +496,9 @@ pub struct ToolRequestInfo {
 /// `status` / `tasks/get` 的返回:任务树(分派、工具请求、待处理项、驱动方)。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TaskTree {
+    pub completion_history: Vec<Completion>,
+    pub requirements: Vec<Requirement>,
+    pub reopen_preview: Option<ReopenPreview>,
     #[serde(default)]
     pub eligible_members: Vec<String>,
     #[serde(default)]
@@ -553,6 +549,7 @@ pub struct BoardCard {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PublishedCard {
+    pub cycle: u32,
     /// 仅终态后发布的记忆整理卡具有独立会话和状态。
     pub curation_state: Option<String>,
     pub curation_session: Option<SessionId>,
@@ -584,7 +581,7 @@ pub struct BoardPlan {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WorktreeSelection {
-    pub assignment: AssignmentId,
+    pub task: TaskId,
     #[serde(default)]
     pub paths: Vec<String>,
 }
@@ -592,7 +589,8 @@ pub struct WorktreeSelection {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CommitWorktree {
-    pub assignment: AssignmentId,
+    pub task: TaskId,
+    pub expected_cycle: u32,
     pub paths: Vec<String>,
     pub message: String,
     pub preview: String,
@@ -600,9 +598,12 @@ pub struct CommitWorktree {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct CommitBatch {
+pub struct PublishOutcome {
     pub task: TaskId,
-    pub items: Vec<CommitWorktree>,
+    pub expected_cycle: u32,
+    pub source: String,
+    pub target: String,
+    pub preview: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -658,4 +659,100 @@ pub struct CardPhase {
     pub card: String,
     pub state: String,
     pub at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ArchiveStatus {
+    pub pending: bool,
+    pub error: Option<String>,
+    pub warning: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Completion {
+    pub cycle: u32,
+    pub started_at: String,
+    pub ended_at: Option<String>,
+    pub summary: Option<String>,
+    pub event_seq: Option<i64>,
+    pub deliverables: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Requirement {
+    pub cycle: u32,
+    pub text: String,
+    pub done_criteria: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Quota {
+    pub used: u32,
+    pub limit: u32,
+    pub remaining: u32,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReopenPreview {
+    pub uncertain: u32,
+    pub cards: Quota,
+    pub tools: std::collections::BTreeMap<String, Quota>,
+    pub blocked: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CycleRef {
+    pub task: TaskId,
+    pub expected_cycle: u32,
+}
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReopenTask {
+    pub task: TaskId,
+    pub expected_cycle: u32,
+    pub reason: Option<String>,
+}
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AddRequirement {
+    pub task: TaskId,
+    pub expected_cycle: u32,
+    pub text: String,
+    pub done_criteria: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PromptMember {
+    pub task: TaskId,
+    pub expected_cycle: u32,
+    pub member: MemberId,
+    pub content: Vec<crate::event::PromptBlock>,
+    pub idempotency_key: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct MemberDelivery {
+    pub session: SessionId,
+    pub delivery_id: String,
+}
+
+/// 带队人以受限范围内的相对路径检查任务材料。
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceScope {
+    Task,
+    Public,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceQuery {
+    pub scope: WorkspaceScope,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub offset: u64,
+    pub limit: Option<usize>,
 }

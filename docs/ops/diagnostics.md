@@ -13,10 +13,11 @@
 | `logs/banzi.log` | 启动、RPC、调度、进程、投递与轮次时间关系 | 单份 20 MiB × 5 份轮转，权限 `0600` |
 | `teams/<组>/logs/agents/<成员>-<会话 ID>.log` | 成员进程 stderr 原始输出 | 单份 10 MiB × 4 份轮转，权限 `0600` |
 | `state.sqlite` | 业务事件、会话历史、投递账本与恢复依据 | `banzi tasks trace` / `tasks status` / `sessions log` |
-| `teams/<组>/tasks/<任务>/records/sessions/<会话>.ndjson[.zst]` | 当前实现的任务内引擎原始协议帧 | 压缩后的原始协议日志默认保留 90 天，由 `[records].raw_retention_days` 控制 |
-| `teams/<组>/tasks/<任务>/records/tools/` | 当前实现的登记命令和工作树初始化日志 | 按请求 ID 或分派 ID 定位 |
+| `teams/<组>/logs/sessions/<任务>/<会话>.ndjson[.zst]` | 任务内引擎原始协议帧 | 压缩后的原始日志默认保留 90 天，由 `[records].raw_retention_days` 控制 |
+| `teams/<组>/tasks/<任务>/.banzi/tools/` | 登记命令的已检查日志 | 按请求 ID 查找 `r_*.log` |
+| `teams/<组>/tasks/<任务>/.banzi/conversations/` | 按成员保存的统一事件 | 按 `(session_id,seq)` 核对，随任务保留 |
 
-> **目标布局与当前诊断日志的区别**　[独立任务工作区](../architecture/workspace-and-records.md)计划按成员将 banzi 统一会话事件追加至 `tasks/<任务>/.banzi/conversations/<成员>.ndjson`，按会话标识区分上下文。任务档案随任务保留，原始协议日志的 90 天策略不适用于它。额外诊断材料的保存范围仍待确定。
+当 `tasks status` 显示 `archive.error` 时，先保留现场，核对任务根、Git 公共目录、`HEAD` 与 `.banzi/`。使用 `banzi tasks check-archive t_1` 显式检查并补齐可验证的完整事件前缀和缺失快照。若末行残缺、文件被手改或 SQLite 历史不全，需先从可靠副本核对恢复，系统不会覆盖未知内容。已生效的重开或完成无需再执行。若提示发布中断，先保留当前公共文件。核对只按目标文件与确认前后两个版本的摘要决定是否补记发布，内容不符时保留待核对状态，不会重新复制成果。`archive.warning` 可提示某些流或日志因中断、超限等原因被遮盖，SQLite、stderr 和原始协议帧需要单独保护。
 
 - 启动前设置 `BANZI_LOG=debug` 可输出详细请求与握手诊断（仅启动时读取）。
 - 日志写入使用独立线程与 2048 条有界队列；队列满时丢弃新行并在恢复后记录 `log.dropped.skipped`。
@@ -29,7 +30,7 @@
 
 1. 用 `task_id` 或 `assignment_id` 定位 `delivery.state`，获取 `session_id`、`generation` 与 `delivery_id`。
 2. 在同一 `boot_id` 内通过 `request_id`、`origin` 与 `rpc_method` 跟踪接口边界；投递进入 `in_flight` 后通过 `session_id` 与 `turn_id` 关联该轮次的事件、工具与终态。
-3. **最终状态以数据库为准**：是否允许重发或已完成合并，须核对投递账本、业务事件及实际工作区。
+3. **最终状态以数据库为准**：是否允许重发或已完成发布，须核对投递账本、业务事件及实际工作区。
 
 ### 关键结构化事件
 
@@ -55,9 +56,9 @@
 |---|---|
 | `team_unavailable` | 项目组配置是否损坏、成员是否被占用或熔断 |
 | `breaker_open` / `waiting_for_user` / `interrupted` / `recovery_pending` | 熔断列表、待处理项、中断状态与重启待确认状态 |
-| `board_paused` / `merging` | 任务看板暂停范围或正在执行的分支合并 |
+| `board_paused` | 任务看板的暂停范围 |
 | `member_busy` / `turn_active` | 同任务同成员其他活动分派或尚未结束的对话轮次 |
-| `lease_busy` / `worktree_setup` | 目录租约占用或 `setup_hook` 初始化进度与日志 |
+| `lease_busy` | 成员执行占用或目录租约冲突 |
 
 - **达卡片上限**：查看 `tasks/get` 中 `task.card_count` 与 `task.max_cards`。
 - **建议派发未命中**：查看 `delegations[].reason` 与 `assignments[].dispatch_method`。

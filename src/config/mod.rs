@@ -88,7 +88,7 @@ impl Config {
     /// 读 `config.toml` 和 `teams/*.toml`。全局配置出错直接返回错误(daemon 起不来,
     /// 热加载时保留旧快照);单个项目组出错只把它标红。
     ///
-    /// `check_fs` 为 true 时校验路径存在、worktree 模式的路径是 Git 仓库等文件系统条件;
+    /// `check_fs` 为 true 时校验路径存在、外部目录与配置和受管数据不重叠等条件;
     /// 单元测试用示例配置时传 false。
     pub fn load(dirs: &Dirs, check_fs: bool) -> Result<Self> {
         Self::load_with(dirs, check_fs, |_, _| Ok(()))
@@ -169,8 +169,7 @@ impl Config {
                                 .push(format!("模板目录 {}: {error}", template_dir.display()));
                         }
 
-                        let mut errors = team.import_legacy_commands();
-                        errors.extend(validate_team(&global, &team, check_fs));
+                        let mut errors = validate_team(&global, &team, check_fs);
                         if check_fs {
                             let config_path = dirs.config.canonicalize()?;
                             for (name, root) in &team.roots {
@@ -214,8 +213,11 @@ impl Config {
         }
         let mut private_paths = Vec::new();
         if check_fs {
+            // 数据根即便尚未创建，也要排除它与外部目录之间的别名和父子授权。
+            private_paths.push(canonicalize_planned_dir(&dirs.data)?);
+            private_paths.push(dirs.config.canonicalize()?);
             for (id, entry) in teams.iter_mut().filter(|(id, _)| valid_name(id.as_str())) {
-                for path in [dirs.team_meta(id), dirs.team_repo(id)] {
+                for path in [dirs.team(id)] {
                     match canonicalize_planned_dir(&path) {
                         Ok(resolved) => private_paths.push(resolved),
                         Err(e) => {
@@ -246,7 +248,7 @@ impl Config {
                             .any(|private| path.starts_with(private) || private.starts_with(&path))
                         {
                             return Err(Error::Config(format!(
-                                "外部目录 {name} 与受管仓库或资料工作树重叠"
+                                "外部目录 {name} 与配置目录或受管数据重叠"
                             )));
                         }
                     }

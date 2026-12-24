@@ -153,20 +153,47 @@ pub fn validate_team(global: &GlobalConfig, team: &TeamConfig, check_fs: bool) -
     if team.repo.url.trim().is_empty() || team.repo.branch == team.repo.meta_branch {
         errors.push("需要受管仓库地址及两个不同的分支".into());
     }
-    if team
-        .repo
-        .setup_hook
-        .as_deref()
-        .is_some_and(|hook| hook.trim().is_empty())
-    {
-        errors.push("repo.setup_hook 不能为空".into());
+    if team.repo.setup_hook.is_some() {
+        errors.push("repo.setup_hook 已停用，请改为 repo.commands 和显式工具并核对 workdir".into());
     }
     if team.roots.contains_key(super::MANAGED_REPO) {
         errors.push("外部目录不能使用受管仓库保留名称 @repo".into());
     }
 
+    for (name, root) in &team.roots {
+        if !root.commands.is_empty() {
+            errors.push(format!(
+                "roots.{name}.commands 已停用，请迁移到 repo.commands，并为原工具明确选择 workdir"
+            ));
+        }
+    }
     let mut tool_names = BTreeSet::new();
     for tool in &team.tools {
+        if team
+            .repo
+            .commands
+            .get(&tool.command)
+            .is_none_or(|line| line.trim().is_empty())
+        {
+            errors.push(format!(
+                "工具 {} 引用的命令未登记在 repo.commands 中",
+                tool.name
+            ));
+        }
+        if !matches!(tool.workdir.as_str(), "home" | "shared")
+            && !tool.workdir.strip_prefix("root:").is_some_and(|name| {
+                valid_name(name)
+                    && team
+                        .roots
+                        .get(name)
+                        .is_some_and(|root| root.max_access == Access::Write)
+            })
+        {
+            errors.push(format!(
+                "工具 {} 的 workdir 必须为 home、shared 或已登记的可写 root:<名>",
+                tool.name
+            ));
+        }
         if !tool_names.insert(tool.name.as_str()) {
             errors.push(format!("工具 {} 重复定义", tool.name));
         }
@@ -185,6 +212,8 @@ pub fn validate_team(global: &GlobalConfig, team: &TeamConfig, check_fs: bool) -
             errors.push(format!("工具 {} 的 JSON Schema 无效:{error}", tool.name));
         }
         if [
+            "workspace_list",
+            "workspace_read",
             "report_task",
             "request_delegate",
             "team_info",
@@ -207,7 +236,6 @@ pub fn validate_team(global: &GlobalConfig, team: &TeamConfig, check_fs: bool) -
             "ask_me",
             "cancel",
             "request_access",
-            "diff",
             "propose_merge",
             "fail_task",
         ]
@@ -270,7 +298,7 @@ pub fn validate_team(global: &GlobalConfig, team: &TeamConfig, check_fs: bool) -
             }
             continue;
         }
-        for (name, permission) in access {
+        for (name, permission) in access.clone() {
             match team.roots.get(&name) {
                 None => errors.push(format!("{who} 的 add_dirs 引用了未登记的路径 {name}")),
                 Some(root) if permission == Access::Write && root.max_access != Access::Write => {
@@ -284,9 +312,16 @@ pub fn validate_team(global: &GlobalConfig, team: &TeamConfig, check_fs: bool) -
         for name in &member.tools {
             match team.tool(name) {
                 None => errors.push(format!("{who} 引用了未定义的工具 {name}")),
-                Some(tool) if !team.repo.commands.contains_key(&tool.command) => errors.push(
-                    format!("{who} 的工具 {name} 引用的命令未登记在 repo.commands 中"),
-                ),
+                Some(tool)
+                    if tool
+                        .workdir
+                        .strip_prefix("root:")
+                        .is_some_and(|root| access.get(root) != Some(&Access::Write)) =>
+                {
+                    errors.push(format!(
+                        "{who} 的工具 {name} 需要 workdir 对应的 add_dirs 写权限"
+                    ))
+                }
                 Some(_) => {}
             }
         }
@@ -350,10 +385,10 @@ mod tests {
             r#"
             name = "t"
             repo.url = "./fixture"
+            repo.commands = {{ check = "true" }}
             [roots.src]
             path = "/tmp"
             max_access = "write"
-            commands = {{ check = "true" }}
             [roots.spec]
             path = "/tmp"
             max_access = "read"
@@ -368,13 +403,13 @@ mod tests {
     }
 
     #[test]
-    fn setup_hook_requires_nonempty_command() {
+    fn setup_hook_requires_explicit_migration() {
         let mut config = team("");
         config.repo.setup_hook = Some(" ".into());
         assert!(
             validate_team(&global(), &config, false)
                 .iter()
-                .any(|e| e.contains("setup_hook 不能为空"))
+                .any(|e| e.contains("setup_hook 已停用"))
         );
     }
 

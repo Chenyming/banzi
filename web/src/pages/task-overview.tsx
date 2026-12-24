@@ -24,21 +24,20 @@ export function CardTitle({ row, select }: { row: Row; select: (id: string) => v
   </>
 }
 
-export function AgentOverview({ tree, team, open }: { tree: TaskTree; team?: Team; open: (id: string) => void }) {
+export function AgentOverview({ tree, team, open, start }: { tree: TaskTree; team?: Team; open: (id: string) => void; start?: (member: string) => void }) {
   const [all, expand] = useState(false)
   const [filter, setFilter] = useState('')
   const views = useData((s) => s.sessions)
   const names = new Set([
     'superagent',
-    ...tree.sessions.map((s) => s.member),
-    ...tree.assignments.map((a) => a.member),
+    ...tree.eligible_members,
     ...(team?.members.filter((m) => !m.role).map((m) => m.id) ?? []),
   ])
   const agents = [...names].map((name) => {
-    const base = tree.sessions.find((s) => s.member === name)
+    const base = tree.sessions.findLast((s) => s.member === name && s.cycle === tree.task.cycle)
     const session = base && (views[base.id]?.info ?? base)
     const active = tree.assignments.find(
-      (a) => a.member === name && ['waiting', 'running', 'blocked'].includes(a.state),
+      (a) => a.member === name && a.cycle === tree.task.cycle && ['waiting', 'running', 'blocked'].includes(a.state),
     )
     const approval = session && tree.approvals.some((a) => !a.resolution && a.session === session.id)
     const state = approval
@@ -56,7 +55,7 @@ export function AgentOverview({ tree, team, open }: { tree: TaskTree; team?: Tea
       session?.activity ||
       active?.brief ||
       team?.members.find((m) => m.id === name)?.description ||
-      (name === 'superagent' ? '带队人' : '首次派发后可对话')
+      (name === 'superagent' ? '带队人' : '可发起对话或分派任务')
     return { name, session, state, description }
   })
   const rank = (s: string) => (s === 'approval' ? 0 : s === 'running' ? 1 : 2)
@@ -86,9 +85,9 @@ export function AgentOverview({ tree, team, open }: { tree: TaskTree; team?: Tea
           <button
             key={a.name}
             className="card"
-            disabled={!a.session}
-            title={a.session ? a.description : '首次派发任务后可对话'}
-            onClick={() => a.session && open(a.session.id)}
+            disabled={!a.session && !start}
+            title={a.session ? a.description : '本次工作尚未开始对话'}
+            onClick={() => a.session ? open(a.session.id) : start?.(a.name)}
           >
             <span className="row spread">
               <strong className="ellipsis">{a.name}</strong>

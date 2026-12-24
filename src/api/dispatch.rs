@@ -146,7 +146,11 @@ pub async fn dispatch(
                 | m::MEMORY_CONFIGURE
                 | m::MEMORY_MOUNTS
                 | m::MEMORY_REVIEW
-                | m::TASKS_COMMIT_ALL
+                | m::TASKS_REOPEN
+                | m::TASKS_ADD_REQUIREMENT
+                | m::TASKS_PROMPT_MEMBER
+                | m::TASKS_CHECK_ARCHIVE
+                | m::TASKS_PUBLISH
                 | m::TEAMS_COMMIT_META
                 | m::TASKS_SETTINGS
                 | m::TASKS_COMMIT_WORKTREE
@@ -210,8 +214,11 @@ pub async fn dispatch(
         }
         m::TASKS_GET | m::TASKS_STATUS => json(orch.status(me(), parse(params)?).await?),
         m::TASKS_CANCEL => {
-            let params: TaskRef = parse(params)?;
-            json(orch.cancel_task(me(), params.task).await?)
+            let params: CycleRef = parse(params)?;
+            json(
+                orch.cancel_task(me(), params.task, params.expected_cycle)
+                    .await?,
+            )
         }
         m::TASKS_TAKE_OVER => {
             let params: TaskRef = parse(params)?;
@@ -231,25 +238,19 @@ pub async fn dispatch(
             )
         }
         m::TASKS_EXPORT | m::TASKS_ARCHIVE => {
-            let params: TaskRef = parse(params)?;
-            let tree = orch.status(me(), params).await?;
-            if !tree.task.state.is_terminal() {
-                return Err(Error::InvalidState("只能归档已结束任务".into()));
-            }
-            let path = orch.dirs.task(&tree.task.team, &tree.task.id);
-            let export = method == m::TASKS_EXPORT;
-            json(
-                tokio::task::spawn_blocking(move || -> Result<_> {
-                    if export {
-                        super::files::scan_export(&path)?;
-                    }
-                    crate::workspace::cleanup::archive_task(&path, false)?;
-                    Ok(serde_json::json!({"path":path.with_extension("tar.gz")}))
-                })
-                .await
-                .map_err(anyhow::Error::from)??,
+            orch.archive_task(
+                me(),
+                parse::<TaskRef>(params)?.task,
+                method == m::TASKS_EXPORT,
             )
+            .await
         }
+        m::TASKS_REOPEN => json(orch.reopen_task(me(), parse(params)?).await?),
+        m::TASKS_PROMPT_MEMBER => json(orch.prompt_member(me(), parse(params)?).await?),
+        m::TASKS_ADD_REQUIREMENT => json(orch.add_requirement(me(), parse(params)?)?),
+        m::TASKS_CHECK_ARCHIVE => json(orch.check_archive(me(), parse::<TaskRef>(params)?.task)?),
+        m::TASKS_PUBLISH_PREVIEW => orch.publish_outcome(me(), parse(params)?, false).await,
+        m::TASKS_PUBLISH => orch.publish_outcome(me(), parse(params)?, true).await,
 
         // ---- 编排(与 MCP 工具同名同参)----
         m::TASKS_UPDATE_CARD_BRIEF => json(orch.update_card_brief(me(), parse(params)?).await?),
@@ -271,18 +272,14 @@ pub async fn dispatch(
         m::TASKS_CANCEL_ASSIGNMENT => json(orch.cancel_assignment(me(), parse(params)?).await?),
         m::TASKS_GET_RESULT => json(orch.lookup_result(me(), parse(params)?).await?),
         m::TASKS_READ_TRANSCRIPT => json(orch.read_transcript(me(), parse(params)?).await?),
-        m::TASKS_PREVIEW_ALL => orch.preview_all(me(), parse(params)?).await,
-        m::TASKS_COMMIT_ALL => orch.commit_all(me(), parse(params)?).await,
         m::TEAMS_META_CHANGES => orch.meta_changes(me(), parse(params)?).await,
         m::TEAMS_COMMIT_META => orch.commit_meta(me(), parse(params)?).await,
+        m::TASKS_WORKTREE_STATUS => {
+            orch.worktree_status(me(), parse::<TaskRef>(params)?.task)
+                .await
+        }
         m::TASKS_WORKTREE_CHANGES => orch.worktree_changes(me(), parse(params)?).await,
         m::TASKS_COMMIT_WORKTREE => orch.commit_worktree(me(), parse(params)?).await,
-        m::TASKS_DIFF => json(orch.diff(me(), parse(params)?).await?),
-        m::TASKS_CLEANUP_WORKTREES => json(
-            orch.cleanup_worktrees(me(), parse::<TaskRef>(params)?.task)
-                .await?,
-        ),
-        m::TASKS_MERGE => json(orch.merge(me(), parse(params)?).await?),
         m::TASKS_FINISH => json(orch.finish(me(), parse(params)?).await?),
         m::TASKS_FAIL => json(orch.fail(me(), parse(params)?).await?),
 
@@ -820,7 +817,7 @@ fn team_summaries(services: &Services) -> Vec<TeamSummary> {
                     .collect(),
                 repo: Some(RepoSummary {
                     path: {
-                        let repo = services.orchestrator.dirs.team_repo(name);
+                        let repo = services.orchestrator.dirs.public(name);
                         repo.canonicalize().unwrap_or(repo)
                     },
                     config: team.repo.clone(),

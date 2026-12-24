@@ -227,7 +227,8 @@ impl Bridge {
             "session/new" => {
                 let session = if let Some(member) = self.args.member.clone() {
                     if let Some(task) = self.args.task.clone() {
-                        let assigned=self.call(m::TASKS_ASSIGN,json!({"task":task,"member":member,"brief":"等待我在会话中补充分派说明。"})).await?;
+                        let tree = self.call(m::TASKS_GET, json!({"task":task})).await?;
+                        let assigned=self.call(m::TASKS_ASSIGN,json!({"task":task,"expected_cycle":tree["task"]["cycle"],"member":member,"brief":"等待我在会话中补充分派说明。"})).await?;
                         let aid = assigned["assignment"]
                             .as_str()
                             .ok_or_else(|| Error::InvalidState("未返回分派 ID".into()))?;

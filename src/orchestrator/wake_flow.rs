@@ -96,12 +96,28 @@ impl Orchestrator {
         Ok(())
     }
     pub(super) async fn wake_driver(&self, task: &TaskInfo, wake: wake::Wake) -> Result<()> {
-        let task = self.task_info(&task.id)?;
-        if task.state.is_terminal() {
+        let cycle = task.cycle;
+        let mut task = self.task_info(&task.id)?;
+        if task.cycle != cycle || task.state.is_terminal() {
             return Ok(());
         }
         if task.recovery_pending {
             return Ok(());
+        }
+        if task.driver.auto_wake()
+            && task.superagent_session.is_none()
+            && task.state == TS::Running
+            && self.board_plan(&task.id)?.hold.is_none()
+        {
+            // 重开后首个需要通知带队人的本轮事件。重新读状态以协调并发首发。
+            let _launch = self.launching.lock().await;
+            task = self.task_info(&task.id)?;
+            if task.cycle != cycle || task.state != TS::Running || task.recovery_pending {
+                return Ok(());
+            }
+            if task.driver.auto_wake() && task.superagent_session.is_none() {
+                task.superagent_session = Some(self.start_lead(&task, false).await?);
+            }
         }
         if task.driver.auto_wake()
             && self.board_plan(&task.id)?.hold.is_none()
@@ -198,6 +214,9 @@ impl Orchestrator {
             return Ok(());
         };
         let task = self.task_info(&task_id)?;
+        if info.cycle != Some(task.cycle) || task.state.is_terminal() {
+            return Ok(());
+        }
         if let Some(cost) = cost.filter(|n| n.is_finite() && *n >= 0.0) {
             self.mutate(
                 self.event(
@@ -337,7 +356,7 @@ impl Orchestrator {
             let conn = self.store.conn();
             let tx = conn.unchecked_transaction()?;
             let (s, state, allowed): (i64, String, bool) = tx.query_row(
-                "SELECT p.session_id,p.state,p.retry_allowed FROM session_prompts p
+                "SELECT p.session_id,p.state,p.retry_allowed AND EXISTS(SELECT 1 FROM live_task_deliveries WHERE id=p.id) FROM session_prompts p
                 JOIN sessions s ON s.id=p.session_id WHERE p.id=? AND s.task_id=?",
                 params![seq, task],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
@@ -349,7 +368,7 @@ impl Orchestrator {
                     }
                     let delivered = matches!(p.decision, DeliveryDecision::Delivered);
                     tx.execute(
-                        "UPDATE session_prompts SET state=?,reason=?,retry_allowed=(? AND answer_to IS NULL) WHERE id=?",
+                        "UPDATE session_prompts SET state=?,reason=?,retry_allowed=(? AND id IN (SELECT id FROM live_task_deliveries)) WHERE id=?",
                         params![
                             if delivered { "acknowledged" } else { "fenced" },
                             p.reason,
@@ -359,6 +378,8 @@ impl Orchestrator {
                     )?;
                     tx.execute("UPDATE delivery_history SET reviewed=1 WHERE delivery_id=? AND published=0", [seq])?;
                     self.router.commit_deliveries(tx)?;
+                    drop(conn);
+                    self.archive_changed(&p.task);
                     return Ok(p.delivery_id);
                 }
                 DeliveryDecision::Retry => {
@@ -367,10 +388,8 @@ impl Orchestrator {
                     }
                     let count=tx.execute("INSERT INTO session_prompts(session_id,prompt,assignment_id,generation,state,retry_of,reason)
                         SELECT s.id,p.prompt,p.assignment_id,s.generation,'queued',p.id,?3 FROM session_prompts p
-                        JOIN sessions s ON s.id=p.session_id JOIN tasks t ON t.id=s.task_id LEFT JOIN assignments a ON a.id=p.assignment_id
-                        WHERE p.id=?1 AND s.id=?2 AND s.closed_at IS NULL AND t.ended_at IS NULL AND
-                        (p.assignment_id IS NULL OR a.state IN ('running','waiting','blocked')) AND NOT
-                        (s.role='superagent' AND t.driver='me' AND json_extract(p.prompt,'$.source')='system')
+                        JOIN sessions s ON s.id=p.session_id JOIN live_task_deliveries l ON l.id=p.id
+                        WHERE p.id=?1 AND s.id=?2
                         AND NOT EXISTS(SELECT 1 FROM session_prompts WHERE retry_of=p.id)",params![seq,s,p.reason])?;
                     if count == 0 {
                         return Err(Error::InvalidState("目标已失效或已有重发记录".into()));

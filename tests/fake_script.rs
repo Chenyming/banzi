@@ -432,13 +432,12 @@ agent = "dev"
 name = "demo"
 repo.url = "./fixture"
 [roots.src]
-path = "."
+path = "./fixture"
 max_access = "read"
 [[members]]
 id = "dev"
 agent = "dev"
-workdir = "src"
-mode = "read"
+
 "#,
     )
     .unwrap();
@@ -456,6 +455,10 @@ mode = "read"
         config.global.engines["fake"].script.as_deref(),
         dirs.config.join("scenario.json").to_str()
     );
+    let team = "demo".into();
+    let cwd = dirs.direct_workspaces(&team).join("session-test");
+    std::fs::create_dir_all(&cwd).unwrap();
+    std::fs::create_dir_all(dirs.public(&team)).unwrap();
     let host = Host::new(dirs.clone(), ConfigHandle::fixed(dirs, config));
     let (tx, mut rx) = mpsc::unbounded_channel();
     host.set_sink(Arc::new(Sink(tx)));
@@ -469,7 +472,7 @@ mode = "read"
         },
         role: SessionRole::Direct,
         task: None,
-        cwd: dir.path().join("another-cwd"),
+        cwd,
         add_dirs: vec![],
         system_prompt: String::new(),
         extra_deny_tools: vec![],

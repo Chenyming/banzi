@@ -38,7 +38,7 @@ async fn audit_cancel_question() {
     let task = create(&h, Driver::Superagent).await;
     let q = audit_ask(&h, &task).await;
     h.s.orchestrator
-        .cancel_task(me(), task.clone())
+        .cancel_task(me(), task.clone(), 1)
         .await
         .unwrap();
     let before =
@@ -87,7 +87,7 @@ async fn audit_recover_question() {
     assert_eq!(tree(&h, &task).await.task.state, TaskState::Running);
 }
 #[tokio::test]
-async fn audit_merge_recover() {
+async fn audit_task_commits_around_recovery() {
     let h = setup(
         json!([{"steps":[{"type":"wait"}]},{"steps":[{"type":"wait"}]}]),
         "worktree",
@@ -105,20 +105,8 @@ async fn audit_merge_recover() {
         .await
         .unwrap();
     stop_requester(&h, &task).await;
-    let merge = || {
-        o.merge(
-            me(),
-            MergeParams {
-                task: Some(task.clone()),
-                members: vec![],
-            },
-        )
-    };
-    let r1 = merge().await;
-    assert!(h.repo.join("before-interrupt").exists());
-    let t = tree(&h, &task).await;
-    r1.unwrap();
-    assert!(t.assignments[0].merged);
+    assert!(dir.join("before-interrupt").is_file());
+    assert!(!h.repo.join("before-interrupt").exists());
     let rr = o.recover_task_flow(me(), task.clone(), true).await;
     let t = tree(&h, &task).await;
     let a = &t.assignments[0];
@@ -147,19 +135,12 @@ async fn audit_merge_recover() {
     })
     .await;
     commit_all(&h, &a.id).await;
-    let r2 = merge().await;
-    let t = tree(&h, &task).await;
-    r2.unwrap();
-    assert!(t.assignments[0].merged && h.repo.join("recovered-file").exists());
-    assert!(merge().await.is_err());
+    assert!(cwd.join("recovered-file").exists());
+    assert!(!h.repo.join("recovered-file").exists());
     let log = banzi::workspace::git::run_ok(&cwd, &["log", "-1", "--format=%B"])
         .await
         .unwrap();
     assert_eq!(log.trim(), "Commit test changes");
-    let log = banzi::workspace::git::run_ok(&h.repo, &["log", "-1", "--format=%B"])
-        .await
-        .unwrap();
-    assert!(log.contains(&format!("merge({task}/dev)")) && log.contains("Source-Commit: "));
     let mut next = assign(&task);
     next.continue_of = Some(a.id.clone());
     o.assign(me(), next).await.unwrap();
@@ -189,10 +170,15 @@ async fn audit_merge_recover() {
     })
     .await;
     commit_all(&h, &next.id).await;
-    assert!(!tree(&h, &task).await.assignments[1].merged);
-    merge().await.unwrap();
-    assert!(h.repo.join("continued").exists());
-    assert!(merge().await.is_err());
+    assert!(cwd.join("continued").exists());
+    assert!(!h.repo.join("continued").exists());
+    assert_eq!(
+        banzi::workspace::git::run_ok(&cwd, &["rev-list", "--count", "HEAD"])
+            .await
+            .unwrap()
+            .trim(),
+        "3"
+    );
 }
 #[tokio::test]
 async fn audit_memory_commit_error() {
@@ -286,7 +272,7 @@ async fn audit_unanswered_after_restart() {
 async fn audit_cancel_merge() {
     let (h, task, q) = pending_merge().await;
     let o = &h.s.orchestrator;
-    o.cancel_task(me(), task.clone()).await.unwrap();
+    o.cancel_task(me(), task.clone(), 1).await.unwrap();
     let before =
         h.s.router
             .attention
@@ -333,9 +319,7 @@ async fn failed_commit() -> (Harness, TaskId, std::path::PathBuf) {
     let first = o.assign(me(), assign(&task)).await.unwrap();
     let a = tree(&h, &task).await.assignments.remove(0);
     let cwd = std::path::PathBuf::from(a.cwd.as_ref().unwrap());
-    let head = banzi::workspace::git::run_ok(&cwd, &["rev-parse", "HEAD"])
-        .await
-        .unwrap();
+    let head = "";
     let session = a.session.unwrap();
     let card = tree(&h, &task).await.board.published.remove(0);
     let data = json!({"task":task,"assignment":first.assignment,"branch":a.branch,"before":head.trim(),
@@ -354,49 +338,33 @@ async fn failed_commit() -> (Harness, TaskId, std::path::PathBuf) {
     (h, task, cwd)
 }
 #[tokio::test]
-async fn audit_confirm_after_two_restarts() {
+async fn legacy_auto_commit_remains_unexecuted_after_two_restarts() {
     let (h, task, cwd) = failed_commit().await;
-    let first = restart_services(&h).await;
-    drop(first);
+    drop(restart_services(&h).await);
     let s = restart_services(&h).await;
-    let pending = s
-        .router
-        .attention
-        .open_items()
-        .unwrap()
-        .into_iter()
-        .filter(|i| i.payload["commit_intent"].is_number())
-        .collect::<Vec<_>>();
-    assert_eq!(pending.len(), 1);
+    assert_eq!(
+        s.store
+            .conn()
+            .query_row(
+                "SELECT count(*) FROM intents WHERE kind='auto_commit'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+        1
+    );
     assert!(
-        banzi::workspace::git::run_ok(&cwd, &["show", "HEAD:out.txt"])
+        banzi::workspace::git::run_ok(&cwd, &["rev-parse", "HEAD"])
             .await
             .is_err()
     );
-    let confirm = || {
-        s.orchestrator.answer_attention(
-            me(),
-            pending[0].id.clone(),
-            Answer {
-                option: Some("confirm_commit".into()),
-                text: None,
-                updated_input: None,
-            },
-        )
-    };
-    assert!(confirm().await.is_err());
-    banzi::workspace::git::run_ok(&cwd, &["add", "-A"])
-        .await
-        .unwrap();
-    banzi::workspace::git::run_ok(&cwd, &["commit", "-m", "人工核对"])
-        .await
-        .unwrap();
-    confirm().await.unwrap();
-    assert!(confirm().await.is_err());
+    assert_eq!(
+        std::fs::read_to_string(cwd.join("out.txt")).unwrap(),
+        "A1 已完成"
+    );
     let t = s.orchestrator.status(me(), TaskRef { task }).await.unwrap();
-    assert_eq!(t.assignments[0].state, AssignmentState::Done);
-    assert!(t.task.recovery_pending);
-    assert_eq!(t.board.hold, None);
+    assert_ne!(t.assignments[0].state, AssignmentState::Done);
+    assert!(t.assignments[0].report.is_none());
 }
 #[tokio::test]
 async fn wakeups_do_not_suspend_tasks() {
@@ -439,7 +407,7 @@ async fn audit_concurrent_cancel_answer() {
     let q = audit_ask(&h, &task).await;
     let (_, cancel) = tokio::join!(
         audit_answer(&h, q.clone()),
-        h.s.orchestrator.cancel_task(me(), task.clone())
+        h.s.orchestrator.cancel_task(me(), task.clone(), 1)
     );
     cancel.unwrap();
     assert_eq!(tree(&h, &task).await.task.state, TaskState::Cancelled);
@@ -496,7 +464,7 @@ async fn audit_question_and_merge() {
         me(),
         merge,
         Answer {
-            option: Some("merge".into()),
+            option: Some("reject".into()),
             text: None,
             updated_input: None,
         },
@@ -504,7 +472,7 @@ async fn audit_question_and_merge() {
     .await
     .unwrap();
     let t = tree(&h, &task).await;
-    assert!(t.assignments[0].merged);
+    assert_eq!(t.assignments[0].cycle, 1);
     assert_eq!(t.task.wait_reason.as_deref(), Some("等待回答"));
     assert!(!t.task.recovery_available);
     audit_answer(&h, q).await.unwrap();

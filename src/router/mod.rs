@@ -40,6 +40,7 @@ use tokio::sync::broadcast;
 /// 会话信息(R-API-6)。`sessions/list`、`sessions/get`、`sessions/changed` 都用它。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionInfo {
+    pub cycle: Option<u32>,
     pub id: SessionId,
     pub team: TeamId,
     pub member: MemberId,
@@ -219,7 +220,7 @@ impl Router {
         self.store
             .conn()
             .query_row(
-                "SELECT generation=?2 FROM sessions WHERE id=?1",
+                "SELECT generation=?2 AND closed_at IS NULL AND NOT user_closed AND (task_id IS NULL OR cycle=(SELECT cycle FROM tasks WHERE id=task_id)) FROM sessions WHERE id=?1",
                 params![seq_of(session.as_str()), generation],
                 |row| row.get(0),
             )
@@ -250,10 +251,9 @@ impl Router {
                     (SELECT assignment_id FROM session_binding WHERE id=s.id),
                     s.cwd,s.settings,(s.turn<>'idle'
                         OR s.role='member'),s.mode_reason,
-                    (s.role='member' AND t.ended_at IS NULL AND s.user_closed=0 AND EXISTS(
-                       SELECT 1 FROM assignments a WHERE a.session_id=s.id AND a.branch IS NOT NULL AND a.started_at IS NOT NULL)),
-                    (s.role='member' AND t.ended_at IS NOT NULL),
-                    EXISTS(SELECT 1 FROM assignments a JOIN current_interruptions i ON i.assignment_id=a.id WHERE a.session_id=s.id)
+                    (s.role='member' AND s.cycle=t.cycle AND t.ended_at IS NULL AND s.user_closed=0 AND s.generation>0),
+                    (s.role IN ('member','superagent') AND (t.ended_at IS NOT NULL OR s.cycle<>t.cycle)),
+                    EXISTS(SELECT 1 FROM assignments a JOIN current_interruptions i ON i.assignment_id=a.id WHERE a.session_id=s.id),s.cycle
              FROM sessions s LEFT JOIN tasks t ON t.id=s.task_id
              WHERE (?1 IS NULL OR s.team=?1) AND (?2 IS NULL OR s.task_id=?2)
                AND s.id BETWEEN ?3 AND ?4 ORDER BY s.id DESC LIMIT ?5",
@@ -275,6 +275,7 @@ impl Router {
                 .map(|(caps, modes)| (Some(caps), modes))
                 .unwrap_or_default();
             sessions.push(SessionInfo {
+                cycle: row.get(22)?,
                 capabilities,
                 permission_modes,
                 id,
@@ -464,6 +465,18 @@ impl Router {
     }
     /// 手动任务的 superagent 会丢弃系统提示并返回成功，避免接管与自动入队之间的竞态。
     pub async fn prompt(&self, session: &SessionId, prompt: Prompt) -> Result<()> {
+        self.prompt_recorded(session, prompt, |_, _| Ok(()))
+            .await
+            .map(|_| ())
+    }
+
+    /// 投递 ID 与调用方的幂等记录一起提交，发送失败或响应丢失时也不会产生第二次投递。
+    pub(crate) async fn prompt_recorded(
+        &self,
+        session: &SessionId,
+        prompt: Prompt,
+        record: impl FnOnce(&rusqlite::Connection, i64) -> Result<()>,
+    ) -> Result<i64> {
         tracing::info!(event="prompt.received",session_id=%session,source=?prompt.source);
         let op = self.operation(session);
         let _guard = op.lock().await;
@@ -473,22 +486,34 @@ impl Router {
         if !self.host.is_running(session) {
             return Err(Error::NotFound(format!("会话 {session} 的实例未运行")));
         }
-        {
+        let delivery = {
             let conn = self.store.conn();
             let tx = conn.unchecked_transaction()?;
-            tx.execute(
+            let inserted=tx.execute(
             "INSERT INTO session_prompts(session_id,prompt,generation,assignment_id)
              SELECT s.id,?2,s.generation,(SELECT max(id) FROM assignments WHERE session_id=s.id AND state IN ('running','waiting','blocked')) FROM sessions s LEFT JOIN tasks t ON t.id=s.task_id
-             WHERE s.id=?1 AND s.closed_at IS NULL AND NOT (s.role='superagent' AND t.driver='me' AND ?3)",
+             WHERE s.id=?1 AND s.closed_at IS NULL AND NOT s.user_closed
+             AND (s.task_id IS NULL OR s.cycle=t.cycle AND (s.role='direct' OR t.ended_at IS NULL))
+             AND NOT (s.role='superagent' AND t.driver='me' AND ?3)",
             params![
                 seq_of(session.as_str()),
                 serde_json::to_string(&prompt)?,
                 prompt.source == Source::System
             ],
         )?;
+            if inserted == 0 {
+                if prompt.source == Source::System {
+                    return Ok(0);
+                }
+                return Err(Error::InvalidState("会话已结束，请核对当前任务".into()));
+            }
+            let delivery = tx.last_insert_rowid();
+            record(&tx, delivery)?;
             self.commit_deliveries(tx)?;
-        }
-        self.deliver_next(session).await
+            delivery
+        };
+        self.deliver_next(session).await?;
+        Ok(delivery)
     }
     pub(crate) async fn dispatch_queued(&self, session: &SessionId) -> Result<()> {
         let operation = self.operation(session);
@@ -815,6 +840,10 @@ impl Router {
         tx.execute("UPDATE sessions SET closed_at=coalesce(closed_at,?1),mcp_token_hash=NULL,turn='idle',turn_source=NULL,merge_boundary=1,activity=NULL WHERE id=?2",params![chrono::Utc::now().to_rfc3339(),seq_of(session.as_str())])?;
         tx.execute(
             "UPDATE session_prompts SET state='fenced',reason='会话取消或关闭' WHERE session_id=?1 AND state IN ('pending','queued')",
+            [seq_of(session.as_str())],
+        )?;
+        tx.execute(
+            "UPDATE session_prompts SET retry_allowed=0 WHERE session_id=? AND retry_allowed",
             [seq_of(session.as_str())],
         )?;
         tx.execute("UPDATE session_prompts SET state='uncertain',reason='实例已关闭，投递结果待核查' WHERE session_id=? AND state='in_flight'", [seq_of(session.as_str())])?;

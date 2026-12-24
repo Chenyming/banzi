@@ -1,265 +1,225 @@
-//! worktree 模式:创建、diff、删除(方案 5.3;R-WS-2、3、4)。
-
-use super::git;
+//! 同一任务的成员共享一个没有初始提交的独立工作树。
+use super::{access, git};
 use crate::error::{Error, Result};
-use std::collections::HashSet;
+use crate::ids::{TaskId, TeamId};
+use crate::paths::{Dirs, task_branch};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
-/// 一个成员实例在一个任务里的 worktree。路径和分支名由 `paths` 生成后传进来。
-#[derive(Debug, Clone)]
-pub struct Worktree {
-    /// 源码路径(主仓库)。
-    pub repo: PathBuf,
-    /// `<数据目录>/teams/<项目组>/tasks/<任务>/worktrees/<成员>-<实例>`
-    pub path: PathBuf,
-    /// `banzi/<项目组>/<任务>/<成员>-<实例>`
-    pub branch: String,
-    /// 任务创建时记录的基准分支。
-    pub base: String,
-}
-
-/// `git -C <repo> worktree add <path> -b <branch> <base>`;已存在(续接)时直接复用。
-/// 仓库用 submodule 时 `git submodule update --init`。放在数据目录,不出现在主仓库的
-/// `git status` 中。同时在 worktree 里写入 `AGENTS.md`(长期规则双保险,方案 6.1),
-/// 并用 `.git/info/exclude` 排除它,避免被自动提交。
-pub async fn ensure(_worktree: &Worktree, _agents_md: Option<&str>) -> Result<()> {
-    ensure_at(
-        &_worktree.repo,
-        &_worktree.path,
-        Some(&_worktree.branch),
-        &_worktree.base,
-        _agents_md,
-    )
-    .await
-}
-
-pub async fn ensure_detached(
-    repo: &Path,
-    path: &Path,
-    base: &str,
-    agents_md: Option<&str>,
-) -> Result<()> {
-    ensure_at(repo, path, None, base, agents_md).await
-}
-
-async fn ensure_at(
-    repo: &Path,
-    path: &Path,
-    branch: Option<&str>,
-    base: &str,
-    agents_md: Option<&str>,
-) -> Result<()> {
-    if let Some(branch) = branch {
-        git::run_ok(repo, &["check-ref-format", "--branch", branch]).await?;
+/// 只在创建任务时调用，恢复和重开只验证，不创建或覆盖原现场。
+pub async fn create_task(dirs: &Dirs, team: &TeamId, task: &TaskId) -> Result<PathBuf> {
+    let repo = access::owned_dir(dirs, &dirs.team_repo(team), false)?;
+    let parent = access::owned_dir(dirs, &dirs.team(team).join("tasks"), true)?;
+    let path = parent.join(task.as_str());
+    if path.try_exists()? {
+        return Err(Error::InvalidState(format!(
+            "任务目录已存在，请核对 {}",
+            path.display()
+        )));
     }
-    let base = git::run_ok(
-        repo,
+    git::run_ok(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "--orphan",
+            "-b",
+            &task_branch(task),
+            &path.to_string_lossy(),
+        ],
+    )
+    .await?;
+    for sub in ["homes", "shared", ".banzi/conversations", ".banzi/tools"] {
+        access::owned_dir(dirs, &path.join(sub), true)?;
+    }
+    verify_task(dirs, team, task).await
+}
+
+pub async fn verify_task(dirs: &Dirs, team: &TeamId, task: &TaskId) -> Result<PathBuf> {
+    let path = access::owned_dir(dirs, &dirs.task(team, task), false)?;
+    let common = access::owned_dir(dirs, &dirs.team_repo(team).join(".git"), false)?;
+    if !path
+        .join(".git")
+        .symlink_metadata()
+        .is_ok_and(|m| m.is_file())
+    {
+        return Err(Error::InvalidState(
+            "缺少原任务工作树，请先恢复并核对，旧版工作树需要单独迁移".into(),
+        ));
+    }
+    let info = git::run_ok(
+        &path,
         &[
             "rev-parse",
-            "--verify",
-            "--end-of-options",
-            &format!("{}^{{commit}}", base),
+            "--path-format=absolute",
+            "--show-toplevel",
+            "--git-common-dir",
+            "--absolute-git-dir",
         ],
     )
     .await?;
-    if path.exists() {
-        verify_checkout(repo, path, branch).await?;
-    } else {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let path = path.to_string_lossy();
-        match branch {
-            Some(branch) => {
-                git::run_ok(repo, &["worktree", "add", &path, "-b", branch, base.trim()]).await?
-            }
-            None => git::run_ok(repo, &["worktree", "add", "--detach", &path, base.trim()]).await?,
-        };
-    }
-    if path.join(".gitmodules").exists() {
-        git::run_ok(path, &["submodule", "update", "--init", "--recursive"]).await?;
-    }
-    if let Some(text) = agents_md {
-        super::managed::fallback_rules(path, text)?;
-    }
-    Ok(())
-}
-
-/// 续接时保留当前提交、子模块和本地文件，只刷新受管的规则副本。
-pub async fn reopen_detached(repo: &Path, path: &Path, rules: &str) -> Result<()> {
-    verify_checkout(repo, path, None).await?;
-    super::managed::fallback_rules(path, rules)
-}
-
-async fn verify_checkout(repo: &Path, path: &Path, branch: Option<&str>) -> Result<()> {
-    let top = git::run_ok(path, &["rev-parse", "--show-toplevel"]).await?;
-    if std::fs::canonicalize(top.trim())? != std::fs::canonicalize(path)?
-        || git::current_branch(path).await? != branch.unwrap_or("HEAD")
+    let mut lines = info.lines().map(Path::new);
+    let top = lines.next();
+    let git_dir = lines.next();
+    let metadata = lines.next();
+    if top != Some(path.as_path())
+        || git_dir != Some(common.as_path())
+        || !metadata.is_some_and(|dir| {
+            dir.starts_with(common.join("worktrees"))
+                && std::fs::read_to_string(dir.join("gitdir")).is_ok_and(|s| {
+                    dir.join(s.trim()).canonicalize().ok().as_ref() == Some(&path.join(".git"))
+                })
+        })
+        || git::run_ok(&path, &["symbolic-ref", "HEAD"]).await?.trim()
+            != format!("refs/heads/{}", task_branch(task))
     {
-        return Err(Error::InvalidState("已有 worktree 与请求不一致".into()));
+        return Err(Error::InvalidState(
+            "任务工作树归属或 HEAD 分支与登记不符，请核对原工作树".into(),
+        ));
     }
+    Ok(path)
+}
+
+/// 临时索引只纳入用户选择的文件。预览对象放在临时目录，避免把未确认的版本留在公共对象库。
+pub struct Captured {
+    pub tree: String,
+    pub diff: String,
+    pub truncated: bool,
+    index_entries: Vec<u8>,
+    _objects: tempfile::TempDir,
+    env: Vec<(String, String)>,
+}
+
+impl Captured {
+    pub async fn install(&self, cwd: &Path, head: &str, index: &mut PendingIndex) -> Result<()> {
+        git::import_tree(cwd, &self.env, &self.tree, head).await?;
+        index.prepare(cwd, &self.index_entries).await
+    }
+}
+
+pub async fn capture(cwd: &Path, scratch: &Path, head: &str, paths: &[String]) -> Result<Captured> {
+    use crate::records::redact;
+    use std::fmt::Write;
+    let index = super::index::IndexFile::create(scratch)?;
+    let mut env = index.env();
+    let objects = tempfile::tempdir_in(scratch)?;
     let common = git::run_ok(
-        path,
+        cwd,
         &["rev-parse", "--path-format=absolute", "--git-common-dir"],
     )
     .await?;
-    let expected = git::run_ok(
-        repo,
-        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-    )
-    .await?;
-    if std::fs::canonicalize(common.trim())? != std::fs::canonicalize(expected.trim())? {
-        return Err(Error::InvalidState("worktree 属于另一仓库".into()));
-    }
-    Ok(())
-}
-
-/// 分支相对基准分支的 diff(`git diff <base>...<branch>`)。展示已提交的改动。
-pub async fn diff(_worktree: &Worktree) -> Result<String> {
-    git::run_ok(
-        &_worktree.repo,
-        &[
-            "diff",
-            "--no-ext-diff",
-            &format!("{}...{}", _worktree.base, _worktree.branch),
-            "--",
-        ],
-    )
-    .await
-}
-
-/// 合并或放弃后:`git worktree remove` + `prune`;分支保留,由我用 CLI 清理。
-pub async fn remove(_worktree: &Worktree) -> Result<()> {
-    if _worktree.path.exists() {
-        git::run_ok(
-            &_worktree.repo,
-            &["worktree", "remove", &_worktree.path.to_string_lossy()],
-        )
-        .await?;
-    }
-    reconcile(&_worktree.repo).await
-}
-
-/// 重启恢复:`git worktree prune`,并按数据库记录核对目录(方案第 9 节恢复步骤 3)。
-pub async fn reconcile(_repo: &Path) -> Result<()> {
-    git::run_ok(_repo, &["worktree", "prune"]).await?;
-    Ok(())
-}
-
-/// 基于 HEAD 在独立索引中记录所选工作区内容。原索引始终保持原样。
-pub async fn capture_tree(
-    cwd: &Path,
-    scratch: &Path,
-    head: &str,
-    paths: &[String],
-) -> Result<String> {
-    let (index, _) = super::direct::IndexFile::create(scratch)?;
-    let env = index.env();
-    git::run_env(cwd, &["read-tree", head], &env).await?;
-    let mut args = vec!["--literal-pathspecs", "add", "-A", "--"];
-    if paths.is_empty() {
-        args.push(".");
+    env.push((
+        "GIT_OBJECT_DIRECTORY".into(),
+        objects.path().to_string_lossy().into_owned(),
+    ));
+    env.push((
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES".into(),
+        serde_json::to_string(&format!("{}/objects", common.trim()))?,
+    ));
+    let baseline = if head.is_empty() {
+        git::with_input(cwd, &["mktree"], &env, &[])
+            .await?
+            .trim()
+            .to_string()
     } else {
-        args.extend(paths.iter().map(String::as_str));
+        head.to_string()
+    };
+    git::run_env(cwd, &["read-tree", &baseline], &env).await?;
+    let mut remove = String::new();
+    let mut add = String::new();
+    for name in paths {
+        super::shared::relative_path(Path::new(name))?;
+        let path = cwd.join(name);
+        if !access::safe_path(&path) || redact::sensitive(name) {
+            return Err(Error::Denied("所选路径不安全或包含疑似凭据".into()));
+        }
+        // 禁止父目录被符号链接替换。已删除的文件可以没有父目录。
+        let mut parent = path.parent();
+        while let Some(dir) = parent.filter(|d| *d != cwd) {
+            if dir.symlink_metadata().is_ok_and(|m| !m.is_dir()) {
+                return Err(Error::Denied(format!("不能通过链接提交文件：{name}")));
+            }
+            parent = dir.parent();
+        }
+        match path.symlink_metadata() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let _ = write!(remove, "0 {}\t{name}\0", "0".repeat(baseline.len()));
+            }
+            Ok(m) if m.is_file() => {
+                use std::io::Read;
+                let mut file = std::fs::OpenOptions::new()
+                    .read(true)
+                    .custom_flags(libc::O_NOFOLLOW)
+                    .open(&path)?;
+                let metadata = file.metadata()?;
+                if !metadata.is_file() || metadata.nlink() != 1 {
+                    return Err(Error::Denied(format!("仅支持独立普通文件：{name}")));
+                }
+                let mut bytes = Vec::new();
+                file.read_to_end(&mut bytes)?;
+                if redact::sensitive(&String::from_utf8_lossy(&bytes)) {
+                    return Err(Error::Denied(format!(
+                        "所选文件可能包含凭据，请核对 {name}"
+                    )));
+                }
+                // 写入刚刚检查过的字节，不让 git add 再从可能已被改写的路径取内容。
+                let oid =
+                    git::with_input(cwd, &["hash-object", "-w", "--stdin"], &env, &bytes).await?;
+                let mode = if metadata.mode() & 0o111 != 0 {
+                    "100755"
+                } else {
+                    "100644"
+                };
+                let _ = write!(add, "{mode} {}\t{name}\0", oid.trim());
+            }
+            Ok(_) => {
+                return Err(Error::Denied(format!(
+                    "不能提交链接、嵌套仓库或设备文件：{name}"
+                )));
+            }
+            Err(error) => return Err(error.into()),
+        }
     }
-    git::run_env(cwd, &args, &env).await?;
-    Ok(git::run_env(cwd, &["write-tree"], &env)
+    remove.push_str(&add);
+    git::update_index(cwd, &env, remove.as_bytes()).await?;
+    let tree = git::run_env(cwd, &["write-tree"], &env)
         .await?
         .trim()
-        .to_owned())
-}
-
-/// 从同一份独立索引筛选成员工作树的提交内容，保留未选路径在 HEAD 中的版本。
-pub(crate) async fn capture_text_tree(
-    cwd: &Path,
-    scratch: &Path,
-    head: &str,
-    paths: &[String],
-) -> Result<(String, HashSet<String>)> {
-    let (index, _) = super::direct::IndexFile::create(scratch)?;
-    let env = index.env();
-    git::run_env(cwd, &["read-tree", head], &env).await?;
-    git::run_env(cwd, &["add", "-A", "--", "."], &env).await?;
-
-    let args = [
-        "diff-index",
-        "--cached",
-        "--raw",
-        "--no-abbrev",
-        "--no-renames",
-        "--ignore-submodules=none",
-        "-z",
-        head,
-        "--",
-    ];
-    let raw = git::run_env(cwd, &args, &env).await?;
-    let changes = staged_changes(&raw)?;
-    let objects = changes
-        .iter()
-        .filter_map(|c| c.regular_file().then_some(c.oid))
-        .collect();
-    let binary = git::non_text_blobs(cwd, objects).await?;
-    let excluded: HashSet<String> = changes
-        .iter()
-        .filter(|c| c.regular_file() && binary.contains(c.oid))
-        .map(|c| c.path.to_owned())
-        .collect();
-    let paths: HashSet<&str> = paths.iter().map(String::as_str).collect();
-    let selected: Vec<_> = changes
-        .iter()
-        .filter(|c| paths.contains(c.path) && !excluded.contains(c.path))
-        .cloned()
-        .collect();
-
-    if selected.len() != changes.len() {
-        git::run_env(cwd, &["read-tree", head], &env).await?;
-        let mut entries = String::new();
-        // 文件和目录互换时先移除旧条目，再应用新增和修改。
-        for remove in [true, false] {
-            for change in selected.iter().filter(|c| (c.mode == "000000") == remove) {
-                use std::fmt::Write;
-                let _ = write!(entries, "{} {}\t{}\0", change.mode, change.oid, change.path);
-            }
-        }
-        if !entries.is_empty() {
-            git::update_index(cwd, &env, entries.as_bytes()).await?;
-            let actual = git::run_env(cwd, &args, &env).await?;
-            if staged_changes(&actual)? != selected {
-                return Err(Error::InvalidParams(
-                    "所选路径与原文件或目录冲突，请重新选择".into(),
-                ));
-            }
-        }
+        .to_owned();
+    let changed = git::run_env(
+        cwd,
+        &[
+            "diff",
+            "--no-renames",
+            "--name-only",
+            "-z",
+            &baseline,
+            &tree,
+            "--",
+        ],
+        &env,
+    )
+    .await?;
+    if changed
+        .split_terminator('\0')
+        .any(|name| !paths.iter().any(|p| p == name))
+    {
+        return Err(Error::InvalidState("所选文件与未选目录冲突，请核对".into()));
     }
-    let tree = git::run_env(cwd, &["write-tree"], &env).await?;
-    Ok((tree.trim().to_owned(), excluded))
-}
-
-#[derive(Clone, PartialEq, Eq)]
-struct StagedChange<'a> {
-    mode: &'a str,
-    oid: &'a str,
-    path: &'a str,
-}
-
-impl StagedChange<'_> {
-    fn regular_file(&self) -> bool {
-        matches!(self.mode, "100644" | "100755")
-    }
-}
-
-fn staged_changes(raw: &str) -> Result<Vec<StagedChange<'_>>> {
-    let mut records = raw.split_terminator('\0');
-    let mut changes = Vec::new();
-    let invalid = || Error::InvalidState("无法读取临时 Git 索引的改动".into());
-    while let Some(metadata) = records.next() {
-        let mut fields = metadata.split_ascii_whitespace();
-        let mode = fields.nth(1).ok_or_else(invalid)?;
-        let oid = fields.nth(1).ok_or_else(invalid)?;
-        let path = records.next().ok_or_else(invalid)?;
-        changes.push(StagedChange { mode, oid, path });
-    }
-    Ok(changes)
+    let (diff, truncated) = git::tree_diff(cwd, &baseline, &tree, &env).await?;
+    let diff = if redact::sensitive(&diff) {
+        "差异中有疑似凭据，已隐藏内容。".into()
+    } else {
+        diff
+    };
+    Ok(Captured {
+        tree,
+        diff,
+        truncated,
+        index_entries: remove.into_bytes(),
+        _objects: objects,
+        env,
+    })
 }
 
 /// 从预检树创建 Git 对象，再按预期旧分支头更新引用。
@@ -270,7 +230,12 @@ pub async fn commit_tree(
     tree: &str,
     message: &str,
 ) -> Result<String> {
-    let commit = git::run_ok(cwd, &["commit-tree", tree, "-p", head, "-m", message]).await?;
+    let mut args = vec!["commit-tree", tree];
+    if !head.is_empty() {
+        args.extend(["-p", head]);
+    }
+    args.extend(["-m", message]);
+    let commit = git::run_ok(cwd, &args).await?;
     let commit = commit.trim();
     git::run_ok(
         cwd,
@@ -287,9 +252,113 @@ pub async fn commit_tree(
     Ok(commit.to_owned())
 }
 
-pub async fn reset_committed_paths(cwd: &Path, paths: &[String]) -> Result<()> {
-    let mut args = vec!["--literal-pathspecs", "reset", "-q", "HEAD", "--"];
-    args.extend(paths.iter().map(String::as_str));
-    git::run_ok(cwd, &args).await?;
-    Ok(())
+/// 与 Git 使用相同的 index.lock 约定。确认期间保留未选中的暂存项，
+/// 在临时索引上只应用已经预览的条目，不在更新 HEAD 后再执行 reset。
+pub struct PendingIndex {
+    path: PathBuf,
+    lock: PathBuf,
+    file: std::fs::File,
+}
+
+impl PendingIndex {
+    pub async fn lock(dirs: &Dirs, team: &TeamId, cwd: &Path) -> Result<Self> {
+        let dir = git::run_ok(cwd, &["rev-parse", "--absolute-git-dir"]).await?;
+        let dir = access::owned_dir(dirs, Path::new(dir.trim()), false)?;
+        let common = access::owned_dir(dirs, &dirs.team_repo(team).join(".git/worktrees"), false)?;
+        if dir.parent() != Some(common.as_path())
+            || dir
+                .join(std::fs::read_to_string(dir.join("gitdir"))?.trim())
+                .canonicalize()?
+                != cwd.canonicalize()?.join(".git")
+        {
+            return Err(Error::InvalidState("工作树索引与原仓库不符".into()));
+        }
+        let path = dir.join("index");
+        let lock = dir.join("index.lock");
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&lock)
+            .map_err(|error| match error.kind() {
+                std::io::ErrorKind::AlreadyExists => {
+                    Error::InvalidState("Git 索引已锁定，请先核对其他 Git 操作".into())
+                }
+                _ => error.into(),
+            })?;
+        Ok(Self { path, lock, file })
+    }
+
+    async fn prepare(&mut self, cwd: &Path, entries: &[u8]) -> Result<()> {
+        let dir = self
+            .path
+            .parent()
+            .ok_or_else(|| Error::InvalidState("缺少索引目录".into()))?;
+        let stage = super::index::IndexFile::create(dir)?;
+        stage.copy_from(&self.path)?;
+        git::update_index(cwd, &stage.env(), entries).await?;
+        stage.write_to(&mut self.file)?;
+        self.file.sync_all()?;
+        Ok(())
+    }
+
+    fn owns_lock(&self) -> bool {
+        self.lock.symlink_metadata().is_ok_and(|entry| {
+            entry.is_file()
+                && entry.nlink() == 1
+                && self
+                    .file
+                    .metadata()
+                    .is_ok_and(|own| (own.dev(), own.ino()) == (entry.dev(), entry.ino()))
+        })
+    }
+
+    pub fn publish(self, commit: &str) -> Result<()> {
+        if !self.owns_lock() || self.file.metadata()?.len() == 0 {
+            return Err(Error::InvalidState(format!(
+                "已提交 {commit}，索引锁发生变化，请手动核对索引"
+            )));
+        }
+        std::fs::rename(&self.lock, &self.path)
+            .map_err(|e| Error::InvalidState(format!("已提交 {commit}，请核对索引：{e}")))
+    }
+}
+
+impl Drop for PendingIndex {
+    fn drop(&mut self) {
+        if self.owns_lock() {
+            let _ = std::fs::remove_file(&self.lock);
+        }
+    }
+}
+
+/// 写档前同步核对工作树指针，不解析 HEAD 提交。首次提交前分支引用还不存在。
+pub fn task_root(dirs: &Dirs, team: &TeamId, task: &TaskId) -> Result<PathBuf> {
+    let path = access::owned_dir(dirs, &dirs.task(team, task), false)?;
+    let pointer = path.join(".git");
+    let mismatch =
+        || Error::InvalidState("任务的 Git 归属或分支不符，请先恢复并核对原工作树".into());
+    if !pointer.symlink_metadata().is_ok_and(|m| m.is_file()) {
+        return Err(mismatch());
+    }
+    let raw = std::fs::read_to_string(&pointer)?;
+    let git_dir = path
+        .join(raw.trim().strip_prefix("gitdir: ").ok_or_else(mismatch)?)
+        .canonicalize()?;
+    let common = access::owned_dir(dirs, &dirs.team_repo(team).join(".git"), false)?;
+    if git_dir.parent() != Some(common.join("worktrees").as_path())
+        || git_dir
+            .join(std::fs::read_to_string(git_dir.join("commondir"))?.trim())
+            .canonicalize()?
+            != common
+        || git_dir
+            .join(std::fs::read_to_string(git_dir.join("gitdir"))?.trim())
+            .canonicalize()?
+            != pointer
+        || std::fs::read_to_string(git_dir.join("HEAD"))?.trim()
+            != format!("ref: refs/heads/{}", task_branch(task))
+    {
+        return Err(mismatch());
+    }
+    Ok(path)
 }

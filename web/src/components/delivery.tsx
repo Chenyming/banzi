@@ -28,7 +28,9 @@ export function Mailbox({ tree }: { tree: TaskTree }) {
     {retries > 0 && <small> · {retries} 条可重发</small>}</summary>
     {[...deliveries].reverse().map(item => <div id={'review-'+item.delivery_id} className="stack mailbox-entry" key={item.delivery_id}>
       <div className="row wrap"><strong>{item.session?.member ?? '原会话不可用'}</strong>
+        {item.session?.cycle && <small>第 {item.session.cycle} 次工作</small>}
         <code>{item.session_id}</code><Status state={item.state} /></div>
+      {(item.session?.status === 'closed' || item.session?.cycle !== tree.task.cycle) && <small className="muted">仅核查历史投递，确认未送达后不会重发。</small>}
       {item.preview && <p>{item.preview}</p>}
       {item.reason && <small>{item.reason}</small>}
       {selected !== item.delivery_id

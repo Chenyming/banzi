@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn, execFileSync } from 'node:child_process'
-import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { createConnection } from 'node:net'
 import { createServer } from 'node:http'
 import { join, resolve } from 'node:path'
@@ -100,16 +100,14 @@ name = "demo"
 repo.url = ${q(root)}
 [roots.src]
 path = ${q(root)}
-max_access = "write"
+max_access = "read"
 [[members]]
 id = "dev"
 agent = "developer"
-mode = "worktree"
 [[members]]
 id = "packaged"
 agent = "bundled"
-workdir = "src"
-mode = "read"
+add_dirs = { src = "read" }
 `)
   const base = ['--config-dir', config, '--data-dir', join(tmp, 'data')]
   const checked = JSON.parse(execFileSync(bin, [...base, '--json', 'teams', 'check'], { encoding: 'utf8' }))
@@ -156,7 +154,7 @@ mode = "read"
   }
   const prompt = (session, text) => rpc('sessions/prompt', { session, content: [{ type: 'text', text }] })
   const history = async session => (await rpc('sessions/history', { session })).entries.map(item => item.event)
-  await rpc('hello', { protocol: 22, client: { name: 'pi-daemon-test', version: '1' } })
+  await rpc('hello', { protocol: 37, client: { name: 'pi-daemon-test', version: '1' } })
   const health = await rpc('teams/check')
   assert.equal(health.engines.pi.version, '0.76.0')
   assert.equal(health.engines.pi.ok, true)
@@ -170,6 +168,7 @@ mode = "read"
   assert.match(q(searchResults[1]), /保留规则/)
   const direct = await rpc('sessions/create', { team: 'demo', member: 'dev' })
   assert(direct.capabilities.permission_requests)
+  assert.deepEqual(await readdir(direct.cwd), [])
   const settings = async () => (await rpc('sessions/get', { session: direct.id })).settings
   const db = new DatabaseSync(join(tmp, 'data', 'state.sqlite'), { readOnly: true })
   try {
@@ -178,7 +177,9 @@ mode = "read"
     const set = (method, changes) => rpc(method, { session: direct.id, ...changes })
     await set('sessions/set_model', { model: 'plain' })
     assert.equal((await settings()).model, 'offline/plain')
-    assert.deepEqual(overrides(), { model: 'offline/plain' })
+    // 当前快照省略未设置项，用户覆盖记录保留显式清除。
+    assert.equal((await settings()).thinking, undefined)
+    assert.deepEqual(overrides(), { model: 'offline/plain', thinking: null })
     await set('sessions/set_thinking', { thinking: 'high' })
     assert.equal((await settings()).thinking, 'off')
     assert.equal(overrides().thinking, 'off')
@@ -204,21 +205,50 @@ mode = "read"
   const task = await rpc('tasks/create', { team: 'demo', prompt: 'offline Pi verification' })
   const lead = await until('superagent 会话', async () => (await rpc('tasks/get', { task: task.id })).task.superagent_session)
   await prompt(lead, 'tools')
-  const tools = await until('superagent 工具表', async () => (await history(lead)).find(event => event.type === 'assistant_delta' && event.text.includes('edit_board')))
+  const tools = await until('superagent 工具表', async () => (await history(lead)).find(event => event.type === 'assistant_delta' && event.text.includes('assign_card')))
   for (const name of ['bash', 'edit', 'write', 'read', 'grep', 'find', 'ls']) assert(!tools.text.split(',').includes(name))
-  await rpc('tasks/assign', { task: task.id, member: 'dev', brief: '准备工作树' })
+  for (const name of ['workspace_list', 'workspace_read']) assert(tools.text.split(',').includes(name))
+  assert.equal(task.cycle, 1)
+  const entry = join(task.task_dir, 'AGENTS.md')
+  await rpc('tasks/assign', { task: task.id, expected_cycle: task.cycle, member: 'dev', brief: '准备工作目录' })
   const member = await until('工作树会话', async () => (await rpc('tasks/get', { task: task.id })).assignments.find(row => row.member === 'dev' && row.session))
   const { id: session, cwd } = await rpc('sessions/get', { session: member.session })
+  assert.equal(cwd, join(task.task_dir, 'homes', 'dev'))
+  await assert.rejects(access(join(cwd, 'AGENTS.md')), { code: 'ENOENT' })
+  const rules = await readFile(entry, 'utf8')
+  assert.match(rules, /main\/public\//)
   await until('成员首轮', async () => (await history(session)).some(event => event.type === 'assistant_delta'))
   await prompt(session, 'tool:write {"path":"result.txt","content":"Pi worktree"}')
   await until('工作树写入', async () => (await history(session)).some(event => event.type === 'tool_call_updated' && event.status === 'completed'))
   assert.equal(await readFile(join(cwd, 'result.txt'), 'utf8'), 'Pi worktree')
-  await prompt(session, 'tool:write {"path":"@AGENTS.md","content":"replace"}')
+  await prompt(session, 'tool:write {"path":"@../../AGENTS.md","content":"replace"}')
   await until('规则保护', async () => (await history(session)).some(event => event.type === 'tool_call_updated' && event.status === 'declined'))
-  assert.equal(await readFile(join(cwd, 'AGENTS.md'), 'utf8'), '保留规则\n')
+  assert.equal(await readFile(entry, 'utf8'), rules)
+  assert.equal(await readFile(join(root, 'AGENTS.md'), 'utf8'), '保留规则\n')
   await prompt(session, 'tool:report_task {"status":"done","summary":"Pi 工作区已验证"}')
   await until('成员上报', async () => (await rpc('tasks/get', { task: task.id })).assignments.some(row => row.id === member.id && row.state === 'done'))
-  console.log('真实 daemon 验证通过：内置 Pi 本地模型对话、直接对话审批、superagent 工具限制、直接分派、工作树写入、规则保护、成员上报')
+  await until('成员结束轮次', async () => (await rpc('sessions/get', { session })).turn === 'idle')
+  const ref = { task: task.id, expected_cycle: task.cycle }
+  await rpc('tasks/finish', { ...ref, summary: '第一轮通过' })
+  const done = await rpc('tasks/check_archive', { task: task.id })
+  assert.equal(done.archive.error, null)
+  const reopened = await rpc('tasks/reopen', ref)
+  assert.equal(reopened.cycle, 2)
+  assert.equal(reopened.superagent_session, null)
+  const again = await rpc('tasks/prompt_member', { task: task.id, expected_cycle: 2, member: 'dev',
+    idempotency_key: 'pi-cycle-2', content: [{type: 'text', text: 'history'}] })
+  assert.notEqual(again.session, session)
+  const fresh = await until('新会话上下文', async () => (await history(again.session))
+    .find(event => event.type === 'assistant_delta' && event.text.includes('history')))
+  assert.match(fresh.text, /【任务内用户对话】/)
+  assert.doesNotMatch(fresh.text, /tool:write|准备工作目录|tool:report_task/)
+  assert.equal((await rpc('sessions/get', {session: again.session})).cwd, cwd)
+  assert.equal(await readFile(join(cwd, 'result.txt'), 'utf8'), 'Pi worktree')
+  await until('第二轮次结束', async () => (await rpc('sessions/get', { session: again.session })).turn === 'idle')
+  await rpc('tasks/finish', { task: task.id, expected_cycle: 2, summary: '第二轮通过' })
+  const archived = await rpc('tasks/check_archive', {task: task.id})
+  assert(!archived.archive.pending && !archived.archive.error)
+  console.log('真实 daemon 验证通过，覆盖内置 Pi 本地对话、审批、带队人工具、分派、规则保护、成员上报、两次工作和档案核对')
 } catch (error) {
   console.error(log.slice(-6000))
   throw error

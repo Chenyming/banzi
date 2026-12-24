@@ -2,7 +2,7 @@
 
 在全局 `config.toml` 里定义可复用的引擎和 agent，在 `teams/<项目组>.toml` 里决定谁带队、谁在哪个目录工作、可以调用哪些工具。两个文件都采用 TOML。首次配置可直接使用下面的最小示例。
 
-> 本手册对应[现行工作区](../architecture/workspace-current.md)。[独立任务工作区设计](../architecture/workspace-and-records.md)中的 `main/`、`runtime/` 和任务内共享工作树尚未实现。请保留现有目录名和 `[repo]` 配置键，不要手动迁移 Git 工作树或添加 `independent` 配置项。
+> 本手册适用于[独立任务工作区](../architecture/workspace-and-records.md)和客户端协议 v37。部署旧实例前先读[升级说明](#升级到-v37)。新项目组请使用独立的数据仓库，无需设置 `independent`。
 
 [独立配置编辑器](#独立配置编辑器) · [最小示例](#最小示例) · [目录与启动参数](#目录与启动参数) · [全局配置](#全局配置) · [项目组配置](#项目组配置) · [任务模板](#任务模板) · [检查与重载](#检查与重载)
 
@@ -139,7 +139,7 @@ Linux 和 macOS 使用相同的默认目录。全局选项可放在子命令前�
 | Pi（`pi`） | `auth_home` 指定凭据与模型配置的来源，默认取 `PI_CODING_AGENT_DIR` 或 `~/.pi/agent`。`openai_compatible_base_url` 可设为 `http://127.0.0.1:8001/v1`，Pi 会在模型列表和会话启动时请求该服务的 `/models`，自动注册返回的模型，不需要把模型 ID 写死。需要 API key 时只填写环境变量名 `openai_compatible_api_key_env`，Pi 从 daemon 环境读取密钥，不把密钥写入配置文件。`openai_compatible_provider` 设置 provider 名称，默认是 `omlx`。`auto_compaction = true`、`auto_retry = false`、`no_context_files = false` 分别为自动压缩、模型请求自动重试、跳过上下文文件的默认开关。`builtin_tools` 默认为 `["read","bash","edit","write","grep","find","ls"]`，可取其子集。Pi 会拒绝未知选项和外部 MCP 服务。 [Pi 边车安装与配置](../adapter/pi.md) |
 | 其他外置适配器 | 整个 `options` 表作为 `session/start.options` 交给对应程序，允许的键由该程序定义。 [外置适配器协议](../adapter/protocol.md) |
 
-例如，在最小示例的全局文件末尾追加以下两个表，再将项目成员的 `agent` 改为 `"developer"`，即可选用已安装、已登录的 Codex。普通成员在独立 worktree 中使用引擎；附加目录和显式配置的原生工具规则会进一步约束访问。
+例如，在最小示例的全局文件末尾追加以下两个表，再将项目成员的 `agent` 改为 `"developer"`，即可选用已安装、已登录的 Codex。普通成员从本任务的私有目录启动引擎；附加目录和显式配置的原生工具规则会进一步约束访问。
 
 ```toml
 [engines.codex]
@@ -226,7 +226,7 @@ banzi sessions set-thinking s_1 high
 | --- | --- | --- |
 | `[policies.worktree]` | `["read", "search", "edit", "registered_commands"]` | `["git push", "network_write", "delete_outside_workdir"]` |
 
-这些策略处理引擎实际提交的权限请求。普通执行成员的全权限模式直接执行原生工具。只读附加目录不会触发全权限自动收紧，原生命令遵守目录约定需要依赖执行成员。显式写出 `[policies.worktree]` 时，表中省略的数组取 `[]`。要保留原有放行项，应把它们一并列出。例如只给 worktree 增加一种自动放行类别时，写出完整的 `allow`。类别包括读取 `read`、搜索 `search`、工作目录内编辑 `edit`、登记命令 `registered_commands`、推送 `git push`、网络写操作 `network_write`、越界文件操作 `delete_outside_workdir` 和其他操作 `other`。类别 `banzi` 由编排工具自身校验，策略层始终放行。
+这些策略处理引擎实际提交的权限请求。普通执行成员的全权限模式直接执行原生工具。只读附加目录不会触发全权限自动收紧，原生命令遵守目录约定需要依赖执行成员。显式写出 `[policies.worktree]` 时，表中省略的数组取 `[]`。要保留原有放行项，应把它们一并列出。例如只给 worktree 增加一种自动放行类别时，写出完整的 `allow`。类别包括读取 `read`、搜索 `search`、工作目录内编辑 `edit`、保守只读命令子集 `registered_commands`（`repo.commands` 只用于显式工具）、推送 `git push`、网络写操作 `network_write`、越界文件操作 `delete_outside_workdir` 和其他操作 `other`。类别 `banzi` 由编排工具自身校验，策略层始终放行。
 
 | 表与字段 | 默认值 | 用法与示例 |
 | --- | --- | --- |
@@ -279,7 +279,7 @@ inject = "search_only"
 | `[memory].blocks` | `["team:<当前项目组名>", "tasks:<当前项目组名>", "global"]` | 按列出的顺序挂载。`["team:demo", "tasks:demo", "global", "release"]` 会把前例的资料块一起挂载。显式数组替换默认清单，`[]` 表示不挂载。名称不可重复，自定义块须先在全局登记。 |
 | `[workspace].cache_disk_limit_gb` | 省略，不设上限 | 项目组的成员构建缓存总容量，例如 `20`，每单位为 1024³ 字节。清理时从最久未修改的空闲成员缓存开始回收。 |
 | `[superagent].agent` | 继承全局默认 | 引用已登记的 Agent 定义。带队人按当前目标、委派说明及成员职责逐卡派发 |
-| `[superagent].extra_rules` | 省略 | 追加到带队人提示词的文本，例如 `"合并前汇总验证结果"`。这里直接写正文。 |
+| `[superagent].extra_rules` | 省略 | 追加到带队人提示词的文本，例如 `"交付前汇总验证结果"`。这里直接写正文。 |
 | `[superagent].skill_sources` | `[]` | 本位置可浏览的具名 Git 技能源列表，如 `["common"]`。 |
 | `[superagent].skills` | `[]` | 原生暴露并可读取的技能清单（格式 `source/name`，`name` 部分在同位置内必须唯一），如 `["common/orchestration"]`。 |
 | `[superagent].preload` | `[]` | 要把正文预加载到首条上下文的技能名（须已列入本位置的 `skills` 并完成同步）。 |
@@ -289,11 +289,11 @@ inject = "search_only"
 
 ### 受管仓库 `[repo]`
 
-每个项目组配置一个 `url`。可用 Git URL、本地绝对路径、`~/` 或相对配置目录的 `./` 路径。业务分支 `branch` 默认是 `main`，资料分支 `meta_branch` 默认是 `banzi/meta`。daemon 在启动和显式重载时准备工作区。第一次克隆时检出已有资料分支，缺少时在本地创建有独立历史的分支。后续远端拉取和推送由用户通过 Git 执行。
+每个项目组配置一个 `url`。可用 Git URL、本地绝对路径、`~/` 或相对配置目录的 `./` 路径。数据分支 `branch` 默认是 `main`，资料分支 `meta_branch` 默认是 `banzi/meta`。daemon 在启动和显式重载时准备工作区。第一次克隆时检出已有资料分支，缺少时在本地创建有独立历史的分支。后续远端拉取和推送由用户通过 Git 执行。
 
-当前业务分支检出至 `teams/<项目组>/repo/`。任务固定该分支的创建时提交。配置了 `repo.setup_hook` 时，每个新建的任务成员工作树执行一次初始化命令。`[repo.commands]` 登记工作树命令，其中的 `check`（如有）在每步成员分支合并后执行。独立对话使用自己的 detached worktree。停止会话后保留该工作树和其中的提交、未提交文件。若工作树丢失，可以恢复原目录后继续原会话，或新建会话从当前业务分支开始。
+受管数据分支检出至 `teams/<项目组>/main/`，只向普通成员与直接对话附加只读的 `main/public/`。首次克隆时创建公共目录，后续缺失时报告错误。任务工作树 `tasks/t_1/` 从空树开始，分支名为 `task/t_1`。任务外直接对话使用独立空目录 `direct-workspaces/session-<随机>/`。关闭后工作文件原地保留。
 
-资料分支检出至同级的 `meta/`。只读取 `meta/rules.md`。清空规则后执行 `banzi reload`，会移除工作树中仍与生成时一致的规则副本，保留手改和 Git 已跟踪的文件。项目长期记忆位于 `memory/`。`tasks:<本组>` 是 SQLite 生成的只读任务记录，已有显式挂载列表需手动加入。`_pinned.md` 由用户维护。派发历史独立于记忆配置。见[记忆系统设计](../memory/README.md)。
+资料分支检出至同级的 `meta/`。项目规则取自 `meta/rules.md`。系统维护任务根的 `AGENTS.md`，不在外部仓库中复制或覆盖同名文件。项目长期记忆位于 `meta/memory/`。`tasks:<本组>` 是 SQLite 生成的只读任务记录，见[记忆系统设计](../memory/README.md)。
 
 ### 外部目录 `[roots.<目录名>]`
 
@@ -340,7 +340,7 @@ add_dirs = { source = "read" }
 | `auto_approve` | `[]` | 在模式策略之外自动放行的类别名，例如 `["registered_commands"]`。可选类别见“限额、授权、熔断和恢复”。 |
 | `auto_approve_commands` | `[]` | 在模式策略之外放行的命令前缀，如 `["cargo check"]`。按整条命令或带参数边界的前缀匹配，追加的复杂 shell 表达式不能靠普通前缀放行。 |
 
-普通成员的工作目录由 banzi 分配。当前任务分派使用成员独立 worktree，直接对话使用单独的 detached worktree。在 `banzi config` 的项目组「成员」页，已登记的外部目录全部列出。勾选后默认只读，右侧下拉框可调整权限。取消勾选会从该成员的 `add_dirs` 中移除该目录。附加外部目录不会改变会话的 `cwd`。
+普通成员从 `tasks/<任务>/homes/<成员>/` 启动，使用任务中的 `shared/` 交接。配置页的外部目录清单只决定所选 `roots` 的权限。取消勾选会从成员的 `add_dirs` 移除该目录。外部根不得与数据或配置目录重叠。附加目录不改变会话 `cwd`。
 
 `add_dirs` 会传给引擎。Codex 仅在使用工作区写入沙箱时将可写附加目录加入写入范围，只读附加目录本身不会收紧全权限模式，agy 为文件工具配置目录规则，Pi 在内置编辑工具中检查附加目录权限。任意 Shell、外部 MCP 和第三方适配器的文件访问还取决于各自的沙箱与宿主账户权限。
 
@@ -349,22 +349,23 @@ add_dirs = { source = "read" }
 
 ### 命令工具 `[[tools]]`
 
-当前版本在调用成员所属会话的工作目录执行登记的命令。声明外部目录不会切换命令的执行位置。工具的超时只约束该次命令。分派和等待协助均无墙钟时限。面向独立任务工作树的[命令工具迁移示例](#命令工具迁移示例目标设计)列在文末，与本节的可用字段分开。
+命令从 `[repo.commands]` 查找，只有发起该轮次时已绑定运行中分派的普通成员可调用。执行前再次检查原会话、分派、授权和目录。超时只约束该次命令。跨工作序号累计调用次数，见[命令工具迁移示例](#命令工具迁移示例)。
 
 | `[[tools]]` 字段 | 默认值 | 用法与示例 |
 | --- | --- | --- |
 | `name` | 必填 | 工具唯一名称，如 `"list_files"`。所有内置编排工具名（如 `report_task`、`request_delegate`、`team_info`、`memory_*`、`assign_card` 等）均为保留字，配置校验禁止自定义命令工具重名覆盖。 |
-| `description` | 必填 | 给调用方的用途说明，如 `"列出给定路径下受 Git 跟踪的文件"`。 |
-| `command` | 必填 | 受管仓库 `repo.commands` 中的键，例如 `"list"`。 |
+| `description` | 必填 | 给调用方的用途说明，如 `"检查共享目录中的一个文件"`。 |
+| `command` | 必填 | `repo.commands` 中的键，例如 `"list"`。 |
+| `workdir` | `"home"` | `"home"` 跟随实际执行成员，`"shared"` 指本任务共享目录，`"root:source"` 指该成员获准写入的具名外部目录。 |
 | `input_schema` | `{ type = "object", properties = {} }` | 用 TOML 表表达 JSON Schema，顶层须为 `object`。`required` 指定必填参数，`additionalProperties = false` 拒绝多余参数。 |
 | `args_template` | 省略 | 在命令末尾追加参数。例如 `"-- {path}"`。占位符须单独成词并在 `properties` 声明。值逐个做 shell 转义，支持字符串、数字、布尔值。缺失或为 null 的项会跳过。 |
-| `tail_lines` | `200` | 返回给调用方的输出尾部行数。完整输出写入任务日志。 |
+| `tail_lines` | `200` | 返回给调用方的输出尾部行数。命令的合并输出关闭后整体检查。无法完整检查、含疑似凭据或超过 1 MiB 时，日志仅存遮盖标记。 |
 | `max_calls_per_task` | `20` | 按任务 ID 和工具名累计已入队请求。同一任务内不同成员共用该工具的次数，已入队后失败或取消的请求也计入。 |
 | `timeout_minutes` | 省略，不限时 | 单次命令执行的超时分钟数，例如 `5`。 |
 
 **给示例项目增加文件检查工具**
 
-保留最小项目组的 `reviewer`，在 `teams/demo.toml` 顶部添加 `repo.commands.list = "git ls-files"`，再追加下段。这样 `reviewer` 能请求检查，`inspector` 能接单，并通过 `list_files` 在独立 worktree 内执行 `git ls-files -- <path>`。
+保留最小项目组的 `reviewer`，在 `teams/demo.toml` 顶部添加 `repo.commands.list = "ls -l"`，再追加下段。`inspector` 接单后可以在本任务的 `shared/` 检查指定文件。命令参数由用户配置的程序解释，`cwd` 本身不限制进程访问其他位置。此例只接收简单文件名。
 
 ```toml
 [[members]]
@@ -375,9 +376,10 @@ allow_delegate = false
 
 [[tools]]
 name = "list_files"
-description = "列出给定路径下受 Git 跟踪的文件"
+description = "检查共享目录中的一个文件"
 command = "list"
-input_schema = { type = "object", properties = { path = { type = "string" } }, required = ["path"], additionalProperties = false }
+workdir = "shared"
+input_schema = { type = "object", properties = { path = { type = "string", pattern = "^[A-Za-z0-9][A-Za-z0-9._-]*$" } }, required = ["path"], additionalProperties = false }
 args_template = "-- {path}"
 timeout_minutes = 5
 ```
@@ -436,20 +438,26 @@ banzi tasks create --team demo --template inspect-path --arg path=src
 | `banzi reload` 或 Web 的「重载配置」 | 保存文件后手动执行。全局配置无效时保留上一份。单个项目组有错会列入 `broken_teams`，其他有效项目组可用。 |
 | 修改任务卡上限 | 修改模板或全局 `max_cards` 仅影响新任务。用户通过 `tasks/settings` 单独调整尚未结束任务的 `max_cards`。 |
 | 修改工具调用上限 | 修改 `teams/<项目组>.toml` 中对应 `[[tools]]` 的 `max_calls_per_task` 并显式重载。项目组配置生效后，已有任务的下一次工具请求也按新值校验，计数保留。`tasks/settings` 无此字段。 |
-| 修改提示词、角色、成员或 roots | 新分派按已生效配置执行，新启动的会话读取新提示词。源码目录原地的文件变化直接可见。已建 worktree 保留原分支与基准，无需为登记路径做 Git rebase。新增外部目录可用于后续分派。 |
+| 修改提示词、角色、成员或 roots | 新分派使用生效配置。启动或恢复会话时重算目录授权，外部源码的在地修改立即可见。任务分支和工作文件保留。 |
 | 修改技能清单或技能内容 | 若改了配置，先 `banzi reload`，再用 `banzi skills sync demo reviewer` 发布成员副本。省略成员可同步整组（含带队人）。忙碌成员会跳过，空闲后可再同步。 |
 | 修改监听端口、socket 或 daemon 进程环境 | 重启 `banzi serve`。可用 `banzi restart --drain` 等活动轮次结束，进程退出后再启动。仅更新 `gateway.public_url` 时手动重载即可，之后生成的设备链接使用新地址。 |
 
 包含多个源码库、记忆管理员和构建请求的示例见仓库的[全局配置示例](../../config.example/config.toml)和[项目组配置示例](../../config.example/teams/zed.toml)。
 
-## 命令工具迁移示例（目标设计）
+## 升级到 v37
 
-> [命令工具的执行目录设计](../architecture/config-and-skills.md#14-任务命令工具与执行目录目标设计)已确认，尚未实现。当前配置校验会拒绝 `[[tools]].workdir`，请勿将下例用于现行 daemon。
+1. 停止旧实例后备份配置目录、整个数据目录和外部代码。核对 `state.sqlite`、旧 `repo/.git/`、`meta/`、成员分支与索引、未提交和被忽略的文件、`artifacts/`、`records/`、旧 `homes/` 与直接对话目录。仅复制 linked worktree 无法保留共享的 Git 对象。
+2. 新项目组使用单独的 banzi 数据仓库，主分支需有提交。Git 须支持 `worktree add --orphan -b`，可用 `git worktree add -h` 检查。原代码只经 `roots` 授权。升级前先用独立配置目录、数据目录、端口与 socket 验证新实例。
+3. SQLite v24 保留旧任务的第一次工作和可核实的完成记录，标记为 `legacy`。尚未准备 `main/` 时发现 `repo/` 或已有 `meta/` 会拒绝初始化该组。不要将旧库直接改名或把业务代码复制到 `public/`。旧成员工作树迁移与跨实例导入需单独处理。
+4. 迁移旧命令与技能，核对下文的执行目录。运行 `banzi config check`，启动 daemon 后运行 `banzi teams check`。确认公共区只含可以向成员公开的文件。同步所需技能。CLI、Web 和外部客户端都须使用 v37，外置适配器继续使用 v4。
 
-假设原来在代码工作树内通过 `repo.setup_hook` 准备依赖，合并后通过 `repo.commands.check` 校验。目标布局中受管库只存 banzi 数据，代码在外部目录 `source`。迁移时移除旧钩子，将两个步骤分别登记为普通工具，由获授权的成员显式调用。
+## 命令工具迁移示例
+
+> `repo.setup_hook` 及非空 `roots.<名>.commands` 会使配置校验失败。保留命令时移入 `repo.commands`，并明确指定每个工具的 [`workdir`](../architecture/config-and-skills.md#14-任务命令工具与执行目录)。`check` 不再自动触发。
+
+假设原来在代码工作树内通过 `repo.setup_hook` 准备依赖，合并后通过 `repo.commands.check` 校验。新布局中受管库只存 banzi 数据，代码在外部目录 `source`。迁移时移除旧钩子，将两个步骤分别登记为普通工具，由获授权的成员显式调用。
 
 ```toml
-# 目标配置示例，当前版本不支持 workdir
 name = "demo"
 repo.url = "~/src/banzi-demo"
 
@@ -481,6 +489,8 @@ workdir = "root:source"
 ```
 
 `workdir` 只指定命令子进程的起始目录。以任务 `t_1` 为例，上面两个命令均从 `~/src/my-app` 启动，`dev` 的会话 `cwd` 始终是 `tasks/t_1/homes/dev/`。新工具省略 `workdir` 时默认用 `"home"`，命令和会话在同一私有目录启动。处理共享材料可选 `"shared"`，操作外部源码可选 `"root:<名>"`。
+
+配置页的「仓库与外部目录」会标出旧钩子和旧命令名。先在「仓库命令」登记所需条目，再移除旧配置并为工具选择「命令工作目录」。选项只列允许读写的外部目录。如果已保存的目录已被删除或改为只读，表单保留原值并提示核对。
 
 迁移时需逐个核对既有工具的相对路径和写入位置。遇到旧钩子或依赖原工作树根的命令时，应提示用户明确迁移选择，避免在新目录静默执行旧脚本。
 

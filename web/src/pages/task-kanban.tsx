@@ -26,12 +26,12 @@ function CardDetail({ row, tree, close, chat, assign, cancel, openFile, edit }: 
   assign: (id: string) => void; cancel: Cancel; openFile: (path: string) => void
 }) {
   const ready = useData(s => s.connection.phase === 'ready')
-  const active = !terminalTask(tree.task.state)
+  const active = row.cycle === tree.task.cycle && !terminalTask(tree.task.state)
   const canEdit = active && row.assignment?.state === 'queued' && !row.frozen
   const report = row.assignment?.report ?? row.request?.report
   return <Modal wide title="任务卡详情" close={close}>
     <div className="kanban-detail stack">
-      <strong>{row.summary}</strong>
+      <strong>第 {row.cycle} 次工作 · {row.summary}</strong>
       <dl className="kanban-meta">
         <div><dt>来源</dt><dd>{row.origin}</dd></div>
         <div><dt>执行者</dt><dd>{row.member ?? '待选择'}</dd></div>
@@ -47,7 +47,7 @@ function CardDetail({ row, tree, close, chat, assign, cancel, openFile, edit }: 
       {row.assignment?.state === 'queued' && <small className="muted"><WaitingTime since={row.assignment.created_at} /></small>}
       {row.assignment?.state === 'running' && row.assignment.activity && <small className="muted">最近活动 · {row.assignment.activity}</small>}
       {row.assignment?.unreported && <p className="notice warning">本轮已结束，成员没有上报终态。可打开工作台会话补充说明或取消分派。</p>}
-      {row.assignment?.commit_sha && <small>关联提交 <code>{row.assignment.commit_sha}</code></small>}
+      {row.assignment?.cwd && <small>工作目录 <code>{row.assignment.cwd}</code></small>}
       {row.reason && <p className="muted">{row.reason}</p>}
       {row.request && row.request.envelope.brief !== row.brief && <details><summary>来源原文</summary><RichText text={row.request.envelope.brief} /></details>}
 
@@ -55,12 +55,13 @@ function CardDetail({ row, tree, close, chat, assign, cancel, openFile, edit }: 
       {row.criteria && <section><h3>完成标准</h3><RichText text={row.criteria} /></section>}
       {row.request && <section><h3>委派方式</h3>{row.request.envelope.mode === 'handoff' ? '独立移交' : '请求协助'}</section>}
       {!!row.request?.envelope.refs.length && <section className="stack">
-        <h3>交接材料</h3>
+        <h3>交接材料</h3><small className="muted">文件链接打开当前内容</small>
         {row.request?.envelope.refs.map(path => <PathChip key={path} path={`${tree.task.task_dir}/${path}`} open={openFile} />)}
       </section>}
       {report && <section className="stack"><h3>执行报告</h3><RichText text={report.summary} />
         {report.result != null && <pre className="payload">{display(report.result)}</pre>}
-        {report.artifacts?.map(path => <PathChip key={path} path={`${tree.task.task_dir}/artifacts/${path}`} open={openFile} />)}
+        {!!report.artifacts?.length && <small className="muted">交付文件 · 打开当前内容</small>}
+        {report.artifacts?.map(path => <PathChip key={path} path={`${tree.task.task_dir}/${path}`} open={openFile} />)}
       </section>}
       <div className="row wrap actions">
         {row.session && <Button onClick={() => { close(); chat(row.session!) }}>打开工作台会话</Button>}
@@ -92,7 +93,7 @@ function BatchDispatch({ tree, pending, team, close }: {
     for (const row of selected) {
       try {
         await rpc('tasks/assign', {
-          task: tree.task.id, request_id: row.id, member: choices[row.id],
+          task: tree.task.id, expected_cycle: row.cycle, request_id: row.id, member: choices[row.id],
           brief: row.brief, done_criteria: row.criteria || undefined,
         })
         sent.push(row.id)
@@ -199,12 +200,14 @@ export function TaskKanban({
   const [busy, setBusy] = useState(false)
   const [submittedRevision, waitForRevision] = useState<number>()
   const ready = useData((s) => s.connection.phase === 'ready')
-  const rows = rowsFor(tree)
+  const [cycle, setCycle] = useState<number>()
+  const current = cycle ?? tree.task.cycle
+  const rows = rowsFor(tree).filter(row => row.cycle === current)
   const pending = rows.filter((row) => row.request?.state === 'pending')
   const detail = rows.find((row) => row.id === selected)
   const currentFilter = filter
   const visible = rows.filter((row) => !currentFilter || row.state === currentFilter)
-  const active = !terminalTask(tree.task.state)
+  const active = current === tree.task.cycle && !terminalTask(tree.task.state)
   const disabled = !ready || busy || submittedRevision === tree.board.revision || !!tree.board.edit_blocked
   async function control(action: 'pause' | 'resume', card?: string) {
     setBusy(true)
@@ -226,6 +229,14 @@ export function TaskKanban({
         <>
           <div className="row wrap board-tools">
             <h2>共 {rows.length} 张</h2>
+            {tree.task.cycle > 1 && <Picker label="选择工作序号" value={String(current)} change={value => {
+              setCycle(Number(value) === tree.task.cycle ? undefined : Number(value))
+              setFilter('')
+              setSelected(undefined)
+            }} options={Array.from({length: tree.task.cycle}, (_, index) => ({
+              value: String(tree.task.cycle - index),
+              label: `第 ${tree.task.cycle - index} 次工作${index === 0 ? '（当前）' : '（历史）'}`,
+            }))} />}
             <div className="row wrap right">
               <Picker label="筛选任务状态" value={currentFilter} change={setFilter}
                 options={[{ value: '', label: '全部状态' }, ...[...new Set([...rows.map(r => r.state), ...filter ? [filter] : []])].map(value => ({ value, label: statusLabel(value) }))]} />

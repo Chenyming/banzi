@@ -19,7 +19,7 @@ ROLES = {
 }
 ADAPTERS = {"fake": "fake", "codex": "codex-app-server", "agy": "agy-headless", "pi": "pi"}
 GOAL = ("给清单应用增加已完成标志和筛选。保留已有数据，增加迁移、网页交互和自动化测试。"
-        "前后端分别实现，安排审查、协助和修订，合并由我决定。")
+        "前后端在外部目录 source 分别实现，安排审查、协助和修订。核对前协调共享源码的修改顺序，在 shared/ 交付测试报告，提交由我决定。")
 FILES = {
     "schema.sql": "CREATE TABLE IF NOT EXISTS items(id INTEGER PRIMARY KEY, title TEXT NOT NULL);\n",
     "app.py": """from http.server import SimpleHTTPRequestHandler, HTTPServer
@@ -76,15 +76,19 @@ class Items(unittest.TestCase):
 def initialize(engine, model, binary):
     base = Path(tempfile.mkdtemp(prefix="board-", dir=ROOT / "tmp"))
     print(base, flush=True)
+    # 业务代码与 banzi 数据仓库分开，防止在空的成员目录误跑零项测试。
     repo = base / "seed"
-    repo.mkdir()
+    source = base / "source"
+    source.mkdir()
     for name, content in FILES.items():
-        (repo / name).write_text(content, encoding="utf-8")
-    subprocess.run([sys.executable, "-B", "-m", "unittest"], cwd=repo, check=True)
-    for arguments in [["init", "-q", "-b", "main"], ["add", "."],
-                      ["-c", "user.name=Acceptance", "-c", "user.email=test@example.invalid",
-                       "commit", "-qm", "Initialize checklist fixture"]]:
-        subprocess.run(["git", *arguments], cwd=repo, check=True)
+        (source / name).write_text(content, encoding="utf-8")
+    subprocess.run([sys.executable, "-B", "-m", "unittest"], cwd=source, check=True)
+    repo.mkdir()
+    for path, title in ((source, "Initialize checklist fixture"), (repo, "Initialize task data")):
+        for arguments in [["init", "-q", "-b", "main"], ["add", "."],
+                          ["-c", "user.name=Acceptance", "-c", "user.email=test@example.invalid",
+                           "commit", "--allow-empty", "-qm", title]]:
+            subprocess.run(["git", *arguments], cwd=path, check=True)
     config = base / "config"
     (config / "teams").mkdir(parents=True)
     with socket.socket() as probe:
@@ -101,13 +105,19 @@ def initialize(engine, model, binary):
     (config / "config.toml").write_text(content + '[superagent]\nagent="lead"\n')
     team = ('name="acceptance"\n'
             f'[repo]\nurl={json.dumps(str(repo))}\nbranch="main"\n'
-            '[repo.commands]\ncheck="python3 -B -m unittest"\n')
+            '[repo.commands]\ncheck="python3 -B -m unittest"\n'
+            f'[roots.source]\npath={json.dumps(str(source))}\nmax_access="write"\n')
     for member in ROLES:
         if member == "lead":
             continue
         team += f'[[members]]\nid="{member}"\nagent="{member}"\n'
-        team += 'role="memory_curator"\n' if member == "curator" else 'tools=["check"]\n'
-    team += '[[tools]]\nname="check"\ndescription="运行自动化回归"\ncommand="check"\n'
+        if member == "curator":
+            team += 'role="memory_curator"\n'
+        elif member == "review":
+            team += 'add_dirs={source="read"}\n'
+        else:
+            team += 'add_dirs={source="write"}\ntools=["check"]\n'
+    team += '[[tools]]\nname="check"\ndescription="运行源码目录的自动化回归"\ncommand="check"\nworkdir="root:source"\n'
     (config / "teams/acceptance.toml").write_text(team)
     (base / "run.json").write_text(json.dumps(dict(engine=engine, model=model, goal=GOAL,
         binary=str(binary.resolve()), result="尚未执行模型验收"), ensure_ascii=False, indent=2))

@@ -143,13 +143,13 @@ agent 程序不支持 banzi 给的版本时,返回错误 `-32001`,`data` 里带�
 
 ### 5.2 `session/start`
 
-下例按[当前实现](../architecture/workspace-current.md)展示普通成员的路径。引擎应使用会话传入的路径，不能从 `cwd` 的最后一级目录推断成员或拼接 `home`。
+下例按[任务工作区](../architecture/workspace-and-records.md)展示普通成员路径。引擎直接使用会话传入的值，不从 `cwd` 推断成员或拼接 `home`。
 
 ```json
 → {"id":2,"method":"session/start","params":{
-     "cwd":"/data/banzi/teams/zed/tasks/t_12/worktrees/server-dev",
-     "add_dirs":[{"path":"/data/banzi/teams/zed/tasks/t_12/artifacts","writable":false},
-                 {"path":"/data/banzi/teams/zed/tasks/t_12/scratch/server-dev","writable":true},
+     "cwd":"/data/banzi/teams/zed/tasks/t_12/homes/server-dev",
+     "add_dirs":[{"path":"/data/banzi/teams/zed/tasks/t_12/shared","writable":true},
+                 {"path":"/data/banzi/teams/zed/main/public","writable":false},
                  {"path":"/code/zed/docs","writable":false}],
      "system_prompt":"你是 zed 项目组的 server-dev……",
      "allow_tools":[],
@@ -160,7 +160,7 @@ agent 程序不支持 banzi 给的版本时,返回错误 `-32001`,`data` 里带�
      "thinking":"high",
      "options":{"verbosity":"low"},
      "max_turns":50,
-     "home":"/data/banzi/teams/zed/homes/server-dev/t_12",
+     "home":"/data/banzi/teams/zed/runtime/server-dev/t_12",
      "mcp_servers":{"docs":{"command":"docs-mcp","args":["--stdio"],"env":{}}},
      "skill_dirs":[],
      "tools":[{"name":"report_task","description":"上报进展或结果……","input_schema":{"type":"object","properties":{}}}],
@@ -168,9 +168,9 @@ agent 程序不支持 banzi 给的版本时,返回错误 `-32001`,`data` 里带�
 ← {"id":2,"result":{"session_id":"7f3c…","permission_modes":["default","strict","plan"]}}
 ```
 
-**目标设计中的路径取值**。以下只说明 [banzi 如何组装会话目录](../architecture/sessions-and-prompts.md)，不新增字段或变更 v4 协议。表中 `cwd` 相对 `teams/zed/` 展示，实际传入规范化绝对路径。
+**v37 工作区的路径取值**。以下只说明 [banzi 如何组装会话目录](../architecture/sessions-and-prompts.md)，不新增字段或变更 v4 协议。表中 `cwd` 相对 `teams/zed/` 展示，实际传入规范化绝对路径。
 
-| 会话位置 | 目标 `cwd` | 目标 `SessionSpec.add_dirs` |
+| 会话位置 | `cwd` | `SessionSpec.add_dirs` |
 |---|---|---|
 | 普通任务成员 | `tasks/t_12/homes/<成员>/` | 自动加入本任务可写的 `tasks/t_12/shared/`、只读的 `main/public/`，另加获准的外部目录和必要的只读技能目录 |
 | 任务外直接对话 | `direct-workspaces/session-<随机>/`，独立普通空目录，无 Git | 只读的 `main/public/`、本次对话获准的外部目录和必要的只读技能目录，不加入任务 `shared/` |
@@ -198,7 +198,7 @@ agent 程序不支持 banzi 给的版本时,返回错误 `-32001`,`data` 里带�
 
 banzi 主动读取任务根的 `AGENTS.md`，按位置把入口信息、实际路径和强制规则放入 `system_prompt`。适配器无需向上查找该文件，也不得为此扩大授权。动态任务资料由系统按需提供，文件内容、报告和其他任务材料不能取得系统指令的优先级。示例成员写入 `../../shared/report.md` 后，按任务根上报 `shared/report.md`。
 
-只有普通任务成员拥有任务私有工作目录。带队人保留原生动作禁用规则，通过专用工具只读 `main/public/`、任务 `AGENTS.md`、普通成员的 `homes/<成员>/` 及 `shared/`。记忆管理员只用记忆工具。响应中的原生 `session_id` 与[任务对话档案](../api/event-model.md)使用的 banzi 会话编号分属两套标识。按[任务重开草案](../architecture/task-reopen.md)，重开后首次启动该成员时沿用任务工作树，`resume` 为空。同一任务的会话复用限于当前工作序号。
+只有普通任务成员拥有任务私有工作目录。带队人保留原生动作禁用规则，通过专用工具只读 `main/public/`、任务 `AGENTS.md`、普通成员的 `homes/<成员>/` 及 `shared/`。记忆管理员只用记忆工具。响应中的原生 `session_id` 与[任务对话档案](../api/event-model.md)使用的 banzi 会话编号分属两套标识。按[任务重开](../architecture/task-reopen.md)，重开后首次启动该成员时沿用任务工作树，`resume` 为空。同一任务的会话复用限于当前工作序号。
 
 **现行协议字段**如下。
 
@@ -349,7 +349,7 @@ daemon 根据应答发布一次 `settings_changed`，并在同一事务中保存
 
 banzi 按岗位提供工具。superagent 用 `status`、`list_members` 查阅看板与成员，用 `assign_card` 选人。执行成员使用 `team_info`、`report_task` 和配置授权的命令工具。仅允许投卡的成员可用 `request_delegate`。记忆整理会话只使用记忆工具。工具参数由会话的工具表提供，协议封装不随任务卡变化。
 
-**命令工具的目标授权规则。** `[[tools]]` 仅允许当前轮次绑定 `running` 分派且获授权的普通成员调用。无活动分派的任务内对话、任务外直接对话、带队人和记忆管理员均不得调用。会话可能跨卡复用，即使适配器仍展示工具名，banzi 也要按[调用身份和本轮分派](../architecture/sessions-and-prompts.md#27-命令工具的调用资格目标)重新校验。内带投递与转接采用同一规则，不依赖模型传入身份，也不新增 v4 字段。引擎原生 Shell 和文件工具仍按引擎能力及授权策略处理。
+**命令工具的目标授权规则。** `[[tools]]` 仅允许当前轮次绑定 `running` 分派且获授权的普通成员调用。无活动分派的任务内对话、任务外直接对话、带队人和记忆管理员均不得调用。会话可能跨卡复用，即使适配器仍展示工具名，banzi 也要按[调用身份和本轮分派](../architecture/sessions-and-prompts.md#27-命令工具的调用资格)重新校验。内带投递与转接采用同一规则，不依赖模型传入身份，也不新增 v4 字段。引擎原生 Shell 和文件工具仍按引擎能力及授权策略处理。
 
 ```json
 {"name":"report_task",

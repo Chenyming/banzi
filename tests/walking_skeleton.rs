@@ -348,6 +348,8 @@ async fn task_paths_and_worktree_file_access() {
         .team_repo(&"demo".into())
         .canonicalize()
         .unwrap();
+    let main = repo;
+    let repo = main.join("public");
     assert_eq!(teams[0]["repo"]["path"], json!(repo));
     assert_eq!(teams[0]["roots"][0]["max_access"], "write");
     std::fs::write(repo.join("sample.txt"), "业务代码").unwrap();
@@ -368,8 +370,9 @@ async fn task_paths_and_worktree_file_access() {
             .unwrap()["content"],
         "业务代码"
     );
-    std::os::unix::fs::symlink("../meta", repo.join("meta-link")).unwrap();
-    let worktree = dir.join("worktrees/dev");
+    std::os::unix::fs::symlink("../../meta", repo.join("meta-link")).unwrap();
+    std::os::unix::fs::symlink("../.git", repo.join("objects-link")).unwrap();
+    let worktree = dir.join("homes/dev");
     std::fs::create_dir(&worktree).unwrap();
     std::fs::write(worktree.join("a"), "班子").unwrap();
     let outside = h.dir.path().join("outside");
@@ -382,8 +385,28 @@ async fn task_paths_and_worktree_file_access() {
         .unwrap();
     assert_eq!(browse["truncated"], false);
     assert_eq!(browse["entries"][0]["size"], 6);
-    assert_eq!(browse["entries"][1]["symlink"], true);
-    assert!(browse["entries"][1].get("size").is_none());
+    assert_eq!(browse["entries"].as_array().unwrap().len(), 1);
+    let listing = h
+        .rpc(methods::WORKSPACE_BROWSE, json!({"path":dir}))
+        .await
+        .unwrap();
+    let entries = listing["entries"].as_array().unwrap();
+    assert!(!entries.iter().any(|e| e["name"] == ".git"));
+    assert!(entries.iter().any(|e| e["name"] == ".banzi"));
+    let snapshot = h
+        .rpc(
+            methods::FILES_READ,
+            json!({"path":dir.join(".banzi/task.json")}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(snapshot["content"].as_str().unwrap()).unwrap()["id"],
+        task["id"]
+    );
+    std::os::unix::fs::symlink(main.join(".git"), worktree.join("gitdata")).unwrap();
+    std::os::unix::fs::symlink(dir.join(".git"), worktree.join("pointer")).unwrap();
+    std::os::unix::fs::symlink(main.join(".git/objects"), h.dir.path().join("src/alias")).unwrap();
     assert_eq!(
         h.rpc(methods::FILES_READ, json!({"path":worktree.join("a")}))
             .await
@@ -391,6 +414,14 @@ async fn task_paths_and_worktree_file_access() {
         "班子"
     );
     for (method, path) in [
+        (methods::WORKSPACE_BROWSE, main.clone()),
+        (methods::WORKSPACE_BROWSE, main.join(".git/objects")),
+        (methods::WORKSPACE_BROWSE, repo.join("objects-link")),
+        (methods::WORKSPACE_BROWSE, h.dir.path().join("src/alias")),
+        (methods::FILES_READ, dir.join(".git")),
+        (methods::FILES_READ, worktree.join("pointer")),
+        (methods::FILES_READ, worktree.join("gitdata/HEAD")),
+        (methods::FILES_READ, repo.join("../.git/HEAD")),
         (methods::WORKSPACE_BROWSE, repo.join("meta-link")),
         (methods::WORKSPACE_BROWSE, worktree.join("link")),
         (methods::FILES_READ, worktree.join("link/private")),

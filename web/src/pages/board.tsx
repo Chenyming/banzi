@@ -1,4 +1,4 @@
-import { BatchCommit } from '../components/changes'
+import { CommitDialog } from '../components/changes'
 import { ReloadConfig, PromptFiles, SkillPicker, SkillProposals } from '../components/team-settings'
 import {
   Activity, ArrowLeft, BookOpen, Bot, ChevronRight, FolderCode, GitBranch, LayoutGrid,
@@ -383,7 +383,7 @@ function TeamOperations({ team, ready, visible, editConfig }: {
           </div>
           <Button disabled={!ready} onClick={() => setMetaCommit(true)}>提交项目资料</Button>
         </div>
-        {metaCommit && <BatchCommit key={team.name} team={team.name} close={() => setMetaCommit(false)} />}
+        {metaCommit && <CommitDialog key={team.name} scope={{ team: team.name }} close={() => setMetaCommit(false)} />}
         <PromptFiles team={team} ready={ready} revision={revision} />
       </section>
     </>}

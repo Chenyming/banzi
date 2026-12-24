@@ -1,5 +1,10 @@
 #!/bin/sh
-if [ "$3" != init ]; then
+# 工作目录既可由调用方设置，也可通过 git -C <path> 指定。
+verb=$1
+if [ "$verb" = -C ]; then
+    verb=$3
+fi
+if [ "$verb" != init ]; then
     PATH="${PATH#*:}"
     exec git "$@"
 fi

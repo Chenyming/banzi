@@ -99,6 +99,7 @@ pub fn edits_rule_file(action: &ToolAction, workdir: &Path) -> bool {
 /// 归类:明确的只读命令子集、登记命令和路径范围按规则判断;未知操作交给我。
 pub fn classify(action: &ToolAction, _context: &PolicyContext<'_>) -> Category {
     match action {
+        ToolAction::Read { paths } if paths.is_empty() => Category::Other,
         ToolAction::Read { .. } | ToolAction::Fetch => Category::Read,
         ToolAction::Search => Category::Search,
         ToolAction::BanziTool => Category::BanziTool,
@@ -106,14 +107,18 @@ pub fn classify(action: &ToolAction, _context: &PolicyContext<'_>) -> Category {
             if paths.is_empty() {
                 return Category::Other;
             }
-            if paths.iter().all(|p| {
-                let path = _context.workdir.join(p);
-                path_inside(&path, _context.workdir)
-                    || _context
-                        .writable_dirs
-                        .iter()
-                        .any(|dir| path_inside(&path, dir))
-            }) {
+            let grants = _context
+                .writable_dirs
+                .iter()
+                .map(|path| crate::engine::AddDir {
+                    path: path.clone(),
+                    writable: true,
+                })
+                .collect::<Vec<_>>();
+            if paths
+                .iter()
+                .all(|p| crate::workspace::access::path_granted(_context.workdir, &grants, p, true))
+            {
                 Category::Edit
             } else {
                 Category::OutsideWorkdir
@@ -172,44 +177,6 @@ pub fn decide(category: &Category, command: Option<&str>, context: &PolicyContex
     }
 }
 
-/// 相对路径按工作目录解析,存在的祖先规范化后检查符号链接是否越界。
-fn path_inside(path: &Path, workdir: &Path) -> bool {
-    if path
-        .components()
-        .any(|p| matches!(p, std::path::Component::ParentDir))
-    {
-        return false;
-    }
-    let root = workdir
-        .canonicalize()
-        .unwrap_or_else(|_| workdir.to_path_buf());
-    path.starts_with(workdir) && resolved_under(path, &root)
-}
-
-/// 检查原始路径和实际目标，覆盖指向只读目录的符号链接与不存在的文件。
-pub fn edits_directory(action: &ToolAction, workdir: &Path, root: &Path) -> bool {
-    let ToolAction::Edit { paths } = action else {
-        return false;
-    };
-    paths.iter().any(|p| {
-        let path = workdir.join(p);
-        path.starts_with(root) || resolved_under(&path, root)
-    })
-}
-
-fn resolved_under(path: &Path, root: &Path) -> bool {
-    let mut ancestor = path;
-    while !ancestor.exists() {
-        let Some(parent) = ancestor.parent() else {
-            return false;
-        };
-        ancestor = parent;
-    }
-    let Ok(resolved) = ancestor.canonicalize() else {
-        return false;
-    };
-    resolved.starts_with(root)
-}
 fn safe_command_prefix(command: &str, prefix: &str) -> bool {
     if command == prefix {
         return true;
@@ -277,6 +244,15 @@ fn readonly_command(command: &str) -> bool {
 }
 
 fn readonly_words(words: &[String]) -> bool {
+    // 引擎原生命令没有受管工具的 cwd 校验，不自动放行跨目录或跟随链接的读取。
+    if words.iter().skip(1).any(|w| {
+        w.starts_with(['/', '~'])
+            || w == "--follow"
+            || w.split('/')
+                .any(|n| n == ".." || n.eq_ignore_ascii_case(".git"))
+    }) {
+        return false;
+    }
     match words.first().map(String::as_str) {
         Some("pwd") => words[1..].iter().all(|s| matches!(s.as_str(), "-L" | "-P")),
         Some("cat") => words.len() > 1 && words[1..].iter().all(|s| !s.starts_with('-')),
@@ -295,12 +271,9 @@ fn readonly_words(words: &[String]) -> bool {
             let mut args = words[2..].iter();
             while let Some(arg) = args.next() {
                 match arg.as_str() {
-                    "-g" | "--glob" | "--iglob" => {
-                        if args.next().is_none() {
-                            return false;
-                        }
-                    }
-                    "--hidden" | "--no-ignore" | "--no-ignore-vcs" | "--follow" => {}
+                    "-g" | "--glob" | "--iglob" if args.next().is_none() => return false,
+                    "-g" | "--glob" | "--iglob" | "--hidden" | "--no-ignore"
+                    | "--no-ignore-vcs" => {}
                     "--" => return true,
                     _ if arg.starts_with('-') => return false,
                     _ => {}

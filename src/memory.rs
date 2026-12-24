@@ -1389,8 +1389,8 @@ impl PublishedFiles {
                 return false;
             };
             let name = name.to_string_lossy();
-            !name.starts_with('.')
-                && !(self.builtin && matches!(name.as_ref(), "blocks" | "_inbox" | "proposals"))
+            !(name.starts_with('.')
+                || self.builtin && matches!(name.as_ref(), "blocks" | "_inbox" | "proposals"))
         }) && !self.excluded.iter().any(|dir| path.starts_with(dir))
     }
 

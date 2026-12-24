@@ -1,6 +1,6 @@
 # banzi 源码说明
 
-本文对应客户端协议 v36 与 SQLite v23 的源码结构，按仓库目录逐项说明文件职责。运行数据目录见[现行工作区布局](../architecture/workspace-current.md)，后续调整见[独立任务工作区设计](../architecture/workspace-and-records.md)，系统总览见[设计总览](../README.md)。
+本文对应客户端协议 v37 与 SQLite v24。运行数据目录见[工作区与任务档案](../architecture/workspace-and-records.md)，系统总览见[设计总览](../README.md)。
 
 ## 仓库入口
 
@@ -11,7 +11,7 @@
 | [`adapters/`](../../adapters) | 独立适配器工程，当前包含 Pi SDK 适配器。 |
 | [`tests/`](../../tests) | Rust 集成测试、真实引擎专项测试和录制样本。 |
 | [`config.example/`](../../config.example) | 全局配置、项目组配置和 superagent 提示词示例。 |
-| [`script/`](../../script) | 模块分层检查和可选的进程托管配置。 |
+| [`script/`](../../script) | 模块分层检查、工作区与编排验收脚本、可选的进程托管配置。 |
 | [`.github/`](../../.github) | GitHub 仓库自动化配置。 |
 | [`docs/`](..) | 系统总览、架构设计、适配器、记忆、协议、UI 与运维文档。 |
 | [`Cargo.toml`](../../Cargo.toml) | Rust 包版本、库与二进制入口、依赖和发布构建选项。 |
@@ -30,7 +30,7 @@
 | 发送消息并收到流式回复 | Web 的 `protocol/connection.ts` 或 CLI 的 `api/client.rs` → `gateway/` → `api/dispatch.rs` → `Orchestrator::user_prompt` → `Router::prompt` → `Host::prompt` → 适配器。引擎事件经 Host 和 `daemon::EventWiring` 回到 Router 编序、持久化和推送。 |
 | 处理权限请求或提问 | 适配器将请求转成 `EngineEvent` → `orchestrator/sessions.rs` 和 `orchestrator/policy.rs` → 需要人工处理时由 `router/attention.rs` 登记。应答回到编排层，再经适配器写回引擎。 |
 | 分派和回送 | `api/dispatch.rs` 或 `tools/mod.rs` → `orchestrator/assign_flow.rs` 登记卡片并排队。成员投递委派后，`delegation.rs` 跟踪执行并向来源会话回送结果 |
-| 读差异并合并成员分支 | `orchestrator/decision/` 判断恢复、合并与结束条件，`orchestrator/merge_flow.rs` 检查分支和工作区 |
+| 按任务预览提交与发布 | `orchestrator/commit.rs` 和 `orchestrator/publish.rs` 校验用户选择，`workspace/worktree.rs` 创建临时索引和确认后提交 |
 | 离线或在线编辑配置 | 独立命令 `banzi config` 或主 SPA `#/config` 共用 `src/config/editor/`（文件索引、路径校验、TOML 补丁与并发保存），运行中的服务通过 `daemon/reload` 热重载磁盘配置。 |
 
 依赖顺序以 [`src/lib.rs`](../../src/lib.rs) 为准，由 [`script/check-layers.py`](../../script/check-layers.py) 检查。任务、分派、授权等业务决定及业务事件集中在 `orchestrator/`。Router 管理会话流和待处理项，Host 托管实例，Engine 把引擎协议转换为统一接口。CLI、API 和工具层调用同一组编排操作。
@@ -93,6 +93,7 @@
 | `member-sessions-v12.sql` | 移除旧任务计划状态与字段，增加显式关闭标记、按成员查询未终态分派的视图和固定端口段。 |
 | `desk-v22.sql` | 持久化派发前全板/单卡暂停控制、单次放行及阶段时间记录。 |
 | `memory-v23.sql` | 持久化任务记忆选择、Block 复核状态与周期复核调度记录。 |
+| `workspace-v24.sql` | 任务工作序号与完成历史、补充需求、档案写入顺序与关闭位置、工具调用归属、首条消息与历史投递限制。 |
 
 ### `src/engine/` 引擎适配器
 
@@ -135,21 +136,23 @@
 | --- | --- |
 | `mod.rs` | 声明原始消息和可读任务记录子模块，说明各类记录的存储位置。 |
 | `raw.rs` | 顺序追加会话原始 NDJSON，处理刷新、断尾修复、压缩和恢复追加。 |
-| `trace.rs` | 从数据库生成任务时间线及轮次、命令调用和费用统计，输出供追溯的 `transcript.md`。 |
+| `trace.rs` | 按工作序号关联任务时间线、轮次、命令调用和费用统计。 |
+| `redact.rs` | 在内存里检查结构化内容和按轮次或调用重建的输出流，保留事件顺序。 |
 
 ### `src/workspace/` 文件系统与 Git
 
 | 文件 | 职责 |
 | --- | --- |
 | `mod.rs` | 声明工作区操作模块，说明文件系统与 Git 操作的职责边界。 |
-| `managed.rs` | 准备和核验项目组业务仓库 `repo/` 与资料分支工作树 `meta/`，刷新生成的项目规则。 |
+| `managed.rs` | 初始化并核验组内数据仓库 `main/`、`public/` 与独立资料分支 `meta/`。 |
 | `git.rs` | 封装对命令行 Git 的调用和错误转换。 |
-| `worktree.rs` | 创建分支或 detached 工作树、验证恢复目录、手动提交、读取差异和清理工作树 |
-| `direct.rs` | 给原地写入的 Git 目录建立检查点，使用独立索引，并清理过期检查点引用。 |
-| `shared.rs` | 初始化任务目录，校验交付相对路径并按分派和报告归档附件 |
+| `worktree.rs` | 建立独立的任务分支和工作树，核验归属，按所选文件准备候选树和手动提交。 |
+| `index.rs` | 隔离预览索引和提交时的暂存项，不创建或清理外部仓库的 Git 引用。 |
+| `shared.rs` | 核验任务入口与 `shared/` 交付引用。 |
+| `access.rs`、`files.rs` | 组装目录授权，验证路径边界，按允许范围列目录与分页读文件。 |
+| `archive.rs` | 比对文件清单、快照与完整事件前缀，再原子替换或追加。 |
 | `command.rs` | 执行登记的命令，准备参数和工作目录，收集有限输出，并提供命令进程回收。 |
-| `merge.rs` | 按给定顺序执行 `git merge --no-ff`，每步运行配置的检查命令，出现冲突或检查失败时停在当前步骤。 |
-| `cleanup.rs` | 淘汰缓存、手动清理终态任务的干净工作树、归档任务，保留有未提交改动的工作树现场。 |
+| `cleanup.rs` | 淘汰空闲缓存，将终态任务打包到原目录旁并保留工作文件。 |
 
 ### `src/host/` 实例托管
 
@@ -180,12 +183,14 @@
 | `board.rs` | 读取任务看板，登记卡片，校验修订号、排队编辑与启动条件 |
 | `schedule_log.rs` | 记录调度等待原因及其解除 |
 | `wait_graph.rs` | 按在途协助、成员占用和检出目录租约检查循环等待 |
-| `assign_flow.rs` | 校验并派发卡片、排队和启动成员，准备执行目录，处理上报和附件归档 |
+| `assign_flow.rs` | 校验并派发卡片、排队和启动成员，准备执行目录，处理上报和共享引用 |
 | `delegation.rs` | 登记成员委派，校验投卡权限与材料引用，处理待办、独立移交和协助回送 |
 | `commands.rs` | 受理和串行调度命令工具，管理单请求取消、进程回收、结果唤醒和命令失败统计。 |
 | `commit.rs` | 预览改动，复核内容并执行用户确认的提交 |
-| `merge_flow.rs` | 校验分派执行结果、读取差异、处理合并确认并调用工作区合并，记录各步结果。 |
-| `worktree_setup.rs` | 启动和追踪新工作树的初始化命令，管理任务内成员占用、完成状态和取消。 |
+| `archive.rs` | 从 SQLite 投影任务入口、任务快照、业务事件、成员对话和命令日志。 |
+| `reopen.rs` | 核对工作序号、在途操作和额度，保留历次完成记录，处理重开与补充需求。 |
+| `publish.rs` | 预览并确认公共区发布，处理非破坏性打包。 |
+| `inspection.rs` | 为带队人提供独立的只读目录与文件检查。 |
 | `sessions.rs` | 创建和恢复直接会话，处理成员会话的关闭和重开、会话级控制权、权限请求及提问。 |
 | `policy.rs` | 将统一工具动作归类，并按角色、路径、登记命令和配置判定放行、拒绝或询问。 |
 | `prompts.rs` | 组装成员和 superagent 的系统提示词、分派首条消息以及恢复时的上下文。 |
@@ -271,6 +276,7 @@
 | `board.tsx` | 显示总览、项目组、任务入口和工作区文件页面。 |
 | `task-overview.tsx` | 展示任务概览（Agent 状态区与「未开始 / 执行中 / 已完成」固定三栏任务进度）。 |
 | `task-kanban.tsx` | 按请求 ID 合并卡片与执行信息，展示看板与详情，处理暂停、仅此卡继续与编辑排队卡。 |
+| `task-cycles.tsx` | 展示工作历史、重开确认、限额、档案状态与首条消息。 |
 | `memory.tsx` | 记忆工作台：全部记忆浏览检索、草稿收件箱、来源复核与管理记忆块。 |
 | `workspace.tsx` | 工作台文件与会话分区、成员聚焦、侧栏和全屏操作 |
 | `task.tsx` | 显示任务详情、执行树、时间线和任务级操作，组织会话、差异与文件视图。 |
@@ -281,10 +287,10 @@
 | 文件 | 职责 |
 | --- | --- |
 | `ui.tsx` | 提供按钮、对话框、选择器、状态标签、空态与格式化等通用组件和函数。 |
-| `attention.tsx` | 渲染待处理项和选项，提交权限、提问、合并等应答。 |
+| `attention.tsx` | 渲染待处理项和选项，提交权限与提问应答。 |
 | `session.tsx` | 呈现会话事件、会话设置和成员会话列表，管理输入草稿、发送、取消和历史滚动。 |
 | `delivery.tsx` | 展示会话投递账本，提供不确定投递的核查及适用时的重发操作。 |
-| `changes.tsx` | 展示分派差异、文件分组和变更行，处理差异页面的分派选择。 |
+| `changes.tsx` | 展示任务差异和本地提交，预览公共发布及资料分支提交。 |
 | `files.tsx` | 浏览可访问的工作区目录，按需展开目录并分页读取文件。 |
 | `content.tsx` | 渲染 Markdown、代码高亮和可导航的文件路径等会话与文件内容。 |
 | `drivers.ts` | 提供任务驱动方式标识映射。 |
@@ -391,10 +397,11 @@
 | --- | --- |
 | `walking_skeleton.rs` | 从 daemon 装配到本机 socket 的基础集成测试，覆盖握手、方法分发、列表分页、文件访问和订阅回放。 |
 | `session_flow.rs` | 验证会话排队、权限和提问、设置、设备鉴权、ACP 断线恢复、工作树续接和 drain。 |
-| `task_flow/kanban.rs` | 验证委派回送、多成员接力、排队编辑和未提交配方的快照交接 |
+| `task_flow/kanban.rs` | 验证委派回送、多成员接力、排队编辑和未提交文件的交接 |
 | `task_flow/board_review.rs` | 验证看板、会话策略、手动提交与快照校验 |
 | `task_flow/recheck.rs` | 验证恢复和记忆的异常及并发路径 |
-| `task_flow.rs` | 验证任务和分派、会话重开、检查点、合并、限额、命令、委派、交付物、投递、重启恢复及专项真实引擎流程。 |
+| `task_flow.rs` | 验证任务、分派、会话、限额、命令、交付、投递与重启恢复。 |
+| `task_flow/workspace.rs` | 验证工作树、工作序号、配额、会话归属、授权、档案重放与历史投递。 |
 | `storage_features.rs` | 验证记忆审阅与归档、导出内容扫描、原始日志刷新压缩和半行修复。 |
 | `memory_blocks.rs` | 验证 Memory Block 登记、分支隔离、挂载裁剪、来源复核与授权字段同步。 |
 | `config_safety.rs` | 验证离线配置检查、路径边界、显式重载、资料分支、规则和记忆挂载。 |
@@ -461,13 +468,14 @@
 | --- | --- |
 | `config.example/` | `config.toml` 演示全局引擎、agent、凭据来源和运行策略。 |
 | `config.example/teams/` | `zed.toml` 演示项目仓库、外部目录、不同职责的成员、命令工具和能力。 |
-| `config.example/prompts/` | `superagent.md` 演示项目组带头人的职责、分派、验收和合并流程。 |
+| `config.example/prompts/` | `superagent.md` 演示项目组带头人的职责、分派、验收和交接流程。 |
 | `script/` | `check-layers.py` 检查 Rust 模块依赖方向。 |
+| `script/` | `workspace-acceptance.py` 以 README 的 fake 配置启动本地 daemon，验收 CLI、提交、发布、重启、重开和归档。`orchestration-acceptance.py` 生成含外部代码和登记工具的看板验收目录。 |
 | `script/` | `supervise.py` 提供进程监护和故障通知，也可仅发送通知。 |
 | `script/` | `banzi.service` 是启动并有限重启 banzi 的 systemd 用户服务模板。 |
 | `script/` | `banzi-failed.service` 是 systemd 故障通知单元，调用 `supervise.py --notify-only`。 |
 | `script/` | `dev.banzi.plist` 是 macOS launchd 用户服务模板。 |
-| `.github/workflows/` | `check.yml` 在 Linux 和 macOS 检查 Rust 格式、测试、Clippy、分层和 Pi 适配器，并在 Linux 回归独立配置页面。 |
+| `.github/workflows/` | `check.yml` 在 Linux 和 macOS 检查 Rust 格式、测试、Clippy、分层、工作区 CLI、Web 单元测试和 Pi 适配器，并在 Linux 回归工作台和独立配置页。 |
 
 ## `docs/` 文档索引
 
@@ -475,7 +483,7 @@
 - [`architecture/`](../architecture/orchestration.md)：任务看板与编排、会话与提示词注入、工作区与运行记录、配置与共享技能源、核心需求索引。
 - [`adapter/`](../adapter/README.md)：外置适配器协议 v4 与内置适配器说明。
 - [`memory/`](../memory/README.md)：Memory Block 分治、Git 分支源、整理与来源复核。
-- [`api/`](../api/README.md)：banzi 客户端协议 v36、会话事件模型与 fake 脚本格式。
+- [`api/`](../api/README.md)：banzi 客户端协议 v37、会话事件模型与 fake 脚本格式。
 - [`ui/`](../ui/README.md)：GUI 规范、Web 使用与后端接入及交互原型。
 - [`ops/`](configuration.md)：TOML 配置手册、部署、运行诊断与源码说明。
 - [`playbook/`](../playbook/README.md)：常用配置套路、任务模板与项目组模板实战手册。

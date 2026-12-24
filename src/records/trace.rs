@@ -20,6 +20,7 @@ pub struct TaskTrace {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TraceEntry {
+    pub cycle: u32,
     pub seq: i64,
     pub assignment: Option<AssignmentId>,
     pub ts: String,
@@ -37,7 +38,7 @@ pub fn task_trace(_store: &Store, _task: &TaskId) -> Result<TaskTrace> {
     let conn = _store.conn();
     let mut trace = TaskTrace::default();
     let mut stmt = conn.prepare(
-        "SELECT ts,kind,actor,data,seq,assignment_id FROM events WHERE task_id=? ORDER BY seq",
+        "SELECT ts,kind,actor,data,seq,assignment_id,cycle FROM events WHERE task_id=? ORDER BY seq",
     )?;
     let rows = stmt.query_map([seq], |r| {
         Ok((
@@ -47,10 +48,11 @@ pub fn task_trace(_store: &Store, _task: &TaskId) -> Result<TaskTrace> {
             r.get::<_, String>(3)?,
             r.get::<_, i64>(4)?,
             r.get::<_, Option<i64>>(5)?.map(AssignmentId::from_seq),
+            r.get::<_, u32>(6)?,
         ))
     })?;
     for row in rows {
-        let (ts, kind, actor, data, seq, assignment) = row?;
+        let (ts, kind, actor, data, seq, assignment, cycle) = row?;
         let data: serde_json::Value = serde_json::from_str(&data)?;
         let title = data
             .get("summary")
@@ -59,6 +61,7 @@ pub fn task_trace(_store: &Store, _task: &TaskId) -> Result<TaskTrace> {
             .unwrap_or(&kind)
             .to_owned();
         trace.entries.push(TraceEntry {
+            cycle,
             seq,
             assignment,
             ts,
@@ -80,60 +83,6 @@ pub fn task_trace(_store: &Store, _task: &TaskId) -> Result<TaskTrace> {
     )? as u64;
     trace.cost_usd=conn.query_row("SELECT CASE WHEN EXISTS(SELECT 1 FROM events WHERE task_id=?1 AND json_extract(data,'$.turn_cost_usd') IS NOT NULL) THEN cost_usd ELSE NULL END FROM tasks WHERE id=?1",[seq],|r|r.get(0))?;
     Ok(trace)
-}
-
-/// 任务结束时生成 `records/transcript.md`;记忆管理员只读它(R-MEM-3)。
-/// 内容:任务说明、每个分派的说明和 report、合并结果;不含原始工具输出。
-pub fn write_transcript(_store: &Store, _task: &TaskId, _path: &std::path::Path) -> Result<()> {
-    use std::fmt::Write as _;
-    let seq = crate::store::seq_of(_task.as_str())
-        .ok_or_else(|| crate::Error::InvalidParams("无效任务 ID".into()))?;
-    let conn = _store.conn();
-    let (title, prompt, summary): (String, String, Option<String>) = conn.query_row(
-        "SELECT title,prompt,summary FROM tasks WHERE id=?",
-        [seq],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-    )?;
-    let mut text = format!("# {title}\n\n任务:{_task}\n\n{prompt}\n\n");
-    let mut stmt=conn.prepare("SELECT id,member,state,params,report,merged_at FROM assignments WHERE task_id=? ORDER BY id")?;
-    let rows = stmt.query_map([seq], |r| {
-        Ok((
-            r.get::<_, i64>(0)?,
-            r.get::<_, String>(1)?,
-            r.get::<_, String>(2)?,
-            r.get::<_, String>(3)?,
-            r.get::<_, Option<String>>(4)?,
-            r.get::<_, Option<String>>(5)?,
-        ))
-    })?;
-    for row in rows {
-        let (id, member, state, params, report, merged) = row?;
-        let params: serde_json::Value = serde_json::from_str(&params)?;
-        let _ = writeln!(
-            text,
-            "## a_{id} · {member} · {state}\n\n{}\n\n结果:{}\n\n合并:{}\n",
-            params["brief"].as_str().unwrap_or_default(),
-            report.unwrap_or_else(|| "未上报".into()),
-            merged.unwrap_or_else(|| "未合并".into())
-        );
-    }
-    drop(stmt);
-    drop(conn);
-    let trace = task_trace(_store, _task)?;
-    let _ = writeln!(text, "## 编排记录");
-    for entry in &trace.entries {
-        let _ = writeln!(text, "- {} {} {}", entry.seq, entry.kind, entry.data);
-    }
-    let _ = writeln!(text, "## 总结\n\n{}", summary.unwrap_or_default());
-    if let Some(parent) = _path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    std::fs::write(
-        _path.with_file_name("manifest.json"),
-        serde_json::to_vec_pretty(&serde_json::json!({"task":_task,"trace":trace}))?,
-    )?;
-    std::fs::write(_path, text)?;
-    Ok(())
 }
 
 /// 导出和记忆提议前扫描形似 token、私钥的内容(R-REC-6、R-MEM-5)。返回命中的描述。

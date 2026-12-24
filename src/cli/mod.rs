@@ -165,29 +165,62 @@ pub enum TeamsCommand {
 
 #[derive(Subcommand, Debug)]
 pub enum TasksCommand {
-    /// 预览任务的各个工作树。
-    CommitPreviewAll { task: String },
-    /// 逐项提交预览过的工作树。--items 为 JSON 数组。
-    CommitAll {
-        task: String,
-        #[arg(long)]
-        items: String,
-    },
-    /// 查看成员工作树状态与所选文件 diff。
+    /// 预览任务工作树，默认选择全部未忽略的变更。
     WorktreeChanges {
-        assignment: String,
+        task: String,
         #[arg(long = "path")]
         paths: Vec<String>,
     },
-    /// 提交经预览确认的成员工作树文件。
+    /// 提交预览中确认的文件。
     CommitWorktree {
-        assignment: String,
+        task: String,
+        #[arg(long)]
+        expected_cycle: u32,
         #[arg(long = "path", required = true)]
         paths: Vec<String>,
         #[arg(long)]
         message: String,
         #[arg(long)]
         preview: String,
+    },
+    /// 检查任务入口和档案，补齐缺失的完整记录。
+    CheckArchive { task: String },
+    /// 用原工作树重开已完成任务，等待新的用户操作。
+    Reopen {
+        task: String,
+        #[arg(long)]
+        expected_cycle: u32,
+        #[arg(long)]
+        reason: Option<String>,
+    },
+    /// 只记录新的要求，不发消息或派卡。
+    AddRequirement {
+        task: String,
+        text: String,
+        #[arg(long)]
+        expected_cycle: u32,
+        #[arg(long)]
+        done_criteria: Option<String>,
+    },
+    /// 按任务和成员发消息。重复发送同一请求时沿用相同的幂等键。
+    PromptMember {
+        task: String,
+        member: String,
+        text: String,
+        #[arg(long)]
+        expected_cycle: u32,
+        #[arg(long)]
+        idempotency_key: String,
+    },
+    /// 将 shared/ 下的文件发布到公共区。首次不带 --preview 只预览。
+    Publish {
+        task: String,
+        source: String,
+        target: String,
+        #[arg(long)]
+        expected_cycle: u32,
+        #[arg(long)]
+        preview: Option<String>,
     },
     // ---- 任务管理 ----
     /// 发起任务。
@@ -238,7 +271,11 @@ pub enum TasksCommand {
     /// 时间线和统计。
     Trace { task: String },
     /// 取消任务。
-    Cancel { task: String },
+    Cancel {
+        task: String,
+        #[arg(long, default_value_t = 1)]
+        expected_cycle: u32,
+    },
     /// 归档任务目录。
     Archive { task: String },
     /// 导出任务的记录。
@@ -263,6 +300,8 @@ pub enum TasksCommand {
     /// 分派给成员。
     Assign {
         task: String,
+        #[arg(long, default_value_t = 1)]
+        expected_cycle: u32,
         /// 成员 ID(项目组配置里 `[[members]]` 的 id)。
         member: String,
         #[arg(long)]
@@ -313,22 +352,19 @@ pub enum TasksCommand {
         #[arg(long)]
         tail: Option<u32>,
     },
-    /// 分派的代码改动。
-    Diff { assignment: String },
-    /// 手动移除终态任务的干净工作树。
-    /// 永久删除干净工作树及其中的 Git 忽略文件（包括本地配置和缓存），保留分支、历史与任务产物。
-    CleanupWorktrees { task: String },
-    /// 合并任务的成员分支。可通过成员名指定顺序。
-    Merge { task: String, members: Vec<String> },
     /// 结束任务(完成)。
     Finish {
         task: String,
+        #[arg(long, default_value_t = 1)]
+        expected_cycle: u32,
         #[arg(long)]
         summary: String,
     },
     /// 结束任务(失败)。
     Fail {
         task: String,
+        #[arg(long, default_value_t = 1)]
+        expected_cycle: u32,
         #[arg(long)]
         reason: String,
     },
@@ -750,26 +786,70 @@ fn tasks_request(command: TasksCommand) -> Result<(&'static str, Value)> {
                 all,
             })?,
         ),
-        TasksCommand::WorktreeChanges { assignment, paths } => (
+        TasksCommand::WorktreeChanges { task, paths } => (
             m::TASKS_WORKTREE_CHANGES,
-            json!({"assignment":assignment,"paths":paths}),
+            json!({"task":task,"paths":paths}),
         ),
         TasksCommand::CommitWorktree {
-            assignment,
+            task,
+            expected_cycle,
             paths,
             message,
             preview,
         } => (
             m::TASKS_COMMIT_WORKTREE,
-            json!({"assignment":assignment,"paths":paths,"message":message,"preview":preview}),
+            json!({"task":task,"expected_cycle":expected_cycle,"paths":paths,"message":message,"preview":preview}),
         ),
-        TasksCommand::CommitPreviewAll { task } => (m::TASKS_PREVIEW_ALL, task_ref(task)),
-        TasksCommand::CommitAll { task, items } => (
-            m::TASKS_COMMIT_ALL,
-            json!({"task":task,"items":serde_json::from_str::<Value>(&items)?}),
+        TasksCommand::CheckArchive { task } => (m::TASKS_CHECK_ARCHIVE, task_ref(task)),
+        TasksCommand::Reopen {
+            task,
+            expected_cycle,
+            reason,
+        } => (
+            m::TASKS_REOPEN,
+            json!({"task":task,"expected_cycle":expected_cycle,"reason":reason}),
+        ),
+        TasksCommand::AddRequirement {
+            task,
+            expected_cycle,
+            text,
+            done_criteria,
+        } => (
+            m::TASKS_ADD_REQUIREMENT,
+            json!({"task":task,"expected_cycle":expected_cycle,"text":text,"done_criteria":done_criteria}),
+        ),
+        TasksCommand::PromptMember {
+            task,
+            expected_cycle,
+            member,
+            text,
+            idempotency_key,
+        } => (
+            m::TASKS_PROMPT_MEMBER,
+            json!({"task":task,"expected_cycle":expected_cycle,"member":member,"content":[{"type":"text","text":text}],"idempotency_key":idempotency_key}),
+        ),
+        TasksCommand::Publish {
+            task,
+            expected_cycle,
+            source,
+            target,
+            preview,
+        } => (
+            if preview.is_some() {
+                m::TASKS_PUBLISH
+            } else {
+                m::TASKS_PUBLISH_PREVIEW
+            },
+            json!({"task":task,"expected_cycle":expected_cycle,"source":source,"target":target,"preview":preview}),
         ),
         TasksCommand::Trace { task } => (m::TASKS_TRACE, task_ref(task)),
-        TasksCommand::Cancel { task } => (m::TASKS_CANCEL, task_ref(task)),
+        TasksCommand::Cancel {
+            task,
+            expected_cycle,
+        } => (
+            m::TASKS_CANCEL,
+            json!({"task":task,"expected_cycle":expected_cycle}),
+        ),
         TasksCommand::Archive { task } => (m::TASKS_ARCHIVE, task_ref(task)),
         TasksCommand::Export { task } => (m::TASKS_EXPORT, task_ref(task)),
         TasksCommand::TakeOver { task } => (m::TASKS_TAKE_OVER, task_ref(task)),
@@ -788,6 +868,7 @@ fn tasks_request(command: TasksCommand) -> Result<(&'static str, Value)> {
             })?,
         ),
         TasksCommand::Assign {
+            expected_cycle,
             task,
             member,
             brief,
@@ -800,6 +881,7 @@ fn tasks_request(command: TasksCommand) -> Result<(&'static str, Value)> {
         } => (
             m::TASKS_ASSIGN,
             to_value(&DirectCard {
+                expected_cycle,
                 memory_refs: vec![],
                 task: task.into(),
                 member: member.into(),
@@ -860,30 +942,26 @@ fn tasks_request(command: TasksCommand) -> Result<(&'static str, Value)> {
                 limit: None,
             })?,
         ),
-        TasksCommand::Diff { assignment } => (m::TASKS_DIFF, assignment_ref(assignment)),
-        TasksCommand::CleanupWorktrees { task } => {
-            eprintln!(
-                "清理将永久删除干净工作树及 Git 忽略文件，包括本地配置和缓存。未提交改动、未跟踪且未忽略的文件所在工作树会跳过。保留分支、任务产物和历史记录。"
-            );
-            (m::TASKS_CLEANUP_WORKTREES, task_ref(task))
-        }
-        TasksCommand::Merge { task, members } => (
-            m::TASKS_MERGE,
-            to_value(&MergeParams {
-                task: Some(task.as_str().into()),
-                members: members.into_iter().map(Into::into).collect(),
-            })?,
-        ),
-        TasksCommand::Finish { task, summary } => (
+        TasksCommand::Finish {
+            task,
+            expected_cycle,
+            summary,
+        } => (
             m::TASKS_FINISH,
             to_value(&FinishParams {
+                expected_cycle,
                 task: Some(task.as_str().into()),
                 summary,
             })?,
         ),
-        TasksCommand::Fail { task, reason } => (
+        TasksCommand::Fail {
+            task,
+            expected_cycle,
+            reason,
+        } => (
             m::TASKS_FAIL,
             to_value(&FailParams {
+                expected_cycle,
                 task: Some(task.as_str().into()),
                 reason,
             })?,

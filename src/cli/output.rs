@@ -29,15 +29,89 @@ fn field(v: &Value, key: &str) -> String {
 fn rows(v: &Value) -> impl Iterator<Item = &Value> {
     v.as_array().into_iter().flatten()
 }
+fn cycle_label(value: &Value) -> String {
+    value["cycle"]
+        .as_u64()
+        .map(|n| format!("第 {n} 次工作 · "))
+        .unwrap_or_default()
+}
 fn task_line(task: &Value) -> String {
-    format!(
-        "{}  [{}] {}  驱动:{}  {}",
+    let archive = &task["archive"];
+    let mut title = format!(
+        "{}  [{}] {}{}  驱动 {}  {}",
         field(task, "id"),
         field(task, "state"),
+        cycle_label(task),
         field(task, "team"),
         field(task, "driver"),
         field(task, "title")
-    )
+    );
+    if task["workspace_mode"] == "legacy" {
+        title.push_str("  旧版工作树待迁移");
+    } else if archive["error"].is_string() {
+        title.push_str(&format!("  档案待核对 · {}", field(archive, "error")));
+    } else if archive["pending"] == true {
+        title.push_str("  档案尚待写入");
+    }
+    if archive["warning"].is_string() {
+        title.push_str(&format!("  {}", field(archive, "warning")));
+    }
+    title
+}
+fn history_and_limits(tree: &Value, lines: &mut Vec<String>) {
+    for item in rows(&tree["requirements"]) {
+        let criteria = if item["done_criteria"].is_string() {
+            format!("  验收 {}", field(item, "done_criteria"))
+        } else {
+            String::new()
+        };
+        lines.push(format!(
+            "  {}补充需求 {}{criteria}",
+            cycle_label(item),
+            field(item, "text")
+        ));
+    }
+    for record in rows(&tree["completion_history"]) {
+        lines.push(format!(
+            "  {}完成于 {}  {}",
+            cycle_label(record),
+            field(record, "ended_at"),
+            field(record, "summary")
+        ));
+        for file in rows(&record["deliverables"]) {
+            lines.push(format!("    交付路径（当前内容） {}", text(file)));
+        }
+    }
+    let preview = &tree["reopen_preview"];
+    if !preview.is_object() {
+        return;
+    }
+    if preview["blocked"].is_string() {
+        lines.push(format!("  暂时无法重开 · {}", field(preview, "blocked")));
+    }
+    lines.push(format!(
+        "  历史投递待核查 {} 条，仅可核查，不可重发",
+        field(preview, "uncertain")
+    ));
+    let quota = |name: &str, q: &Value| {
+        format!(
+            "  {name} · 已用 {} · 上限 {} · 剩余 {}",
+            field(q, "used"),
+            field(q, "limit"),
+            field(q, "remaining")
+        )
+    };
+    lines.push(quota("累计任务卡", &preview["cards"]));
+    if let Some(tools) = preview["tools"]
+        .as_object()
+        .filter(|tools| !tools.is_empty())
+    {
+        for (name, info) in tools {
+            lines.push(quota(&text(&Value::String(name.clone())), info));
+        }
+        lines.push("  可调整项目组 max_calls_per_task 并重载配置，同组任务共用该上限设置。".into());
+    }
+    lines.push("  重开保留未提交改动，不启动会话。卡片上限可在重开后调整 max_cards。".into());
 }
 fn attention_title(item: &Value) -> String {
     let mut title = field(item, "title");
@@ -53,6 +127,7 @@ fn attention_title(item: &Value) -> String {
 }
 fn task_tree(tree: &Value) -> String {
     let mut lines = vec![task_line(&tree["task"])];
+    history_and_limits(tree, &mut lines);
     let board = &tree["board"];
     let assignments = &tree["assignments"];
     let requests = &tree["delegations"];
@@ -61,10 +136,14 @@ fn task_tree(tree: &Value) -> String {
             .find(|a| a["id"] == request["requester"])
             .map_or_else(|| field(request, "requester"), |a| field(a, "member"))
     };
-    let pending = rows(requests).filter(|r| r["state"] == "pending").count();
+    let current = |item: &&Value| item["cycle"] == tree["task"]["cycle"];
+    let pending = rows(requests)
+        .filter(current)
+        .filter(|r| r["state"] == "pending")
+        .count();
     lines.push(format!(
-        "  任务看板 · 待分派 {pending} 张 · 已分派 {} 张",
-        rows(&board["published"]).count()
+        "  本次看板 · 待分派 {pending} 张 · 已分派 {} 张",
+        rows(&board["published"]).filter(current).count()
     ));
     let task = &tree["task"];
     if let Some(max) = task["max_cards"].as_u64() {
@@ -79,12 +158,16 @@ fn task_tree(tree: &Value) -> String {
             }
         ));
     }
+    if board["paused"] == true {
+        lines.push("  看板已暂停".into());
+    }
     if !board["reason"].is_null() {
         lines.push(format!("  暂停 · {}", field(board, "reason")));
     }
     for request in rows(requests).filter(|r| r["assignment"].is_null()) {
         lines.push(format!(
-            "  {}  [{}] {} → {}  {}",
+            "  {}{}  [{}] {} → {}  {}",
+            cycle_label(request),
             field(request, "id"),
             field(request, "state"),
             origin(request),
@@ -121,7 +204,8 @@ fn task_tree(tree: &Value) -> String {
             short.push('…');
         }
         lines.push(format!(
-            "  {label}  [{}] {source} → {}  {short}",
+            "  {}{label}  [{}] {source} → {}  {short}",
+            cycle_label(a),
             if a["unreported"] == true {
                 "未上报".to_string()
             } else {
@@ -132,8 +216,8 @@ fn task_tree(tree: &Value) -> String {
         if a["dispatch_method"] == "target_hint" {
             lines.push("    按来源建议自动派发".into());
         }
-        if let Some(sha) = a["commit_sha"].as_str() {
-            lines.push(format!("    关联提交 {sha}"));
+        for file in rows(&a["report"]["artifacts"]) {
+            lines.push(format!("    交付路径（当前内容） {}", text(file)));
         }
         if let Some(reason) = a["wait_reason"].as_str() {
             lines.push(format!("    等待:{}", text(&Value::String(reason.into()))));
@@ -150,7 +234,8 @@ fn task_tree(tree: &Value) -> String {
     }
     for card in rows(&board["published"]).filter(|c| !c["curation_state"].is_null()) {
         lines.push(format!(
-            "  记忆整理  [{}] 用户 → {}  {}  {}",
+            "  {}记忆整理  [{}] 用户 → {}  {}  {}",
+            cycle_label(card),
             field(card, "curation_state"),
             field(&card["card"], "member"),
             field(card, "curation_session"),
@@ -212,7 +297,8 @@ pub(super) fn render(method: &str, value: &Value, json: bool) -> Result<String> 
             )];
             lines.extend(rows(&value["entries"]).map(|e| {
                 format!(
-                    "{}  {}  {}  {}",
+                    "{}{}  {}  {}  {}",
+                    cycle_label(e),
                     field(e, "ts"),
                     field(e, "actor"),
                     field(e, "kind"),
@@ -244,7 +330,8 @@ pub(super) fn render(method: &str, value: &Value, json: bool) -> Result<String> 
         m::SESSIONS_LIST => rows(value)
             .map(|v| {
                 format!(
-                    "{}  {} / {}  [{}]",
+                    "{}{}  {} / {}  [{}]",
+                    cycle_label(v),
                     field(v, "id"),
                     field(v, "team"),
                     field(v, "member"),
@@ -262,7 +349,6 @@ pub(super) fn render(method: &str, value: &Value, json: bool) -> Result<String> 
                 )
             })
             .collect(),
-        m::TASKS_DIFF => vec![value.as_str().unwrap_or_default().to_owned()],
         _ => return Ok(serde_json::to_string_pretty(value)?),
     };
     Ok(if lines.is_empty() {
@@ -276,6 +362,33 @@ pub(super) fn render(method: &str, value: &Value, json: bool) -> Result<String> 
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn task_status_distinguishes_history_and_cumulative_limits() {
+        let status = json!({
+            "task":{"state":"done","cycle":2,"archive":{"error":"末行不完整"}},
+            "board":{"paused":true,"published":[{"cycle":1},{"cycle":2}]},
+            "assignments":[{"cycle":1,"id":"a_9","state":"done","member":"dev"}],
+            "completion_history":[{"cycle":1,"summary":"完整交付","deliverables":["shared/ok"]}],
+            "requirements":[{"cycle":2,"text":"核实","done_criteria":"覆盖一项"}],
+            "reopen_preview":{"uncertain":1,"cards":{"used":1,"limit":1,"remaining":0},
+                "tools":{"build":{"used":2,"limit":1,"remaining":0}}}
+        });
+        let output = render(m::TASKS_STATUS, &status, false).unwrap();
+        for expected in [
+            "档案待核对 · 末行不完整",
+            "第 1 次工作 · a_9",
+            "完整交付",
+            "shared/ok",
+            "第 2 次工作 · 补充需求 核实",
+            "覆盖一项",
+            "已分派 1 张",
+            "看板已暂停",
+            "历史投递待核查 1 条",
+            "build · 已用 2 · 上限 1 · 剩余 0",
+        ] {
+            assert!(output.contains(expected), "{expected} · {output}");
+        }
+    }
     #[test]
     fn task_cards_show_origin_and_summary_once() {
         let tree = json!({

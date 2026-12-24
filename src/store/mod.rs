@@ -42,6 +42,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("tasks-v21.sql"),
     include_str!("desk-v22.sql"),
     include_str!("memory-v23.sql"),
+    include_str!("workspace-v24.sql"),
 ];
 
 #[derive(Clone)]
@@ -279,6 +280,46 @@ mod tests {
         let n:i64=db.query_row("SELECT count(*) FROM board_cards WHERE task_id=7 AND ((card='memory-3-bot' AND version=3)
             OR (card='memory-3-bot_' AND version=4 AND curation_state='queued'))",[],|r|r.get(0)).unwrap();
         assert_eq!(n, 2);
+    }
+
+    #[test]
+    fn v24_keeps_legacy_conclusions_and_does_not_imply_a_worktree_conversion() {
+        let conn = Connection::open_in_memory().unwrap();
+        for sql in &MIGRATIONS[..23] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 23).unwrap();
+        conn.execute_batch(r#"
+          INSERT INTO tasks(id,team,title,prompt,driver,state,created_at,updated_at,summary,ended_at)
+          VALUES(7,'demo','旧任务','需求','me','done','start','end','旧结论','end'),
+                (8,'demo','字段缺失','详情','me','done','start','start',NULL,NULL),
+                (9,'demo','失败','测试','me','failed','start','end','中止','end');
+          INSERT INTO events(ts,kind,actor,team,task_id,data)
+          VALUES('end','task_state_changed','me','demo',7,'{"state":"done"}');
+        "#).unwrap();
+        let store = Store::init(conn).unwrap();
+        let conn = store.conn();
+        let count = |sql| conn.query_row(sql, [], |row| row.get::<_, i64>(0)).unwrap();
+        assert_eq!(
+            count(
+                "SELECT count(*) FROM tasks WHERE cycle=1 AND workspace_mode='legacy' AND cycle_started_at='start'"
+            ),
+            3
+        );
+        assert_eq!(count("SELECT count(*) FROM task_completions"), 2);
+        assert_eq!(
+            count(
+                "SELECT count(*) FROM task_completions WHERE task_id=7 AND summary='旧结论' AND ended_at='end' AND event_seq=1"
+            ),
+            1
+        );
+        assert_eq!(
+            count(
+                "SELECT count(*) FROM task_completions WHERE task_id=8 AND summary IS NULL AND ended_at IS NULL AND event_seq IS NULL"
+            ),
+            1
+        );
+        assert_eq!(count("SELECT count(*) FROM task_archives"), 0);
     }
 
     #[test]

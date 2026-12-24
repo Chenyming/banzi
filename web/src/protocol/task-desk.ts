@@ -10,6 +10,7 @@ export function projectTasks(current: Task[], history: Task[]) {
 }
 
 export interface Row {
+  cycle: number
   start?: string | null
   end?: string | null
   changed?: string
@@ -57,10 +58,10 @@ export function rowsFor(tree: TaskTree): Row[] {
   const represented = new Set<string>()
   const latest = new Map<string, TaskTree['board']['published'][number]>()
   for (const entry of tree.board.published) {
-    const key = entry.card.request_id || entry.card.key
+    const key = `${entry.cycle}:${entry.card.request_id || entry.card.key}`
     if ((latest.get(key)?.version ?? -1) <= (entry.version ?? 0)) latest.set(key, entry)
   }
-  const rows: Row[] = [...latest.values()].map(({ card, assignment, curation_state, curation_session, issue }) => {
+  const rows: Row[] = [...latest.values()].map(({ cycle, card, assignment, curation_state, curation_session, issue }) => {
     const a = assignment ? assignments.get(assignment) : undefined
     const request = card.request_id ? requests.get(card.request_id) : undefined
     if (request) represented.add(request.id)
@@ -68,6 +69,7 @@ export function rowsFor(tree: TaskTree): Row[] {
     const current = phases.slice(Math.max(0, phases.map(p => p.state).lastIndexOf('queued')))
     const state = curation_state ?? a?.state ?? request?.state ?? 'awaiting_dispatch'
     return {
+      cycle,
       id: card.key,
       summary: request?.envelope.summary ?? card.brief,
       brief: card.brief,
@@ -90,6 +92,7 @@ export function rowsFor(tree: TaskTree): Row[] {
   for (const request of tree.delegations) {
     if (represented.has(request.id)) continue
     rows.push({
+      cycle: request.cycle,
       id: request.id,
       summary: request.envelope.summary,
       brief: request.envelope.brief,

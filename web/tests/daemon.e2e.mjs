@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { createServer } from 'node:net'
 import { dirname, join, resolve } from 'node:path'
@@ -65,8 +65,14 @@ try {
   await mkdir(root)
   const git = (...args) => execFileSync('git', args, { cwd: root, stdio: 'ignore' })
   git('init', '-b', 'main')
-  git('config', 'user.name', 'Banzi Web Test')
-  git('config', 'user.email', 'banzi-test@example.invalid')
+  function setTestAuthor(cwd) {
+    for (const [key, value] of [['user.name', 'Banzi Web Test'], ['user.email', 'banzi-test@example.invalid']]) {
+      execFileSync('git', ['config', '--local', key, value], { cwd })
+    }
+  }
+  setTestAuthor(root)
+  await mkdir(join(root, 'public'))
+  await writeFile(join(root, 'public/README.md'), '# Banzi 实例\n\n项目公共资料。\n')
   await writeFile(join(root, 'README.md'), '# Banzi 实例\n\n通过真实 daemon 验证工作区。\n')
   await writeFile(join(root, 'large.txt'), 'a'.repeat(65535) + '折叠屏读文件\n结束')
   await writeFile(join(root, 'sample.rs'), '/* 注释开始\nlet sample = 42;\n注释结束 */\n')
@@ -155,7 +161,7 @@ public_url = ${JSON.stringify(endpoint)}
   await writeFile(join(config, 'builder.json'), JSON.stringify({ version: 2, turns: [
     { steps: [{ type: 'message', text: '成员分派已接收。' },
       {type:'permission',action:{kind:'execute',command:'echo demo'},tool_name:'检查构建命令',input:{command:'echo demo'}}] },
-    { steps: [{ type: 'tool', name: 'report_task', arguments: { status: 'done', summary: '测试改动完成', artifacts:['检查 #100%.md'] } }] },
+    { steps: [{ type: 'tool', name: 'report_task', arguments: { status: 'done', summary: '测试改动完成', artifacts:['shared/检查 #100%.md'] } }] },
     { contains: '上报后追问', steps: [{ type: 'message', text: '已在原工作树核对。' }] },
   ] }))
   await writeFile(join(config, 'teams', 'banzi.toml'), `
@@ -169,19 +175,16 @@ skill_sources = ["offline", "common"]
 [roots.src]
 path = ${JSON.stringify(root)}
 max_access = "write"
-commands = { check = "true" }
 
 [[members]]
 id = "developer"
 agent = "developer"
-workdir = "src"
-mode = "read"
+add_dirs = { src = "read" }
 
 [[members]]
 id = "builder"
 agent = "builder"
 allow_delegate = false
-mode = "worktree"
 
 [[members]]
 id = "curator"
@@ -192,6 +195,7 @@ role = "memory_curator"
   await until(async () => (await fetch(`http://127.0.0.1:${port}/health`)).ok, 'daemon')
   const teams = cli('teams', 'list')
   assert(teams[0]?.ok, JSON.stringify(teams))
+  setTestAuthor(join(data, 'teams', teams[0].name, 'main'))
   const device = cli('devices', 'add', 'web-e2e', '--url', endpoint)
   const secondDevice = cli('devices', 'add', 'web-e2e-second', '--url', endpoint)
   if (preview) {
@@ -366,7 +370,7 @@ role = "memory_curator"
   const navigate = name => mainNav.getByRole('button', { name, exact: true }).click()
   await navigate('收起侧边栏')
   await navigate('工作区文件')
-  await page.getByRole('combobox', { name: '切换根目录' }).filter({ hasText: '@repo · main' }).waitFor()
+  await page.getByRole('combobox', { name: '切换根目录' }).filter({ hasText: '公共资料 · main/public' }).waitFor()
   await page.getByRole('button', { name: /README\.md/ }).click()
   await page.getByRole('heading', { name: 'Banzi 实例' }).waitFor()
   await navigate('记忆工作台')
@@ -489,6 +493,7 @@ role = "memory_curator"
   }
   await page.setViewportSize({width:320,height:680})
   await page.getByLabel('发消息给 superagent').fill('折叠屏草稿')
+  await pick('切换根目录', /公共资料/)
   await page.getByRole('button', { name: /README\.md/ }).click()
   await page.getByRole('heading', { name: 'Banzi 实例', exact: true }).waitFor()
   await page.getByRole('button', { name: '返回目录' }).click()
@@ -503,7 +508,7 @@ role = "memory_curator"
 
   await page.getByRole('tab', { name: '工作台', exact: true }).click()
   await page.getByRole('combobox', { name: '切换根目录' }).click()
-  await page.getByRole('option', { name: /@repo · main/ }).click()
+  await page.getByRole('option', { name: /公共资料 · main\/public/ }).click()
   await page.getByRole('button', { name: /README\.md/ }).click()
   await page.getByRole('heading', { name: 'Banzi 实例', exact: true }).waitFor()
   await pick('切换根目录', 'src（可授权读写）')
@@ -558,8 +563,8 @@ role = "memory_curator"
     await page.getByRole('button', { name: '确认分派' }).click()
     await page.getByRole('dialog', { name: '分派成员' }).waitFor({ state: 'hidden' })
   }
-  await dispatch('准备验证合并的工作树', '提交验证结果')
-  await page.locator('.desk-row').filter({ hasText: '准备验证合并' }).getByText('已暂停').waitFor()
+  await dispatch('准备验证任务提交的工作树', '提交验证结果')
+  await page.locator('.desk-row').filter({ hasText: '准备验证任务提交' }).getByText('已暂停').waitFor()
   await page.getByRole('button', { name: '仅此卡继续' }).click()
   await page.getByRole('button', { name: '恢复全板' }).click()
   await page.getByRole('button', { name: '暂停全板' }).waitFor()
@@ -648,9 +653,9 @@ role = "memory_curator"
     .getByRole('button', { name: /builder/ })
     .click()
   assert.equal(await page.getByRole('button', { name: '新开会话', exact: true }).count(), 0)
-  const outbox = join(task.task.task_dir,'scratch','builder',member.id)
-  await mkdir(outbox,{recursive:true})
-  await writeFile(join(outbox,'检查 #100%.md'),'# 已归档报告')
+  assert.equal(member.cwd, join(task.task.task_dir, 'homes/builder'))
+  assert.equal(member.branch, 'task/' + task.task.id)
+  await writeFile(join(task.task.task_dir, 'shared/检查 #100%.md'), '# 当前报告')
   await writeFile(join(member.cwd, 'README.md'), '# Banzi Web\n\n通过真实 daemon 验证工作区。\n')
   await page.getByLabel('发消息给 builder').fill('请完成并上报')
   await page.getByRole('button', { name: '发送', exact: true }).click()
@@ -660,12 +665,28 @@ role = "memory_curator"
   assert.equal(await focusedChat.getByRole('log').getByText(/消息送达|delivery_state_changed/).count(), 0)
   assert.equal(await focusedChat.locator(':scope > details').count(), 0)
   await page.getByRole('tab',{name:'任务看板'}).click()
-  await work.getByRole('button',{name:/^准备验证合并的工作树/}).click()
+  await work.getByRole('button',{name:/^准备验证任务提交的工作树/}).click()
   assert.equal(await detail.getByText(/消息送达/).count(),0)
-  await detail.getByRole('button',{name:'复制绝对路径'}).click()
+  // 只观察应用传给浏览器的值，不读写宿主机剪贴板。
+  const copyPath = detail.getByRole('button', { name: '复制绝对路径', exact: true })
+  const absoluteReport = join(task.task.task_dir, 'shared/检查 #100%.md')
+  await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', {
+    configurable: true, value: { writeText: async () => { throw new Error('未授权') } },
+  }))
+  await copyPath.click()
+  const manualCopy = detail.getByLabel('手动复制绝对路径')
+  assert.equal(await manualCopy.inputValue(), absoluteReport)
+  await page.evaluate(() => {
+    navigator.clipboard.writeText = async value => { window.copiedReport = value }
+  })
+  await copyPath.click()
+  await detail.getByText('路径已复制', {exact:true}).waitFor()
+  assert.equal(await page.evaluate(() => window.copiedReport), absoluteReport)
+  assert.equal(await manualCopy.count(), 0)
   assert.ok(await detail.isVisible())
+  await page.evaluate(() => { delete navigator.clipboard; delete window.copiedReport })
   await detail.getByRole('button',{name:/检查 #100%/}).click()
-  await page.locator('.files-page').getByRole('heading',{name:'已归档报告'}).waitFor()
+  await page.locator('.files-page').getByRole('heading',{name:'当前报告'}).waitFor()
   assert.equal(await detail.isVisible(),false)
   await page.getByRole('button', { name: /全局权限审批/ }).click()
   const fileApprovals = page.getByRole('dialog', { name: /权限审批/ })
@@ -705,7 +726,10 @@ role = "memory_curator"
   await fileDivider.press('Home')
   await agentDivider.press('Home')
   await page.getByRole('combobox', { name: '切换根目录' }).click()
-  await page.getByRole('option', { name: /builder · banzi\// }).click()
+  await page.getByRole('option', { name: /任务工作区/ }).click()
+  const files = page.locator('.file-tree-panel')
+  await files.getByRole('button', { name: /^homes/ }).click()
+  await files.getByRole('button', { name: /^builder/ }).click()
   await page.getByRole('button', { name: /README\.md/ }).click()
   await page.getByRole('heading', { name: 'Banzi Web', exact: true }).waitFor()
   await shot(page, 'workspace-overview.png')
@@ -713,48 +737,107 @@ role = "memory_curator"
   assert.equal(await page.getByLabel('执行会话').isVisible(),false)
   await page.keyboard.press('Escape')
   await page.getByRole('tab', { name: '改动' }).click()
-  await writeFile(join(member.cwd, 'extra.txt'), '批量提交验证')
-  const previewRows = cli('tasks','commit-preview-all','t_1')
-  assert.ok(previewRows.some(row => row.view?.paths.includes('extra.txt')))
-  await page.getByRole('button',{name:'提交全部',exact:true}).click()
-  const batchPreview=page.getByRole('dialog',{name:'提交全部'})
-  const readme=batchPreview.getByRole('checkbox',{name:/README/}).first()
-  await readme.uncheck()
-  await batchPreview.getByLabel('提交说明').fill('Add extra file')
-  await shot(page, 'batch-commit.png')
-  await batchPreview.getByRole('button', {name:'确认提交 1 个分支'}).click()
-  await batchPreview.getByText(/已提交 [0-9a-f]+/).waitFor()
-  await batchPreview.getByRole('button', {name:'完成'}).click()
-  const sha = execFileSync('git',['rev-parse','HEAD'],{ cwd:member.cwd,encoding:'utf8' }).trim()
-  assert.equal(execFileSync('git',['show','--format=','--name-only',sha],{cwd:member.cwd,encoding:'utf8'}).trim(),'extra.txt')
-  assert.ok(cli('tasks','status','t_1').assignments.some(a=>a.commit_sha===sha))
+  await writeFile(join(member.cwd, 'extra.txt'), '选择提交验证')
+  const beforeCommit = cli('tasks','worktree-changes','t_1')
+  assert.ok(beforeCommit.paths.includes('homes/builder/extra.txt'))
+  assert.ok(beforeCommit.unborn)
   await page.getByRole('button',{name:'查看改动并提交',exact:true}).click()
-  const committing=page.getByRole('dialog',{name:'查看改动并提交'})
-  await committing.getByRole('checkbox',{name:/README/}).check()
-  await committing.getByRole('button',{name:'预览所选文件'}).click()
-  await committing.getByLabel('提交信息').fill('Update browser fixture')
-  await shot(page,'manual-commit.png')
-  await committing.getByRole('button',{name:'确认提交'}).click()
-  await committing.waitFor({state:'detached'})
+  const committing = page.getByRole('dialog',{name:'查看改动并提交'})
+  async function commitFile(name, message) {
+    await committing.getByRole('checkbox', {name}).check()
+    await committing.getByRole('button',{name:'预览所选文件'}).click()
+    await committing.getByLabel('提交说明').fill(message)
+    const confirm = committing.getByRole('button',{name:'确认提交'})
+    const visible = () => confirm.evaluate(button => {
+      const dialog = button.closest('[role="dialog"]')
+      const bounds = dialog.getBoundingClientRect()
+      const action = button.getBoundingClientRect()
+      const input = dialog.querySelector('textarea').getBoundingClientRect()
+      return dialog.scrollWidth <= dialog.clientWidth + 1 && input.top >= bounds.top &&
+        input.bottom <= action.top && action.bottom <= bounds.bottom
+    })
+    assert.ok(await visible(), '提交说明和确认按钮应完整可见')
+    await shot(page, 'manual-commit.png')
+    if (message === 'Update browser fixture') {
+      const desktop = page.viewportSize()
+      await page.setViewportSize({ width: 390, height: 844 })
+      assert.ok(await visible(), '移动端提交说明和操作可见且无横向溢出')
+      await shot(page, 'manual-commit-mobile.png')
+      await page.setViewportSize(desktop)
+    }
+    await confirm.click()
+    await committing.getByText(/已提交 [0-9a-f]+/).waitFor()
+    await committing.getByRole('button',{name:'完成'}).click()
+  }
+  await commitFile(/extra\.txt/, 'Add extra file')
+  const sha = execFileSync('git',['rev-parse','HEAD'],{ cwd:member.cwd,encoding:'utf8' }).trim()
+  assert.equal(execFileSync('git',['show','--format=','--name-only',sha],{cwd:member.cwd,encoding:'utf8'}).trim(),'homes/builder/extra.txt')
+  assert.equal(cli('tasks','worktree-changes','t_1').history[0].commit, sha)
+  await page.getByRole('button',{name:'查看改动并提交',exact:true}).click()
+  await commitFile(/README\.md/, 'Update browser fixture')
   assert.equal(execFileSync('git', ['log', '-1', '--format=%s'], { cwd: member.cwd, encoding: 'utf8' }).trim(), 'Update browser fixture')
   await page.getByRole('button', { name: '双栏对比', exact: true }).click()
   await shot(page, 'changes.png')
-  cli('tasks', 'finish', 't_1', '--summary', '保留成果，终态手动合并')
-  await page.getByRole('button', { name: '清理工作树' }).waitFor()
+  cli('tasks', 'finish', 't_1', '--summary', '保留成果，终态手动发布')
+  await page.getByRole('button', { name: '重开任务' }).waitFor()
   assert.match(await readFile(join(member.cwd, 'README.md'), 'utf8'), /^# Banzi Web/)
-  await page.getByRole('checkbox', { name: /^选择合并/ }).check()
-  await page.getByRole('button', { name: '发起合并' }).click()
-  await page.getByRole('button', { name: '确认合并' }).click()
-  await page.getByText('已合并', { exact: false }).first().waitFor()
-  await page.getByRole('button', { name: '清理工作树' }).click()
-  const cleanup = page.getByRole('dialog', { name: '清理工作树' })
-  await cleanup.getByText('Git 忽略的本地文件', { exact: false }).waitFor()
-  await cleanup.getByRole('button', { name: '清理工作树' }).click()
-  await cleanup.waitFor({ state: 'detached' })
-  await assert.rejects(readFile(join(member.cwd, 'README.md')), { code: 'ENOENT' })
-  assert.equal(cli('tasks', 'status', 't_1').task.state, 'done')
-  assert.match(await readFile(join(data, 'teams/banzi/repo/README.md'), 'utf8'), /^# Banzi Web/)
+  assert.equal(await page.getByRole('button', { name: '清理工作树' }).count(),0)
+  await page.getByRole('button', { name: '发布成果' }).click()
+  const publishing = page.getByRole('dialog', {name:'发布成果'})
+  await publishing.getByLabel('任务内源路径').fill('shared/检查 #100%.md')
+  await publishing.getByLabel(/公共区目标路径/).fill('reports/check.md')
+  await publishing.getByRole('button', {name:'预览发布'}).click()
+  await publishing.getByText('# 当前报告').waitFor()
+  await publishing.getByRole('button', {name:'确认发布'}).click()
+  await publishing.waitFor({state:'hidden'})
+  assert.equal(await readFile(join(data, 'teams/banzi/main/public/reports/check.md'), 'utf8'), '# 当前报告')
+  await page.getByText('已有发布记录', {exact:true}).waitFor()
+  await page.getByText('公共区 · 1 项未提交改动', {exact:true}).waitFor()
+  const completedTree = cli('tasks','status','t_1')
+  assert.equal(completedTree.task.state, 'done')
+  assert.equal(completedTree.task.cycle, 1)
   assert.match(await readFile(join(root, 'README.md'), 'utf8'), /^# Banzi 实例/)
+  await writeFile(join(member.cwd,'untracked.md'), '重开应保留未跟踪文件')
+  await page.getByRole('button', { name: '重开任务' }).click()
+  const reopening = page.getByRole('dialog', { name: '重开任务' })
+  await reopening.getByText('保留成果，终态手动发布').waitFor()
+  await reopening.getByText(/已用.*上限.*剩余/).waitFor()
+  await reopening.getByLabel(/重开原因/).fill('补充核对')
+  await shot(page,'reopen.png')
+  await reopening.getByRole('button',{name:'确认重开'}).click()
+  await reopening.waitFor({state:'hidden'})
+  await page.getByRole('tab', { name: '概览', exact: true }).click()
+  await page.getByRole('button', { name: '补充需求' }).click()
+  const requirements = page.getByRole('dialog',{name:'补充需求'})
+  await requirements.getByLabel('需求内容').fill('请核对本地报告')
+  await requirements.getByRole('button',{name:'保存补充需求'}).click()
+  await requirements.waitFor({state:'hidden'})
+  const reopened = cli('tasks','status','t_1')
+  assert.equal(reopened.task.cycle, 2)
+  assert.equal(reopened.task.state, 'running')
+  assert.equal(reopened.task.card_count, completedTree.task.card_count)
+  assert.equal(reopened.sessions.length, completedTree.sessions.length)
+  assert.equal(reopened.requirements[0].text, '请核对本地报告')
+  assert.equal(await readFile(join(member.cwd,'untracked.md'),'utf8'),'重开应保留未跟踪文件')
+  await page.getByRole('button',{name:'发起对话',exact:true}).click()
+  const first = page.getByRole('dialog',{name:'发起对话'})
+  await first.getByLabel('消息内容').fill('新工作首次对话')
+  await first.getByRole('button',{name:'发送消息'}).click()
+  await page.getByText('fake: 新工作首次对话').waitFor()
+  const afterFirst = cli('tasks','status','t_1')
+  assert.equal(afterFirst.sessions.filter(s => s.cycle === 2).length, 1)
+  assert.equal(afterFirst.task.card_count, completedTree.task.card_count)
+  await page.getByRole('tab',{name:'任务看板'}).click()
+  await page.getByRole('heading',{name:'共 0 张'}).waitFor()
+  await pick('选择工作序号', /第 1 次工作/)
+  await page.getByRole('button',{name:/^准备验证任务提交/}).waitFor()
+  await page.getByRole('button', {name:'任务操作'}).click()
+  await page.getByRole('button', {name:'结束任务',exact:true}).click()
+  const finishing = page.getByRole('dialog',{name:'结束任务'})
+  await finishing.getByLabel('任务总结').fill('第二次核对完成')
+  await finishing.getByRole('button',{name:'结束任务'}).click()
+  await finishing.waitFor({state:'hidden'})
+  assert.equal(cli('tasks','status','t_1').completion_history.length,2)
 
   // 用真实看板承接成员的委派，验证选人、回传和单卡展示。
   await writeFile(join(config, 'worker.json'), JSON.stringify({ version: 2, turns: [
@@ -849,6 +932,10 @@ role = "memory_curator"
   assert(await strength.isDisabled())
   await selectSetting('模型', 'fake-reasoning')
   await selectSetting('思考强度', 'high')
+  const directSession = cli('sessions','list').find(s => s.title === '协议 v9 交互测试')
+  assert.match(directSession.cwd, /\/direct-workspaces\/session-[^/]+$/)
+  assert.deepEqual(await readdir(directSession.cwd), [])
+  await writeFile(join(directSession.cwd,'README.md'), '# 直接对话专属文件')
   await send('演示')
   const activity = page.locator('.turn-activity')
   const thought = page.locator('.event-detail.thought')
@@ -866,12 +953,12 @@ role = "memory_curator"
   assert.equal(await activity.getByText('正在等待 Agent 响应').count(), 0)
   await page.getByText('读取示例文件', { exact: true }).click()
   await page.getByRole('button', { name: /README\.md/ }).click()
-  await page.locator('.files-page').getByRole('heading', { name: 'Banzi Web', exact: true }).waitFor()
+  await page.locator('.files-page').getByRole('heading', { name: '直接对话专属文件', exact: true }).waitFor()
   assert.ok(new URL(page.url()).hash.startsWith('#/files/'))
   assert.ok(!decodeURIComponent(page.url()).includes(temp))
   await page.reload()
   await page.locator('.files-page .file-entry[aria-current=true]').waitFor()
-  await page.locator('.files-page').getByRole('heading', {name:'Banzi Web'}).waitFor()
+  await page.locator('.files-page').getByRole('heading', {name:'直接对话专属文件'}).waitFor()
   await page.goBack()
   await send('权限')
   await page.getByRole('button', { name: '允许执行' }).waitFor()
@@ -1135,7 +1222,7 @@ role = "memory_curator"
       if (tree?.task?.id === 't_1' && tree.sessions?.length >= 2) {
         const [old, latest] = [...tree.sessions].sort((a, b) => Number(a.id.slice(2)) - Number(b.id.slice(2)))
         dormantId = old.id
-        tree.sessions = [{ ...old, member: 'builder', status: 'dormant' }, { ...latest, member: 'builder', status: 'active' }]
+        tree.sessions = [{ ...old, cycle: tree.task.cycle, member: 'builder', status: 'dormant' }, { ...latest, cycle: tree.task.cycle, member: 'builder', status: 'active' }]
         tree.deliveries = [
           { delivery_id: 'old-check', session_id: old.id, state: 'uncertain', retry_allowed: false },
           { delivery_id: 'old-retry', session_id: old.id, state: 'fenced', retry_allowed: true },

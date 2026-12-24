@@ -95,22 +95,56 @@ pub(super) fn build(
         }
     }
 
-    let mut add_dirs = request.add_dirs.clone();
-    if let Some(member) = member.filter(|m| m.role.is_none()) {
-        for (name, access) in member.external_access(team) {
-            let root = team
-                .roots
-                .get(&name)
-                .ok_or_else(|| crate::Error::Config(format!("未登记外部目录 {name}")))?;
-            let path = crate::paths::expand_tilde(&root.path).canonicalize()?;
-            let writable = access == crate::config::Access::Write
-                && root.max_access == crate::config::Access::Write;
-            if let Some(existing) = add_dirs.iter_mut().find(|dir| dir.path == path) {
-                existing.writable &= writable;
+    use crate::workspace::access;
+    let cwd = match (&request.task, request.role) {
+        (Some(task), SessionRole::Member | SessionRole::Superagent) => {
+            let root = crate::workspace::worktree::task_root(dirs, &request.team, task)?;
+            let cwd = if request.role == SessionRole::Superagent {
+                root.clone()
             } else {
-                add_dirs.push(crate::engine::AddDir { path, writable });
-            }
+                access::owned_dir(dirs, &dirs.task_home(&request.team, task, member_id), false)?
+            };
+            system_prompt.get_or_insert_with(String::new).push_str(
+                &crate::workspace::shared::task_instructions(&root, task, member_id, &cwd)?,
+            );
+            cwd
         }
+        (None, SessionRole::Direct) => access::direct_dir(dirs, &request.team, &request.cwd)?,
+        (Some(_), SessionRole::Direct) => access::owned_dir(
+            dirs,
+            &dirs.curation_work(&request.team, member_id, &request.session),
+            false,
+        )?,
+        _ => return Err(crate::Error::Denied("会话缺少所属任务".into())),
+    };
+    if cwd != request.cwd {
+        return Err(crate::Error::Denied("会话工作目录与成员位置不符".into()));
+    }
+    let add_dirs = if curator || request.role == SessionRole::Superagent {
+        vec![]
+    } else {
+        let member = member.ok_or_else(|| crate::Error::Denied("无效的成员位置".into()))?;
+        access::session_dirs(dirs, team, member, request.task.as_ref(), &request.add_dirs)?
+    };
+    if !curator && request.role != SessionRole::Superagent {
+        access::check_tree(&cwd)?;
+    }
+    let mut skills = request.skills.clone();
+    let allowed = member.map(|m| &m.skills).unwrap_or(&team.superagent.skills);
+    if !skills.dirs.is_empty() {
+        let installed =
+            crate::skills::read_manifest(&dirs.member_skills(&request.team, member_id))?;
+        skills.dirs.retain(|dir| {
+            installed.as_ref().is_some_and(|m| {
+                m.skills.iter().any(|skill| {
+                    dir.file_name().and_then(|s| s.to_str()) == Some(skill.name.as_str())
+                        && allowed.contains(&crate::skills::display_ref(skill))
+                })
+            })
+        });
+    }
+    for dir in &mut skills.dirs {
+        *dir = access::skill_dir(dirs, &request.team, member_id, dir)?;
     }
     if member.is_some_and(|m| m.role.is_none()) && !add_dirs.is_empty() {
         let prompt = system_prompt.get_or_insert_with(String::new);
@@ -121,7 +155,7 @@ pub(super) fn build(
         }
     }
     let spec = SessionSpec {
-        cwd: request.cwd.clone(),
+        cwd,
         add_dirs,
         system_prompt,
         allow_tools: agent.allow_tools.clone(),
@@ -131,14 +165,18 @@ pub(super) fn build(
         mcp_servers,
         // 由 Host::launch 向 ToolProvider 取,这里不知道有哪些工具。
         banzi_tools: Default::default(),
-        skills: request.skills.clone(),
+        skills,
         model: agent.model.clone(),
         thinking: agent.thinking.clone(),
         options: agent.options.clone(),
         max_turns: request.max_turns,
-        home: dirs
-            .member_home(&request.team, member_id)
-            .join(request.task.as_ref().map_or("direct", |t| t.as_str())),
+        home: access::owned_dir(
+            dirs,
+            &dirs
+                .member_home(&request.team, member_id)
+                .join(request.task.as_ref().map_or("direct", |t| t.as_str())),
+            true,
+        )?,
         env: instance_env(
             dirs,
             &request.team,

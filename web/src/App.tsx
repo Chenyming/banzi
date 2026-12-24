@@ -343,7 +343,7 @@ function Workbench({ theme, setTheme }: { theme: Theme; setTheme: (theme: Theme)
         : <><PageHeader><div className="row">{nav}<h1>{route.id}</h1></div></PageHeader><div className="page-body">
           <Problem message={teamError} /><Blank>等待加载项目组配置，或该项目组已从配置中移除。</Blank></div></>)}
       {route.page === 'task' && <TaskPage key={route.id} id={route.id!} tab={route.tab ?? 'summary'}
-        session={route.tab === 'agents' ? route.detail : undefined} branch={route.tab === 'changes' ? route.detail : undefined}
+        session={route.tab === 'agents' ? route.detail : undefined}
         pendingRequest={request} clearRequest={() => setRequest(undefined)} nav={nav} teamPage={openTeam} actions={actions}
         navigate={(tab, detail) => go({ page: 'task', id: route.id, tab, detail }, route.tab === tab)} />}
       {route.page === 'memory' && <MemoryPage nav={nav} teams={teams} current={route.id} tab={route.detail} choose={memory} />}

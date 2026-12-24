@@ -19,7 +19,7 @@ function useDirectory(path: string, revision: number) {
     const key = `${path}:${revision}`
     void readRemote<Directory>('workspace/browse', { path }, control.signal).then(
       data => { if (!control.signal.aborted) update({ key, data }) },
-      error => { if (!control.signal.aborted) update(prev => ({ key, data: prev.key === key ? prev.data : undefined, error: explain(error) })) },
+      error => { if (!control.signal.aborted) update(prev => ({ key, data: undefined, error: explain(error) })) },
     )
     return () => control.abort()
   }, [path, revision, phase])
@@ -134,7 +134,13 @@ export function FileReader({ file, revision = 0, openFile }: {
         }
         setError(undefined)
         loaded.current = key
-      } else setError(explain(reason))
+      } else {
+        setPage(undefined)
+        setContent('')
+        setBinary(false)
+        setDirectory(false)
+        setError(explain(reason))
+      }
     })
     return () => control.abort()
   }, [file.path, file.size, base, revision, refresh, ready, openFile])
@@ -163,13 +169,13 @@ export function FileReader({ file, revision = 0, openFile }: {
       <div className="row wrap">
         {page && markdown && <Button aria-pressed={preview} onClick={() => setPreview(!preview)}>{preview ? '源码' : '预览'}</Button>}
         {page && !binary && (!markdown || !preview) && <Button aria-pressed={wrap} onClick={() => setWrap(!wrap)}>软换行</Button>}
-        <IconButton label="复制文件路径" onClick={() => copy(file.path)}><Copy size={15} /></IconButton>
+        {!error && (page || binary) && <IconButton label="复制文件路径" onClick={() => copy(file.path)}><Copy size={15} /></IconButton>}
         <IconButton label="刷新文件" disabled={!ready || busy} onClick={() => setRefresh(current => current + 1)}><RefreshCw size={15} /></IconButton>
       </div>
     </div>
     <div className="reader-body">
       <Problem message={error} />
-      {error && !page ? <code>{file.path}</code> : binary ? <Blank><File size={24} /><strong>非文本文件暂不支持在线预览</strong>
+      {error && !page ? null : binary ? <Blank><File size={24} /><strong>非文本文件暂不支持在线预览</strong>
         <code>{file.path}</code>{size !== undefined && <span>{bytes(size)}</span>}
         <Button onClick={() => copy(file.path)}>复制文件路径</Button>
       </Blank> : page ? <>
@@ -192,7 +198,7 @@ export function WorkspaceFiles({ roots, openFile, divider, tools, initial }: { i
   const [folder, setFolder] = useState<string>()
   const [file, setFile] = useState<Selection | undefined>(initial?.path ? {path:initial.path} : undefined)
   const [reading, setReading] = useState(!!initial?.path)
-  const [hidden, setHidden] = useState(!!initial?.path?.includes('/.'))
+  const [hidden, setHidden] = useState(initial?.root.key === 'task' || !!initial?.path?.includes('/.'))
   const [revision, setRevision] = useState(0)
   const ready = useData(s => s.connection.phase === 'ready')
   if (!root) return <Blank>请在配置中修复项目组的受管仓库设置，再重载配置。</Blank>

@@ -2,10 +2,9 @@
 //! (hooks、submodule、worktree 元数据)。
 
 use crate::error::{Error, Result};
-use std::collections::HashSet;
 use std::path::Path;
 use std::process::{Output, Stdio};
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 
 #[derive(Debug)]
@@ -15,7 +14,7 @@ pub struct GitOutput {
     pub stderr: String,
 }
 
-/// 运行 `git -C <dir> <args…>`,不把非零退出当错误(合并冲突这类情况要调用方自己判断)。
+/// 在 `dir` 中执行 `git <args…>`,不把非零退出当错误(合并冲突这类情况要调用方自己判断)。
 pub async fn run(dir: &Path, args: &[&str]) -> Result<GitOutput> {
     let output = command(dir, args).output().await?;
     Ok(GitOutput {
@@ -39,9 +38,9 @@ pub async fn run_ok(dir: &Path, args: &[&str]) -> Result<String> {
     }
 }
 
-/// 路径当前检出的分支;任务创建时记录为基准分支,整个任务固定不变(方案 5.3)。
+/// 首次提交前也能取得符号分支名。
 pub async fn current_branch(repo: &Path) -> Result<String> {
-    Ok(run_ok(repo, &["rev-parse", "--abbrev-ref", "HEAD"])
+    Ok(run_ok(repo, &["symbolic-ref", "--short", "HEAD"])
         .await?
         .trim()
         .to_owned())
@@ -54,36 +53,91 @@ pub async fn is_clean(repo: &Path) -> Result<bool> {
         .is_empty())
 }
 
-fn command(dir: &Path, args: &[&str]) -> Command {
-    let mut cmd = Command::new("git");
-    cmd.arg("-C")
-        .arg(dir)
+/// daemon 可能由另一个 Git 工作树内的工具启动。`-C` 不会清除它继承的仓库、索引和对象库位置。
+fn isolated_command(dir: &Path, args: &[&str]) -> std::process::Command {
+    let mut cmd = std::process::Command::new("git");
+    for key in [
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_CONFIG",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_CONFIG_COUNT",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_IMPLICIT_WORK_TREE",
+        "GIT_GRAFT_FILE",
+        "GIT_INDEX_FILE",
+        "GIT_REPLACE_REF_BASE",
+        "GIT_PREFIX",
+        "GIT_SHALLOW_FILE",
+        "GIT_COMMON_DIR",
+        "GIT_NAMESPACE",
+        "GIT_QUARANTINE_PATH",
+    ] {
+        cmd.env_remove(key);
+    }
+    cmd.current_dir(dir)
         .args(args)
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
         .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_EDITOR", "true")
-        .kill_on_drop(true);
+        .env("GIT_EDITOR", "true");
+    cmd
+}
+
+fn command(dir: &Path, args: &[&str]) -> Command {
+    let mut cmd = Command::from(isolated_command(dir, args));
+    cmd.kill_on_drop(true);
     cmd
 }
 
 /// 比较工作目录里的两份审核快照。git diff --no-index 用退出码 1 表示存在差异。
 pub(crate) async fn review_diff(dir: &Path, limit: usize) -> Result<(String, bool)> {
-    let mut child = command(
+    bounded_diff(
+        command(
+            dir,
+            &[
+                "diff",
+                "--no-index",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-color",
+                "--no-prefix",
+                "--",
+                "before",
+                "after",
+            ],
+        ),
+        limit,
+        true,
+    )
+    .await
+}
+
+pub(super) async fn tree_diff(
+    dir: &Path,
+    before: &str,
+    after: &str,
+    env: &[(String, String)],
+) -> Result<(String, bool)> {
+    let mut cmd = command(
         dir,
         &[
             "diff",
-            "--no-index",
+            "--no-renames",
             "--no-ext-diff",
             "--no-textconv",
             "--no-color",
-            "--no-prefix",
+            before,
+            after,
             "--",
-            "before",
-            "after",
         ],
-    )
-    .stdout(Stdio::piped())
-    .stderr(Stdio::null())
-    .spawn()?;
+    );
+    cmd.envs(env.iter().cloned());
+    bounded_diff(cmd, 1024 * 1024, false).await
+}
+
+async fn bounded_diff(mut cmd: Command, limit: usize, no_index: bool) -> Result<(String, bool)> {
+    let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
     let stdout = child
         .stdout
         .take()
@@ -96,8 +150,11 @@ pub(crate) async fn review_diff(dir: &Path, limit: usize) -> Result<(String, boo
     let truncated = bytes.len() > limit;
     if truncated {
         child.kill().await?;
-    } else if !matches!(child.wait().await?.code(), Some(0 | 1)) {
-        return Err(Error::InvalidState("Git 无法比较技能包".into()));
+    } else {
+        let status = child.wait().await?;
+        if !(status.success() || no_index && status.code() == Some(1)) {
+            return Err(Error::InvalidState("Git 无法生成差异".into()));
+        }
     }
     Ok(diff_preview(&bytes, limit))
 }
@@ -118,12 +175,62 @@ pub async fn run_env(dir: &Path, args: &[&str], env: &[(String, String)]) -> Res
     env_output(output)
 }
 
+/// 只把已确认树的新对象导入受管库。沿管道传输二进制 pack，不缓存整个工作树。
+pub(super) async fn import_tree(
+    cwd: &Path,
+    env: &[(String, String)],
+    tree: &str,
+    head: &str,
+) -> Result<()> {
+    let mut pack = command(
+        cwd,
+        &["pack-objects", "--stdout", "--local", "--revs", "--quiet"],
+    )
+    .envs(env.iter().cloned())
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()?;
+    let mut input = pack.stdin.take().ok_or_else(missing_pipe)?;
+    let mut output = pack.stdout.take().ok_or_else(missing_pipe)?;
+    let mut unpack = command(cwd, &["unpack-objects", "-q"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    input.write_all(format!("{tree}\n").as_bytes()).await?;
+    if !head.is_empty() {
+        input.write_all(format!("^{head}\n").as_bytes()).await?;
+    }
+    drop(input);
+    let mut sink = unpack.stdin.take().ok_or_else(missing_pipe)?;
+    let (packed, unpacked, copy) = tokio::join!(
+        pack.wait_with_output(),
+        unpack.wait_with_output(),
+        async move { tokio::io::copy(&mut output, &mut sink).await }
+    );
+    env_output(packed?)?;
+    env_output(unpacked?)?;
+    copy?;
+    Ok(())
+}
+
 pub(super) async fn update_index(
     dir: &Path,
     env: &[(String, String)],
     entries: &[u8],
 ) -> Result<()> {
-    let mut child = command(dir, &["update-index", "-z", "--index-info"])
+    with_input(dir, &["update-index", "-z", "--index-info"], env, entries).await?;
+    Ok(())
+}
+
+pub(super) async fn with_input(
+    dir: &Path,
+    args: &[&str],
+    env: &[(String, String)],
+    entries: &[u8],
+) -> Result<String> {
+    let mut child = command(dir, args)
         .envs(env.iter().cloned())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -134,9 +241,9 @@ pub(super) async fn update_index(
         async move { stdin.write_all(entries).await },
         child.wait_with_output()
     );
-    env_output(output?)?;
+    let output = env_output(output?)?;
     write?;
-    Ok(())
+    Ok(output)
 }
 
 fn env_output(output: Output) -> Result<String> {
@@ -144,7 +251,7 @@ fn env_output(output: Output) -> Result<String> {
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     } else {
         Err(Error::Other(anyhow::anyhow!(
-            "Git 检查点失败:{}",
+            "Git 操作失败：{}",
             String::from_utf8_lossy(&output.stderr)
         )))
     }
@@ -154,93 +261,9 @@ fn missing_pipe() -> Error {
     Error::InvalidState("缺少 Git 进程管道".into())
 }
 
-/// 读取 Git 实际暂存的内容。逐个请求对象，以固定大小的缓冲区检查整个 blob。
-pub(super) async fn non_text_blobs<'a>(
-    dir: &Path,
-    objects: HashSet<&'a str>,
-) -> Result<HashSet<&'a str>> {
-    let mut excluded = HashSet::new();
-    if objects.is_empty() {
-        return Ok(excluded);
-    }
-    let mut child = command(dir, &["--no-replace-objects", "cat-file", "--batch"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()?;
-    let mut stdin = child.stdin.take().ok_or_else(missing_pipe)?;
-    let mut stdout = BufReader::new(child.stdout.take().ok_or_else(missing_pipe)?);
-    let invalid = || Error::InvalidState("无法读取 Git blob 内容".into());
-    let mut header = String::new();
-    for oid in objects {
-        stdin.write_all(oid.as_bytes()).await?;
-        stdin.write_all(b"\n").await?;
-        header.clear();
-        stdout.read_line(&mut header).await?;
-        let size = header
-            .trim_end()
-            .strip_prefix(oid)
-            .and_then(|rest| rest.strip_prefix(" blob "))
-            .and_then(|size| size.parse::<u64>().ok())
-            .ok_or_else(invalid)?;
-        if !blob_is_text(&mut stdout, size).await? {
-            excluded.insert(oid);
-        }
-        if stdout.read_u8().await? != b'\n' {
-            return Err(invalid());
-        }
-    }
-    drop(stdin);
-    if !child.wait().await?.success() {
-        return Err(invalid());
-    }
-    Ok(excluded)
-}
-
-async fn blob_is_text(reader: &mut (impl AsyncRead + Unpin), mut size: u64) -> Result<bool> {
-    let mut buf = [0; 8192];
-    let mut tail = 0;
-    let mut text = true;
-    while size > 0 {
-        let len = size.min((buf.len() - tail) as u64) as usize;
-        reader.read_exact(&mut buf[tail..tail + len]).await?;
-        size -= len as u64;
-        if text {
-            match text_tail(&buf[..tail + len]) {
-                Some(valid) => {
-                    buf.copy_within(valid..tail + len, 0);
-                    tail = tail + len - valid;
-                }
-                None => {
-                    text = false;
-                    tail = 0;
-                }
-            }
-        }
-    }
-    Ok(text && tail == 0)
-}
-
-/// 返回完整文本的字节数。尾部不完整的 UTF-8 字符留到下一次读取。
-fn text_tail(bytes: &[u8]) -> Option<usize> {
-    if bytes
-        .iter()
-        .any(|b| b.is_ascii_control() && !matches!(b, b'\t' | b'\n' | b'\r' | b'\x0b' | b'\x0c'))
-    {
-        return None;
-    }
-    match std::str::from_utf8(bytes) {
-        Ok(s) => Some(s.len()),
-        Err(e) if e.error_len().is_none() => Some(e.valid_up_to()),
-        Err(_) => None,
-    }
-}
-
 /// 启动和手动重载配置时使用的同步 Git 调用。
 fn sync_output(dir: &Path, args: &[&str]) -> Result<std::process::Output> {
-    Ok(std::process::Command::new("git")
-        .current_dir(dir)
-        .args(args)
-        .env("GIT_TERMINAL_PROMPT", "0")
+    Ok(isolated_command(dir, args)
         .stdin(std::process::Stdio::null())
         .output()?)
 }

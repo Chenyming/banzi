@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { createAssistantMessageEventStream } from '@earendil-works/pi-ai'
 import { serve } from '../dist/bridge.js'
 
@@ -10,7 +11,7 @@ function offlineStream(model, context, options) {
   const last = context.messages.at(-1)
   const instructions = text(last)
   const elapsed = options?.signal
-  const call = (name, args) => ({ type: 'toolCall', id: 'mock-call', name, arguments: args })
+  const call = (name, args) => ({ type: 'toolCall', id: `mock-${randomUUID()}`, name, arguments: args })
   queueMicrotask(() => {
     const message = {
       role: 'assistant', content: [], api: model.api, provider: model.provider, model: model.id,
@@ -51,7 +52,7 @@ function offlineStream(model, context, options) {
       const contents = last?.role === 'toolResult' ? `${last.isError ? '错误' : '结果'}:${text(last)}`
         : instructions === 'tools' ? context.tools.map(item => item.name).join(',')
         : instructions === 'system' ? context.systemPrompt
-        : instructions === 'history' ? context.messages.filter(item => item.role === 'user').map(text).join('|')
+        : instructions.endsWith('history') ? context.messages.filter(item => item.role === 'user').map(text).join('|')
         : instructions === 'images' ? `图片：${last.content.filter(item => item.type === 'image').length}`
         : '42'
       message.content.push({ type: 'text', text: contents })

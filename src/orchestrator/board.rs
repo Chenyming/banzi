@@ -24,10 +24,11 @@ pub(super) fn read_plan(conn: &Connection, task: i64) -> Result<BoardPlan> {
         )
         .optional()?
         .unwrap_or_default();
-    let mut stmt=conn.prepare("SELECT spec,version,assignment_id,issue,basis,current,curation_state,curation_session FROM board_cards WHERE task_id=? ORDER BY rowid")?;
+    let mut stmt=conn.prepare("SELECT spec,version,assignment_id,issue,basis,current,curation_state,curation_session,cycle FROM board_cards WHERE task_id=? ORDER BY rowid")?;
     let mut rows = stmt.query([task])?;
     while let Some(row) = rows.next()? {
         let card = PublishedCard {
+            cycle: row.get(8)?,
             card: decode(row.get(0)?)?,
             version: row.get(1)?,
             assignment: row.get::<_, Option<i64>>(2)?.map(AssignmentId::from_seq),
@@ -68,7 +69,7 @@ pub(super) fn edit_blocked(conn: &Connection, task: i64) -> Result<Option<String
         return Ok(Some("需求已结束".into()));
     }
     if merging {
-        return Ok(Some("正在合并成员分支".into()));
+        return Ok(Some("旧版工作树操作未结束，请先核对原现场".into()));
     }
     Ok(held.then(|| "任务暂不可派发".into()))
 }
@@ -80,7 +81,7 @@ pub(super) fn may_start(conn: &Connection, task: i64, assignment: i64) -> Result
           JOIN assignments a ON a.id=c.assignment_id
           LEFT JOIN card_controls f ON f.task_id=c.task_id AND f.card=c.card
           WHERE (a.state<>'queued' OR a.preparing OR (NOT coalesce(f.paused,0) AND (NOT b.paused OR f.released))) AND c.task_id=? AND c.assignment_id=?
-          AND c.current=1 AND c.user_published=1 AND b.hold IS NULL AND t.state='running'
+          AND a.cycle=t.cycle AND c.current=1 AND c.user_published=1 AND b.hold IS NULL AND t.state='running'
           AND t.recovery_pending=0 AND NOT EXISTS(SELECT 1 FROM current_interruptions WHERE task_id=t.id))",
         params![task, assignment], |row| row.get(0),
     )?)
@@ -101,7 +102,28 @@ impl Orchestrator {
             [id(task.as_str(), "t_")?],
             |r| r.get(0),
         )?;
-        Ok(format!("任务总目标：{goal}"))
+        let mut overview = format!("任务总目标：{goal}");
+        for item in self.requirements(task)? {
+            overview.push_str(&format!(
+                "\n第 {} 次工作补充需求：{}",
+                item.cycle, item.text
+            ));
+            if let Some(criteria) = item.done_criteria {
+                overview.push_str(&format!("\n验收标准：{criteria}"));
+            }
+        }
+        let info = self.task_info(task)?;
+        overview.push_str(&format!("\n当前为第 {} 次工作。", info.cycle));
+        if let Some(last) = self
+            .completions(task)?
+            .iter()
+            .rev()
+            .find(|item| item.cycle < info.cycle)
+            && let Some(summary) = &last.summary
+        {
+            overview.push_str(&format!("\n上次结论（历史参考）：{summary}"));
+        }
+        Ok(overview)
     }
 
     pub(super) fn board_plan(&self, task: &TaskId) -> Result<BoardPlan> {

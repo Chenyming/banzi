@@ -83,7 +83,7 @@ async fn reports_return_individually_to_the_origin_and_can_trigger_new_work() {
             .collect::<Result<_, _>>()
             .unwrap();
     assert_eq!(returned, [1]);
-    h.s.orchestrator.cancel_task(me(), task).await.unwrap();
+    h.s.orchestrator.cancel_task(me(), task, 1).await.unwrap();
 }
 
 #[tokio::test]
@@ -134,7 +134,7 @@ async fn queued_card_can_be_edited_before_its_first_delivery() {
             .any(|d| d.assignment_id.as_ref() == Some(&a.id)
                 && d.preview.contains("使用已更新的分派说明"))
     );
-    h.s.orchestrator.cancel_task(me(), task).await.unwrap();
+    h.s.orchestrator.cancel_task(me(), task, 1).await.unwrap();
 }
 
 #[tokio::test]
@@ -213,7 +213,7 @@ async fn delegated_member_can_delegate_again_and_recover_the_current_instruction
                 .all(|a| a.state == AssignmentState::Done)
     })
     .await;
-    orch.cancel_task(me(), task).await.unwrap();
+    orch.cancel_task(me(), task, 1).await.unwrap();
 }
 
 #[tokio::test]
@@ -267,14 +267,14 @@ async fn disabling_delegation_hides_tool_and_denies_even_direct_calls() {
             .call(session, "team_info", json!({}))
             .await
             .unwrap();
-    let outbox = std::path::Path::new(info["outbox"].as_str().unwrap());
-    assert!(outbox.ends_with(a.id.as_str()));
+    let outbox = std::path::Path::new(info["shared"].as_str().unwrap());
+    assert!(outbox.ends_with("shared"));
     std::fs::write(outbox.join("build.log"), "构建日志").unwrap();
     let receipt = h.s.tools
         .call(
             session,
             "report_task",
-            json!({"status":"done","summary":"业务执行失败","result":{"exit_code":1},"artifacts":["build.log"]}),
+            json!({"status":"done","summary":"业务执行失败","result":{"exit_code":1},"artifacts":["shared/build.log"]}),
         )
         .await
         .unwrap();
@@ -283,10 +283,8 @@ async fn disabling_delegation_hides_tool_and_denies_even_direct_calls() {
         AssignmentState::Done
     );
     let path = receipt["artifacts"][0].as_str().unwrap();
-    assert!(path.starts_with(&format!("{}/report-", a.id)));
-    let archived = std::path::Path::new(info["task_dir"].as_str().unwrap())
-        .join("artifacts")
-        .join(path);
+    assert_eq!(path, "shared/build.log");
+    let archived = std::path::Path::new(info["task_dir"].as_str().unwrap()).join(path);
     assert_eq!(std::fs::read_to_string(archived).unwrap(), "构建日志");
 }
 
@@ -415,7 +413,7 @@ async fn hint_dispatch_is_opt_in_and_requests_count_once_even_when_pending() {
     update(5);
     let cycle = o.request_delegate(caller, envelope("dev")).await.unwrap();
     assert!(cycle.assignment.is_none() && cycle.reason.is_some());
-    o.cancel_task(me(), task).await.unwrap();
+    o.cancel_task(me(), task, 1).await.unwrap();
 }
 
 #[tokio::test]
@@ -479,7 +477,7 @@ async fn template_settings_are_captured_and_collab_notifies_idle_lead() {
     wait(&h,&task,|_|h.s.router.events_after(&lead,0).unwrap().iter().any(|e|matches!(&e.event,banzi::event::EventPayload::UserMessage{text,..} if text.contains("已自动派给 builder") && text.contains("再次核对")))).await;
     let outside = o.request_delegate(caller, req("backup")).await.unwrap();
     assert!(outside.assignment.is_none() && outside.reason.unwrap().contains("模板范围"));
-    o.cancel_task(me(), task).await.unwrap();
+    o.cancel_task(me(), task, 1).await.unwrap();
 }
 
 async fn control(h: &Harness, task: &TaskId, mut change: Value) -> banzi::error::Result<()> {
@@ -556,7 +554,7 @@ async fn desk_pause_reassign_release_and_revision() {
             .iter()
             .any(|p| p.card == a.as_str() && p.state == "running")
     );
-    o.cancel_task(me(), task).await.unwrap();
+    o.cancel_task(me(), task, 1).await.unwrap();
 }
 
 fn chat_message() -> Vec<banzi::event::PromptBlock> {
@@ -632,7 +630,7 @@ async fn desk_member_chat_has_no_old_assignment_and_gates_new_cards() {
             .any(|d| d.session_id == session && d.assignment_id.is_none())
     );
     assert!(h.s.router.events_after(&session,0).unwrap().iter().any(|e|e.assignment.is_none() && matches!(&e.event,banzi::event::EventPayload::UserMessage{text,..} if text=="继续检查")));
-    o.cancel_task(me(), task).await.unwrap();
+    o.cancel_task(me(), task, 1).await.unwrap();
     assert!(o.user_prompt(me(), session, chat_message()).await.is_err());
 }
 
@@ -675,7 +673,7 @@ async fn desk_dormant_member_requires_explicit_fresh_context() {
     );
     assert_eq!(tree(&h, &task).await.task.card_count, 1);
     assert!(h.s.router.get_session(&s).unwrap().assignment.is_none());
-    o.cancel_task(me(), task).await.unwrap();
+    o.cancel_task(me(), task, 1).await.unwrap();
 }
 
 #[tokio::test]
@@ -729,7 +727,7 @@ async fn desk_external_adapter_restores_native_session_once() {
     })
     .await;
     assert_eq!(identity(), (native, generation + 1));
-    o.cancel_task(me(), task).await.unwrap();
+    o.cancel_task(me(), task, 1).await.unwrap();
 }
 
 #[tokio::test]

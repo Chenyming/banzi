@@ -10,7 +10,7 @@ Codex 使用官方 app-server JSON-RPC over stdio，由 `src/engine/codex.rs` �
 
 普通实例提供 `read-only`、`workspace-write`、`danger-full-access` 三个候选。设置时接受 `full-access` 作为最后一项的别名，生效值使用规范名称。禁止编辑的岗位强制只读，返回空列表并拒绝切换到写入模式。仅包含只读附加目录不会自动收紧已有权限。
 
-2026-12-23 使用 Codex CLI 0.179.0 的本地 app-server 实测启动、切换与岗位限制，未发送模型请求。可用 `cargo test --test codex_live codex_default_permissions_and_per_session_settings -- --ignored --exact` 复核。
+2026-12-24 使用 Codex CLI 0.179.0 的本地 app-server 实测启动、切换与岗位限制，未发送模型请求。普通实例同时附加一个只读目录和一个可写目录时，`thread/start` 返回 `dangerFullAccess` 与 `never`。禁止编辑的岗位返回 `readOnly` 与 `untrusted`。目录清单表达授权意图，不能据此承诺隔离任务目录、只读公共文件或阻止 Shell 访问。可用 `cargo test --test codex_live codex_default_permissions_and_per_session_settings -- --ignored --exact` 复核。
 
 ## 模型目录
 

@@ -10,7 +10,7 @@ use crate::ids::{InstanceId, MemberId};
 use crate::router::attention::{AttentionKind as AK, AttentionOption, NewAttention};
 use crate::router::{NewSession, TurnState};
 use crate::store::events::{BusinessEvent, EventKind as EK};
-use crate::workspace::{git, shared};
+use crate::workspace::worktree;
 use rusqlite::params;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -101,6 +101,13 @@ impl Orchestrator {
             })
             .unwrap_or_default();
         Ok(TaskTree {
+            requirements: self.requirements(&task)?,
+            completion_history: self.completions(&task)?,
+            reopen_preview: if matches!(caller, Caller::Me { .. }) && info.state == TS::Done {
+                Some(self.reopen_preview(&info)?)
+            } else {
+                None
+            },
             eligible_members,
             approvals: if matches!(caller, Caller::Superagent { .. }) {
                 vec![]
@@ -193,17 +200,10 @@ impl Orchestrator {
                 .map(|s| serde_json::from_value(json!(s)))
                 .transpose()?)
             .unwrap_or_default();
-        let repo = self.dirs.team_repo(&params.team);
-        let base = git::run_ok(
-            &repo,
-            &[
-                "rev-parse",
-                "--verify",
-                &format!("refs/heads/{}^{{commit}}", team.repo.branch),
-            ],
-        )
-        .await?;
-        let bases = json!({(crate::config::MANAGED_REPO): {"branch":team.repo.branch,"commit":base.trim()}});
+        let workspace = self.workspace_ops.lock().await;
+        crate::workspace::managed::verify_main(&self.dirs, team)?;
+        crate::workspace::access::check_public(&self.dirs, &params.team)?;
+        let bases = json!({});
         let title = params
             .title
             .unwrap_or_else(|| text.chars().take(80).collect());
@@ -211,7 +211,7 @@ impl Orchestrator {
         let task = {
             let conn = self.store.conn();
             let tx = conn.unchecked_transaction()?;
-            tx.execute("INSERT INTO tasks(team,title,prompt,template,driver,state,wait_reason,base_branches,created_at,updated_at,max_turns,max_cards,hint_dispatch,memory) VALUES(?,?,?,?,?,'new','queued',?,?,?,?,?,?,?)",params![params.team.as_str(),title,text,params.template,name(&driver)?,serde_json::to_string(&bases)?,now,now,max_turns,max_cards,hint_dispatch,memory.map(serde_json::to_string).transpose()?])?;
+            tx.execute("INSERT INTO tasks(team,title,prompt,template,driver,state,wait_reason,base_branches,created_at,updated_at,max_turns,max_cards,hint_dispatch,memory,workspace_mode,cycle_started_at) VALUES(?,?,?,?,?,'new','queued',?,?,?,?,?,?,?,'independent',?)",params![params.team.as_str(),title,text,params.template,name(&driver)?,serde_json::to_string(&bases)?,now,now,max_turns,max_cards,hint_dispatch,memory.map(serde_json::to_string).transpose()?,now])?;
             let task = TaskId::from_seq(tx.last_insert_rowid());
             tx.execute(
                 "INSERT INTO task_boards(task_id) VALUES(?)",
@@ -220,7 +220,11 @@ impl Orchestrator {
             let mut event = BusinessEvent::new(EK::TaskCreated, db::actor(&caller));
             event.task = Some(task.clone());
             event.team = Some(params.team.clone());
-            event.data = json!({"title":title,"prompt":text,"driver":driver,"max_turns":max_turns,"max_cards":max_cards,"hint_dispatch":hint_dispatch,"memory":memory});
+            event.data = json!({
+                "cycle":1, "title":title, "prompt":text, "driver":driver,
+                "max_turns":max_turns, "max_cards":max_cards, "hint_dispatch":hint_dispatch,
+                "memory":memory, "members":archive::roster(&config, team)
+            });
             Store::append_event_on(&tx, &event)?;
             tx.execute(
                 "INSERT INTO intents(kind,data,created_at) VALUES('task_dir',?,?)",
@@ -229,11 +233,13 @@ impl Orchestrator {
             tx.commit()?;
             task
         };
-        shared::create_task_dir(&self.dirs.task(&params.team, &task))?;
+        worktree::create_task(&self.dirs, &params.team, &task).await?;
+        self.refresh_archive(&task)?;
         self.store.conn().execute(
             "DELETE FROM intents WHERE kind='task_dir' AND json_extract(data,'$.task')=?",
             [task.as_str()],
         )?;
+        drop(workspace);
         self.schedule().await?;
         self.task_info(&task)
     }
@@ -277,13 +283,12 @@ impl Orchestrator {
             member: MemberId::superagent(),
             index,
         };
-        let cwd = self.dirs.task(&task.team, &task.id);
-        let goal: String = self.store.conn().query_row(
-            "SELECT prompt FROM tasks WHERE id=?",
-            [id(task.id.as_str(), "t_")?],
-            |row| row.get(0),
-        )?;
+        let cwd = worktree::verify_task(&self.dirs, &task.team, &task.id).await?;
+        let goal = self.task_overview(&task.id)?;
         let system_prompt = prompts::superagent_task_system_prompt(team, task.id.as_str(), &goal);
+        let skills = crate::skills::session_skills(
+            &self.dirs.member_skills(&task.team, &MemberId::superagent()),
+        )?;
         let session = self.router.create_session(NewSession {
             team: task.team.clone(),
             instance: instance.clone(),
@@ -293,23 +298,39 @@ impl Orchestrator {
             cwd: cwd.clone(),
             title: Some(task.title.clone()),
         })?;
-        let intent = self.intent("launch", json!({"task":task.id,"session":session.id}))?;
-        let resume = self
-            .host
-            .resume_candidate(
-                &task.team,
-                MemberId::superagent().as_str(),
-                task.superagent_session.as_ref(),
-                &session.id,
-            )
-            .await?;
-        if task.superagent_session.is_some() && resume.is_none() && !allow_fresh {
-            self.router.close_session(&session.id)?;
-            self.intent_done(intent)?;
-            return Err(Error::FreshSessionRequired(
-                "带队人无法恢复原会话，请核对后选择允许新会话".into(),
-            ));
-        }
+        let resume = if let Some(old) = &task.superagent_session {
+            match self
+                .host
+                .resume_candidate(
+                    &task.team,
+                    MemberId::superagent().as_str(),
+                    Some(old),
+                    &session.id,
+                )
+                .await
+            {
+                Ok(None) if !allow_fresh => {
+                    self.router.close_session(&session.id)?;
+                    return Err(Error::FreshSessionRequired(
+                        "带队人无法恢复原会话，请核对后选择允许新会话".into(),
+                    ));
+                }
+                Ok(candidate) => candidate,
+                Err(error) => {
+                    self.router.close_session(&session.id)?;
+                    return Err(error);
+                }
+            }
+        } else {
+            None
+        };
+        let intent = match self.intent("launch", json!({"task":task.id,"session":session.id})) {
+            Ok(intent) => intent,
+            Err(error) => {
+                self.router.close_session(&session.id)?;
+                return Err(error);
+            }
+        };
         let result = self
             .router
             .launch(LaunchRequest {
@@ -323,9 +344,7 @@ impl Orchestrator {
                 system_prompt,
                 extra_deny_tools: vec![],
                 mcp_servers: Default::default(),
-                skills: crate::skills::session_skills(
-                    &self.dirs.member_skills(&task.team, &MemberId::superagent()),
-                )?,
+                skills,
                 max_turns: None,
                 resume,
             })
@@ -333,8 +352,8 @@ impl Orchestrator {
         if result.is_err() {
             self.router.close_session(&session.id)?;
         }
-        result?;
         self.intent_done(intent)?;
+        result?;
         Ok(session.id)
     }
     pub(super) async fn prompt_superagent(&self, task: &TaskId) -> Result<()> {
@@ -372,7 +391,7 @@ impl Orchestrator {
                 skill.content
             ));
         }
-        let assignments = self.task_assignments(&task.id)?.into_iter().map(|assignment| {
+        let assignments = self.task_assignments(&task.id)?.into_iter().filter(|a|a.cycle==task.cycle).map(|assignment| {
             json!({
                 "id":assignment.id, "member":assignment.member, "state":assignment.state,
                 "created_by":assignment.created_by, "request":assignment.request,
@@ -400,9 +419,9 @@ impl Orchestrator {
         let changes = {
             let conn = self.store.conn();
             let mut query = conn.prepare(
-                "SELECT kind,assignment_id FROM events WHERE task_id=?1 AND assignment_id IS NOT NULL
+                "SELECT kind,assignment_id FROM events WHERE task_id=?1 AND cycle=(SELECT cycle FROM tasks WHERE id=?1) AND assignment_id IS NOT NULL
                  AND seq > COALESCE((SELECT MAX(seq) FROM events WHERE task_id=?1 AND kind='task_taken_over'),0)
-                 AND kind IN ('assignment_created','assignment_state_changed','assignment_reported','merge_step_done')
+                 AND kind IN ('assignment_created','assignment_state_changed','assignment_reported')
                  ORDER BY seq",
             )?;
             query
@@ -414,15 +433,16 @@ impl Orchestrator {
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?
         };
-        let mut assignments = self.task_assignments(&task.id)?;
-        self.refresh_merges(task, &mut assignments).await?;
+        let assignments = self.task_assignments(&task.id)?;
         let summary: Vec<_> = changes
             .iter()
             .filter_map(|(kind, aid)| {
-                assignments.iter().find(|a| &a.id == aid).map(|a| json!({
-                "event":kind, "assignment":a.id, "member":a.member, "request":a.request,
-                "state":a.state, "summary":a.report.as_ref().map(|r| &r.summary), "merged":a.merged,
-            }))
+                assignments.iter().find(|a| &a.id == aid).map(|a| {
+                    json!({
+                        "event":kind, "assignment":a.id, "member":a.member, "request":a.request,
+                        "state":a.state, "summary":a.report.as_ref().map(|r| &r.summary),
+                    })
+                })
             })
             .collect();
         let pending: Vec<_> = self
@@ -431,7 +451,7 @@ impl Orchestrator {
             .filter(|r| r.state == DelegationState::Pending)
             .collect();
         self.router.prompt(session, prompt(format!(
-            "已开启自动派发。请核对看板，为待分派卡选择执行成员。\n手动期间的分派与合并轨迹：{}\n待分派请求：{}",
+            "已开启自动派发。请核对看板，为待分派卡选择执行成员。\n手动期间的分派记录：{}\n待分派请求：{}",
             serde_json::to_string(&summary)?,serde_json::to_string(&pending)?,
         ),Source::System)).await
     }
@@ -525,9 +545,14 @@ impl Orchestrator {
             }
             let names = match team.member(member.as_str()) {
                 Some(m) => m.skills.clone(),
-                None => team.superagent.skills.clone(),
+                None if member == MemberId::superagent() => team.superagent.skills.clone(),
+                None => return Err(Error::NotFound(format!("未登记成员 {member}"))),
             };
-            let root = self.dirs.member_skills(team_id, &member);
+            let root = crate::workspace::access::owned_dir(
+                &self.dirs,
+                &self.dirs.member_skills(team_id, &member),
+                true,
+            )?;
             let prepared = if config.global.skill_sources.is_empty() {
                 crate::skills::prepare_sync_legacy(
                     &config.global.skills,
@@ -664,20 +689,22 @@ impl Orchestrator {
         &self,
         caller: Caller,
         task: TaskId,
+        expected_cycle: u32,
         action: TE,
         summary: String,
     ) -> Result<TaskInfo> {
         let task = self.task_info(&task)?;
-        self.authorize_task(&caller, &task)?;
-        if action == TE::Cancelled {
-            Self::require_me(&caller)?;
-        }
+        Self::require_me(&caller)?;
+        task.check_cycle(expected_cycle)?;
+        let workspace = self.workspace_ops.lock().await;
         let launch = self.launching.lock().await;
         let next = task::transition(task.state, action)?;
-        self.mutate(self.event(&caller,&task,None,EK::TaskStateChanged,json!({"state":next,"summary":summary})),|tx|{
+        self.mutate(self.event(&caller,&task,None,EK::TaskStateChanged,json!({"state":next,"summary":summary,"cycle":expected_cycle})),|tx|{
             let seq=id(task.id.as_str(),"t_")?;
             let current=db::task_on(tx,&self.dirs,&task.id)?;
             Self::authorize_task_on(tx,&caller,&current,false)?;
+            current.check_cycle(expected_cycle)?;
+            reopen::fence_history(tx,seq)?;
             if action!=TE::Cancelled && tx.query_row("SELECT EXISTS(SELECT 1 FROM current_interruptions WHERE task_id=?)",[seq],|r|r.get::<_,bool>(0))? {
                 return Err(Error::InvalidState("仍有未处理的中断执行".into()));
             }
@@ -688,7 +715,7 @@ impl Orchestrator {
             if let Some(reason)=decision::end_blocker(action==TE::Cancelled,!active.is_empty(),requests,merging){
                 return Err(Error::InvalidState(reason.into()));
             }
-            if tx.execute("UPDATE tasks SET recovery_pending=0,wait_reason=NULL,state=?,summary=?,ended_at=?,updated_at=? WHERE id=? AND state=?",params![name(&next)?,summary,chrono::Utc::now().to_rfc3339(),chrono::Utc::now().to_rfc3339(),id(task.id.as_str(),"t_")?,name(&task.state)?])?!=1 {return Err(Error::InvalidState("任务状态已变化".into()));}
+            if tx.execute("UPDATE tasks SET recovery_pending=0,wait_reason=NULL,state=?,summary=?,ended_at=?,updated_at=? WHERE id=? AND state=? AND cycle=?",params![name(&next)?,summary,chrono::Utc::now().to_rfc3339(),chrono::Utc::now().to_rfc3339(),id(task.id.as_str(),"t_")?,name(&task.state)?,expected_cycle])?!=1 {return Err(Error::InvalidState("任务状态已变化".into()));}
             for aid in active {
                 tx.execute("UPDATE assignments SET state='cancelled',ended_at=? WHERE id=?",params![chrono::Utc::now().to_rfc3339(),aid])?;
                 tx.execute("DELETE FROM leases WHERE assignment_id=?",[aid])?;
@@ -699,11 +726,13 @@ impl Orchestrator {
             }
             Ok(())
         })?;
-        self.cancel_worktree_setups(Some(&task.id), None).await;
         for request in self.delegations(&task.id)? {
             self.close_delegation_notice(&caller, &request.id, "task_closed")?;
         }
         for session in self.router.list_sessions(None, Some(&task.id))? {
+            if session.cycle != Some(expected_cycle) {
+                continue;
+            }
             self.clear_pending(&session.id)?;
             self.cancel_commands(&session.id).await?;
             if self.host.is_running(&session.id) {
@@ -711,39 +740,11 @@ impl Orchestrator {
             }
             self.router.close_session(&session.id)?;
         }
-        crate::records::trace::write_transcript(
-            &self.store,
-            &task.id,
-            &self.dirs.transcript(&task.team, &task.id),
-        )?;
+        self.archive_changed(&task.id);
         drop(launch);
+        drop(workspace);
         self.schedule().await?;
         self.task_info(&task.id)
-    }
-    pub async fn cleanup_worktrees(&self, caller: Caller, task: TaskId) -> Result<()> {
-        Self::require_me(&caller)?;
-        let _merge = self.merging.lock().await;
-        let _launch = self.launching.lock().await;
-        let task = self.task_info(&task)?;
-        if !task.state.is_terminal() {
-            return Err(Error::InvalidState("任务结束后才能清理工作树".into()));
-        }
-        let retained =
-            crate::workspace::cleanup::cleanup_worktrees(&self.dirs.task(&task.team, &task.id))
-                .await?;
-        self.store.append_event(&self.event(
-            &caller,
-            &task,
-            None,
-            EK::WorktreesCleaned,
-            json!({"retained":retained}),
-        ))?;
-        if !retained.is_empty() {
-            return Err(Error::InvalidState(format!(
-                "保留有未提交改动的工作树 {retained:?}"
-            )));
-        }
-        Ok(())
     }
     pub(super) async fn send_message_flow(
         &self,
@@ -1084,19 +1085,18 @@ impl Orchestrator {
                 self.reset_breaker(caller, target.to_owned()).await?;
                 return attention.get(&item.id);
             }
-            AK::TaskWaiting if option == "confirm_commit" => {
-                let intent = item.payload["commit_intent"]
-                    .as_i64()
-                    .ok_or_else(|| Error::InvalidState("缺少提交意图".into()))?;
-                self.confirm_commit(intent).await?;
-                self.resolve_notices(&caller, std::slice::from_ref(&item), option)?;
-                self.schedule().await?;
-                return attention.get(&item.id);
+            AK::MergeConfirm | AK::TaskWaiting
+                if option == "merge" || option == "confirm_commit" =>
+            {
+                return Err(Error::InvalidState(
+                    "旧版工作树操作已停止，请先核对原现场".into(),
+                ));
             }
             AK::TaskWaiting if matches!(option, "recover" | "recover_fresh" | "cancel") => {
                 let task = task_required(item.task.clone())?;
                 if option == "cancel" {
-                    self.end_task_flow(caller, task, TE::Cancelled, "已取消".into())
+                    let cycle = self.task_info(&task)?.cycle;
+                    self.end_task_flow(caller, task, cycle, TE::Cancelled, "已取消".into())
                         .await?;
                 } else {
                     self.recover_task_flow(caller, task, option == "recover_fresh")
@@ -1115,28 +1115,6 @@ impl Orchestrator {
         }
         let mut deferred = false;
         let mut resumed = false;
-        if item.kind == AK::MergeConfirm && option == "merge" {
-            let task = task
-                .as_ref()
-                .ok_or_else(|| Error::InvalidState("缺少任务".into()))?;
-            if task.recovery_pending {
-                return Err(Error::InvalidState("请先恢复任务再合并".into()));
-            }
-            let ids: Vec<AssignmentId> =
-                serde_json::from_value(item.payload["assignments"].clone())?;
-            let mut rows = self.task_assignments(&task.id)?;
-            self.refresh_merges(task, &mut rows).await?;
-            let mut remaining = Vec::new();
-            for aid in ids {
-                if !rows.iter().any(|a| a.id == aid && a.merged) {
-                    remaining.push(aid);
-                }
-            }
-            if !remaining.is_empty() {
-                self.merge_assignments(&task.id, &remaining, Some(&item.id))
-                    .await?;
-            }
-        }
         let by = match &caller {
             Caller::Me { device } => device.as_str(),
             _ => "system",
@@ -1202,21 +1180,7 @@ impl Orchestrator {
                 })?;
         if let Some(task) = task {
             match item.kind {
-                AK::MergeConfirm if option == "merge" => {}
                 AK::Question if deferred => {}
-                AK::MergeConfirm => {
-                    if let Err(error) = self
-                        .wake_driver(
-                            &task,
-                            wake::Wake::Notice {
-                                text: "合并提议已拒绝".into(),
-                            },
-                        )
-                        .await
-                    {
-                        tracing::warn!(%error,"拒绝决定已生效，通知驱动方失败");
-                    }
-                }
                 AK::Question => {
                     let text = answer.text.or(answer.option).unwrap_or_default();
                     if let Some(a) = item.assignment {

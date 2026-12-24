@@ -8,7 +8,6 @@ use crate::router::attention::{AttentionKind, AttentionOption, NewAttention};
 use crate::router::{NewSession, TurnState};
 use crate::store::events::{Actor, BusinessEvent, EventKind};
 use serde_json::json;
-use std::path::PathBuf;
 
 impl Orchestrator {
     pub(super) fn require_me(caller: &Caller) -> Result<()> {
@@ -61,7 +60,7 @@ impl Orchestrator {
             }) {
                 return Err(Error::InvalidState("该成员已有其他活跃会话".into()));
             }
-            self.direct_worktree(&info.team, &info.cwd)?;
+            crate::workspace::access::direct_dir(&self.dirs, &info.team, &info.cwd)?;
             if !info.cwd.is_dir() {
                 return Err(Error::InvalidState("该会话的工作目录已不存在".into()));
             }
@@ -153,7 +152,7 @@ impl Orchestrator {
     ) -> Result<crate::router::SessionInfo> {
         Self::require_me(&caller)?;
         let _launch = self.launching.lock().await;
-        let (engine, cwd, instance, pending_tree) = {
+        let (engine, cwd, instance, pending_dir) = {
             let config = self.config.current();
             let team = config.team(&params.team)?;
             let member = team
@@ -172,16 +171,18 @@ impl Orchestrator {
             }
             if params.workdir.is_some() {
                 return Err(Error::InvalidParams(
-                    "成员工作树由系统分配，外部目录只能附加".into(),
+                    "直接对话目录由系统分配，外部目录只能附加".into(),
                 ));
             }
-            let parent = self.dirs.team(&params.team).join("direct-worktrees");
-            std::fs::create_dir_all(&parent)?;
+            let parent = crate::workspace::access::owned_dir(
+                &self.dirs,
+                &self.dirs.direct_workspaces(&params.team),
+                true,
+            )?;
             let private = tempfile::Builder::new()
                 .prefix("session-")
                 .tempdir_in(parent)?;
-            let cwd = private.path().join("repo");
-            let pending_tree = (private, team.clone());
+            let cwd = private.path().to_owned();
             (
                 config
                     .global
@@ -194,7 +195,7 @@ impl Orchestrator {
                     member: params.member.clone(),
                     index: 1,
                 },
-                pending_tree,
+                private,
             )
         };
         let info = self.router.create_session(NewSession {
@@ -206,22 +207,8 @@ impl Orchestrator {
             cwd: cwd.clone(),
             title: params.title,
         })?;
-        // 登记失败时临时空目录自动释放。只有持久会话才拥有 Git 工作树。
-        {
-            let (private, team) = pending_tree;
-            let _ = private.keep();
-            if let Err(error) = crate::workspace::worktree::ensure_detached(
-                &self.dirs.team_repo(&info.team),
-                &cwd,
-                &team.repo.branch,
-                Some(&team.rules_text),
-            )
-            .await
-            {
-                self.router.close_session(&info.id)?;
-                return Err(error);
-            }
-        }
+        // 登记后保留原目录，启动失败也可核对现场。
+        let _ = pending_dir.keep();
         self.launch_direct(&info, None, false).await?;
         let mut event = BusinessEvent::new(EventKind::SessionCreated, Actor::Me);
         event.session = Some(info.id.clone());
@@ -299,35 +286,6 @@ impl Orchestrator {
         }
         Ok(())
     }
-    fn direct_worktree(&self, team: &TeamId, path: &std::path::Path) -> Result<PathBuf> {
-        let cwd = path.canonicalize().map_err(|error| {
-            if error.kind() == std::io::ErrorKind::NotFound {
-                Error::InvalidState(format!(
-                    "会话的私有工作树缺失，请恢复原目录 {} 或新建会话",
-                    path.display()
-                ))
-            } else {
-                error.into()
-            }
-        })?;
-        let parent = self.dirs.team(team).join("direct-worktrees");
-        let expected = path
-            .parent()
-            .and_then(|session| session.file_name())
-            .filter(|name| name.to_string_lossy().starts_with("session-"))
-            .and_then(|name| {
-                parent
-                    .canonicalize()
-                    .ok()
-                    .map(|dir| dir.join(name).join("repo"))
-            });
-        if expected.as_ref() != Some(&cwd) {
-            return Err(Error::Denied(
-                "历史会话工作目录为外部目录，请新建工作树会话".into(),
-            ));
-        }
-        Ok(cwd)
-    }
 
     pub(super) async fn restart_direct(&self, info: &crate::router::SessionInfo) -> Result<()> {
         let _restart = self.restarting_direct.lock().await;
@@ -347,13 +305,7 @@ impl Orchestrator {
         }
         let config = self.config.current();
         let team = config.team(&info.team)?;
-        let cwd = self.direct_worktree(&info.team, &info.cwd)?;
-        crate::workspace::worktree::reopen_detached(
-            &self.dirs.team_repo(&info.team),
-            &cwd,
-            &team.rules_text,
-        )
-        .await?;
+        crate::workspace::access::direct_dir(&self.dirs, &info.team, &info.cwd)?;
         let instances = self.host.instances();
         if instances
             .iter()
@@ -423,6 +375,9 @@ impl Orchestrator {
                     });
                     self.finish_curation(session, curation_error).await?;
                 }
+                if let Some(task) = info.task {
+                    self.archive_changed(&task);
+                }
                 self.flush_wakes(session).await?;
                 self.schedule().await
             }
@@ -480,25 +435,57 @@ impl Orchestrator {
         let member = team.member(info.member.as_str());
         let curator =
             member.is_some_and(|m| m.role == Some(crate::config::MemberRole::MemoryCurator));
-        let mut writable_dirs = Vec::new();
-        if let Some(member) = member
-            && matches!(request.action, ToolAction::Edit { .. })
+        let mut writable_dirs = vec![];
+        if !curator
+            && info.role != SessionRole::Superagent
+            && let ToolAction::Read { paths } | ToolAction::Edit { paths } = &request.action
         {
-            for (name, access) in member.external_access(team) {
-                let Some(root) = team.roots.get(&name) else {
-                    continue;
+            let write = matches!(request.action, ToolAction::Edit { .. });
+            let allowed = (|| -> Result<bool> {
+                use crate::workspace::access;
+                let member = member.ok_or_else(|| Error::Denied("成员已被撤销".into()))?;
+                let cwd = if let Some(task) = &info.task {
+                    access::owned_dir(
+                        &self.dirs,
+                        &self.dirs.task_home(&info.team, task, &info.member),
+                        false,
+                    )?
+                } else {
+                    access::direct_dir(&self.dirs, &info.team, &info.cwd)?
                 };
-                let path = crate::paths::expand_tilde(&root.path).canonicalize()?;
-                if access == crate::config::Access::Write
-                    && root.max_access == crate::config::Access::Write
-                {
-                    writable_dirs.push(path);
-                } else if policy::edits_directory(&request.action, &info.cwd, &path) {
-                    let _ = request.responder.send(PermissionDecision::Deny {
-                        message: format!("外部目录 {name} 为只读"),
-                    });
-                    return Ok(());
+                if info.cwd != cwd {
+                    return Ok(false);
                 }
+                let skills = crate::skills::private_preload(
+                    &self.dirs.member_skills(&info.team, &info.member),
+                    &member.preload,
+                )?
+                .into_iter()
+                .map(|skill| crate::engine::AddDir {
+                    path: skill.path,
+                    writable: false,
+                })
+                .collect::<Vec<_>>();
+                let grants =
+                    access::session_dirs(&self.dirs, team, member, info.task.as_ref(), &skills)?;
+                writable_dirs.extend(grants.iter().filter(|d| d.writable).map(|d| d.path.clone()));
+                Ok(paths
+                    .iter()
+                    .all(|path| access::path_granted(&cwd, &grants, path, write)))
+            })();
+            if !matches!(allowed, Ok(true)) {
+                let reason = "请求路径超出本会话当前的目录授权";
+                let mut event = BusinessEvent::new(EventKind::PermissionDecided, Actor::System);
+                event.session = Some(session.clone());
+                event.team = Some(info.team.clone());
+                event.task = info.task.clone();
+                event.assignment = info.assignment.clone();
+                event.data = json!({"allow":false,"reason":reason});
+                self.mutate(event, |_| Ok(()))?;
+                let _ = request.responder.send(PermissionDecision::Deny {
+                    message: reason.into(),
+                });
+                return Ok(());
             }
         }
         let native_action_forbidden = match &request.action {
@@ -517,51 +504,19 @@ impl Orchestrator {
             return Ok(());
         }
         if info.role == SessionRole::Member {
-            let a = info
-                .assignment
-                .as_ref()
-                .map(|aid| self.assignment_info(aid))
-                .transpose()?;
-            let mode = a
-                .as_ref()
-                .and_then(|a| a.mode)
-                .unwrap_or(crate::config::WriteMode::Worktree);
-            let cwd = &info.cwd;
-            let policy = match mode {
-                crate::config::WriteMode::Read => &config.global.policies.read,
-                crate::config::WriteMode::Worktree => &config.global.policies.worktree,
-                crate::config::WriteMode::Direct => &config.global.policies.direct,
-            };
             let context = policy::PolicyContext {
-                policy,
+                policy: &config.global.policies.worktree,
                 member,
-                workdir: cwd,
+                workdir: &info.cwd,
                 writable_dirs: &writable_dirs,
-                commands: team.commands_for(crate::config::MANAGED_REPO),
+                // 注册项目工具不能为原生 Shell 扩大权限。
+                commands: None,
             };
             let category = policy::classify(&request.action, &context);
             let command = match &request.action {
                 ToolAction::Execute { command } => Some(command.as_str()),
                 _ => None,
             };
-            if mode == crate::config::WriteMode::Read
-                && command.is_some()
-                && category != policy::Category::Read
-            {
-                let reason = "只读成员不能执行写入命令".to_string();
-                let mut event = BusinessEvent::new(EventKind::PermissionDecided, Actor::System);
-                event.task = info.task.clone();
-                event.assignment = info.assignment.clone();
-                event.session = Some(session.clone());
-                event.team = Some(info.team.clone());
-                event.data =
-                    json!({"category":category.config_name(),"allow":false,"reason":reason});
-                self.store.append_event(&event)?;
-                let _ = request
-                    .responder
-                    .send(PermissionDecision::Deny { message: reason });
-                return Ok(());
-            }
             if policy::decide(&category, command, &context) == policy::Decision::Allow {
                 let mut event = BusinessEvent::new(EventKind::PermissionDecided, Actor::System);
                 event.task = info.task.clone();

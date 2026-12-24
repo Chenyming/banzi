@@ -1,4 +1,4 @@
-//! 项目组的业务仓库和独立资料工作树。在 daemon 启动和显式重载时准备。
+//! 项目组的数据仓库和独立资料工作树。在 daemon 启动和显式重载时准备。
 use super::git::sync as git;
 use crate::config::TeamConfig;
 use crate::error::{Error, Result};
@@ -19,7 +19,8 @@ fn same_origin(actual: &str, expected: &str) -> bool {
 pub fn prepare(dirs: &Dirs, team: &TeamConfig) -> Result<()> {
     let id = TeamId::from(team.name.clone());
     let parent = dirs.team(&id);
-    std::fs::create_dir_all(&parent)?;
+    std::fs::create_dir_all(&dirs.data)?;
+    super::access::owned_dir(dirs, &parent, true)?;
     let repo = dirs.team_repo(&id);
     let meta = dirs.team_meta(&id);
     let spec = &team.repo;
@@ -28,23 +29,22 @@ pub fn prepare(dirs: &Dirs, team: &TeamConfig) -> Result<()> {
             return Err(Error::Config(format!("无效分支名 {branch}")));
         }
     }
-    if !repo.exists() {
+    let new = !repo.try_exists()?;
+    if new {
+        if parent.join("repo").try_exists()? || meta.try_exists()? {
+            return Err(Error::Config(
+                "发现旧版 repo/ 或已有 meta/，请先备份、核对并迁移受管数据，禁止直接移动工作树"
+                    .into(),
+            ));
+        }
         git(
             &parent,
-            &["clone", "--branch", &spec.branch, "--", &spec.url, "repo"],
+            &["clone", "--branch", &spec.branch, "--", &spec.url, "main"],
         )?;
     }
-    if !repo.join(".git").is_dir()
-        || !same_origin(
-            &git(&repo, &["config", "--get", "remote.origin.url"])?,
-            &spec.url,
-        )
-        || git(&repo, &["symbolic-ref", "--short", "HEAD"])? != spec.branch
-    {
-        return Err(Error::Config(
-            "repo/ 的 origin 或当前分支与项目配置不符".into(),
-        ));
-    }
+    verify_main(dirs, team)?;
+    super::access::owned_dir(dirs, &dirs.public(&id), new)?;
+    super::access::check_public(dirs, &id)?;
     if !meta.exists() {
         let local = format!("refs/heads/{}", spec.meta_branch);
         let remote = format!("refs/remotes/origin/{}", spec.meta_branch);
@@ -105,7 +105,7 @@ pub fn prepare(dirs: &Dirs, team: &TeamConfig) -> Result<()> {
         ],
     )? {
         return Err(Error::Config(
-            "资料分支必须与业务分支具有独立的提交历史".into(),
+            "资料分支必须与主分支具有独立的提交历史".into(),
         ));
     }
     for name in ["rules.md", "memory", "skills"] {
@@ -126,15 +126,33 @@ pub fn prepare(dirs: &Dirs, team: &TeamConfig) -> Result<()> {
     Ok(())
 }
 
+/// 配置重载之间也可能手动切换分支。发布、建任务时重新核对实际仓库。
+pub fn verify_main(dirs: &Dirs, team: &TeamConfig) -> Result<()> {
+    let id = TeamId::from(team.name.as_str());
+    let repo = super::access::owned_dir(dirs, &dirs.team_repo(&id), false)?;
+    if !repo.join(".git").symlink_metadata()?.is_dir()
+        || !same_origin(
+            &git(&repo, &["config", "--get", "remote.origin.url"])?,
+            &team.repo.url,
+        )
+        || git(&repo, &["symbolic-ref", "HEAD"])? != format!("refs/heads/{}", team.repo.branch)
+    {
+        return Err(Error::Config(
+            "main/ 的 origin 或当前分支与项目配置不符".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// 检查资料工作树仍属于指定仓库并停在资料分支。
 pub fn verify_meta(dirs: &Dirs, id: &TeamId, branch: &str) -> Result<()> {
-    let repo = dirs.team_repo(id);
-    let meta = dirs.team_meta(id);
+    let repo = super::access::owned_dir(dirs, &dirs.team_repo(id), false)?;
+    let meta = super::access::owned_dir(dirs, &dirs.team_meta(id), false)?;
     let common = git(
         &meta,
         &["rev-parse", "--path-format=absolute", "--git-common-dir"],
     )?;
-    if !meta.join(".git").is_file()
+    if !meta.join(".git").symlink_metadata()?.is_file()
         || Path::new(&common).canonicalize()? != repo.join(".git").canonicalize()?
         || git(&meta, &["symbolic-ref", "--short", "HEAD"])? != branch
     {
@@ -143,115 +161,6 @@ pub fn verify_meta(dirs: &Dirs, id: &TeamId, branch: &str) -> Result<()> {
     Ok(())
 }
 
-/// 通过私有 Git 目录里的内容摘要辨认 banzi 生成的兜底规则。
-pub(super) fn fallback_rules(tree: &Path, text: &str) -> Result<()> {
-    use sha2::{Digest, Sha256};
-    use std::io::Write;
-    let path = tree.join("AGENTS.md");
-    let git_dir = git(tree, &["rev-parse", "--absolute-git-dir"])?;
-    let stamp = Path::new(&git_dir).join("banzi-rules.sha256");
-    if text.trim().is_empty() {
-        let recorded = match std::fs::read_to_string(&stamp) {
-            Ok(hash) => hash,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(e) => return Err(e.into()),
-        };
-        match path.symlink_metadata() {
-            Ok(meta)
-                if meta.is_file() && git(tree, &["ls-files", "--", "AGENTS.md"])?.is_empty() =>
-            {
-                if format!("{:x}", Sha256::digest(std::fs::read(&path)?)) == recorded {
-                    std::fs::remove_file(&path)?;
-                }
-            }
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
-            _ => (),
-        }
-        std::fs::remove_file(stamp)?;
-        return Ok(());
-    }
-    if !git(tree, &["ls-files", "--", "AGENTS.md"])?.is_empty() {
-        return Ok(());
-    }
-    match path.symlink_metadata() {
-        Ok(meta) if meta.is_file() && stamp.is_file() => {
-            let contents = std::fs::read(&path)?;
-            if contents == text.as_bytes()
-                || std::fs::read_to_string(&stamp)? != format!("{:x}", Sha256::digest(contents))
-            {
-                return Ok(());
-            }
-        }
-        Ok(_) => return Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-        Err(e) => return Err(e.into()),
-    }
-    let exclude = git(
-        tree,
-        &[
-            "rev-parse",
-            "--path-format=absolute",
-            "--git-path",
-            "info/exclude",
-        ],
-    )?;
-    let exclude = Path::new(&exclude);
-    if !std::fs::read_to_string(exclude)
-        .unwrap_or_default()
-        .lines()
-        .any(|s| s == "/AGENTS.md")
-    {
-        if let Some(parent) = exclude.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        writeln!(
-            std::fs::OpenOptions::new()
-                .append(true)
-                .create(true)
-                .open(exclude)?,
-            "\n/AGENTS.md"
-        )?;
-    }
-    // 仓库自身的否定规则可以覆盖 info/exclude，此时仅通过系统提示词送达。
-    if !super::git::query(tree, &["check-ignore", "-q", "--", "AGENTS.md"])? {
-        return Ok(());
-    }
-    let mut new = tempfile::NamedTempFile::new_in(tree)?;
-    new.write_all(text.as_bytes())?;
-    new.persist(path).map_err(|e| e.error)?;
-    std::fs::write(stamp, format!("{:x}", Sha256::digest(text.as_bytes())))?;
-    Ok(())
-}
-
 pub fn load(dirs: &Dirs) -> Result<crate::config::Config> {
-    use crate::config::{Config, TeamEntry};
-    let mut config = Config::load_with(dirs, true, prepare)?;
-    for (id, entry) in &mut config.teams {
-        if let TeamEntry::Ok(team) = entry
-            && let Err(e) = refresh_rules(dirs, id, &team.rules_text)
-        {
-            *entry = TeamEntry::Broken {
-                errors: vec![e.to_string()],
-            };
-        }
-    }
-    Ok(config)
-}
-
-fn refresh_rules(dirs: &Dirs, id: &TeamId, rules: &str) -> Result<()> {
-    let parent = dirs.team(id).canonicalize()?;
-    let list = git(
-        &dirs.team_repo(id),
-        &["worktree", "list", "--porcelain", "-z"],
-    )?;
-    for entry in list.split('\0').filter_map(|s| s.strip_prefix("worktree ")) {
-        let path = Path::new(entry);
-        if path.is_dir()
-            && (path.starts_with(parent.join("tasks"))
-                || path.starts_with(parent.join("direct-worktrees")))
-        {
-            fallback_rules(path, rules)?;
-        }
-    }
-    Ok(())
+    crate::config::Config::load_with(dirs, true, prepare)
 }

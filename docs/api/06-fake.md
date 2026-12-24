@@ -24,8 +24,8 @@ description = "测试成员"
 
 ```sh
 # 在工作区根目录运行,临时文件留在工作区内。
-mkdir -p tmp docs/tmp
-TMPDIR="$PWD/docs/tmp" TEMP="$PWD/docs/tmp" TMP="$PWD/docs/tmp" \
+mkdir -p tmp
+TMPDIR="$PWD/tmp" TEMP="$PWD/tmp" TMP="$PWD/tmp" \
   cargo test --manifest-path banzi/Cargo.toml --test fake_script
 ```
 

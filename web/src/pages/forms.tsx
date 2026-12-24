@@ -7,9 +7,9 @@ import type { Delegation, Driver, Session, Task, TaskTree, Team } from '../proto
 import { reloadResource, rpc, useData } from '../store'
 import { Button, explain, Modal, Picker, Problem } from '../components/ui'
 
-export function FormDialog<T>({ title, description, close, submit, complete, children, label = '保存', danger = false, disabled = false, wide = false }: {
+export function FormDialog<T>({ title, description, close, submit, complete, children, label = '保存', back, danger = false, disabled = false, wide = false }: {
   title: string; description?: string; close: () => void; submit: () => Promise<T>; complete?: (result: T) => void
-  children?: ReactNode; label?: string; danger?: boolean; disabled?: boolean; wide?: boolean
+  children?: ReactNode; label?: string; back?: string; danger?: boolean; disabled?: boolean; wide?: boolean
 }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
@@ -33,7 +33,7 @@ export function FormDialog<T>({ title, description, close, submit, complete, chi
       {children}
       <Problem message={error} />
       <div className="row actions wrap">
-        <Button data-return={danger} disabled={busy} onClick={close}>{danger ? '返回' : '取消'}</Button>
+        <Button data-return={danger} disabled={busy} onClick={close}>{back ?? (danger ? '返回' : '取消')}</Button>
         <Button type="submit" variant={danger ? 'danger' : 'primary'} disabled={!ready || busy || disabled}>{busy ? '处理中…' : label}</Button>
       </div>
     </form>
@@ -164,6 +164,7 @@ export function eligibleMembers(team: Team | undefined, origin?: string) {
 export function AssignDialog({ tree, team, request, continuation, close }: {
   tree: TaskTree; team?: Team; request?: Delegation; continuation?: string; close: () => void
 }) {
+  const [cycle] = useState(tree.task.cycle)
   const origin = tree.assignments.find(item => item.id === request?.requester)?.member
   const members = eligibleMembers(team, origin)
   const target = tree.assignments.find(item => item.id === continuation)
@@ -176,7 +177,7 @@ export function AssignDialog({ tree, team, request, continuation, close }: {
   const [key]=useState(() => Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join(''))
   return <FormDialog wide={!!request} title={request ? '分派任务卡' : '分派成员'} close={close} label="确认分派"
     disabled={!members.some(item => item.id === member) || !brief.trim() || (!!request && request.state !== 'pending')}
-    submit={() => rpc('tasks/assign', { task: tree.task.id, member, brief: brief.trim(), done_criteria: criteria.trim() || undefined,
+    submit={() => rpc('tasks/assign', { task: tree.task.id, expected_cycle: cycle, member, brief: brief.trim(), done_criteria: criteria.trim() || undefined,
       memory_refs: parseRefs(refs), continue_of: continueOf || undefined, request_id: request?.id, idempotency_key: key })}
     complete={() => { reloadResource(`task:${tree.task.id}`); toast.success('分派已提交') }}>
     {request && <div className="notice warning"><strong>{request.envelope.summary}</strong>

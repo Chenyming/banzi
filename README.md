@@ -61,7 +61,7 @@ scp target/x86_64-unknown-linux-musl/release/banzi ops@server:banzi
 ssh ops@server 'mkdir -p ~/.local/bin && install -m 755 ~/banzi ~/.local/bin/banzi && ~/.local/bin/banzi --version'
 ```
 
-两种部署下，任务工作区和记忆仓库都使用 `git`，执行登记的命令需要 `sh` 和命令本身，归档使用 `tar -czf`。Codex 和 agy 按项目配置安装。使用 Pi 时只需部署对应平台的 `banzi` 并配置模型凭据。
+两种部署下，任务工作区和记忆仓库都使用 `git`。创建任务需要支持 `git worktree add --orphan` 的 Git。手动提交采用受管库的 Git 身份，源仓库的本地身份不会随克隆复制。执行登记的命令需要 `sh` 和命令本身，归档由 banzi 写入 `.tar.gz`。Codex 和 agy 按项目配置安装。使用 Pi 时只需部署对应平台的 `banzi` 并配置模型凭据。
 
 ## 写配置
 
@@ -80,7 +80,7 @@ Linux 和 macOS 使用相同的默认目录。以运行 daemon 的用户身份�
 
 ### 最小可运行项目组
 
-下面的 `demo` 使用内置 fake 引擎，首次试跑无需模型账号。先运行 `mkdir -p ~/.config/banzi/teams ~/src/banzi-demo`。演示需要带初始提交的 Git 仓库。对于新建的空目录，执行 `git -C ~/src/banzi-demo init -b main` 和 `git -C ~/src/banzi-demo commit --allow-empty -m "Initialize demo"`。若已有配置，将示例中需要的表合入现有文件。项目组配置中的 `workdir` 引用登记的路径名，成员的 `agent` 引用全局定义。
+下面的 `demo` 使用内置 fake 引擎，首次试跑无需模型账号。先运行 `mkdir -p ~/.config/banzi/teams ~/src/banzi-demo`。演示需要带初始提交的 Git 仓库。对于新建的空目录，执行 `git -C ~/src/banzi-demo init -b main` 和 `git -C ~/src/banzi-demo commit --allow-empty -m "Initialize demo"`。若已有配置，将示例中需要的表合入现有文件。`repo.url` 指向专用的数据仓库，成员的 `agent` 引用全局定义。这个示例无需外部代码目录。
 
 **全局文件 `~/.config/banzi/config.toml`**
 
@@ -114,14 +114,9 @@ agent = "lead"
 name = "demo"
 repo.url = "~/src/banzi-demo"
 
-[roots.source]
-path = "~/src/banzi-demo"
-max_access = "read"
-
 [[members]]
 id = "reader"
 agent = "reader"
-add_dirs = { source = "read" }
 ```
 
 **演示成员脚本 `~/.config/banzi/member.json`**
@@ -143,7 +138,7 @@ add_dirs = { source = "read" }
 
 ### 接入真实项目和模型
 
-把 `roots.source.path` 指向已有的项目目录。以 Codex 为例，先用运行 daemon 的用户完成登录，在全局文件中添加以下配置，并把已有的 `[agents.lead]` 和 `[agents.reader]` 中的 `engine` 改为 `"codex"`。切换完成后可以删除两个 fake 引擎的配置。
+需要访问代码时，在项目组文件中添加 `[roots.source]`，把 `path` 指向已有项目目录，设置 `max_access = "read"`，再在 `[[members]]` 下添加 `add_dirs = { source = "read" }`。请为 banzi 单独保留数据仓库。以 Codex 为例，先用运行 daemon 的用户完成登录，在全局文件中添加以下配置，并把已有的 `[agents.lead]` 和 `[agents.reader]` 中的 `engine` 改为 `"codex"`。切换完成后可以删除两个 fake 引擎的配置。
 
 ```toml
 [engines.codex]
@@ -159,8 +154,8 @@ codex_home = "~/.codex"       # 已登录账号的凭据来源
 | --- | --- |
 | agent 和 superagent | 在 `[agents.<名称>]` 指定 `engine`，可加 `model`、`thinking`、`prompt_file`、`skills`。项目组的 `[superagent].agent` 可覆盖全局默认。 |
 | 项目路径和规则 | `[roots.<名称>].path` 使用存在的绝对路径或 `~/`。项目规则只读取资料分支的 `rules.md`，在项目组页面编辑。Agent 的 `prompt_file` 相对全局配置目录解析。 |
-| 成员工作目录与外部目录 | 普通成员始终在 banzi 分配的独立 Git worktree 中工作。可在 `banzi config` 的成员页勾选已登记的外部目录，并逐项选只读或读写。TOML 用 `add_dirs = { source = "read" }`。 |
-| 命令工具和委派 | 在 `[repo.commands]` 登记命令，由 `[[tools]]` 引用。成员用 `tools = ["check"]` 声明工具。设置 `allow_delegate = false` 可禁止该成员投卡，仍可接单和上报。 |
+| 成员工作目录与外部目录 | 每个任务共用一个独立 Git worktree。普通成员从各自的 `homes/<成员>/` 启动，交付引用统一写作 `shared/<文件>`，只读公共资料在 `main/public/`。可在 `banzi config` 的成员页勾选已登记的外部目录，并逐项选只读或读写。TOML 用 `add_dirs = { source = "read" }`。 |
+| 命令工具和委派 | 在 `[repo.commands]` 登记命令，由 `[[tools]]` 引用。命令的 `workdir` 默认是 `home`，也可选择 `shared` 或获准写入的 `root:<名称>`。成员用 `tools = ["check"]` 声明工具。设置 `allow_delegate = false` 可禁止该成员投卡，仍可接单和上报。 |
 | 技能、记忆和运行策略 | 项目技能按名称优先从 `meta/skills/` 读取，缺少时从 skit 获取，成员通过引擎原生目录加载已同步的技能，`[memory.blocks.<名称>]` 登记记忆块，项目组 `[memory].blocks` 选择挂载项。并发与运行上限在 `[limits]`，授权在 `[policies.*]`，中断恢复在 `[recovery]`。 |
 
 从主导航或项目组概览进入[记忆工作台](docs/ui/web-guide.md)，按项目组查阅、修订、审核和复核来源。独立 Git 记忆块按分支登记，共享同一块的项目组可以查阅相同的正式内容。保存与推送分开确认。参见[记忆系统设计](docs/memory/README.md)。
@@ -236,7 +231,8 @@ banzi devices add web --url ws://127.0.0.1:8765/ws
 | `banzi tasks assign t_1 developer --brief "整理改动并交接材料"` | 派发单张任务卡。成员可按进展投递协助，见[任务看板与编排](docs/architecture/orchestration.md) |
 | `banzi tasks create --team demo --max-cards 30 --hint-dispatch "任务说明"` | 启用来源建议自动派发，手动驱动也生效 |
 | `banzi tasks settings t_1 --max-turns 60 --hint-dispatch false` | 修改当前任务设置，保留已派发卡 |
-| `banzi tasks commit-preview-all t_1`、`banzi tasks commit-all t_1 --items '<JSON 数组>'` | 预览成员工作树，从结果选取分派、路径、说明和预览令牌后分别提交 |
+| `banzi tasks worktree-changes t_1 --path shared/report.md --json`、`banzi tasks commit-worktree t_1 --path shared/report.md --message "Save report" --preview <令牌> --expected-cycle 1` | 在独立任务分支预览并提交选中的文件，确认时核对路径和内容 |
+| `banzi tasks publish t_1 shared/report.md reports/report.md --expected-cycle 1` | 预览成果发布。确认时增加 `--preview <令牌>`，只写入 `main/public/`，不自动提交 |
 | `banzi teams meta-changes demo`、`banzi teams commit-meta demo --path rules.md --message "Update rules" --preview <令牌>` | 单独提交项目资料。选取部分文件时先用相同的 `--path` 预览 |
 | `banzi tasks hand-over t_1 --driver collab`、`banzi tasks take-over t_1` | 将任务交给 superagent 或收回驱动权 |
 | `banzi attention list`、`banzi attention answer <ID> --option <选项>` | 查看和应答审批或提问，自由文本用 `--text` |
@@ -248,8 +244,12 @@ banzi devices add web --url ws://127.0.0.1:8765/ws
 | `banzi acp --team demo` | 将本机 daemon 作为 stdio agent 接入 ACP 编辑器 |
 | `banzi recover <任务 ID>` | 核对工作区后恢复中断的分派。确认可新建会话时加 `--allow-fresh` |
 | `banzi tasks status t_1` | 查看每张卡的概要、来源、执行方和状态。使用 `--json` 获取完整说明与请求信封 |
-| `banzi tasks merge <任务> [成员…]` | 顺序合并成员分支，包括失败时留下的提交 |
-| `banzi tasks cleanup-worktrees <任务>` | 终态后手动清理干净工作树，目录内 Git 忽略文件也会永久删除 |
+| `banzi tasks reopen t_1 --expected-cycle 1` | 在原工作树重开已完成任务，进入第 2 次工作。不会自动投递或启动会话 |
+| `banzi tasks add-requirement t_1 "补测移动端" --expected-cycle 2` | 只保存补充需求。需要执行时再明确派卡或向成员发消息 |
+| `banzi tasks prompt-member t_1 reader "检查已有文件" --expected-cycle 2 --idempotency-key t1-2-reader-1` | 向当前成员发送新消息，同次工作内复用会话 |
+| `banzi tasks check-archive t_1` | 核对任务入口和档案，发现手工改动或残缺记录时保留现场 |
+
+重开后，分派、结束、提交等操作需带实际的 `--expected-cycle`。升级旧版前请先备份并核对 `repo/`、各成员工作树和未提交文件。旧目录不会自动迁移，任务分支不再按成员合并或清理。详见[工作区与运行记录](docs/architecture/workspace-and-records.md)和[重开已完成任务](docs/architecture/task-reopen.md)。
 
 每个任务按需启动一组独立实例。同任务内成员逐卡串行处理，其他任务和直接对话可同时运行。全权限成员须遵守目录和 Git 操作约定，外部目录和设备仍由项目自行协调。任务默认最多 20 张卡，每次分派最多 50 轮。详见[任务设置](docs/ops/configuration.md)。
 
@@ -260,13 +260,15 @@ banzi devices add web --url ws://127.0.0.1:8765/ws
 ## 开发与文档
 
 ```sh
-mkdir -p tmp docs/tmp
-export TMPDIR="$PWD/docs/tmp" TEMP="$PWD/docs/tmp" TMP="$PWD/docs/tmp"
+mkdir -p tmp
+export TMPDIR="$PWD/tmp" TEMP="$PWD/tmp" TMP="$PWD/tmp"
 cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings
 python3 script/check-layers.py
 ```
 
-远程客户端使用 banzi 协议 v34。外置适配器可用 `banzi adapter-check -- <程序> [参数…]` 自检。[系统总览](docs/README.md) · [客户端协议](docs/api/README.md) · [适配器协议](docs/adapter/protocol.md) · [源码说明](docs/ops/source-guide.md)
+运行 `cargo build --locked` 后，可用 `python3 -B script/workspace-acceptance.py -v` 在隔离目录中验收上述示例、跨重启的任务重开和导出。详见[工作区验收](docs/ops/workspace-acceptance.md)。
+
+远程客户端使用 banzi 协议 v37。外置适配器可用 `banzi adapter-check -- <程序> [参数…]` 自检。[系统总览](docs/README.md) · [客户端协议](docs/api/README.md) · [适配器协议](docs/adapter/protocol.md) · [源码说明](docs/ops/source-guide.md)
 
 许可证为 [GPL-3.0-or-later](LICENSE)。
