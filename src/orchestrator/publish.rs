@@ -33,10 +33,22 @@ fn target_bytes(path: &Path) -> Result<Option<Vec<u8>>> {
     Ok(Some(bytes))
 }
 
-fn publication_target(public: &Path, name: &str) -> Result<PathBuf> {
-    shared::relative_path(Path::new(name))?;
+/// 目标可能尚不存在，按路径分量统一写法。先校验原始输入，不能把目录改作文件。
+fn publication_name(name: &str) -> Result<PathBuf> {
+    let path = Path::new(name);
+    shared::relative_path(path)?;
+    if name.ends_with('/') || name.ends_with("/.") {
+        return Err(Error::InvalidParams("发布目标必须指定文件名".into()));
+    }
+    if redact::sensitive(name) {
+        return Err(Error::Denied("发布路径不安全".into()));
+    }
+    Ok(path.components().collect())
+}
+
+fn publication_target(public: &Path, name: &Path) -> Result<PathBuf> {
     let target = public.join(name);
-    if !access::safe_path(&target) || redact::sensitive(name) {
+    if !access::safe_path(&target) {
         return Err(Error::Denied("发布路径不安全".into()));
     }
     for path in target
@@ -52,6 +64,26 @@ fn publication_target(public: &Path, name: &str) -> Result<PathBuf> {
 }
 
 impl Orchestrator {
+    fn check_publication_conflicts(&self, task: &TaskInfo, name: &Path) -> Result<()> {
+        let conn = self.store.conn();
+        let mut query = conn.prepare(
+            "SELECT 't_'||t.id, json_extract(i.data,'$.target')
+             FROM intents i JOIN tasks t ON 't_'||t.id=json_extract(i.data,'$.task')
+             WHERE i.kind='publish' AND t.team=?",
+        )?;
+        let mut rows = query.query([task.team.as_str()])?;
+        while let Some(row) = rows.next()? {
+            let owner: String = row.get(0)?;
+            // 旧意图可能仍包含重复分隔符或内部的点，按路径分量比较。
+            if owner == task.id.as_str() || Path::new(&row.get::<_, String>(1)?) == name {
+                return Err(Error::InvalidState(format!(
+                    "请先核对任务 {owner} 中断的发布操作"
+                )));
+            }
+        }
+        Ok(())
+    }
+
     fn record_publication(
         &self,
         caller: &Caller,
@@ -83,7 +115,7 @@ impl Orchestrator {
             return Ok(());
         };
         let info = self.task_info(task)?;
-        let data: Value = serde_json::from_str(&raw)?;
+        let mut data: Value = serde_json::from_str(&raw)?;
         if data["cycle"] != info.cycle
             || !data["sha256"].is_string()
             || data.get("previous_sha256").is_none()
@@ -98,15 +130,18 @@ impl Orchestrator {
         let name = data["target"]
             .as_str()
             .ok_or_else(|| Error::InvalidState("发布目标缺失".into()))?;
-        let path = publication_target(&public, name)?;
+        let name = publication_name(name)?;
+        let path = publication_target(&public, &name)?;
         let actual = json!(target_bytes(&path)?.as_deref().map(digest));
         if actual == data["sha256"] {
+            data["target"] = json!(name);
             self.record_publication(caller, &info, intent, data)
         } else if actual == data["previous_sha256"] {
             self.intent_done(intent)
         } else {
             Err(Error::InvalidState(format!(
-                "发布中断后公共文件 {name} 已变化，请先核对原版本与发布版本"
+                "发布中断后公共文件 {} 已变化，请先核对原版本与发布版本",
+                name.display()
             )))
         }
     }
@@ -128,28 +163,21 @@ impl Orchestrator {
         self.verify_archive(&task)?;
         let public = access::check_public(&self.dirs, &task.team)?;
         let source = shared::delivery(&root, Path::new(&p.source))?;
-        let target = publication_target(&public, &p.target)?;
+        let name = publication_name(&p.target)?;
+        let target = publication_target(&public, &name)?;
         if source != root.join(&p.source) || redact::sensitive(&p.source) {
             return Err(Error::Denied("发布路径不安全".into()));
         }
         let parent = target
             .parent()
             .ok_or_else(|| Error::Denied("不能覆盖公共区目录".into()))?;
-        let unfinished:Option<String>=self.store.conn().query_row(
-            "SELECT 't_'||t.id FROM intents i JOIN tasks t ON 't_'||t.id=json_extract(i.data,'$.task')
-             WHERE i.kind='publish' AND t.team=? AND (t.id=? OR json_extract(i.data,'$.target')=?) LIMIT 1",
-            rusqlite::params![task.team.as_str(),id(task.id.as_str(),"t_")?,p.target],|r|r.get(0)).optional()?;
-        if let Some(id) = unfinished {
-            return Err(Error::InvalidState(format!(
-                "请先核对任务 {id} 中断的发布操作"
-            )));
-        }
+        self.check_publication_conflicts(&task, &name)?;
         let bytes = target_bytes(&source)?.ok_or_else(|| Error::NotFound("源文件不存在".into()))?;
         if redact::sensitive(&String::from_utf8_lossy(&bytes)) {
             return Err(Error::Denied("成果中含疑似凭据，请检查后再发布".into()));
         }
         let old = target_bytes(&target)?;
-        let mut data = json!({"task":task.id,"cycle":task.cycle,"source":p.source,"target":p.target,"size":bytes.len(),
+        let mut data = json!({"task":task.id,"cycle":task.cycle,"source":p.source,"target":name,"size":bytes.len(),
             "sha256":digest(&bytes),"previous_sha256":old.as_deref().map(digest),"overwrite":old.is_some()});
         let head =
             crate::workspace::git::run_ok(&self.dirs.team_repo(&task.team), &["rev-parse", "HEAD"])
@@ -176,7 +204,8 @@ impl Orchestrator {
         if old.as_ref() == Some(&bytes) {
             return Err(Error::InvalidState("目标已是相同内容".into()));
         }
-        let parent = access::owned_dir(&self.dirs, parent, true)?;
+        // 守卫先于临时文件创建，出错或取消时先移除临时文件，再从内向外撤回空目录。
+        let pending = access::PendingDirs::create(&self.dirs, &public, parent)?;
         let mut temp = tempfile::NamedTempFile::new_in(parent)?;
         temp.write_all(&bytes)?;
         temp.as_file().sync_all()?;
@@ -186,8 +215,7 @@ impl Orchestrator {
             != head
             || !std::sync::Arc::ptr_eq(&config, &self.config.current())
             || access::check_public(&self.dirs, &task.team)? != public
-            || access::owned_dir(&self.dirs, target.parent().unwrap_or(&public), false)?
-                != target.parent().unwrap_or(&public)
+            || access::owned_dir(&self.dirs, parent, false)? != parent
             || worktree::task_root(&self.dirs, &task.team, &task.id)? != root
             || shared::delivery(&root, Path::new(&p.source))? != source
             || target_bytes(&target)? != old
@@ -205,6 +233,7 @@ impl Orchestrator {
             self.intent_done(intent)?;
             return Err(e.error.into());
         }
+        pending.keep();
         if let Err(error) = self.record_publication(&caller, &task, intent, data.clone()) {
             let message = format!("公共文件已写入，发布记录待核对：{error}");
             self.archive_error(&task.id, &message)?;
@@ -231,5 +260,23 @@ impl Orchestrator {
         .await
         .map_err(anyhow::Error::from)??;
         Ok(json!({"path":path}))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn publication_names_keep_file_names_and_reject_non_file_paths() {
+        for name in ["报告/结果 #1.md", "报告//结果 #1.md", "报告/./结果 #1.md"] {
+            assert_eq!(
+                publication_name(name).unwrap().as_os_str(),
+                "报告/结果 #1.md"
+            );
+        }
+        for name in ["", ".", "./file", "/file", "dir/../file", "dir/", "dir/."] {
+            assert!(publication_name(name).is_err(), "{name}");
+        }
     }
 }

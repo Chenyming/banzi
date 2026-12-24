@@ -212,10 +212,16 @@ role = "memory_curator"
   page.on('pageerror', error => errors.push(error))
   let socketRoute
   let allowConnection = true
+  const publicationRequests = []
   await page.routeWebSocket('**/ws', route => {
     socketRoute = route
-    if (allowConnection) route.connectToServer()
-    else void route.close()
+    if (!allowConnection) return void route.close()
+    const server = route.connectToServer()
+    route.onMessage(data => {
+      const { method } = JSON.parse(String(data))
+      if (method === 'tasks/publish_preview' || method === 'tasks/publish') publicationRequests.push(method)
+      server.send(data)
+    })
   })
   await page.goto(origin)
   await shot(page, 'login.png')
@@ -785,11 +791,21 @@ role = "memory_curator"
   await page.getByRole('button', { name: '发布成果' }).click()
   const publishing = page.getByRole('dialog', {name:'发布成果'})
   await publishing.getByLabel('任务内源路径').fill('shared/检查 #100%.md')
-  await publishing.getByLabel(/公共区目标路径/).fill('reports/check.md')
-  await publishing.getByRole('button', {name:'预览发布'}).click()
+  const target = publishing.getByLabel(/公共区目标路径/)
+  // 在 React 刷新 disabled 前同步触发两次，验证每次操作只会发一个 RPC。
+  const triggerTwice = name => publishing.getByRole('button', { name, exact: true })
+    .evaluate(button => { button.click(); button.click() })
+  await target.fill('reports/')
+  await triggerTwice('预览发布')
+  await publishing.getByRole('alert').filter({hasText:'发布目标必须指定文件名'}).waitFor()
+  assert.deepEqual(publicationRequests, ['tasks/publish_preview'])
+  await target.fill('reports//./check.md')
+  await triggerTwice('预览发布')
   await publishing.getByText('# 当前报告').waitFor()
-  await publishing.getByRole('button', {name:'确认发布'}).click()
+  assert.equal(await target.inputValue(), 'reports/check.md')
+  await triggerTwice('确认发布')
   await publishing.waitFor({state:'hidden'})
+  assert.deepEqual(publicationRequests, ['tasks/publish_preview', 'tasks/publish_preview', 'tasks/publish'])
   assert.equal(await readFile(join(data, 'teams/banzi/main/public/reports/check.md'), 'utf8'), '# 当前报告')
   await page.getByText('已有发布记录', {exact:true}).waitFor()
   await page.getByText('公共区 · 1 项未提交改动', {exact:true}).waitFor()

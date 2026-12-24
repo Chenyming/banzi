@@ -233,9 +233,7 @@ impl Orchestrator {
         }
         let cwd = match tool_config.workdir.as_str() {
             "home" => home,
-            "shared" => {
-                access::owned_dir(&self.dirs, &self.dirs.shared(&task.team, &task.id), false)?
-            }
+            "shared" => access::check_shared(&self.dirs, &task.team, &task.id)?,
             reference => {
                 let name = reference
                     .strip_prefix("root:")

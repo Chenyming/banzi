@@ -1,5 +1,5 @@
 import { GitBranch, MessageSquare, RefreshCw } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { diffGroups, parseDiff } from '../protocol/diff'
 import type { DiffFile, DiffLine } from '../protocol/diff'
@@ -248,24 +248,34 @@ function PublishDialog({ tree, close, saved }: { tree: TaskTree; close: () => vo
   const [preview, setPreview] = useState<Outcome>()
   const [error, setError] = useState<string>()
   const [busy, setBusy] = useState(false)
+  const inFlight = useRef(false)
   const ready = useData(s => s.connection.phase === 'ready')
   const deliveries = [...new Set(tree.assignments.flatMap(a => a.report?.artifacts ?? []))]
   async function publish() {
+    // 同一轮事件中按钮还未重新渲染，先同步锁定本次请求。
+    if (inFlight.current) return
+    inFlight.current = true
     setBusy(true)
     setError(undefined)
     const params = { task: task.id, expected_cycle: cycle, source, target }
     try {
-      if (!preview) setPreview(await rpc<Outcome>('tasks/publish_preview', params))
-      else {
+      if (!preview) {
+        const result = await rpc<Outcome>('tasks/publish_preview', params)
+        setTarget(result.target)
+        setPreview(result)
+      } else {
         await rpc('tasks/publish', { ...params, preview: preview.preview })
-        toast.success('已发布到 main/public/' + target)
+        toast.success('已发布到 main/public/' + preview.target)
         saved()
         close()
       }
     } catch (e) {
       setPreview(undefined)
       setError(explain(e))
-    } finally { setBusy(false) }
+    } finally {
+      inFlight.current = false
+      setBusy(false)
+    }
   }
   return <Modal wide title="发布成果" description="复制共享区文件的当前内容到项目公共区。所有有权访问公共区的成员都可读取，不会提交 Git。"
     close={() => { if (!busy) close() }}>

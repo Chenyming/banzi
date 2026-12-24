@@ -17,7 +17,7 @@ pub use validate::validate_team;
 
 use crate::error::{Error, Result};
 use crate::ids::TeamId;
-use crate::paths::Dirs;
+use crate::paths::{Dirs, canonicalize_planned_dir};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -351,33 +351,6 @@ impl GlobalConfig {
                     .and_then(|agent| agent.description.as_deref())
             })
             .unwrap_or_default()
-    }
-}
-
-/// 首次建仓前，沿真实存在的祖先解析路径，缺少的普通目录名保留原顺序。
-fn canonicalize_planned_dir(path: &Path) -> std::io::Result<std::path::PathBuf> {
-    let path = std::path::absolute(path)?;
-    let mut ancestor = path.as_path();
-    loop {
-        match ancestor.symlink_metadata() {
-            Ok(_) => {
-                let resolved = ancestor.canonicalize()?;
-                if !resolved.metadata()?.is_dir() {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::NotADirectory,
-                        ancestor.display().to_string(),
-                    ));
-                }
-                let suffix = path.strip_prefix(ancestor).map_err(std::io::Error::other)?;
-                return Ok(resolved.join(suffix));
-            }
-            Err(e)
-                if e.kind() == std::io::ErrorKind::NotFound && ancestor.file_name().is_some() =>
-            {
-                ancestor = ancestor.parent().ok_or(e)?;
-            }
-            Err(e) => return Err(e),
-        }
     }
 }
 

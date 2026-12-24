@@ -1,9 +1,10 @@
 //! 受管目录的归属和授权。只检查 banzi 自己能够验证的路径，不假设引擎提供文件系统沙箱。
 use crate::config::{Access, MemberConfig, TeamConfig};
 use crate::engine::AddDir;
-use crate::ids::{MemberId, TeamId};
-use crate::paths::{Dirs, expand_tilde};
+use crate::ids::{MemberId, TaskId, TeamId};
+use crate::paths::{Dirs, canonicalize_planned_dir, expand_tilde};
 use crate::{Error, Result};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
 fn denied(path: &Path) -> Error {
@@ -20,26 +21,81 @@ pub fn owned_dir(dirs: &Dirs, path: &Path, create: bool) -> Result<PathBuf> {
         .strip_prefix(&dirs.data)
         .or_else(|_| path.strip_prefix(&data))
         .map_err(|_| denied(path))?;
-    let mut current = data;
+    walk_dirs(data, relative, create, |_, _| {})
+}
+
+fn walk_dirs(
+    mut current: PathBuf,
+    relative: &Path,
+    create: bool,
+    mut created: impl FnMut(&Path, &std::fs::Metadata),
+) -> Result<PathBuf> {
     for part in relative.components() {
         let Component::Normal(name) = part else {
-            return Err(denied(path));
+            return Err(denied(relative));
         };
         current.push(name);
-        if create {
-            match std::fs::create_dir(&current) {
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
-                result => result?,
-            }
-        }
-        if !current.symlink_metadata().is_ok_and(|m| m.is_dir()) {
-            return Err(Error::InvalidState(format!(
-                "工作区目录缺失或被替换，请核对原目录 {}",
-                current.display()
-            )));
+        let new = create
+            && match std::fs::create_dir(&current) {
+                Ok(()) => true,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => false,
+                Err(e) => return Err(e.into()),
+            };
+        let meta = current
+            .symlink_metadata()
+            .ok()
+            .filter(|m| m.is_dir())
+            .ok_or_else(|| {
+                Error::InvalidState(format!(
+                    "工作区目录缺失或被替换，请核对原目录 {}",
+                    current.display()
+                ))
+            })?;
+        if new {
+            created(&current, &meta);
         }
     }
     Ok(current)
+}
+
+/// 发布文件落盘前，只有本次确实创建的子目录才可回收。已有的公共区根绝不重建。
+#[must_use]
+pub(crate) struct PendingDirs(Vec<(PathBuf, u64, u64)>);
+
+impl PendingDirs {
+    pub(crate) fn create(dirs: &Dirs, root: &Path, parent: &Path) -> Result<Self> {
+        let root = owned_dir(dirs, root, false)?;
+        let relative = parent.strip_prefix(&root).map_err(|_| denied(parent))?;
+        let mut pending = Self(Vec::new());
+        walk_dirs(root, relative, true, |path, meta| {
+            pending.0.push((path.to_owned(), meta.dev(), meta.ino()));
+        })?;
+        Ok(pending)
+    }
+
+    pub(crate) fn keep(mut self) {
+        self.0.clear();
+    }
+}
+
+impl Drop for PendingDirs {
+    fn drop(&mut self) {
+        for (path, dev, ino) in self.0.iter().rev() {
+            // 祖先被改指或目录被替换时保留现场。remove_dir 只删除仍为空的目录。
+            if path
+                .symlink_metadata()
+                .is_ok_and(|m| m.is_dir() && m.dev() == *dev && m.ino() == *ino)
+                && path.canonicalize().is_ok_and(|p| p == *path)
+                && let Err(error) = std::fs::remove_dir(path)
+                && !matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::DirectoryNotEmpty
+                )
+            {
+                tracing::warn!(%error, "未能回收发布时新建的空目录");
+            }
+        }
+    }
 }
 
 pub fn overlaps(a: &Path, b: &Path) -> bool {
@@ -74,6 +130,13 @@ pub fn check_public(dirs: &Dirs, team: &TeamId) -> Result<PathBuf> {
     Ok(root)
 }
 
+/// 会话授权、共享目录命令入队及启动前均按同一规则检查当前目录树。
+pub(crate) fn check_shared(dirs: &Dirs, team: &TeamId, task: &TaskId) -> Result<PathBuf> {
+    let root = owned_dir(dirs, &dirs.shared(team, task), false)?;
+    check_tree(&root)?;
+    Ok(root)
+}
+
 /// 原生附加目录不能排除子树，公开前须核对整个目录。内部链接的目标会在遍历真实目录时检查。
 pub(crate) fn check_tree(root: &Path) -> Result<()> {
     let mut pending = vec![root.to_path_buf()];
@@ -87,17 +150,11 @@ pub(crate) fn check_tree(root: &Path) -> Result<()> {
             if entry.file_name().eq_ignore_ascii_case(".git") {
                 return Err(denied(&entry.path()));
             }
-            if ty.is_file() {
-                use std::os::unix::fs::MetadataExt;
-                if entry.metadata()?.nlink() != 1 {
-                    return Err(denied(&entry.path()));
-                }
-            }
             if ty.is_symlink() {
                 inside(root, &entry.path())?;
             } else if ty.is_dir() {
                 pending.push(entry.path());
-            } else if !ty.is_file() {
+            } else if !ty.is_file() || entry.metadata()?.nlink() != 1 {
                 return Err(denied(&entry.path()));
             }
         }
@@ -125,21 +182,28 @@ fn grant(dirs: &mut Vec<AddDir>, path: PathBuf, writable: bool) -> Result<()> {
 
 pub fn external_dirs(dirs: &Dirs, team: &TeamConfig, member: &MemberConfig) -> Result<Vec<AddDir>> {
     let mut result = Vec::new();
+    let grants = member.external_access(team);
+    if grants.is_empty() {
+        return Ok(result);
+    }
+    let declared_data = std::path::absolute(&dirs.data)?;
+    let declared_config = std::path::absolute(&dirs.config)?;
     let data = dirs.data.canonicalize()?;
-    let config = dirs.config.canonicalize().ok();
-    for (name, access) in member.external_access(team) {
+    let config = canonicalize_planned_dir(&declared_config)?;
+    for (name, access) in grants {
         let root = team
             .roots
             .get(&name)
             .ok_or_else(|| Error::Config(format!("未登记外部目录 {name}")))?;
-        let declared = expand_tilde(&root.path);
+        let declared = std::path::absolute(expand_tilde(&root.path))?;
         let path = declared.canonicalize()?;
         if !path.is_dir()
             || !safe_path(&declared)
             || !safe_path(&path)
             || overlaps(&path, &data)
-            || overlaps(&declared, &dirs.data)
-            || config.as_ref().is_some_and(|p| overlaps(&path, p))
+            || overlaps(&declared, &declared_data)
+            || overlaps(&path, &config)
+            || overlaps(&declared, &declared_config)
         {
             return Err(denied(&declared));
         }
@@ -202,15 +266,13 @@ pub fn session_dirs(
     dirs: &Dirs,
     team: &TeamConfig,
     member: &MemberConfig,
-    task: Option<&crate::ids::TaskId>,
+    task: Option<&TaskId>,
     skills: &[AddDir],
 ) -> Result<Vec<AddDir>> {
     let id = TeamId::from(team.name.as_str());
     let mut result = Vec::new();
     if let Some(task) = task {
-        let shared = owned_dir(dirs, &dirs.shared(&id, task), false)?;
-        check_tree(&shared)?;
-        grant(&mut result, shared, true)?;
+        grant(&mut result, check_shared(dirs, &id, task)?, true)?;
     }
     grant(&mut result, check_public(dirs, &id)?, false)?;
     result.extend(external_dirs(dirs, team, member)?);
@@ -230,7 +292,6 @@ pub fn session_dirs(
 
 /// 文件动作按原始 cwd 和真实祖先同时核对。可以引用 ../../shared/，不能通过链接越出授权根。
 pub fn path_granted(cwd: &Path, grants: &[AddDir], input: &Path, write: bool) -> bool {
-    use std::os::unix::fs::MetadataExt;
     let absolute = cwd.join(input);
     let mut declared = PathBuf::new();
     for part in absolute.components() {
@@ -299,6 +360,40 @@ pub fn direct_dir(dirs: &Dirs, team: &TeamId, path: &Path) -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rolling_back_directories_respects_other_writers_and_partial_creation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = Dirs {
+            data: tmp.path().canonicalize().unwrap(),
+            config: tmp.path().join("config"),
+        };
+        let public = dirs.public(&"demo".into());
+        assert!(PendingDirs::create(&dirs, &public, &public.join("a")).is_err());
+        assert!(!public.exists());
+        std::fs::create_dir_all(&public).unwrap();
+        let nested = public.join("new/nested");
+        let pending = PendingDirs::create(&dirs, &public, &nested).unwrap();
+        std::fs::write(public.join("new/other"), "并发写入").unwrap();
+        drop(pending);
+        assert!(!nested.exists());
+        assert_eq!(
+            std::fs::read_to_string(public.join("new/other")).unwrap(),
+            "并发写入"
+        );
+
+        let pending = PendingDirs::create(&dirs, &public, &nested).unwrap();
+        std::fs::rename(&nested, public.join("moved")).unwrap();
+        std::fs::create_dir(&nested).unwrap();
+        drop(pending);
+        assert!(nested.is_dir());
+        assert!(public.join("moved").is_dir());
+
+        // 中途创建失败时也要回收前面已建好的部分。
+        assert!(PendingDirs::create(&dirs, &public, &public.join("new/tmp/../other")).is_err());
+        assert!(!public.join("new/tmp").exists());
+    }
+
     #[test]
     fn public_rejects_nested_git_and_escape_links() {
         let tmp = tempfile::tempdir().unwrap();
@@ -320,7 +415,6 @@ mod tests {
 
     #[test]
     fn native_grants_follow_the_member_and_never_include_parent_or_git() {
-        use crate::ids::TaskId;
         let tmp = tempfile::tempdir().unwrap();
         let base = tmp.path().canonicalize().unwrap();
         let dirs = Dirs {
@@ -385,6 +479,45 @@ mod tests {
             true
         ));
         assert!(session_dirs(&dirs, &team, dev, Some(&task), &[]).is_err());
+    }
+
+    #[test]
+    fn external_roots_exclude_declared_and_planned_config_directories() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let root = base.join("project");
+        let alias = base.join("alias");
+        let data = base.join("data");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(&data).unwrap();
+        symlink(&root, &alias).unwrap();
+        let team: TeamConfig = toml::from_str(&format!(
+            "name='demo'\nrepo.url='./fixture'\nroots.src.path={root:?}\nroots.src.max_access='read'\n\
+             [[members]]\nid='dev'\nagent='dev'\nadd_dirs.src='read'\n"
+        )).unwrap();
+        let grants = |config| {
+            external_dirs(
+                &Dirs {
+                    config,
+                    data: data.clone(),
+                },
+                &team,
+                &team.members[0],
+            )
+        };
+        assert!(grants(base.join("unrelated/not-created")).is_ok());
+        assert!(grants(root.join("future/config")).is_err());
+        assert!(grants(alias.join("future/config")).is_err());
+        assert!(!root.join("future").exists());
+
+        // 声明位置在授权根里，即使链接最终指向根外也要拒绝。
+        let real = base.join("private");
+        std::fs::create_dir(&real).unwrap();
+        symlink(&real, root.join("config")).unwrap();
+        assert!(grants(root.join("config")).is_err());
+        symlink("does-not-exist", base.join("dangling")).unwrap();
+        assert!(grants(base.join("dangling")).is_err());
     }
 
     #[test]

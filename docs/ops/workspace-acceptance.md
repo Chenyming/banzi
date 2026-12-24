@@ -41,9 +41,9 @@ npm --prefix adapters/banzi-pi run test:daemon
 
 | 重点 | 对应检查 |
 |---|---|
-| 目录、授权、共享交接 | [工作区集成测试](../../tests/task_flow/workspace.rs)覆盖两个任务使用同名文件、待分派卡、交付路径与实际执行成员。另见[文件接口](../../tests/walking_skeleton.rs)、[配置](../../tests/config_safety.rs)和[会话](../../tests/session_flow.rs) |
+| 目录、授权、共享交接 | [工作区集成测试](../../tests/task_flow/workspace.rs)覆盖两个任务使用同名文件、待分派卡、交付路径与实际执行成员。带队人可省略路径或用 `""`、`"."` 列根目录。共享目录在会话启动后或命令排队期间发生变化时仍须检查。另见[文件接口](../../tests/walking_skeleton.rs)、[配置](../../tests/config_safety.rs)和[会话](../../tests/session_flow.rs) |
 | 重开、历史投递与限额 | `cargo test --test task_flow workspace::` 覆盖三种驱动、并发重开与首条消息、核查旧投递、拒绝重发、累计额度、重载撤权、事务回滚和中断后核对 |
-| 提交与发布 | `cargo test --test task_flow board_review::` 覆盖暂存区保护、失效预览、二进制文件、忽略规则和凭据检查。工作区集成测试另验证发布中断不会二次写入公共文件 |
+| 提交与发布 | `cargo test --test task_flow board_review::` 覆盖暂存区保护、失效预览、二进制文件、忽略规则和凭据检查。工作区集成测试另验证等价目标冲突、失败时空目录回收，以及发布中断不会二次写入公共文件。浏览器测试按 RPC 次数验证连续触发与失败后的手动重试 |
 | 档案与故障 | `cargo test --lib records::redact` 检查交错增量、遮盖状态、重启边界与迟到输出。工作区集成测试检查残缺末行、被修改的文件、重建日志和中断时保留已生效的重开结果 |
 
 默认测试会跳过真实模型和独立故障卷等需要特殊环境的用例。真实磁盘满测试会**填满指定卷**，只能在专门新建、不含其他文件且不超过 64 MiB 的一次性挂载卷上显式执行。日常回归通过 SQLite 页数上限与事务故障注入覆盖回滚路径。
@@ -60,3 +60,9 @@ npm --prefix adapters/banzi-pi run test:daemon
 - Pi 14 项测试通过。真实 daemon、Pi SDK 与本地模拟模型联调通过，复核了两次工作的文件保留和上下文分离。
 
 未运行依赖在线模型的 8 项 Luna 测试和 1 项 agy 测试。以上为本机结果。远端 [check 工作流](../../.github/workflows/check.yml) 使用 Rust stable，按提交分别检查 Linux 和 macOS。提交前另用 Rust 1.100.0 复核了 Clippy 零警告。
+
+### 基于 `fd048c3` 的工作区修复复验
+
+本次新增 6 项 Rust 测试，并扩充带队人目录浏览和浏览器发布用例。Rust 1.95.0 与 1.100.0 各通过 321 项，失败 0 项，默认跳过 11 项。两套工具链均通过格式和严格 Clippy 检查。分层检查、CLI 验收、Web 构建、38 项 Web 单测、两套浏览器回归、14 项 Pi 测试及本地 daemon 联调均通过。
+
+另用临时项目组在发布复核期间修改源文件，确认系统拒绝写入，原公共目录保留，新建的空子目录已撤回。浏览器连续触发同一操作两次时，每轮预览或确认只发出一个请求。

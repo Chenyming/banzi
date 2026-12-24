@@ -464,6 +464,7 @@ async fn lead_can_only_read_designated_material_within_own_task() {
     symlink("../.banzi", own.join("shared/hidden")).unwrap();
     symlink(root(&h, &other), own.join("homes/other")).unwrap();
     symlink("../.git", public.join("alias")).unwrap();
+    symlink("readme", public.join("reference")).unwrap();
     let top = tools
         .call(&lead, "workspace_list", json!({"scope":"task"}))
         .await
@@ -477,6 +478,31 @@ async fn lead_can_only_read_designated_material_within_own_task() {
             .collect::<Vec<_>>(),
         ["AGENTS.md", "homes", "shared"]
     );
+    let public_top = tools
+        .call(&lead, "workspace_list", json!({"scope":"public"}))
+        .await
+        .unwrap();
+    for (scope, expected) in [("task", &top), ("public", &public_top)] {
+        for path in ["", "."] {
+            let result = tools
+                .call(&lead, "workspace_list", json!({"scope":scope, "path":path}))
+                .await
+                .unwrap();
+            assert_eq!(&result, expected);
+        }
+    }
+    let entries = public_top["entries"].as_array().unwrap();
+    assert!(
+        entries
+            .iter()
+            .any(|e| e["name"] == "reference" && e["symlink"] == true)
+    );
+    assert!(
+        entries
+            .iter()
+            .any(|e| e["name"] == "readme" && e["symlink"] == false)
+    );
+    assert!(!entries.iter().any(|e| e["name"] == "alias"));
     for (scope, path, content) in [
         ("public", "readme", "公开资料"),
         ("task", "AGENTS.md", "任务信息"),
@@ -763,6 +789,76 @@ async fn command_workdir_follows_actual_member_and_rechecks_access_after_queue()
     .await;
     assert!(!external.join("ran").exists());
     assert!(o.call_tool(dev, "outside", json!({})).await.is_err());
+    o.cancel_task(me(), task, 1).await.unwrap();
+}
+
+#[tokio::test]
+async fn shared_commands_check_the_tree_at_enqueue_and_again_before_launch() {
+    let h = setup(json!([{"steps":[{"type":"wait"}]}]), "worktree").await;
+    configure_tools(&h, true, 10);
+    let o = &h.s.orchestrator;
+    let task = create(&h, Driver::Me).await;
+    let dev = worker(&h, &task, "dev", 1).await;
+    let root = root(&h, &task);
+    let shared = root.join("shared");
+    let home = root.join("homes/dev");
+
+    // 会话启动之后目录仍可能变化。未通过入队检查的请求不占额度。
+    let link = shared.join("link");
+    std::os::unix::fs::symlink(&home, &link).unwrap();
+    assert!(
+        o.call_tool(dev.clone(), "sharing", json!({}))
+            .await
+            .is_err()
+    );
+    fs::remove_file(&link).unwrap();
+    fs::write(home.join("note"), "临时记录").unwrap();
+    fs::hard_link(home.join("note"), &link).unwrap();
+    assert!(
+        o.call_tool(dev.clone(), "sharing", json!({}))
+            .await
+            .is_err()
+    );
+    fs::remove_file(&link).unwrap();
+    assert!(
+        tree(&h, &task).await.assignments[0]
+            .tool_requests
+            .is_empty()
+    );
+
+    // 前一个命令占住队列，使共享目录在入队后、正式启动前发生变化。
+    let slow = o.call_tool(dev.clone(), "slow", json!({})).await.unwrap();
+    wait(&h, &task, |_| home.join("ready").is_file()).await;
+    let queued = o
+        .call_tool(dev.clone(), "sharing", json!({}))
+        .await
+        .unwrap();
+    fs::create_dir_all(shared.join("draft/.git")).unwrap();
+    o.cancel_tool(
+        me(),
+        ToolRequestRef {
+            request: slow.request,
+        },
+    )
+    .await
+    .unwrap();
+    wait(&h, &task, |tree| {
+        tree.assignments[0]
+            .tool_requests
+            .iter()
+            .any(|r| r.id == queued.request && r.state.is_terminal())
+    })
+    .await;
+    let current = tree(&h, &task).await;
+    let rejected = current.assignments[0]
+        .tool_requests
+        .iter()
+        .find(|r| r.id == queued.request)
+        .unwrap();
+    assert_eq!(rejected.state, ToolRequestState::Failed);
+    assert_eq!(rejected.exit_code, None);
+    fs::remove_dir(shared.join("draft/.git")).unwrap();
+    assert_eq!(command_path(&h, &dev, "sharing").await, shared);
     o.cancel_task(me(), task, 1).await.unwrap();
 }
 
@@ -1207,6 +1303,148 @@ async fn independent_archives_keep_each_cycle_and_export_checks_the_actual_files
         [0, 1, 2, 0xff]
     );
     assert_eq!(tree(&h, &task).await.task.state, TaskState::Done);
+}
+
+#[tokio::test]
+async fn publication_conflicts_use_the_same_target_across_tasks_and_legacy_intents() {
+    let h = setup(json!([]), "worktree").await;
+    let o = &h.s.orchestrator;
+    let a = create(&h, Driver::Me).await;
+    let b = create(&h, Driver::Me).await;
+    let target = "reports/结果 #1.md";
+    let alias = "reports//./结果 #1.md";
+    let request = |task: &TaskId, name: &str, preview| PublishOutcome {
+        task: task.clone(),
+        expected_cycle: 1,
+        source: "shared/note".into(),
+        target: name.into(),
+        preview,
+    };
+    fs::write(root(&h, &a).join("shared/note"), "甲").unwrap();
+    fs::write(root(&h, &b).join("shared/note"), "乙").unwrap();
+    let mut intent = o
+        .publish_outcome(me(), request(&a, target, None), false)
+        .await
+        .unwrap();
+    for key in ["content", "preview", "truncated"] {
+        intent.as_object_mut().unwrap().remove(key);
+    }
+    let preview = o
+        .publish_outcome(me(), request(&b, target, None), false)
+        .await
+        .unwrap();
+    let token = preview["preview"].as_str().unwrap().to_string();
+    // 已经发出的预览也必须在确认时检查其他任务后来留下的发布意图。
+    for pending in [target, alias] {
+        intent["target"] = json!(pending);
+        h.s.store
+            .conn()
+            .execute(
+                "INSERT INTO intents(kind,data,created_at) VALUES('publish',?,datetime('now'))",
+                [intent.to_string()],
+            )
+            .unwrap();
+        for name in [target, "reports//结果 #1.md", "reports/./结果 #1.md"] {
+            for confirm in [false, true] {
+                let error = o
+                    .publish_outcome(
+                        me(),
+                        request(&b, name, confirm.then(|| token.clone())),
+                        confirm,
+                    )
+                    .await
+                    .unwrap_err();
+                assert!(
+                    error.to_string().contains(&format!("任务 {a} 中断")),
+                    "{error}"
+                );
+            }
+        }
+        assert!(
+            o.publish_outcome(me(), request(&a, "other.md", None), false)
+                .await
+                .is_err()
+        );
+        o.publish_outcome(me(), request(&b, "other.md", None), false)
+            .await
+            .unwrap();
+        assert!(!h.repo.join("public/reports").exists());
+        if pending == alias {
+            fs::create_dir(h.repo.join("public/reports")).unwrap();
+            fs::write(h.repo.join("public").join(target), "甲").unwrap();
+        }
+        o.check_archive(me(), a.clone()).unwrap();
+    }
+    let published = rows(&root(&h, &a).join(".banzi/events.ndjson"));
+    let event = published
+        .iter()
+        .find(|e| e["kind"] == "outcome_published")
+        .unwrap();
+    assert_eq!(event["data"]["target"], target);
+
+    let preview = o
+        .publish_outcome(me(), request(&b, alias, None), false)
+        .await
+        .unwrap();
+    assert_eq!(preview["target"], target);
+    assert_eq!(preview["overwrite"], true);
+    let token = preview["preview"].as_str().unwrap().to_owned();
+    let result = o
+        .publish_outcome(me(), request(&b, target, Some(token)), true)
+        .await
+        .unwrap();
+    assert_eq!(result["target"], target);
+    assert_eq!(
+        fs::read_to_string(h.repo.join("public").join(target)).unwrap(),
+        "乙"
+    );
+}
+
+#[tokio::test]
+async fn failed_publication_only_removes_empty_directories_it_created() {
+    let h = setup(json!([]), "worktree").await;
+    let o = &h.s.orchestrator;
+    let task = create(&h, Driver::Me).await;
+    let source = root(&h, &task).join("shared/report");
+    fs::write(&source, "已确认").unwrap();
+    let base = h.repo.join("public/existing");
+    fs::create_dir(&base).unwrap();
+    let request = |preview| PublishOutcome {
+        task: task.clone(),
+        expected_cycle: 1,
+        source: "shared/report".into(),
+        target: "existing/new/nested/report.md".into(),
+        preview,
+    };
+    let preview = o.publish_outcome(me(), request(None), false).await.unwrap();
+    assert!(!base.join("new").exists());
+    // 文件替换前的最后一个数据库写入失败，临时文件及空目录均须撤回。
+    h.s.store
+        .conn()
+        .execute_batch(
+            "CREATE TEMP TRIGGER refuse_intent BEFORE INSERT ON intents WHEN NEW.kind='publish'
+         BEGIN SELECT RAISE(ABORT,'before publication'); END;",
+        )
+        .unwrap();
+    let token = preview["preview"].as_str().unwrap().to_string();
+    let error = o
+        .publish_outcome(me(), request(Some(token.clone())), true)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("before publication"), "{error}");
+    assert!(base.is_dir());
+    assert!(!base.join("new").exists());
+    h.s.store
+        .conn()
+        .execute_batch("DROP TRIGGER refuse_intent")
+        .unwrap();
+    o.publish_outcome(me(), request(Some(token)), true)
+        .await
+        .unwrap();
+    assert_eq!(
+        fs::read_to_string(base.join("new/nested/report.md")).unwrap(),
+        "已确认"
+    );
 }
 
 #[tokio::test]

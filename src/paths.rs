@@ -193,6 +193,33 @@ pub fn expand_tilde(path: &str) -> PathBuf {
     }
 }
 
+/// 沿已有祖先解析目录，尚未创建的普通目录名保留原顺序。无效链接等错误不得忽略。
+pub(crate) fn canonicalize_planned_dir(path: &Path) -> std::io::Result<PathBuf> {
+    let path = std::path::absolute(path)?;
+    let mut ancestor = path.as_path();
+    loop {
+        match ancestor.symlink_metadata() {
+            Ok(_) => {
+                let resolved = ancestor.canonicalize()?;
+                if !resolved.metadata()?.is_dir() {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::NotADirectory,
+                        ancestor.display().to_string(),
+                    ));
+                }
+                let suffix = path.strip_prefix(ancestor).map_err(std::io::Error::other)?;
+                return Ok(resolved.join(suffix));
+            }
+            Err(e)
+                if e.kind() == std::io::ErrorKind::NotFound && ancestor.file_name().is_some() =>
+            {
+                ancestor = ancestor.parent().ok_or(e)?;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
 fn home_dir() -> PathBuf {
     std::env::var_os("HOME")
         .map(PathBuf::from)
