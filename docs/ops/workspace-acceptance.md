@@ -59,4 +59,4 @@ npm --prefix adapters/banzi-pi run test:daemon
 - CLI 在 daemon 重启后完成重开、首次对话、再次结束和导出。Web 38 项单测、生产构建、独立配置页和工作台浏览器验收均通过，覆盖桌面和 390 像素宽视口。
 - Pi 14 项测试通过。真实 daemon、Pi SDK 与本地模拟模型联调通过，复核了两次工作的文件保留和上下文分离。
 
-未运行依赖在线模型的 8 项 Luna 测试和 1 项 agy 测试。以上为本机结果，未验证远端 CI。
+未运行依赖在线模型的 8 项 Luna 测试和 1 项 agy 测试。以上为本机结果。远端 [check 工作流](../../.github/workflows/check.yml) 使用 Rust stable，按提交分别检查 Linux 和 macOS。提交前另用 Rust 1.100.0 复核了 Clippy 零警告。

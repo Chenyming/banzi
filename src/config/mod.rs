@@ -217,19 +217,18 @@ impl Config {
             private_paths.push(canonicalize_planned_dir(&dirs.data)?);
             private_paths.push(dirs.config.canonicalize()?);
             for (id, entry) in teams.iter_mut().filter(|(id, _)| valid_name(id.as_str())) {
-                for path in [dirs.team(id)] {
-                    match canonicalize_planned_dir(&path) {
-                        Ok(resolved) => private_paths.push(resolved),
-                        Err(e) => {
-                            let message = format!("受管目录 {} 无法解析：{e}", path.display());
-                            match entry {
-                                TeamEntry::Ok(_) => {
-                                    *entry = TeamEntry::Broken {
-                                        errors: vec![message],
-                                    }
+                let path = dirs.team(id);
+                match canonicalize_planned_dir(&path) {
+                    Ok(resolved) => private_paths.push(resolved),
+                    Err(e) => {
+                        let message = format!("受管目录 {} 无法解析：{e}", path.display());
+                        match entry {
+                            TeamEntry::Ok(_) => {
+                                *entry = TeamEntry::Broken {
+                                    errors: vec![message],
                                 }
-                                TeamEntry::Broken { errors } => errors.push(message),
                             }
+                            TeamEntry::Broken { errors } => errors.push(message),
                         }
                     }
                 }
