@@ -1,11 +1,17 @@
 ---
 name: banzi-config-recommender
-description: 将用户描述的项目或工作流转换为推荐的 banzi 配置草案，划分全局 agent 定义、项目组岗位、命令工具、技能、权限和任务模板，并给出假设与校验步骤。适用于从零设计或整理已有 banzi TOML，不负责直接执行任务或替用户发布配置。
+description: 根据项目或工作流设计、调整 banzi TOML。适用于配置全局 Agent、项目组岗位、工具与技能、记忆块挂载、记忆管理员或任务模板。给出可合并的配置草案、权限影响与校验步骤。
 ---
 
 # 生成 banzi 配置推荐
 
-把用户已知的项目、团队分工或重复工作流翻译成 banzi 的配置模型。先阅读 [references/config-model.md](references/config-model.md) 了解当前字段，再在需要设计岗位和任务模板时阅读 [references/mapping-guide.md](references/mapping-guide.md)。仅当当前工作区是 banzi 源码仓库时，才核对 `docs/README.md`、`docs/architecture/` 和 `docs/ops/configuration.md`。在其他项目中直接以本 skill 的 `references/` 为准。
+先看现有配置和用户要改变的行为。按需使用以下参考。
+
+- [配置模型](references/config-model.md) 给出全局与项目组字段、工具和引擎约束。
+- [岗位与工作流](references/mapping-guide.md) 用于分工、授权、工具与模板设计。
+- [记忆来源与挂载](references/memory.md) 用于新增 Block、划定岗位和模板范围、配置管理员及核对实际可见性。
+
+在 banzi 仓库内按 `docs/README.md` 的导航核对相关设计。独立安装时以随包参考和本机 CLI 为准。在 banzi 岗位中可用 `skill_read` 读取参考，`skill` 传当前岗位配置的完整 `source/name`，`path` 传包内相对路径，如 `references/memory.md`。
 
 ## 适用范围
 
@@ -24,7 +30,7 @@ description: 将用户描述的项目或工作流转换为推荐的 banzi 配置
 - 每个阶段需要的职责、是否需要读写代码、是否可以继续投卡、是否需要人工审核
 - 可用的引擎、模型、凭据和版本。只使用用户确认已安装或仓库文档明确支持的适配器
 - 可复用的命令、脚本、测试或构建入口，以及它们的参数
-- 外部目录、外部 MCP、共享 Git 技能源和 Memory Block
+- 外部目录、外部 MCP、共享 Git 技能源和记忆来源。分别确认谁需要查阅、向哪里交草稿、是否跨组共享
 - 重复出现的流程，适合保存为任务模板的输入和成员集合
 
 缺少的信息分成两类处理。不会改变结构的内容使用明显的占位符并列入“待确认”。会导致配置无法安全或无法校验的内容先提一个精确问题，或只输出结构草案，不把猜测写成可运行配置。每个推断都在结果中标注。
@@ -33,8 +39,8 @@ description: 将用户描述的项目或工作流转换为推荐的 banzi 配置
 
 遵循“定义”和“位置”分开：
 
-- 全局 `config.toml` 放可复用的 `[engines.<name>]`、`[agents.<name>]`、`[mcp.<name>]`、默认 `[superagent]`、网关、策略、限额和记录设置。
-- `teams/<team>.toml` 放一个项目组的 `name`、`repo`、`roots`、`workspace`、`[superagent]` 位置、`[[members]]`、登记的 `[[tools]]`、项目组技能和任务模板。
+- 全局 `config.toml` 放可复用的 `[engines.<name>]`、`[agents.<name>]`、`[mcp.<name>]`、默认 `[superagent]`、`[skill_sources.<name>]`、`[memory.blocks.<name>]`、网关、策略、限额和记录设置。
+- `teams/<team>.toml` 放一个项目组的 `name`、`repo`、`roots`、`workspace`、`[superagent]` 位置、`[[members]]`、登记的 `[[tools]]`、岗位技能、`[memory]` 挂载、可选的 `[memory_curator]` 和任务模板。
 - agent 定义描述引擎、模型、思考强度、提示词、MCP 和职责。不要把项目组专属路径、命令工具、项目技能或 superagent 权限写进 agent 定义。
 - 项目组必须有且只有一个可解析的 superagent 位置。每个稳定职责对应一个成员位置。只有运行参数和提示词都相同的岗位才复用同一个 agent 定义。
 - 一次性任务中的临时参与者不创建全局 agent。把一次性变化放在任务的卡片说明或任务模板中。
@@ -43,10 +49,10 @@ description: 将用户描述的项目或工作流转换为推荐的 banzi 配置
 
 先做岗位表，再写 TOML。岗位表至少说明成员 ID、职责边界、agent 定义、任务私有目录与共享交付范围、附加目录、命令工具、技能和是否允许投卡。
 
-- 修改外部源码的岗位须获对应 `add_dirs` 写授权。执行检查、测试或构建时，为登记的命令工具明确指定 `workdir = "root:<名>"`。
+- 修改外部源码的岗位须获对应 `add_dirs` 写授权。只在命令确需从该源码目录运行时指定 `workdir = "root:<名>"`。成员私有目录用 `home`，任务共享交付目录用 `shared`。
 - 审查、调查和资料读取岗位按引擎支持的模式选择只读或计划模式，并使用只读 `add_dirs`，不配置写入型命令工具。Codex 和 Pi 可使用 `mode = "read-only"`，agy 使用 `mode = "plan"`。
 - 构建、测试、格式化和部署等确定性步骤优先登记为 `[[tools]]`，由 `repo.commands` 中的键引用。不要把未提供的 shell 命令、脚本路径或参数凭空写入配置。
-- `tools` 只列成员实际需要的工具。命令工具必须有输入 schema、输出尾部限制和合理的调用上限，参数通过 `args_template` 传入并校验。
+- `tools` 只列成员实际需要的工具。有参数时用 `input_schema` 校验，通过 `args_template` 传入。按需调整 `tail_lines` 和 `max_calls_per_task`。
 - 成员之间不直接通信。需要协作时由成员投递协助请求，由用户或 superagent 选人，结果沿原请求回送。
 - `allow_delegate` 默认开启。只有确实不应继续拆卡的岗位才设置为 `false`。superagent 和 `memory_curator` 不配置 Skill 提议权限。
 
@@ -54,14 +60,15 @@ description: 将用户描述的项目或工作流转换为推荐的 banzi 配置
 
 - 同一任务共用一个从空树开始的工作树。成员在 `homes/<成员>/` 工作，经 `shared/` 交付，只读访问 `main/public/`。审查其他成员的报告不会获得其私有目录。外部目录先在 `[roots.<name>]` 登记 `max_access`，再由成员用 `add_dirs` 选择 `read` 或 `write`，不能越过根目录上限。
 - 外部目录不要与配置目录或数据目录重叠。涉及推送、网络写入、删除越界路径的操作保留人工确认，除非用户明确说明并承担该风险。
-- 当前 Skill 模型使用具名 Git 技能源。项目组的 `skill_sources` 只授权浏览来源，`skills` 才决定暴露给成员的 `source/name`，`preload` 只能引用已选择的技能。不要把 Skill 清单写入 `[agents.<name>]`。
+- 当前 Skill 模型使用具名 Git 技能源。岗位的 `skill_sources` 只授权浏览来源，`skills` 才决定暴露给成员的 `source/name`，`preload` 只能引用已选择的技能。不要把 Skill 清单写入 `[agents.<name>]`。
 - 只有用户给出真实来源和 Skill 身份时才写具体 `source/name`。未知 Skill 使用待确认项，不伪造来源、版本或路径。
-- Memory Block 与 Skill、agent 独立。只有用户明确提供记忆来源、访问级别和管理员时才生成 `[memory]` 挂载建议。
+- 先保留现有记忆范围。项目组省略 `memory.blocks` 时默认挂载 `team:<本组>`、`tasks:<本组>` 和 `global`。显式列表会替换全部默认项，`[]` 禁用。新增来源时说明保留和移除了哪些块。
+- 用户需要辅助审稿或手动 Dreaming 时才建议 `[memory_curator]`。没有管理员也可查阅、按要求投稿和由用户审阅归档。管理员位置不能放进成员或派卡名单。
 - MCP 仅在用户确认服务存在、引擎支持外部 MCP 且成员确实需要时登记。Pi 不支持外部 MCP，不能为 Pi 成员推荐该配置。
 
 ### 5. 生成任务模板
 
-对重复工作流生成 `[[templates]]` 或独立模板文件。模板只描述稳定的目标、输入占位符、驱动方式和参与成员，例如 `driver = "superagent"`、`members = ["reviewer", "builder"]` 和带 `{变量}` 的 `prompt`。
+对重复工作流生成 `[[templates]]` 或独立模板文件。写出稳定目标、输入占位符、驱动方式、参与成员及所需记忆。例如 `driver = "superagent"`、`members = ["reviewer", "builder"]` 和带 `{变量}` 的 `prompt`。需要固定知识范围时使用模板 `memory.blocks`，需要预选条目时用 `memory.refs`。核对每个接收岗位实际可见的内容。
 
 不要把模板写成通用工作流语言，不要虚构步骤依赖、自动合并、自动推送或自动恢复。提交、合并、推送、审批和失败后的改派都保留给用户按任务看板处理。单次工作流没有稳定复用价值时，不生成模板。
 
@@ -75,7 +82,7 @@ description: 将用户描述的项目或工作流转换为推荐的 banzi 配置
 4. **项目组 TOML 草案**，包含仓库、目录、成员、工具和必要的模板。
 5. **配置决策**，解释引擎、模型、权限、技能、工具和模板的选择。
 6. **假设与待确认项**，逐项标明会影响可运行性或安全边界的未知信息。
-7. **校验与启用步骤**，通常包括 `banzi config check`、`banzi teams check`，需要编辑文件时可用 `banzi config` 打开本地 Web 配置编辑器，以及用户确认后执行的 `banzi reload`、`banzi skills sync <team> [member]` 或 `banzi adapter-check`。
+7. **校验与启用步骤**，先用 `banzi config check` 检查磁盘配置，按需用 `banzi teams check` 核对引擎。经授权重载后用 `banzi memory blocks <team>` 及目标岗位的 `memory_list` 核实记忆范围。发布岗位技能另用 `banzi skills sync <team> [member]`。独立配置编辑器入口为 `banzi config`。
 
 已有配置时，先说明合并目标和会保留的内容，再给增量 TOML 或完整替换片段。对每个未确认的路径、命令、引擎能力、技能来源和模型 ID 使用占位符或省略字段，并明确说明不能直接运行。不要用“看起来合理”的默认值掩盖未知信息。
 

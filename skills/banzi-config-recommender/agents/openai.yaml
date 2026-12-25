@@ -1,6 +1,6 @@
 interface:
   display_name: "banzi 配置推荐"
-  short_description: "把项目或工作流转成 banzi 配置草案"
-  default_prompt: "使用 $banzi-config-recommender，把我描述的项目或工作流转换为推荐的 banzi 配置，并列出假设和校验步骤。"
+  short_description: "根据项目分工、工具、技能和记忆范围生成可校验的 banzi 配置草案"
+  default_prompt: "使用 $banzi-config-recommender，为我的项目设计 banzi 配置，说明岗位权限、记忆范围以及待确认项和校验步骤。"
 policy:
   allow_implicit_invocation: true

@@ -17,14 +17,14 @@ version = "0.156.x"
 [agents.lead]
 engine = "codex"
 model = "<model-id>"
-description = "负责理解目标、拆卡、派发和汇总"
+description = "梳理需求与验收条件"
 prompt_file = "prompts/lead.md"
 thinking = "high"
 
 [agents.developer]
 engine = "codex"
 description = "修改代码并运行验证"
-mode = "full-access"
+mode = "workspace-write"
 
 [agents.reviewer]
 engine = "codex"
@@ -54,7 +54,7 @@ branch = "main"
 root = "skills"
 ```
 
-仅在有真实来源时填写 `skill_sources`。Skill 不放进 agent 定义。
+示例中带尖括号的值须替换。按现有引擎核对模型、模式和版本。仅在有真实来源时填写 `skill_sources`，按需保留 `prompt_file` 和 `mcp`，全局定义不绑定岗位技能。
 
 ## 项目组 `teams/<team>.toml`
 
@@ -122,11 +122,11 @@ prompt = "审查 {target}，修复确认的问题并报告验证结果"
 ## 推荐时必须保持的关系
 
 - `agents.<name>.engine` 必须引用一个已登记的 `engines.<name>`。
-- `[superagent].agent` 和每个 `[[members]].agent` 必须引用 agent 定义。
+- `[superagent].agent` 和每个 `[[members]].agent` 必须引用 agent 定义。`[superagent]` 可继承全局默认。普通成员须在本位置或所引用的定义上提供职责说明。
 - 成员 `tools` 必须引用本项目组的 `[[tools]].name`，工具的 `command` 必须引用 `repo.commands` 的键。
 - `add_dirs` 的键必须来自 `[roots.<name>]`，成员访问级别不能超过 `max_access`。
 - `preload` 中的 Skill 必须同时出现在同一位置的 `skills` 中，Skill 身份必须是 `source/name`。
-- 同一成员位置的 Skill 名称部分必须唯一。`superagent` 和 `memory_curator` 不配置 `allow_skill_propose`。
+- 同一成员位置的 Skill 名称部分必须唯一。`superagent` 不配置 `allow_skill_propose`。`[memory_curator]` 只支持 `agent` 和可选的 `memory_blocks`。
 - `mode = "read-only"` 的成员不要配置会产生写入的命令工具。agy 不接受 `read-only`，应使用 `mode = "plan"`。
 - `repo.url` 指向受管数据仓库，需有初始提交。业务源码由 `roots` 独立登记。一个任务一个工作树，普通成员从 `homes/<成员>/` 启动，交付使用 `shared/`，`main/public/` 只读。
 
@@ -136,39 +136,8 @@ prompt = "审查 {target}，修复确认的问题并报告验证结果"
 - agent 定义名称和成员 `id` 不能使用 `superagent`，成员 `id` 还需避开 `memory_curator`。外部目录名称 `@repo` 是受管仓库保留名，不能在 `[roots.<name>]` 中使用。`skill_sources` 名称只能包含小写 ASCII 字母、数字、`-` 和 `_`。
 - `repo.setup_hook` 与 `roots.<名>.commands` 已停用。工具的 `workdir` 默认 `home`，还可用 `shared` 或有写授权的 `root:<名>`。`check` 只随显式调用执行。成员的 `cache_env` 可使用 `{cache}`，例如 `CARGO_TARGET_DIR = "{cache}/target"`。`[superagent].extra_rules` 追加带队人提示词正文。
 - `members.allow_skill_propose` 默认关闭，只能出现在普通成员位置。superagent 和 `memory_curator` 不配置该字段。
-- 记忆块在全局配置中登记，项目组按顺序挂载，成员、superagent 和独立的 `[memory_curator]` 位置可用 `memory_blocks` 进一步收窄。未指定的项目组默认挂载项目记忆、任务记录和全局记忆，显式 `blocks = []` 停用所有挂载。管理员按需设置，复用全局 agent 定义，不放入 `[[members]]`。以下示例假定已定义 `developer`：
-
-```toml
-# 全局 config.toml
-[memory]
-isolate_native = true
-
-[memory.blocks.release]
-description = "已确认的发布约定"
-source = "directory"
-path = "reference/release"
-inject = "search_only"
-```
-
-```toml
-# teams/<team>.toml
-[memory]
-blocks = ["global", "release"]
-
-[superagent]
-memory_blocks = ["release"]
-
-[memory_curator]
-agent = "developer"
-memory_blocks = ["release", "global"]
-
-[[members]]
-id = "developer"
-agent = "developer"
-memory_blocks = ["release"]
-```
-
-记忆块名称不能是 `global`，只能使用小写 ASCII 字母、数字、`-` 和 `_`。Git 记忆块需要同时提供合法的 `url`、`branch` 和 `source = "git"`，目录记忆块保持只读。
+- 自定义记忆块用全局 `[memory.blocks.<名称>]` 登记，项目组用 `[memory].blocks` 挂载。岗位用 `memory_blocks` 收窄，模板用 `memory.blocks` 和 `memory.refs`。管理员可选，详见[记忆来源与挂载](memory.md)。
+- `[policies.worktree]` 处理引擎实际发来的权限请求。显式写这张表时，省略的数组取空值。`ask` 不覆盖已有放行。配置全权限模式前说明它对原生工具的影响。
 
 ## 引擎能力提示
 

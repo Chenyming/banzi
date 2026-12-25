@@ -1,0 +1,4 @@
+interface:
+  display_name: "banzi 故障排查"
+  short_description: "结合 CLI、日志和事件定位会话、任务、技能及记忆工作台异常"
+  default_prompt: "请用 $banzi-debug 排查当前 banzi 故障，先保留现场，再说明证据、受影响范围和下一步。"

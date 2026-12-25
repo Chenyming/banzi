@@ -1,11 +1,13 @@
 ---
 name: banzi-debug
-description: 排查 banzi 服务启动或连接失败、任务卡住、成员无输出、命令失败以及模型或技能配置未生效。从 daemon 结构化日志关联请求、调度、投递、轮次与审批，结合引擎 stderr、原始协议记录和 SQLite 事件还原现场。
+description: 排查 banzi 启动连接失败、任务卡住、成员无输出、命令或技能异常，以及记忆挂载、引用注入、草稿冲突、管理员会话、归档和 Git 同步问题。用 CLI、结构化日志和只读记录定位故障阶段。
 ---
 
 # 排查 banzi 故障
 
 先确认故障发生的时间、运行 daemon 的用户，以及手头已有的项目组名或 ID。已知会话 ID 时可以直接看会话，只有任务 ID 时先查任务树。先记录当前时间和现有日志。重载、重启、清缓存、重发、审批和重置熔断都会改变现场。以下命令中的 `t_7`、`a_12`、`s_19` 均为示例。
+
+遇到记忆不可见、引用未展开、投稿或归档失败、管理员会话锁定、Dreaming 中断、Git 分叉时，先按[记忆工作台排障](references/memory.md)检查对应项目组。通过 banzi 岗位使用本指南时，可用 `skill_read` 传入已配置的完整 `source/name` 和 `path = "references/memory.md"`。管理员会话使用专用入口，通用 `sessions list` 和 `sessions log` 不显示其历史。
 
 ## 找到对应的 daemon
 
@@ -15,13 +17,13 @@ Linux 和 macOS 的默认配置目录都是 `~/.config/banzi`，数据目录都�
 export BANZI_CONFIG_DIR="${BANZI_CONFIG_DIR:-$HOME/.config/banzi}"
 export BANZI_DATA_DIR="${BANZI_DATA_DIR:-$HOME/.local/share/banzi}"
 banzi --json status
-banzi --json teams check
+banzi --json config check
 ```
 
-- **CLI 连不上。** 先看下方文件日志。自检与恢复期间尚未监听，内置 Pi 首次安装可能耗时较长，终端有等锁与解包进度。不要反复重启。 读取 `$BANZI_DATA_DIR/daemon.lock` 查看登记的 Unix socket 路径。CLI 优先使用其中仍存在的 socket，再回退到 `config.toml` 的 `[gateway].socket`，默认是 `~/.local/state/banzi/control.sock`。锁文件记录路径，旧文件可以留在磁盘上。用 `banzi status` 验证服务是否实际响应。`teams check` 会先检查磁盘配置，输出 `engines: null` 表示这次没有取得运行中 daemon 的引擎自检结果。
+- **CLI 连不上。** 先看下方文件日志。自检与恢复期间尚未监听，内置 Pi 首次安装可能耗时较长，终端有等锁与解包进度。不要反复重启。读取 `$BANZI_DATA_DIR/daemon.lock` 查看登记的 Unix socket 路径。CLI 优先使用其中仍存在的 socket，再回退到 `config.toml` 的 `[gateway].socket`，默认是 `~/.local/state/banzi/control.sock`。锁文件记录路径，旧文件可以留在磁盘上。用 `banzi status` 验证服务是否实际响应。`teams check` 会先检查磁盘配置，输出 `engines: null` 表示这次没有取得运行中 daemon 的引擎自检结果。
 - **Web 连不上。** 按 `[gateway].listen` 探测 HTTP，默认命令为 `curl -fsS http://127.0.0.1:8765/health`，正常返回 `ok`。若 CLI 正常而健康检查失败，检查 HTTP 监听地址。若健康检查正常而 Web 报错，在浏览器网络面板查看 `/ws` 的升级请求和 `hello` 应答，区分代理转发、设备认证与客户端协议版本问题。
 - **daemon 启动即退出。** 取得单实例锁后查 `logs/banzi.log`，按 `boot_id` 找 `daemon.startup` 的最后阶段和 `daemon.failed` 的错误码。拿锁前的失败、错误详情及 Pi 安装子进程日志查终端或托管器 stderr。需要提高日志级别时，在独立复现环境使用 `BANZI_LOG=debug banzi serve`。勿让 stderr 和结构化日志写到同一文件。
-- **离线排障。** daemon 已退出时，直接按下面的文件和只读 SQLite 查询排查。`sessions log --raw` 仍需 daemon 确定会话路径。`teams check` 在连通时会重新探测引擎，若要保留冷启动现场，应先记录原始日志。
+- **离线排障。** daemon 已退出时，直接按下面的文件和只读 SQLite 查询排查。`sessions log --raw` 仍需 daemon 确定会话路径。`banzi config check` 只校验磁盘配置。`banzi teams check` 在连通时会重新探测引擎，若要保留冷启动现场，应先记录原始日志。
 
 ## 从文件串起一次请求
 
@@ -71,7 +73,7 @@ banzi --json sessions log s_19
 | 带队人进程报错 | `teams/<项目组>/logs/agents/superagent-<会话>.log` | 带队人 stderr 按会话记录。普通成员、直接对话与管理员不写独立 stderr 文件。 |
 | 任务内会话的诊断帧 | `teams/<项目组>/logs/sessions/<任务>/<会话>.ndjson` | `out`、`in` 分别表示发送和接收。带队人可有原始协议帧，普通成员只保留能安全识别的协议定位。 |
 | 普通直接对话 | `sessions/<会话>/raw.ndjson` 和 `conversation.ndjson` | 前者仅协议定位，后者为脱敏的逐条会话档案。任务内与直接对话的诊断帧在记录器正常关闭后压缩为 `.ndjson.zst`。 |
-| 记忆管理员 | `teams/<项目组>/memory/conversations/<会话>.ndjson` | 只留脱敏会话档案。写档失败核对 `memory/curator_get` 的 `archive_error`，按 `memory/reconcile` 复核。不能恢复管理员历史或重发操作。 |
+| 记忆管理员 | `teams/<项目组>/memory/conversations/<会话>.ndjson` | 只留脱敏会话档案。写档失败用 `banzi --json memory curator <组>` 核对 `archive_error`。修正后按[归档核对步骤](references/memory.md#归档中断与-git-同步)复核。不能恢复管理员历史或重发操作。 |
 | 登记的命令工具失败 | `teams/<项目组>/tasks/<任务>/.banzi/tools/<请求>.log` | 从任务时间线或工具事件取得请求 ID，如 `r_3`。这里保存经检查的输出，敏感内容会被遮盖，超限或无法检查的输出仅留提示。引擎自己调用 shell 则查对应会话。 |
 | 任务状态与历次完成摘要 | `teams/<项目组>/tasks/<任务>/.banzi/task.json` | 对照同目录的 `events.ndjson` 和 `conversations/<成员>.ndjson`。先用 `tasks status` 检查档案保存情况，保留差异，按需执行 `tasks check-archive`。 |
 | daemon 离线时查状态 | `state.sqlite` | 用只读连接查询。任务业务事件在 `events`，会话增量在 `session_events`，实例、工作目录和最后更新时间可从 `sessions` 取得。 |
@@ -106,7 +108,7 @@ sqlite3 -readonly "$BANZI_DATA_DIR/state.sqlite" \
 
 - **任务一直等待。** 在 `tasks trace` 中找最后一个有进展的分派，再看 `banzi attention list` 和 `banzi breakers list`。前者可识别待审批或待回答的问题，后者可定位已熔断的成员或工具。若分派仍在队列，检查本任务中同一成员的活动分派、初始化和待回送记录。
 - **成员无回复或突然退出。** 从 `prompt.submitted`、`turn.completed` 和 `engine.exited` 对照同一次会话。已有入站结果而 UI 空白时，对比 CLI 会话记录和 Web 订阅游标。草稿工具的正文、私有依据、参数和结果不会存入诊断帧。核对本组收件箱及业务事件中的提议 ID 和修订。进程内 fake 引擎没有子进程 stderr。
-- **配置、模型或技能看起来没生效。** 区分磁盘配置、运行时加载的配置和当前会话的设置。`teams check` 可校验磁盘内容，Web 会话设置或 `sessions list` 的 `settings` 可核对实际已知的模型和思考强度。项目组手动重载配置和发布成员技能是两个步骤。已发布的清单位于 `teams/<项目组>/homes/<成员>/synced-skills/current/.manifest.json`。直接读清单即可判断成员拿到哪一版。
+- **配置、模型或技能看起来没生效。** 区分磁盘配置、运行时加载的配置和当前会话的设置。`teams check` 可校验磁盘内容，Web 会话设置或 `sessions list` 的 `settings` 可核对实际已知的模型和思考强度。项目组重载配置和向岗位同步技能是两个步骤。检查该位置的 `skill_sources`、`skills`、`preload` 和最近同步结果。活跃会话所在岗位可能被跳过。核对 `teams/<项目组>/runtime/<成员>/synced-skills/current/.manifest.json` 中的 `source`、`name`、`commit` 和 `digest`，区分来源仓库最新提交和成员已发布的副本。
 - **历史 raw 找不到。** 检查任务归属、明文及压缩后缀。原始收发位于任务工作树外，不进入任务档案和导出包。压缩 raw 按 `[records].raw_retention_days` 清理，默认 90 天。仍可从 SQLite 和任务时间线追溯已记录的业务事件。
 
-报告中写明故障时间和时区、项目组、`boot_id`、关联 ID、最后成功阶段和首个异常阶段。附最小证据及尚无法确认的部分。截取 raw 时只保留相关帧，遮盖设备令牌、认证头和私有 prompt。重载配置、重启服务、重置熔断或重新分派会改变现场，先记录原始状态。
+报告中写明故障时间和时区、项目组、`boot_id`、关联 ID、最后成功阶段和首个异常阶段。附最小证据及尚无法确认的部分。截取 raw 时只保留相关帧，遮盖设备令牌、认证头和私有 prompt。不要导出完整草稿、原始依据、管理员对话、配置文件或 SQLite 数据库。重载配置、重启服务、重置熔断或重新分派会改变现场，先记录原始状态。
