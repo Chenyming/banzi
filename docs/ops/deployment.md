@@ -47,7 +47,7 @@ launchctl bootout gui/$(id -u) ~/Library/LaunchAgents/dev.banzi.plist
 
 ### 记忆备份与恢复边界
 
-在[停机备份](configuration.md#升级到-v38)时，核对下列资料是否完整。另行备份数据目录外的只读知识源和 `authority` 快照。先在独立位置验证副本，避免远端检出覆盖本地未推送提交。
+在[停机备份](configuration.md#升级到-v39)时，核对下列资料是否完整。另行备份数据目录外的只读知识源和 `authority` 快照。先在独立位置验证副本，避免远端检出覆盖本地未推送提交。
 
 | 范围 | 核对内容 |
 |---|---|

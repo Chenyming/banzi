@@ -1,6 +1,6 @@
 # 独立任务工作区验收
 
-适用于 banzi 协议 v38、SQLite v25 和任务档案格式 v1。验收目标见[工作区核对清单](../architecture/workspace-and-records.md#6-实施核对清单)、[任务重开](../architecture/task-reopen.md#6-实施和验收)和[档案脱敏](../api/event-model.md#archive-redaction)。
+适用于 banzi 协议 v39、SQLite v25 和任务档案格式 v1。验收目标见[工作区核对清单](../architecture/workspace-and-records.md#6-实施核对清单)、[任务重开](../architecture/task-reopen.md#6-实施和验收)和[档案脱敏](../api/event-model.md#archive-redaction)。
 
 <a id="memory-target"></a>
 
@@ -49,7 +49,7 @@ npm --prefix adapters/banzi-pi run test:daemon
 
 默认测试会跳过真实模型和独立故障卷等需要特殊环境的用例。真实磁盘满测试会**填满指定卷**，只能在专门新建、不含其他文件且不超过 64 MiB 的一次性挂载卷上显式执行。日常回归通过 SQLite 页数上限与事务故障注入覆盖回滚路径。
 
-这些检查不迁移已有实例。升级旧数据前请单独核对[备份及迁移范围](configuration.md#升级到-v38)。
+这些检查不迁移已有实例。升级旧数据前请单独核对[备份及迁移范围](configuration.md#升级到-v39)。
 
 ## 2026-12-24 本地验收记录
 
@@ -83,3 +83,12 @@ npm --prefix adapters/banzi-pi run test:daemon
 会话测试中，独立测试环境同时冷启动的数量上限为 4。首次连接后立即释放名额，保留原有的 10 秒启动检查和用例内的并发、重连、重复启动验证。
 
 另行运行默认跳过的 [Codex 本机启动与权限测试](../adapter/codex.md#原生记忆隔离)，未发送模型请求。本轮未运行需要在线模型的 Luna、agy 用例及需要独立测试卷的磁盘写满用例。Linux 浏览器回归已加入 `npm run test:memory`，以上结果来自本机。
+
+### 基于 `4a5a2fe` 的 Memory v39 复验
+
+在 macOS 使用隔离的全新数据目录、临时 Git 仓库和 fake 引擎。客户端协议 v39，SQLite v25，适配器协议 v4。未测试旧数据迁移。
+
+- Rust 1.95.0 和 1.100.0 各通过 357 项，默认跳过 11 项。两套工具链均通过格式、严格 Clippy 和分层检查。工作区验收和 fake 项目组配置检查通过。
+- 通过真实 Git 提交模拟分支已推进、工作树未写完、暂存区未更新和外部改动。核对报告能区分这些情况，现场内容保持不变。公共成果覆盖在本机不支持原子交换的卷上验证了独占创建和冲突还原。
+- Web 生产构建和 47 项单测通过。Chromium 连接真实 daemon，验证配置页、任务主流程、首次发送后的刷新失败、管理员游标回退、同键修订、清空公开字段和丢弃记录筛选。与任务集成测试并行时出现一次 daemon 启动超时，沿用原超时单独复跑通过。
+- Pi 14 项单测通过。首次联调有一次模型切换后思考深度未清空，随后两次完整联调通过，未复现该断言失败。

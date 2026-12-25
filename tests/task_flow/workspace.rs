@@ -1472,6 +1472,9 @@ async fn interrupted_publication_never_rewrites_public_files_and_only_records_ve
     for key in ["content", "preview", "truncated"] {
         intent.as_object_mut().unwrap().remove(key);
     }
+    let reserved = target.with_file_name(".banzi-publish-reserved");
+    intent["swap_file"] = json!(reserved.file_name().unwrap().to_str().unwrap());
+    fs::write(&reserved, "未核实版本").unwrap();
     h.s.store
         .conn()
         .execute(
@@ -1481,6 +1484,11 @@ async fn interrupted_publication_never_rewrites_public_files_and_only_records_ve
         .unwrap();
     assert!(o.reopen_task(me(), reopen(&task, 1)).await.is_err());
     assert!(o.publish_outcome(me(), request(None), false).await.is_err());
+    // 即使公共文件仍是旧版本，也要先核对交换位置，不能静默清掉外部写入的内容。
+    assert!(o.check_archive(me(), task.clone()).is_err());
+    assert_eq!(fs::read_to_string(&reserved).unwrap(), "未核实版本");
+    assert_eq!(fs::read_to_string(&target).unwrap(), "原版本");
+    fs::remove_file(reserved).unwrap();
     o.check_archive(me(), task.clone()).unwrap();
     assert_eq!(fs::read_to_string(&target).unwrap(), "原版本");
     let events = root.join(".banzi/events.ndjson");
@@ -1541,6 +1549,7 @@ async fn interrupted_publication_never_rewrites_public_files_and_only_records_ve
         assert_eq!(fs::read_to_string(&target).unwrap(), "核准版本");
         assert_eq!(publications(), 1);
     }
+    assert!(!fs::read_to_string(&events).unwrap().contains("swap_file"));
     recovered.reopen_task(me(), reopen(&task, 1)).await.unwrap();
     recovered.finish(me(), finish(&task, 2)).await.unwrap();
     assert_eq!(publications(), 1);

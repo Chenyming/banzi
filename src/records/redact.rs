@@ -7,21 +7,7 @@ pub const MASK: &str = "[已脱敏]";
 pub const MAX_STREAM: usize = 1024 * 1024;
 
 pub fn sensitive(text: &str) -> bool {
-    if !super::trace::scan_secrets(text).is_empty() {
-        return true;
-    }
-    let lower = text.to_ascii_lowercase();
-    [
-        "bearer ",
-        "password=",
-        "api_key=",
-        "api-key:",
-        "access_token=",
-        "secret_key=",
-        "token=",
-    ]
-    .iter()
-    .any(|prefix| lower.contains(prefix))
+    !super::trace::scan_secrets(text).is_empty()
 }
 
 fn protected_key(key: &str) -> bool {
@@ -31,6 +17,8 @@ fn protected_key(key: &str) -> bool {
         "password"
             | "passwd"
             | "secret"
+            | "secret_key"
+            | "secret_access_key"
             | "authorization"
             | "cookie"
             | "set_cookie"
@@ -44,6 +32,8 @@ fn protected_key(key: &str) -> bool {
     ) || key.ends_with("_token")
         || key.ends_with("_password")
         || key.ends_with("_api_key")
+        || key.ends_with("_secret_key")
+        || key.ends_with("_secret_access_key")
         || key.ends_with("_secret")
 }
 
@@ -435,12 +425,56 @@ mod tests {
         )
     }
     #[test]
+    fn text_credentials_and_split_private_keys_are_masked() {
+        for value in [
+            "  password: demo",
+            "secret : demo",
+            r#"{"token": "example"}"#,
+            "Authorization: custom",
+            "Api_Key = example",
+            "access_token=example",
+            "Basic dTpw",
+            "basic dXNlcjpwYXNz",
+            "Bearer test",
+            "-----BEGIN EC PRIVATE KEY-----",
+            "-----BEGIN ENCRYPTED PRIVATE KEY-----",
+            "xoxb-example",
+            "AxByCzDuEvFwG0H1I2J3K4L5M6N7O8P9Q+R/Sabc",
+        ] {
+            assert!(sensitive(value), "{value}");
+        }
+        for value in [
+            "Basic usage",
+            "普通 token 名称",
+            "-----BEGIN PUBLIC KEY-----",
+            "3d34c142fa498ced701bea48da1d0001f9864d67",
+            "p_0f5cf2b131d1d6a851dd55bff2559d24c4693a29e8295516dfe948457ad7f30b",
+        ] {
+            assert!(!sensitive(value), "{value}");
+        }
+        let delta = |text: &str| row(Some("1"), json!({"type":"assistant_delta","text":text}));
+        let output = conversation(
+            vec![
+                delta("-----BEGIN ENC"),
+                delta("RYPTED PRIVATE KEY-----\n"),
+                delta("示例内容\n-----END ENCRYPTED PRIVATE KEY-----"),
+                end(),
+            ],
+            &HashSet::new(),
+        )
+        .unwrap();
+        assert_eq!(output.rows[0]["event"]["text"], MASK);
+        assert!(output.warning && !json!(output.rows).to_string().contains("示例内容"));
+    }
+    #[test]
     fn sensitive_values_raise_a_warning_and_all_siblings_are_checked() {
-        let mut value = json!({"nested":[{"token":"private"},{"password":"hidden"}, "bearer value"],"safe":123});
+        let mut value = json!({"nested":[{"token":"private"},{"password":"hidden"}, "bearer value"],
+            "secret-key":"example","AWS_SECRET_ACCESS_KEY":"example","safe":123});
         assert!(fields(&mut value));
         assert_eq!(
             value,
-            json!({"nested":[{"token":MASK},{"password":MASK}, MASK],"safe":123})
+            json!({"nested":[{"token":MASK},{"password":MASK}, MASK],
+                "secret-key":MASK,"AWS_SECRET_ACCESS_KEY":MASK,"safe":123})
         );
         let delta = |text: &str| row(Some("1"), json!({"type":"assistant_delta","text":text}));
         let checked = conversation(

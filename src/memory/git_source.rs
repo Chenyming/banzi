@@ -144,7 +144,7 @@ pub(super) async fn head(path: &Path) -> Result<String> {
     head_ref(path, "HEAD").await
 }
 
-use super::publication::{Change, INIT, MERGE, Publication, check_shared, review_diff};
+use super::publication::{Change, INIT, MERGE, Publication, SharedCheck, review_diff};
 use std::time::Duration;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -256,7 +256,7 @@ impl Binding {
                     return Err(Error::InvalidState("分支不存在，请预览并确认初始化".into()));
                 }
                 let text = initial_rules(&m.name, &m.description);
-                check_shared(&text, dirs)?;
+                SharedCheck::new(dirs)?.check(&text)?;
                 git::run_ok(
                     &repo,
                     &[
@@ -491,7 +491,14 @@ impl Memory {
         let b = m.binding.as_ref().ok_or_else(binding_changed)?;
         let _guard = self.source_guard(b).await;
         let mut details = self.push_details(team, &m, b).await?;
+        // 提示不参与确认凭据。确认时核对相同的提交和远端引用，无需重新扫描历史。
+        let commit = details["commit"].as_str().ok_or_else(stale)?;
+        let range = details["remote"]
+            .as_str()
+            .map_or_else(|| commit.to_owned(), |base| format!("{base}..{commit}"));
+        let sensitive = git::sensitive_history(&m.path, &range).await.ok();
         details["preview_token"] = json!(self.token(team, "push", json!([block, details]))?);
+        details["sensitive"] = json!(sensitive);
         Ok(details)
     }
     pub async fn push(&self, team: &TeamId, block: &str, token: &str) -> Result<Value> {
@@ -603,6 +610,7 @@ impl Memory {
         let mut keys = std::collections::BTreeSet::new();
         keys.extend(base_files.keys());
         keys.extend(remote_files.keys());
+        let check = SharedCheck::new(&self.dirs)?;
         for path in keys {
             let original = base_files.get(path);
             let left = local_files.get(path);
@@ -636,8 +644,8 @@ impl Memory {
                     continue;
                 }
             };
-            check_shared(path, &self.dirs)?;
-            check_shared(&after, &self.dirs)?;
+            check.check(path)?;
+            check.check(&after)?;
             if after.len() > MAX_ENTRY || drafts::has_markers(&after) {
                 return Err(complex());
             }
@@ -801,9 +809,10 @@ impl Memory {
             ));
         }
         let content = initial_rules(name, &m.description);
-        check_shared(&content, &self.dirs)?;
+        SharedCheck::new(&self.dirs)?.check(&content)?;
+        let sensitive = crate::records::redact::sensitive(&content);
         Ok(
-            json!({"binding":source,"shared":self.sharing(team,name),"content":content,"path":"MEMORY.md","message":INIT,
+            json!({"binding":source,"shared":self.sharing(team,name),"content":content,"path":"MEMORY.md","message":INIT,"sensitive":sensitive,
             "author":"banzi <banzi@localhost>","committer":"banzi <banzi@localhost>","parents":[]}),
         )
     }

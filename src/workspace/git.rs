@@ -4,7 +4,7 @@
 use crate::error::{Error, Result};
 use std::path::Path;
 use std::process::{Output, Stdio};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 
 #[derive(Debug)]
@@ -61,6 +61,64 @@ pub async fn is_clean(repo: &Path) -> Result<bool> {
         .await?
         .trim()
         .is_empty())
+}
+
+/// 汇总差异看不到先加入再删除的内容。流式核查待推送的每一笔提交，避免把整段历史读入内存。
+pub(crate) async fn sensitive_history(dir: &Path, range: &str) -> Result<bool> {
+    let mut child = command(
+        dir,
+        &[
+            "log",
+            "--root",
+            // 每行提交说明前留一个空格，和新增行一起检查，跳过远端已有的删除行。
+            "--format=%w(0,1,1)%B",
+            "--patch",
+            "--diff-merges=first-parent",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            "--no-renames",
+            "--output-indicator-new=+",
+            "-U0",
+            range,
+            "--",
+        ],
+    )
+    .env("LC_ALL", "C")
+    .stdout(Stdio::piped())
+    .stderr(Stdio::null())
+    .spawn()?;
+    let out = child
+        .stdout
+        .take()
+        .ok_or_else(|| Error::InvalidState("无法核对推送内容".into()))?;
+    let mut reader = tokio::io::BufReader::new(out);
+    let mut line = Vec::new();
+    const MAX_LINE: usize = 1024 * 1024;
+    let mut complete = true;
+    loop {
+        line.clear();
+        let n = (&mut reader)
+            .take(MAX_LINE as u64)
+            .read_until(b'\n', &mut line)
+            .await?;
+        if n == 0 {
+            break;
+        }
+        if (n == MAX_LINE && !line.ends_with(b"\n")) || line.starts_with(b"Binary files ") {
+            complete = false;
+        }
+        if matches!(line.first(), Some(b'+' | b' '))
+            && crate::records::redact::sensitive(&String::from_utf8_lossy(&line[1..]))
+        {
+            let _ = child.kill().await;
+            return Ok(true);
+        }
+    }
+    if !child.wait().await?.success() || !complete {
+        return Err(Error::InvalidState("无法核对推送内容".into()));
+    }
+    Ok(false)
 }
 
 use crate::paths::isolated_git as isolated_command;
@@ -274,7 +332,40 @@ pub(super) fn sync(dir: &Path, args: &[&str]) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::diff_preview;
+    use super::{diff_preview, run_ok, sensitive_history};
+
+    #[tokio::test]
+    async fn history_checks_messages_and_new_lines_and_reports_incomplete_scans() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path();
+        for args in [
+            &["init", "-b", "main"][..],
+            &["config", "user.name", "Test"],
+            &["config", "user.email", "test@example.invalid"],
+        ] {
+            run_ok(repo, args).await.unwrap();
+        }
+        let file = repo.join("note.md");
+        std::fs::write(&file, "password: example\n").unwrap();
+        run_ok(repo, &["add", "note.md"]).await.unwrap();
+        run_ok(repo, &["commit", "-m", "Initial"]).await.unwrap();
+        assert!(sensitive_history(repo, "HEAD").await.unwrap());
+        std::fs::write(&file, "正文\n").unwrap();
+        run_ok(repo, &["commit", "-am", "Remove example"])
+            .await
+            .unwrap();
+        assert!(!sensitive_history(repo, "HEAD^..HEAD").await.unwrap());
+        run_ok(
+            repo,
+            &["commit", "--allow-empty", "-m", "Message\n\ntoken: example"],
+        )
+        .await
+        .unwrap();
+        assert!(sensitive_history(repo, "HEAD^..HEAD").await.unwrap());
+        std::fs::write(file, b"\0binary").unwrap();
+        run_ok(repo, &["commit", "-am", "Binary"]).await.unwrap();
+        assert!(sensitive_history(repo, "HEAD^..HEAD").await.is_err());
+    }
 
     #[test]
     fn preview_ends_on_a_character_boundary() {

@@ -222,7 +222,7 @@ banzi devices add web --url ws://127.0.0.1:8765/ws
 
 例如，`banzi --config-dir /srv/banzi/config --data-dir /srv/banzi/data --json status` 会连接使用这套目录的本机 daemon。同时运行多个 daemon 时，为每个实例分别指定数据目录、`gateway.socket` 和 `gateway.listen`。
 
-| 常用命令（现行 v38） | 用途 |
+| 常用命令（现行 v39） | 用途 |
 | --- | --- |
 | `banzi status --watch` | 持续查看运行中的任务和待处理项 |
 | `banzi tasks create --team demo --driver collab "任务说明"` | 选择驱动方，可用 `me`、`collab`、`superagent` |
@@ -267,6 +267,6 @@ python3 script/check-layers.py
 
 运行 `cargo build --locked` 后，可用 `python3 -B script/workspace-acceptance.py -v` 在隔离目录中验收上述示例、跨重启的任务重开和导出。详见[工作区验收](docs/ops/workspace-acceptance.md)。
 
-远程客户端使用 banzi 协议 v38。外置适配器可用 `banzi adapter-check -- <程序> [参数…]` 自检。[系统总览](docs/README.md) · [客户端协议](docs/api/README.md) · [适配器协议](docs/adapter/protocol.md) · [源码说明](docs/ops/source-guide.md)
+远程客户端使用 banzi 协议 v39。外置适配器可用 `banzi adapter-check -- <程序> [参数…]` 自检。[系统总览](docs/README.md) · [客户端协议](docs/api/README.md) · [适配器协议](docs/adapter/protocol.md) · [源码说明](docs/ops/source-guide.md)
 
 许可证为 [GPL-3.0-or-later](LICENSE)。

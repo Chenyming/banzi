@@ -37,8 +37,19 @@ pub(super) struct Publication {
 }
 impl Publication {
     pub(super) fn public(&self) -> Value {
+        let files = self
+            .changes
+            .iter()
+            .map(|c| {
+                let sensitive = crate::records::redact::sensitive(&c.path)
+                    || c.after
+                        .as_deref()
+                        .is_some_and(crate::records::redact::sensitive);
+                json!({"path":c.path,"before":c.before,"after":c.after,"sensitive":sensitive})
+            })
+            .collect::<Vec<_>>();
         json!({"block":self.block,"branch":self.branch,"binding":self.binding,"shared":self.shared,"parents":self.parents,
-              "files":self.changes,"remote":self.remote,"message":self.message,"author":"banzi <banzi@localhost>",
+              "files":files,"remote":self.remote,"message":self.message,"author":"banzi <banzi@localhost>",
               "committer":"banzi <banzi@localhost>","external":self.binding.is_some()})
     }
     pub(super) fn result(&self, commit: &str) -> Result<Vec<Value>> {
@@ -64,22 +75,72 @@ impl Publication {
     }
 }
 
-/// 固定的内部指针与敏感信息提示是不同的规则。正文、YAML、自动生成的导航和路径都要检查。
-pub(super) fn check_shared(text: &str, dirs: &Dirs) -> Result<()> {
-    static FORBIDDEN: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    let pattern=FORBIDDEN.get_or_init(||regex::Regex::new(
-        r"(?i)@memory:\{?(?:team|tasks):|(?:^|[\s/])(?:teams/[^/\s]+/(?:tasks|memory|runtime|meta)|\.banzi/|memory/(?:inbox|archived|decisions|conversations)/)|\b(?:t|a|s)_[0-9]+\b|\bp_[0-9a-f]{64}\b"
-    ).expect("内部指针表达式为固定常量"));
-    if pattern.is_match(text)
-        || [&dirs.data, &dirs.config]
-            .iter()
-            .any(|d| d.is_absolute() && text.contains(d.to_string_lossy().as_ref()))
-    {
-        return Err(Error::Denied(
-            "共享内容包含本组私有引用，请将其保留在私有依据中".into(),
-        ));
+/// 每轮预览或确认只解析两处受管路径，不跟随正文中的路径访问文件系统。
+pub(super) struct SharedCheck {
+    roots: BTreeSet<String>,
+}
+
+impl SharedCheck {
+    pub(super) fn new(dirs: &Dirs) -> Result<Self> {
+        let mut roots = BTreeSet::new();
+        for dir in [&dirs.data, &dirs.config] {
+            for path in [
+                dir.clone(),
+                std::path::absolute(dir)?,
+                crate::paths::canonicalize_planned_dir(dir)?,
+            ] {
+                let value = path.to_string_lossy();
+                let root = value.trim_end_matches('/');
+                if !root.is_empty() {
+                    roots.insert(root.to_owned());
+                }
+            }
+        }
+        Ok(Self { roots })
     }
-    Ok(())
+
+    fn contains_path(text: &str, root: &str) -> bool {
+        text.match_indices(root).any(|(i, _)| {
+            let tail = &text[i + root.len()..];
+            // 单个相对目录名也可能是普通词。只有带路径分隔符时才按私有路径处理。
+            if !root.starts_with('/') {
+                if !tail.starts_with('/') && !root.contains('/') {
+                    return false;
+                }
+                if text[..i].ends_with(|c: char| c.is_alphanumeric() || matches!(c, '_' | '-')) {
+                    return false;
+                }
+            }
+            !tail.starts_with(|c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'))
+                || tail
+                    .strip_prefix('.')
+                    .is_some_and(|s| s.is_empty() || s.starts_with(char::is_whitespace))
+        })
+    }
+
+    /// 固定的内部指针与敏感信息提示是不同的规则。正文、YAML、自动生成的导航和路径都要检查。
+    pub(super) fn check(&self, text: &str) -> Result<()> {
+        static FORBIDDEN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(concat!(
+                r"(?i)@memory:\{?(?:team|tasks):",
+                r"|(?:^|[\s/])(?:teams/[^/\s]+/(?:tasks|memory|runtime|meta)",
+                r"|\.banzi/|memory/(?:inbox|archived|decisions|conversations)/)",
+                r"|\b(?:t|a|s)_[0-9]+\b|\bp_[0-9a-f]{64}\b",
+            ))
+            .expect("内部指针表达式为固定常量")
+        });
+        if FORBIDDEN.is_match(text)
+            || self
+                .roots
+                .iter()
+                .any(|root| Self::contains_path(text, root))
+        {
+            return Err(Error::Denied(
+                "共享内容包含本组私有引用，请将其保留在私有依据中".into(),
+            ));
+        }
+        Ok(())
+    }
 }
 fn conflict() -> Error {
     Error::conflict("entry_changed", "同一目标有多个候选，请先合并或选择一份")
@@ -338,11 +399,12 @@ impl Memory {
             }
         }
         let changes: Vec<_> = files.into_values().collect();
-        for c in &changes {
-            if m.layer != Some(Layer::Team) {
-                check_shared(&c.path, &self.dirs)?;
+        if m.layer != Some(Layer::Team) {
+            let check = SharedCheck::new(&self.dirs)?;
+            for c in &changes {
+                check.check(&c.path)?;
                 if let Some(text) = &c.after {
-                    check_shared(text, &self.dirs)?;
+                    check.check(text)?;
                 }
             }
         }
@@ -511,4 +573,32 @@ pub(super) async fn review_diff(root: &Path, changes: &[Change]) -> Result<Strin
         return Err(Error::LimitExceeded("差异过大，请分批审阅".into()));
     }
     Ok(diff)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_paths_cover_aliases_and_planned_directories() {
+        let temp = tempfile::tempdir().unwrap();
+        let real = temp.path().join("real");
+        fs::create_dir_all(real.join("config")).unwrap();
+        std::os::unix::fs::symlink("real", temp.path().join("alias")).unwrap();
+        let dirs = Dirs {
+            config: temp.path().join("alias/config"),
+            data: PathBuf::from("tmp/planned-data"),
+        };
+        let check = SharedCheck::new(&dirs).unwrap();
+        for dir in [&dirs.config, &dirs.data] {
+            let actual = crate::paths::canonicalize_planned_dir(dir).unwrap();
+            for path in [dir.clone(), std::path::absolute(dir).unwrap(), actual] {
+                let path = path.to_string_lossy();
+                let path = path.trim_end_matches('/');
+                assert!(check.check(&format!("说明 {path}/note.md")).is_err());
+                assert!(check.check(&format!("evidence: '{path}'")).is_err());
+                assert!(check.check(&format!("{path}-other/public")).is_ok());
+            }
+        }
+    }
 }

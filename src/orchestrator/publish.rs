@@ -63,6 +63,99 @@ fn publication_target(public: &Path, name: &Path) -> Result<PathBuf> {
     Ok(target)
 }
 
+const SWAP_PREFIX: &str = ".banzi-publish-";
+
+/// 原子交换保留在替换瞬间实际占用目标的文件。
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn exchange(left: &Path, right: &Path) -> std::io::Result<()> {
+    use rustix::fs::{CWD, RenameFlags, renameat_with};
+    Ok(renameat_with(CWD, left, CWD, right, RenameFlags::EXCHANGE)?)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn exchange(_: &Path, _: &Path) -> std::io::Result<()> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
+fn changed_target() -> Error {
+    Error::InvalidState("发布目标在写入时已变化，已保留外部修改，请重新预览".into())
+}
+fn retained_file(slot: &Path) -> Error {
+    Error::InvalidState(format!(
+        "发布期间文件发生变化，已保留同目录下的 {}。请核对两份文件后检查任务档案",
+        slot.file_name().unwrap_or_default().to_string_lossy()
+    ))
+}
+
+/// HFS+ 等不支持交换的卷先把原件移到意图已登记的保留位置。
+/// 目标短暂空缺，新版写入和冲突还原都只能独占创建，不能覆盖抢先写入的内容。
+fn replace_exclusive(
+    staged: tempfile::NamedTempFile,
+    target: &Path,
+    expected: &[u8],
+    published: &[u8],
+) -> Result<()> {
+    let mut next =
+        tempfile::NamedTempFile::new_in(target.parent().ok_or_else(Error::unavailable)?)?;
+    next.write_all(published)?;
+    next.as_file().sync_all()?;
+    let mut saved = staged.into_temp_path();
+    std::fs::rename(target, &saved)?;
+    saved.disable_cleanup(true);
+    let error = if matches!(target_bytes(&saved), Ok(Some(bytes)) if bytes == expected) {
+        match next.persist_noclobber(target) {
+            Ok(_) => return Ok(saved.close()?),
+            Err(e) => e.error.into(),
+        }
+    } else {
+        changed_target()
+    };
+    saved
+        .persist_noclobber(target)
+        .map_err(|e| retained_file(&e.path))?;
+    Err(error)
+}
+
+fn replace_checked(
+    mut staged: tempfile::NamedTempFile,
+    target: &Path,
+    expected: &[u8],
+    published: &[u8],
+) -> Result<()> {
+    let identity = staged.as_file().metadata()?;
+    let is_staged = |path: &Path| {
+        path.symlink_metadata()
+            .is_ok_and(|m| m.dev() == identity.dev() && m.ino() == identity.ino())
+            && matches!(target_bytes(path), Ok(Some(bytes)) if bytes == published)
+    };
+    if let Err(e) = exchange(staged.path(), target) {
+        if e.kind() == std::io::ErrorKind::Unsupported
+            || matches!(
+                e.raw_os_error(),
+                Some(libc::ENOTSUP | libc::ENOSYS | libc::EINVAL)
+            )
+        {
+            return replace_exclusive(staged, target, expected, published);
+        }
+        return Err(e.into());
+    }
+    // 此刻临时路径指向被替换的原件。只有核对过的旧版或我们自己写入的新版允许删除。
+    staged.disable_cleanup(true);
+    let unchanged = matches!(target_bytes(staged.path()), Ok(Some(bytes)) if bytes == expected);
+    if is_staged(target) {
+        if unchanged {
+            staged.close()?;
+            return Ok(());
+        }
+        // 还原时也用交换。如果又有写入者抢先改了目标，保留两边的内容。
+        if exchange(staged.path(), target).is_ok() && is_staged(staged.path()) {
+            staged.close()?;
+            return Err(changed_target());
+        }
+    }
+    Err(retained_file(staged.path()))
+}
+
 impl Orchestrator {
     fn check_publication_conflicts(&self, task: &TaskInfo, name: &Path) -> Result<()> {
         let conn = self.store.conn();
@@ -132,6 +225,19 @@ impl Orchestrator {
             .ok_or_else(|| Error::InvalidState("发布目标缺失".into()))?;
         let name = publication_name(name)?;
         let path = publication_target(&public, &name)?;
+        if let Some(slot) = data.as_object_mut().and_then(|v| v.remove("swap_file")) {
+            let file = slot
+                .as_str()
+                .filter(|s| s.starts_with(SWAP_PREFIX) && !s.contains('/'))
+                .ok_or_else(|| Error::InvalidState("发布核对路径无效".into()))?;
+            if !matches!(path.with_file_name(file).symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+            {
+                return Err(Error::InvalidState(format!(
+                    "请先核对 {} 和同目录下的 {file}，备份并移出保留文件后重新检查档案",
+                    name.display()
+                )));
+            }
+        }
         let actual = json!(target_bytes(&path)?.as_deref().map(digest));
         if actual == data["sha256"] {
             data["target"] = json!(name);
@@ -206,7 +312,9 @@ impl Orchestrator {
         }
         // 守卫先于临时文件创建，出错或取消时先移除临时文件，再从内向外撤回空目录。
         let pending = access::PendingDirs::create(&self.dirs, &public, parent)?;
-        let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+        let mut temp = tempfile::Builder::new()
+            .prefix(SWAP_PREFIX)
+            .tempfile_in(parent)?;
         temp.write_all(&bytes)?;
         temp.as_file().sync_all()?;
         crate::workspace::managed::verify_main(&self.dirs, team)?;
@@ -223,15 +331,28 @@ impl Orchestrator {
         {
             return Err(Error::InvalidState("发布版本已变化，请重新预览".into()));
         }
-        let intent = self.intent("publish", data.clone())?;
-        let result = if old.is_some() {
-            temp.persist(&target)
+        let mut intent_data = data.clone();
+        let stage = temp.path().to_owned();
+        if old.is_some() {
+            intent_data["swap_file"] = json!(stage.file_name().and_then(|v| v.to_str()));
+        }
+        let intent = self.intent("publish", intent_data)?;
+        let result = if let Some(old) = &old {
+            replace_checked(temp, &target, old, &bytes)
         } else {
             temp.persist_noclobber(&target)
+                .map(|_| ())
+                .map_err(|e| e.error.into())
         };
         if let Err(e) = result {
-            self.intent_done(intent)?;
-            return Err(e.error.into());
+            if old.is_some()
+                && !matches!(stage.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+            {
+                self.archive_error(&task.id, &e.to_string())?;
+            } else {
+                self.intent_done(intent)?;
+            }
+            return Err(e);
         }
         pending.keep();
         if let Err(error) = self.record_publication(&caller, &task, intent, data.clone()) {
@@ -264,6 +385,28 @@ impl Orchestrator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn publication_checks_the_actual_displaced_version_and_preserves_external_edits() {
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("report");
+        let stage = || {
+            let mut file = tempfile::NamedTempFile::new_in(tmp.path()).unwrap();
+            file.write_all(b"approved").unwrap();
+            file
+        };
+        std::fs::write(&target, b"external").unwrap();
+        let err = replace_checked(stage(), &target, b"preview", b"approved").unwrap_err();
+        assert!(err.to_string().contains("重新预览"), "{err:?}");
+        assert_eq!(std::fs::read(&target).unwrap(), b"external");
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1);
+        replace_checked(stage(), &target, b"external", b"approved").unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"approved");
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1);
+        std::fs::remove_file(&target).unwrap();
+        assert!(replace_checked(stage(), &target, b"approved", b"new").is_err());
+        assert!(!target.exists());
+    }
 
     #[test]
     fn publication_names_keep_file_names_and_reject_non_file_paths() {

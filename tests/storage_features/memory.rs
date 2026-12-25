@@ -50,6 +50,103 @@ async fn publish(m: &Memory, item: ReviewItem) -> Value {
     r["items"][0].clone()
 }
 #[tokio::test]
+async fn draft_edits_preserve_omissions_and_remove_explicitly_cleared_metadata() {
+    let (_tmp, m, _, team) = setup().await;
+    let mut initial = create(
+        "计划",
+        "---\nscope: 原范围\npublic_evidence: 原依据\n---\n正文",
+    );
+    initial["tags"] = json!(["生产"]);
+    initial["scope"] = json!("移动端");
+    initial["public_evidence"] = json!("token: 示例值");
+    let original = derive(&m, initial, None, vec![]).await;
+    assert_eq!(original.receipt()["sensitive"], true);
+    let edit = json!({"block":"team:demo","operation":"create","key":"计划","evidence":"新依据"});
+    let next = derive(&m, edit.clone(), Some(original.reference()), vec![]).await;
+    assert_eq!(next.candidate.scope, original.candidate.scope);
+    assert_eq!(
+        next.candidate.public_evidence,
+        original.candidate.public_evidence
+    );
+    assert_eq!(next.candidate.tags, original.candidate.tags);
+    assert_eq!(next.candidate.content, original.candidate.content);
+    let preview = m
+        .inbox_preview(&team, vec![ReviewItem::Draft(next.reference())])
+        .await
+        .unwrap();
+    let files = preview["items"][0]["publication"]["files"]
+        .as_array()
+        .unwrap();
+    assert!(
+        files
+            .iter()
+            .any(|f| f["path"] == "计划.md" && f["sensitive"] == true)
+    );
+    let mut cleared = edit;
+    cleared["scope"] = json!("");
+    cleared["public_evidence"] = json!("");
+    let clear = derive(&m, cleared, Some(next.reference()), vec![]).await;
+    assert!(!clear.sensitive);
+    publish(&m, ReviewItem::Draft(clear.reference())).await;
+    let text = m.read_block(&team, "team:demo", "计划").await.unwrap();
+    assert!(text.contains("生产") && text.contains("正文"));
+    assert!(!text.contains("scope") && !text.contains("public_evidence"));
+}
+
+#[tokio::test]
+async fn discarded_filters_use_only_the_retained_decision_and_sort_by_time() {
+    let (_tmp, m, dirs, team) = setup().await;
+    let mut ids = Vec::new();
+    for name in ["第一项", "第二项"] {
+        let d = m
+            .save_draft(
+                &team,
+                candidate(create(name, "删除时不保留的内容")),
+                Provenance {
+                    member: Some("dev".into()),
+                    task: Some("t_16".into()),
+                    ..Default::default()
+                },
+                None,
+                vec![],
+            )
+            .await
+            .unwrap();
+        m.discard_draft(&team, &d.reference(), false).unwrap();
+        let path = dirs
+            .memory_decisions(&team)
+            .join(format!("{}.json", d.proposal_id));
+        let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        record["at"] = json!(format!("2026-01-0{}T12:00:00+00:00", ids.len() + 1));
+        fs::write(path, serde_json::to_vec(&record).unwrap()).unwrap();
+        ids.push(d.proposal_id);
+    }
+    let list = |mut p: InboxFilter| {
+        p.status = Some("discarded".into());
+        m.inbox_list(&team, &p)
+    };
+    let rows = list(InboxFilter::default()).unwrap();
+    assert_eq!(rows["items"][0]["proposal_id"], ids[1]);
+    assert!(!rows.to_string().contains("删除时不保留的内容"));
+    let mut p = InboxFilter {
+        query: Some(format!("DEV t_16 {}", ids[0])),
+        ..Default::default()
+    };
+    assert_eq!(list(p.clone()).unwrap()["total"], 1);
+    p.query = Some("不存在".into());
+    assert_eq!(list(p.clone()).unwrap()["total"], 0);
+    p.query = None;
+    p.before = Some("2026-01-01T20:00:00+08:00".into());
+    assert_eq!(list(p.clone()).unwrap()["total"], 1);
+    p.after = Some("2026-01-01T12:00:00.001Z".into());
+    assert_eq!(list(p.clone()).unwrap()["total"], 0);
+    p.before = None;
+    assert_eq!(list(p.clone()).unwrap()["total"], 1);
+    p.key = Some("第一项".into());
+    assert!(matches!(list(p), Err(banzi::Error::InvalidParams(_))));
+}
+
+#[tokio::test]
 async fn editing_uses_the_observed_revision_and_originals_survive_partial_acceptance() {
     let (_tmp, m, dirs, team) = setup().await;
     let source = derive(&m, create("计划", "原来的投稿"), None, vec![]).await;
@@ -78,7 +175,14 @@ async fn editing_uses_the_observed_revision_and_originals_survive_partial_accept
             .await
             .is_err()
     );
-    let a = derive(&m, create("结论/甲", "第一步"), None, vec![d.reference()]).await;
+    let a = derive(
+        &m,
+        create("结论/甲", "第一步"),
+        None,
+        vec![d.reference(), d.reference()],
+    )
+    .await;
+    assert_eq!(a.sources, vec![d.reference()]);
     let b = derive(
         &m,
         create("结论/乙", "第二步的私有记录"),

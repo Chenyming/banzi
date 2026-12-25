@@ -670,7 +670,7 @@ impl Orchestrator {
                 let mut updated: crate::config::GlobalConfig =
                     toml::from_str(&doc.to_string()).map_err(|e| Error::Config(e.to_string()))?;
                 updated.validate()?;
-                updated.memory.resolve_sources(&self.dirs)?;
+                updated.resolve_memory_sources(&self.dirs)?;
                 for entry in config.teams.values() {
                     if let crate::config::TeamEntry::Ok(t) = entry {
                         let errors = crate::config::validate_team(&updated, t, false);

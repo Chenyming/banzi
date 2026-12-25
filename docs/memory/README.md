@@ -18,4 +18,4 @@
 <a id="versions"></a>
 ## 使用与接入
 
-客户端协议 v38 配套 [Web 操作手册](../ui/web-guide.md#memory-workbench)、[TOML 配置手册](../ops/configuration.md#记忆-memory)和[用户方法与工具](../api/README.md#memory-target)。工作台按组管理草稿，外部 Git 来源在本地归档后另行确认推送。
+客户端协议 v39 配套 [Web 操作手册](../ui/web-guide.md#memory-workbench)、[TOML 配置手册](../ops/configuration.md#记忆-memory)和[用户方法与工具](../api/README.md#memory-target)。工作台按组管理草稿，外部 Git 来源在本地归档后另行确认推送。

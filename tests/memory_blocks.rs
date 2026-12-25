@@ -171,6 +171,26 @@ async fn push(m: &Memory, team: &TeamId, block: &str) -> Value {
 }
 
 #[tokio::test]
+async fn push_warns_about_an_intermediate_version_without_blocking() {
+    let (_dir, m, _) = setup().await;
+    let team = "demo".into();
+    initialize(&m, &team, "jira").await;
+    let first = create(&m, &team, "jira", "# 说明\npassword: 测试用占位文本").await;
+    let old = archive(&m, &first).await;
+    let mut revised = candidate("jira", "topic/检查.md", "# 说明\n已移除示例");
+    revised.operation = banzi::memory::Operation::Revise;
+    revised.entry_version = old["entry_version"].as_str().map(String::from);
+    let d = m
+        .save_draft(&team, revised, Provenance::default(), None, vec![])
+        .await
+        .unwrap();
+    archive(&m, &d).await;
+    let preview = push(&m, &team, "jira").await;
+    assert!(!preview["diff"].as_str().unwrap().contains("password:"));
+    assert_eq!(preview["sensitive"], true);
+}
+
+#[tokio::test]
 async fn isolated_git_blocks() {
     let (dir, m, _) = setup().await;
     let team = "demo".into();
@@ -211,6 +231,7 @@ async fn isolated_git_blocks() {
             .is_empty()
     );
     let preview = push(&m, &team, "jira").await;
+    assert_eq!(preview["sensitive"], false);
     assert!(preview["remote"].is_null());
     assert_eq!(preview["commits"].as_array().unwrap().len(), 2);
     let remote_doc = git::run_ok(&remote, &["show", "jira:topic/检查.md"])

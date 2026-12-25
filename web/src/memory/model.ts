@@ -49,7 +49,7 @@ export type Origin = {
 interface Manifest {
   proposal_id: string; revision: number; title: string; source: Origin; sources: DraftRef[]
   created_at: string; updated_at: string; status: 'pending' | 'closed' | 'discarded'
-  entry_version?: string; writable?: boolean
+  entry_version?: string; writable?: boolean; sensitive?: boolean
 }
 export interface Summary extends Manifest {
   block: string; key: string; from_key?: string; operation: Operation; tags?: string[]; scope?: string
@@ -69,7 +69,7 @@ export interface Comparison {
 }
 export interface Publication {
   block: string; branch: string; binding?: Binding; shared: string[]; parents: string[]
-  files: { path: string; before?: string; after?: string }[]; remote?: string
+  files: { path: string; before?: string; after?: string; sensitive: boolean }[]; remote?: string
   message: string; author: string; committer: string; external: boolean
 }
 export type PrivateRecord = Pick<Draft, 'source' | 'revision' | 'created_at'> & {
@@ -195,7 +195,9 @@ export function browseParams(team: string, inbox: boolean, filters: Filters, cur
   const { query, block, member, task, cycle, status, key, after, before, prefix, banzi_archived } = filters
   const common = { team, block: block || undefined, member: member || undefined, task: task || undefined, cursor, limit: 30 }
   if (inbox) return {
-    ...common, inspect: true, query: query?.trim() || undefined, cycle, key: key || undefined, status,
+    ...common, inspect: true, query: query?.trim() || undefined, cycle, status,
+    block: status === 'discarded' ? undefined : common.block,
+    key: status === 'discarded' ? undefined : key || undefined,
     after: after ? new Date(after).toISOString() : undefined, before: before ? new Date(before).toISOString() : undefined,
   }
   return { ...common, prefix: prefix?.trim() || undefined, query: query?.trim() ?? '', banzi_archived: !!banzi_archived }

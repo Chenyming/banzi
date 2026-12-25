@@ -117,7 +117,8 @@ function Mounts({ data, added, describe, register }: {
     <AccessMatrix data={data} team={team.name} />
     {!!data.unresolved.length && <section className="mem-box stack">
       <strong className="warning">待核对的归档 · {data.unresolved.length}</strong>
-      <p>核对本地提交与审阅记录，未能确认的变更将继续隔离。</p>
+      <p>待核对的记忆块　{data.unresolved.join('、')}</p>
+      <p>检查分支、工作树和暂存区，仅补齐已落地的归档记录。内容不一致时保留现场，请先备份其他改动，核对提示的路径后再检查。</p>
       <Button disabled={action.busy} onClick={() => void action.run(async () => {
         const result = await rpc<{ unresolved: string[] }>('memory/reconcile', { team: team.name })
         toast.info(result.unresolved.length ? `仍需核对 ${result.unresolved.length} 项` : '核对完成')

@@ -1,5 +1,5 @@
 //! 记忆来源在登记、重载和使用时共用真实路径检查。Git 的指针文件也属于绑定的一部分。
-use super::{MemoryBlock, MemoryConfig};
+use super::{GlobalConfig, MemoryBlock, MemoryConfig};
 use crate::error::{Error, Result};
 use crate::paths::{Dirs, canonicalize_planned_dir, expand_tilde, isolated_git};
 use std::path::{Path, PathBuf};
@@ -11,12 +11,13 @@ fn invalid() -> Error {
     Error::Config("记忆来源与私有目录或其他来源重叠，或实际路径已变化".into())
 }
 
+fn has_parent(path: &Path) -> bool {
+    path.components()
+        .any(|c| c == std::path::Component::ParentDir)
+}
+
 fn checked(path: &Path) -> Result<PathBuf> {
-    if path.is_symlink()
-        || path
-            .components()
-            .any(|c| matches!(c, std::path::Component::ParentDir))
-    {
+    if path.is_symlink() || has_parent(path) {
         return Err(invalid());
     }
     Ok(canonicalize_planned_dir(path)?)
@@ -25,6 +26,9 @@ fn checked(path: &Path) -> Result<PathBuf> {
 /// 不接受远端 file 主机、错误 UTF-8、部分转义或经百分号编码的空字节。
 fn local_repo(url: &str) -> Result<Option<PathBuf>> {
     if url.starts_with('/') {
+        if has_parent(Path::new(url)) {
+            return Err(invalid());
+        }
         return Ok(Some(PathBuf::from(url)));
     }
     let Some(path) = url.strip_prefix("file://") else {
@@ -43,10 +47,57 @@ fn local_repo(url: &str) -> Result<Option<PathBuf>> {
     let decoded = percent_encoding::percent_decode_str(path)
         .decode_utf8()
         .map_err(|_| invalid())?;
-    if decoded.chars().any(char::is_control) || decoded.starts_with("//") {
+    if decoded.chars().any(char::is_control)
+        || decoded.starts_with("//")
+        || has_parent(Path::new(decoded.as_ref()))
+    {
         return Err(invalid());
     }
     Ok(Some(PathBuf::from(decoded.as_ref())))
+}
+
+/// 格式检查也用于不访问文件系统的配置校验。先解码本地地址，保留目录名中的空格。
+pub(super) fn valid_git_url(url: &str) -> bool {
+    if url.chars().any(char::is_control) || url.contains(['?', '#']) || url.contains("::") {
+        return false;
+    }
+    match local_repo(url) {
+        Err(_) => return false,
+        Ok(Some(_)) => return true,
+        Ok(None) => {}
+    }
+    if url.chars().any(char::is_whitespace) || url.contains('\\') {
+        return false;
+    }
+    if let Some(scp) = url.strip_prefix("git@") {
+        return scp.split_once(':').is_some_and(|(host, path)| {
+            !host.is_empty()
+                && !host.starts_with('-')
+                && host
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"-._".contains(&c))
+                && !path.is_empty()
+                && !path.contains('@')
+        });
+    }
+    let ssh = url.starts_with("ssh://");
+    if !(ssh || url.starts_with("https://")) {
+        return false;
+    }
+    let authority = url
+        .split_once("://")
+        .and_then(|(_, s)| s.split('/').next())
+        .unwrap_or_default();
+    if authority.is_empty()
+        || authority.contains('%')
+        || authority.split_once('@').is_some_and(|(user, host)| {
+            !ssh || user.is_empty() || user.contains(':') || host.contains('@')
+        })
+    {
+        return false;
+    }
+    reqwest::Url::parse(url)
+        .is_ok_and(|parsed| parsed.host().is_some() && parsed.password().is_none())
 }
 
 impl MemoryBlock {
@@ -135,12 +186,42 @@ impl MemoryBlock {
     }
 }
 
+impl GlobalConfig {
+    pub(crate) fn resolve_memory_sources(&mut self, dirs: &Dirs) -> Result<()> {
+        self.memory.resolve_sources(dirs)?;
+        // 自定义提示词也可能位于用户声明的相对资料目录中。
+        if !self.memory.blocks.is_empty() {
+            for file in self
+                .agents
+                .values()
+                .filter_map(|a| a.prompt_file.as_deref())
+            {
+                let path = dirs.config.join(expand_tilde(file)).canonicalize()?;
+                if self
+                    .memory
+                    .blocks
+                    .values()
+                    .any(|b| b.resolved_sources.iter().any(|root| path.starts_with(root)))
+                {
+                    return Err(Error::Config("记忆来源包含 Agent 的 prompt_file".into()));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 impl MemoryConfig {
     pub(crate) fn resolve_sources(&mut self, dirs: &Dirs) -> Result<()> {
         if self.blocks.is_empty() {
             return Ok(());
         }
         let data = canonicalize_planned_dir(&dirs.data)?;
+        let config = canonicalize_planned_dir(&dirs.config)?;
+        let private_config = ["teams", "team-templates", "prompts", "skills"]
+            .into_iter()
+            .map(|name| canonicalize_planned_dir(&config.join(name)))
+            .collect::<std::io::Result<Vec<_>>>()?;
         let protected = [
             "teams",
             "memory",
@@ -159,17 +240,31 @@ impl MemoryConfig {
             block.resolved_sources = actual.clone();
             let (main, authority) =
                 actual.split_at(actual.len() - usize::from(block.authority.is_some()));
-            for (roots, branch) in [(main, block.branch.as_ref()), (authority, None)] {
+            // 配置区只允许显式相对路径登记的只读资料子目录，不能经别名进入私有目录。
+            let relative = block
+                .path
+                .as_deref()
+                .map(expand_tilde)
+                .filter(|p| p.is_relative());
+            for (roots, branch, directory) in [
+                (main, block.branch.as_ref(), !block.is_git()),
+                (authority, None, false),
+            ] {
                 if roots.is_empty() {
                     continue;
                 }
-                let default_directory = !(block.is_git() || block.path.is_some())
-                    && roots == main
+                let default_directory = directory
+                    && block.path.is_none()
                     && roots[0] == data.join("memory/blocks").join(name);
                 if roots.iter().any(|p| {
-                    protected
-                        .iter()
-                        .any(|d| overlap(p, d) && !(default_directory && d == &data.join("memory")))
+                    let explicit_subdir = directory
+                        && p != &config
+                        && relative.as_ref().is_some_and(|r| config.join(r) == *p);
+                    (overlap(p, &config) && !explicit_subdir)
+                        || private_config.iter().any(|d| overlap(p, d))
+                        || protected.iter().any(|d| {
+                            overlap(p, d) && !(default_directory && d == &data.join("memory"))
+                        })
                 }) {
                     return Err(invalid());
                 }
@@ -226,6 +321,8 @@ mod tests {
             "file:///path%xx",
             "file:///path%00",
             "file:///path%ff",
+            "file:///example/../repo",
+            "file:///example/%2e%2E%2frepo",
         ] {
             assert!(local_repo(url).is_err());
         }
@@ -242,6 +339,8 @@ mod tests {
             dirs.team(&"g".into()).join("memory"),
             dirs.global_memory().join("blocks/a"),
             dirs.data.join("sessions"),
+            dirs.config.clone(),
+            dirs.config.join("prompts"),
         ] {
             cfg.blocks.insert(
                 "b".into(),
@@ -251,6 +350,100 @@ mod tests {
                 },
             );
             assert!(cfg.resolve_sources(&dirs).is_err());
+        }
+    }
+
+    #[test]
+    fn offline_validation_checks_local_and_remote_git_syntax() {
+        let validate = |url: &str| {
+            MemoryBlock {
+                source: Some("git".into()),
+                branch: Some("main".into()),
+                url: Some(url.into()),
+                ..Default::default()
+            }
+            .validate("kb")
+        };
+        for url in [
+            "file:///home/../repo",
+            "file:///root/%2e%2e/dir",
+            "/a/../b",
+            "git@",
+            "git@host",
+            "git@host:",
+            "git@:a",
+            "git@a b:repo",
+            "git@host:a b",
+            "git@user@host:repo",
+            "git@host:pass@other:repo",
+            "https://user@host/repo",
+            "ssh://git:pass@host/repo",
+            "ssh://host/a b",
+        ] {
+            assert!(validate(url).is_err(), "{url}");
+        }
+        for url in [
+            "file:///dir/a%20b",
+            "/dir/a b",
+            "git@host:org/repo",
+            "ssh://git@host:22/repo",
+            "https://host/repo",
+        ] {
+            assert!(validate(url).is_ok(), "{url}");
+        }
+    }
+
+    #[test]
+    fn only_explicit_relative_reference_directories_can_use_the_config_tree() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = Dirs {
+            config: tmp.path().join("settings/c"),
+            data: tmp.path().join("d"),
+        };
+        std::fs::create_dir_all(dirs.config.join("prompts")).unwrap();
+        std::os::unix::fs::symlink(dirs.config.join("prompts"), dirs.config.join("alias")).unwrap();
+        let skills = tmp.path().join("shared-skills");
+        std::fs::create_dir(&skills).unwrap();
+        std::os::unix::fs::symlink(&skills, dirs.config.join("skills")).unwrap();
+        let mut cfg = MemoryConfig::default();
+        cfg.blocks.insert(
+            "ref".into(),
+            MemoryBlock {
+                path: Some("reference/hardware".into()),
+                ..Default::default()
+            },
+        );
+        cfg.resolve_sources(&dirs).unwrap();
+        for dir in [
+            "",
+            ".",
+            "teams",
+            "team-templates/a",
+            "prompts/sub",
+            "skills",
+            "skills/sub",
+            "alias/sub",
+        ] {
+            cfg.blocks.get_mut("ref").unwrap().path = Some(dir.into());
+            assert!(cfg.resolve_sources(&dirs).is_err(), "{dir}");
+        }
+        for root in [
+            skills.join("sub"),
+            dirs.config.parent().unwrap().to_owned(),
+            dirs.config.clone(),
+            dirs.config.join("nested"),
+        ] {
+            let root = root.display().to_string();
+            cfg.blocks.insert(
+                "ref".into(),
+                MemoryBlock {
+                    authority: Some(root.clone()),
+                    ..Default::default()
+                },
+            );
+            assert!(cfg.resolve_sources(&dirs).is_err());
+            cfg.blocks.clear();
+            assert!(cfg.check_repo_url(&dirs, &root).is_err());
         }
     }
 }

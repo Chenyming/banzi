@@ -36,7 +36,7 @@ function Decisions({ item }: { item: Draft }) {
       {item.original.previous && <pre className="mem-text">{item.original.previous}</pre>}
     </details>}
     {!!item.sources?.length && <div className="stack"><strong className="row"><GitMerge size={16} />来源草稿 · {item.sources.length}</strong>
-      {item.sources.map(s => <Button key={s.proposal_id} onClick={() => draft(s.proposal_id)}>{s.proposal_id} · 修订 {s.expected_revision}</Button>)}</div>}
+      {item.sources.map(s => <Button key={`${s.proposal_id}:${s.expected_revision}`} onClick={() => draft(s.proposal_id)}>{s.proposal_id} · 修订 {s.expected_revision}</Button>)}</div>}
     {!!item.accepted?.length && <section className="mem-box stack">
       <strong>采纳记录 · {item.accepted.length}</strong>
       {item.accepted.map((receipt, index) => <div className="stack" key={index}>
@@ -99,7 +99,7 @@ export function DraftReader({ id, revision, back, removed, positions }: {
         <details className="mem-details" open><summary>完整候选正文</summary><pre className="mem-text">{c.content}</pre></details>
         {item.previous && <details className="mem-details"><summary>原基线 · previous.md</summary><pre className="mem-text">{item.previous}</pre></details>}
         {diff?.changed && <details className="mem-details"><summary>最新正式正文</summary><pre className="mem-text">{diff.latest ?? '当前无正文'}</pre></details>}
-        <SensitiveNote text={(c.content || '') + '\n' + (c.public_evidence || '')} />
+        <SensitiveNote detected={item.sensitive} />
         <PrivateNotes item={item} />
         <Decisions item={item} />
         {pending && <div className="row wrap mem-draft-tools">

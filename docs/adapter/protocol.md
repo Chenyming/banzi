@@ -3,7 +3,7 @@
 > 协议版本号 `4`（对应 `src/engine/external.rs`），参考实现为 `banzi fake-agent`。
 > 相关设计：[适配器总览](README.md) · [会话事件模型](../api/event-model.md) · [会话与提示词注入](../architecture/sessions-and-prompts.md)
 >
-> [记忆参考与管理员会话边界](#memory-target)见第 5.2 节。客户端协议 v38，适配器协议仍为 v4。
+> [记忆参考与管理员会话边界](#memory-target)见第 5.2 节。客户端协议 v39，适配器协议仍为 v4。
 
 ## 1. 定位
 

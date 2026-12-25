@@ -557,26 +557,7 @@ impl MemoryBlock {
         if self.is_git() {
             let url = self.url.as_deref().unwrap_or_default();
             let branch = self.branch.as_deref().unwrap_or_default();
-            if self.path.is_some()
-                || url.trim().is_empty()
-                || url.starts_with('-')
-                || url.contains("::")
-                || url.chars().any(char::is_control)
-                || !(url.starts_with('/')
-                    || url.starts_with("ssh://")
-                    || url.starts_with("https://")
-                    || url.starts_with("file:///")
-                    || url.starts_with("git@"))
-                || url
-                    .strip_prefix("https://")
-                    .is_some_and(|s| s.split('/').next().is_some_and(|host| host.contains('@')))
-                || url
-                    .strip_prefix("ssh://")
-                    .and_then(|s| s.split('/').next())
-                    .and_then(|s| s.split_once('@'))
-                    .is_some_and(|(user, _)| user.contains(':'))
-                || url.contains(['?', '#'])
-            {
+            if self.path.is_some() || !super::sources::valid_git_url(url) {
                 return Err(bad(
                     "请填写不含凭据的 Git URL 或绝对路径，不能同时填写 path",
                 ));

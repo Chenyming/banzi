@@ -15,7 +15,7 @@ banzi 面向一位同时指挥多个 Agent 的开发者。打开界面时，用�
 | 切换项目组、查阅记忆、审核草稿、管理员对话与 Dreaming | [7. 记忆与任务记录](#7-记忆与任务记录) |
 | 确认按钮边界、对比度、键盘无障碍与性能准则 | [8. 通用界面规范与组件体系](#8-通用界面规范与组件体系) · [9. 验收场景](#9-验收场景) |
 
-[Web 使用与后端接入](web-guide.md) · [客户端协议 v38](../api/README.md) · [任务看板与编排](../architecture/orchestration.md) · [任务工作台原型](prototypes/task-desk.html)
+[Web 使用与后端接入](web-guide.md) · [客户端协议 v39](../api/README.md) · [任务看板与编排](../architecture/orchestration.md) · [任务工作台原型](prototypes/task-desk.html)
 
 > [记忆工作台使用手册](web-guide.md#memory-workbench)给出操作路径。权限、版本、留存和投递规则见 [Memory 设计](../memory/design.md)及[服务端协议](../api/README.md#memory-target)。
 

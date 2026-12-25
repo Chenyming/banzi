@@ -135,6 +135,7 @@ export function CuratorPanel({ offer, expanded, expand, collapse, back, narrow, 
   const pinned = useRef(true)
   const pending = useRef<Assistance | undefined>(undefined)
   const stale = expected !== undefined && session !== undefined && session !== expected
+    && !(expected === null && action.busy)
   const configured = status?.configured ?? !!catalog?.curator
   const busy = action.busy || !status || stale || !!status.archive_error
   useEffect(() => {
@@ -209,6 +210,8 @@ export function CuratorPanel({ offer, expanded, expand, collapse, back, narrow, 
         team: team.name, expected_session, content, preview_token: confirmed?.result.preview_token, request_id: confirmed?.request,
       })
       pinned.current = true
+      // 首次发送会创建会话。发起前的空状态不能再用于判定跨窗口切换。
+      if (expected_session === null) state.retry()
       if (confirmed?.result.excluded.length) {
         // 只清除已消费的本轮权限和预览。原稿留在发起发送的窗口，绑定实际接收会话。
         review(undefined)
@@ -320,7 +323,7 @@ export function CuratorPanel({ offer, expanded, expand, collapse, back, narrow, 
             </div>}
             <textarea ref={editor} value={input} aria-label="发给记忆管理员" rows={3}
               placeholder={dream ? '补充检查要求，或用 @memory: 指定检查范围…' : '输入消息，使用 @memory: 引用记忆…'}
-              disabled={stale || action.busy || !status} onChange={e => { retained(false); change(e.target.value) }}
+              disabled={stale || action.busy || (!status && !expected)} onChange={e => { retained(false); change(e.target.value) }}
               onKeyDown={event => {
                 if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
                   event.preventDefault()

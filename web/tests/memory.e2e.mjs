@@ -187,14 +187,30 @@ ${curator}
   assert.equal(mem('curator','alpha').session,null)
   const link = () => cli('devices','add','memory-' + Date.now(),'--url',socketUrl).link
   browser = await chromium.launch({ executablePath:process.env.BANZI_WEB_CHROMIUM || undefined })
+  let holdFirst = false, sentFirst = false, failRefresh, rewind = false
+  const cursors = []
   async function connect() {
     const p = await browser.newPage({ viewport: { width:1440, height:940 }, colorScheme:'light' })
     p.setDefaultTimeout(7000)
     p.on('pageerror',e => errors.push(e.message))
-    p.on('websocket', ws => ws.on('framesent', frame => {
-      const req = JSON.parse(String(frame.payload))
-      if (req.method?.startsWith('memory/')) calls.push(req)
-    }))
+    await p.routeWebSocket(socketUrl, ws => {
+      const server = ws.connectToServer()
+      ws.onMessage(raw => {
+        const req = JSON.parse(raw)
+        const fail = (code, message) => ws.send(JSON.stringify({ jsonrpc:'2.0', id:req.id, error:{ code, message } }))
+        if (req.method?.startsWith('memory/')) calls.push(req)
+        if (holdFirst && req.method === 'memory/curator_send') sentFirst = true
+        if (holdFirst && sentFirst && req.method === 'memory/curator_get') {
+          failRefresh = () => fail(-32004, '模拟状态刷新失败')
+          return
+        }
+        if (req.method === 'subscribe' && req.params.resource.startsWith('memory_curator:')) {
+          cursors.push(req.params.cursor)
+          if (rewind) return fail(-32602, '游标超过当前末尾')
+        }
+        server.send(raw)
+      })
+    })
     await p.goto(ui + '/#' + new URLSearchParams({link:link()}))
     await button('alpha 记忆工作台', p).click()
     await p.locator('.mem-list:visible .mem-item').first().waitFor()
@@ -328,12 +344,37 @@ ${curator}
   await page.keyboard.press('Escape')
   assert.match(await input().inputValue(),/team:alpha/)
   await input().press('Enter')
+  holdFirst = true
   await button('确认发送',dialog()).click()
+  await until(() => !!failRefresh, '首次发送后刷新会话')
+  const chat = active().locator('.mem-chat')
+  await chat.getByText(/已发送核准部分/).waitFor()
+  assert.equal(await chat.getByText(/其他窗口切换/).count(), 0)
+  assert(await input().isEnabled())
+  holdFirst = false
+  failRefresh()
+  await chat.getByText(/模拟状态刷新失败/).waitFor()
+  assert(await input().isEnabled())
+  assert.match(await input().inputValue(),/team:alpha/)
+  assert(await button('发送给管理员',chat).isDisabled())
+  await button('重试',chat).click()
   await active().getByText(/已核对回连说明/).waitFor()
   await active().getByText('普通任务预览').waitFor()
   assert.match(await input().inputValue(),/team:alpha/)
   await button('清空原稿',active()).click()
   assert.equal(await input().inputValue(),'')
+  // 游标失效时清空旧片段，手动重试只回放当前会话，不能拼接两次正文。
+  rewind = true
+  await button('管理员会话操作',active()).click()
+  await button('重新连接当前会话',dialog()).click()
+  await chat.getByText(/游标超过当前末尾/).waitFor()
+  assert(cursors.at(-1) > 0)
+  assert.equal(await chat.locator('.mem-answer').count(), 0)
+  rewind = false
+  await button('重试',chat).click()
+  await chat.getByText(/已核对回连说明/).waitFor()
+  assert.equal(cursors.at(-1),0)
+  assert.equal(await chat.locator('.mem-answer').count(),1)
   assert.equal(await active().locator('.mem-answer .mem-link').count(),1)
   assert.doesNotMatch(JSON.stringify(calls.filter(c => c.method === 'memory/curator_send')), /team:alpha/)
   await active().getByText(/记忆参考 ·/).first().click()
@@ -598,6 +639,54 @@ ${curator}
   await button('确认推送到远端',dialog()).click()
   await dialog().getByText('已推送到远端').waitFor()
   assert.equal(git('rev-list','--parents','-1','knowledge'),[merged.commit,left.commit,right].join(' '))
+
+  // 新建冲突要使用与保存相同的键。保留空格输入，确认能读回实际旧条目。
+  await page.keyboard.press('Escape')
+  await button(/^全局记忆/,active().locator('.mem-scope')).first().click()
+  await button('新建草稿',list()).click()
+  await article().getByLabel('条目键',{exact:true}).fill('  timing  ')
+  await body().fill('# 首包时间\n新的候选正文')
+  const privateEvidence = article().getByRole('textbox',{name:'私有依据',exact:true})
+  await privateEvidence.fill('secret_key: 示例占位文字')
+  await article().locator('section.mem-box').getByText(/可能包含敏感内容/).waitFor()
+  assert.equal(await article().getByText(/可能包含敏感内容/).count(),1)
+  await privateEvidence.fill('手工核对')
+  await button('保存草稿',article()).click()
+  await button('读回同键条目，转为修订或恢复',article()).click()
+  await article().getByText(/已读回同键条目/).waitFor()
+  assert.equal(calls.filter(c => c.method === 'memory/read').at(-1).params.key, 'timing')
+  await article().getByLabel('适用范围').fill('测试范围')
+  await article().getByLabel('可公开依据').fill('token: 示例占位文字')
+  await article().getByText(/可能包含敏感内容/).waitFor()
+  await button('保存草稿',article()).click()
+  await article().getByText(/可能包含敏感内容/).waitFor()
+  await button('编辑草稿',article()).click()
+  await article().getByLabel('适用范围').fill('')
+  await article().getByLabel('可公开依据').fill('')
+  await button('保存草稿',article()).click()
+  await article().getByText(/修订 2 · 基线/).waitFor()
+  const saved = calls.filter(c => c.method === 'memory/inbox_save').at(-1).params
+  assert.equal(saved.candidate.scope,'')
+  assert.equal(saved.candidate.public_evidence,'')
+  assert.equal(await article().getByText(/可能包含敏感内容/).count(),0)
+  mem('discard','alpha',saved.proposal_id,'2')
+  await button(/^草稿收件箱/,active()).click()
+  await button('筛选',list()).click()
+  await dialog().getByLabel('条目键').fill('timing')
+  await choose('草稿状态','已丢弃的操作记录')
+  assert.equal(await dialog().getByLabel('条目键').count(),0)
+  assert.equal(await dialog().getByLabel('按记忆块筛选').count(),0)
+  await dialog().getByLabel('丢弃时间从').fill('2099-01-01T00:00')
+  await button('应用筛选',dialog()).click()
+  await list().getByText(/没有匹配结果/).waitFor()
+  await button('筛选',list()).click()
+  await dialog().getByLabel('丢弃时间从').fill('')
+  await button('应用筛选',dialog()).click()
+  await list().getByText('已丢弃 · ' + saved.proposal_id).waitFor()
+  await list().getByLabel('搜索草稿').fill('不在操作记录中')
+  await list().getByText(/没有匹配结果/).waitFor()
+  await list().getByLabel('搜索草稿').fill(saved.proposal_id)
+  await list().getByText('已丢弃 · ' + saved.proposal_id).waitFor()
 
   assert.deepEqual(errors, [])
   console.log('记忆工作台浏览器联调通过')

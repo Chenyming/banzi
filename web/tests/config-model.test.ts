@@ -105,6 +105,16 @@ test('未索引、读取失败和损坏的项目组不影响其他组的挂载�
   assert.deepEqual(errors.map(error => fileLabel(error.file)), ['broken', 'offline', 'invalid', 'changed'])
 })
 
+test('挂载统计区分内置默认、显式空数组和自定义块', async () => {
+  const team_files = { one: 'teams/one.toml', two: 'teams/two.toml', three: 'teams/three.toml' }
+  const { blocks, errors } = await loadMemoryMounts({ team_files, files: Object.values(team_files), version: '', directory: '' }, async file => {
+    const name = fileLabel(file)
+    return { text: '', data: { name, memory: name === 'one' ? {} : { blocks: name === 'two' ? [] : ['global', 'docs'] } } }
+  })
+  assert.deepEqual(errors, [])
+  assert.deepEqual({ ...blocks }, { 'team:one': ['one'], 'tasks:one': ['one'], global: ['one', 'three'], docs: ['three'] })
+})
+
 test('工作树授权只在省略整张表时使用默认类别', () => {
   assert.equal(new Set(POLICY_CATEGORIES).size, 8)
   assert.deepEqual(worktreePolicy(undefined), {

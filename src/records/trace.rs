@@ -86,32 +86,47 @@ pub fn task_trace(_store: &Store, _task: &TaskId) -> Result<TaskTrace> {
 }
 
 /// 导出和记忆提议前扫描形似 token、私钥的内容(R-REC-6、R-MEM-5)。返回命中的描述。
-pub fn scan_secrets(_text: &str) -> Vec<String> {
+pub fn scan_secrets(text: &str) -> Vec<String> {
+    // 文本也可能是 YAML、请求头、日志片段或带引号的 JSON。只返回类别，不回显命中值。
+    static CREDENTIAL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r#"(?i)(?:password|passwd|secret(?:[_-]?(?:access[_-]?)?key)?|authorization|api[_-]?key|token|private[_-]?key|密码|密钥)["']?\s*[:=：]"#,
+            r"|\bbearer\s+",
+            r"|\bbasic[ \t]+(?:[a-z0-9+/]{4})*(?:[a-z0-9+/]{4}|[a-z0-9+/]{3}=|[a-z0-9+/]{2}==)(?:$|[^a-z0-9+/=])",
+            r"|-----BEGIN[ ]+(?:[A-Z0-9-]+[ ]+)*PRIVATE[ ]+KEY-----",
+        )).expect("固定凭据表达式")
+    });
     let mut findings = Vec::new();
+    if CREDENTIAL.is_match(text) {
+        findings.push("疑似凭据字段、认证头或私钥".into());
+    }
     for marker in [
-        "-----BEGIN PRIVATE KEY-----",
-        "-----BEGIN RSA PRIVATE KEY-----",
-        "-----BEGIN OPENSSH PRIVATE KEY-----",
         "sk-proj-",
         "sk-ant-",
         "ghp_",
         "github_pat_",
         "AKIA",
+        "xoxb-",
+        "xoxp-",
+        "xoxa-",
+        "xoxs-",
     ] {
-        if _text.contains(marker) {
+        if text.contains(marker) {
             findings.push(format!("疑似凭据前缀 {marker}"));
         }
     }
-    for token in _text
+    for token in text
         .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '-' | '/' | '+' | '='))
     {
         if token.starts_with("sk-") && token.len() >= 24 {
             findings.push("疑似 API key".into());
         }
-        if token.len() >= 48
+        if token.len() >= 32
             && token.bytes().any(|b| b.is_ascii_uppercase())
             && token.bytes().any(|b| b.is_ascii_lowercase())
-            && token.bytes().any(|b| b.is_ascii_digit())
+            && token
+                .bytes()
+                .any(|b| b.is_ascii_digit() || matches!(b, b'/' | b'+'))
         {
             let mut frequencies = std::collections::HashMap::<u8, usize>::new();
             for b in token.bytes() {

@@ -212,7 +212,8 @@ impl Orchestrator {
         turn: Option<String>,
         tool: MemoryTool,
     ) -> Result<Value> {
-        let info = self.router.get_session(session)?;
+        // 内带和转接工具共用投递屏障，等待后仍按收到请求时的代次和轮次校验。
+        let info = self.router.session_after_delivery(session).await?;
         let a = Access {
             info: &info,
             generation,

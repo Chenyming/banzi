@@ -99,6 +99,7 @@ banzi memory read demo release checklist
 | 引用未展开或重复 | 按[记忆参考事件](../api/event-model.md#memory-reference)对照线上 `(session, seq)` 与档案 `(session_id, seq)`，检查轮次、`call_id`、条目版本和覆盖范围。区分候选、同轮合并与主动重读。向适配器投递后的送达结果另查账本 |
 | 管理员找不到草稿 | 核对本组 `inbox/`、有效块、目标和来源任务的 `cycle`。已关闭的稿由本组用户从正式版本查[采纳来源](../memory/design.md#draft-lifecycle)，已丢弃的稿只留操作记录。其他挂载组只能查阅正式内容 |
 | 草稿已过期 | 先核对草稿修订和正式版本。普通编辑只改候选。通过[三方合并预览](../memory/design.md#baseline)核对冲突，明确更新基线后再预览归档。目标卸载时保留原稿，可另选可写目标 |
+| 发布中断，归档尚待核对 | 运行 `banzi memory request reconcile '{"team":"demo"}'`，按报告核对记忆块、分支、提交和每个文件。先备份其他改动，再分别用 `git diff <提交> -- <路径>` 和 `git diff --cached <提交> -- <路径>` 对照工作树和暂存区。人工核实并处理差异后重新核对归档。不要整库重置或再次发布 |
 | 归档已生效，远端未更新 | 分开检查 `archived`、`push_state` 和 `sync_state`。用户获取远端后，分叉按[分支合并流程](../memory/blocks-and-git.md#git-merge)处理，合并后另行推送。远端包含待推提交才可清除待推状态，不重复归档 |
 | Dreaming 中断 | 仍在运行时重订当前会话查看覆盖范围。结束或重启后查本组已入箱草稿，用户重新选择范围。无独立进度清单，不从 NDJSON 重放 |
 | 管理员对话已结束 | 按[会话类别](../architecture/workspace-and-records.md#conversation-archives)定位脱敏档案，核对末行完整性和序号。原生诊断流的保留期与任务的 `check-archive` 不适用于无任务档案。管理员关闭后不恢复、不重放，检查已保存的本组草稿和回执 |

@@ -27,17 +27,18 @@ export function DraftEditor({ initial, cancel, save, hide }: {
   const [key, setKey] = useState(existing?.key ?? existing?.from_key ?? doc?.key ?? '')
   const [name, rename] = useState(existing?.to_key ?? '')
   const [text, change] = useState(existing?.content ?? doc?.content ?? '')
-  const [scope, setScope] = useState(existing?.scope ?? '')
+  const [scope, setScope] = useState(existing?.scope ?? undefined)
   const [tags, setTags] = useState(existing?.tags?.join('，') ?? '')
   const [tagChanged, touch] = useState(!!existing?.tags)
   const [evidence, record] = useState(existing?.evidence ?? '')
-  const [publicEvidence, publish] = useState(existing?.public_evidence ?? '')
+  const [publicEvidence, publish] = useState(existing?.public_evidence ?? undefined)
   const [questions, ask] = useState(existing?.uncertainties?.join('\n') ?? '')
   const [confirm, setConfirm] = useState(false)
   const [collision, review] = useState<Document>()
   const bound = catalog?.blocks.find(b => b.block === block)
   const baseline = collision || doc
   const source = original?.entry_version ?? baseline?.entry_version
+  const entryKey = original || doc ? key : key.trim()
   const options: Operation[] = original || collision || !doc || doc.banzi_archived ? [operation] : ['revise', 'rename', 'deprecate']
   const bodySize = new TextEncoder().encode(text).length
   const valid = !!block && !!key.trim() && (operation !== 'rename' || !!name.trim()) && !!text.trim() && !!evidence.trim()
@@ -47,8 +48,8 @@ export function DraftEditor({ initial, cancel, save, hide }: {
     void action.run(async () => {
       const candidate: Candidate = {
         operation, block, entry_version: source,
-        ...(operation === 'rename' ? { from_key: key.trim(), to_key: name.trim() } : { key: key.trim() }),
-        content: text, scope: scope.trim() || undefined, evidence, public_evidence: publicEvidence.trim() || undefined,
+        ...(operation === 'rename' ? { from_key: entryKey, to_key: original ? name : name.trim() } : { key: entryKey }),
+        content: text, scope: scope?.trim(), evidence, public_evidence: publicEvidence?.trim(),
         tags: tagChanged ? [...new Set(tags.split(/[,，]/).map(t => t.trim()).filter(Boolean))] : undefined,
         uncertainties: questions.split('\n').map(t => t.trim()).filter(Boolean),
         ...(messages && { session: messages.session, messages: messages.messages }),
@@ -77,20 +78,20 @@ export function DraftEditor({ initial, cancel, save, hide }: {
       <label>完整候选正文 · Markdown<textarea rows={12} required value={text} onChange={e => change(e.target.value)} placeholder="# 标题&#10;&#10;写下完整内容…" /></label>
       <small className={bodySize > 65536 ? 'warning' : 'muted'}>{bodySize.toLocaleString()} / 65,536 字节</small>
       <details className="mem-details"><summary>与基线比较</summary><Patch before={original?.previous ?? baseline?.content} after={text} /></details>
-      <label>适用范围<input value={scope} onChange={e => setScope(e.target.value)} placeholder="可选，未填写时沿用正文" /></label>
+      <label>适用范围<input value={scope ?? ''} onChange={e => setScope(e.target.value)} placeholder="可选，未填写时沿用正文" /></label>
       <label>标签<input value={tags} onChange={e => { setTags(e.target.value); touch(true) }} placeholder="用逗号分隔，未修改时保留原标签" /></label>
-      <label>可公开依据<textarea rows={2} value={publicEvidence} onChange={e => publish(e.target.value)} placeholder="仅填写可以随正式条目公开的摘要" /></label>
-      <SensitiveNote text={text + '\n' + publicEvidence} />
+      <label>可公开依据<textarea rows={2} value={publicEvidence ?? ''} onChange={e => publish(e.target.value)} placeholder="仅填写可以随正式条目公开的摘要" /></label>
+      <SensitiveNote text={[entryKey, name, text, scope, tags, publicEvidence].join('\n')} />
       <section className="mem-box stack"><strong className="row"><LockKeyhole size={14} />仅本组可见</strong>
         {messages && <small>来自 {messages.session} · {messages.messages.length} 条消息{messages.cycle && ` · 第 ${messages.cycle} 轮`}</small>}
         {!!sources?.length && <small>来源草稿　{sources.map(s => s.proposal_id).join('、')}</small>}
         <label>私有依据<textarea required rows={3} value={evidence} onChange={e => record(e.target.value)} placeholder="记录结论来自哪里、为何这样修改" /></label>
         <label>待核实事项<textarea rows={2} value={questions} onChange={e => ask(e.target.value)} placeholder="每行一项" /></label>
-        <SensitiveNote text={evidence} />
+        <SensitiveNote text={evidence + '\n' + questions} />
       </section>
       <Problem message={action.error} />
       {action.error && operation === 'create' && !original && <Button disabled={action.busy} onClick={() => void action.run(async () => {
-        const doc = await rpc<Document>('memory/read', { team: team.name, block, key })
+        const doc = await rpc<Document>('memory/read', { team: team.name, block, key: entryKey })
         review(doc)
         setOperation(doc.banzi_archived ? 'restore' : 'revise')
       })}>读回同键条目，转为修订或恢复</Button>}

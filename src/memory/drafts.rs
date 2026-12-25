@@ -72,6 +72,7 @@ pub struct Draft {
     pub binding: Option<Binding>,
     pub commit: Option<String>,
     pub title: String,
+    pub sensitive: bool,
     pub created_at: String,
     pub updated_at: String,
     pub fingerprint: String,
@@ -151,6 +152,28 @@ fn id_ok(id: &str) -> Result<()> {
 }
 
 impl Candidate {
+    /// 只保留提示位。候选和本组私有依据逐字段检查，不把命中值放进回执。
+    fn sensitive(&self) -> bool {
+        [
+            self.key.as_deref(),
+            self.from_key.as_deref(),
+            self.to_key.as_deref(),
+            self.content.as_deref(),
+            self.scope.as_deref(),
+            self.public_evidence.as_deref(),
+            Some(self.evidence.as_str()),
+        ]
+        .into_iter()
+        .flatten()
+        .chain(
+            self.tags
+                .iter()
+                .flatten()
+                .chain(&self.uncertainties)
+                .map(String::as_str),
+        )
+        .any(crate::records::redact::sensitive)
+    }
     pub fn source_key(&self) -> Result<String> {
         let s = if self.operation == Operation::Rename {
             &self.from_key
@@ -220,11 +243,18 @@ impl Candidate {
         } else if let Some(tags) = existing.as_ref().and_then(|v| v.get("tags")) {
             meta["tags"] = tags.clone()
         }
-        if let Some(scope) = &self.scope {
-            meta["scope"] = json!(scope)
-        }
-        if let Some(evidence) = &self.public_evidence {
-            meta["public_evidence"] = json!(evidence)
+        // 省略沿用正文或原稿。空串是显式删除，不能在重算基线时重新带回旧值。
+        for (name, value) in [
+            ("scope", &self.scope),
+            ("public_evidence", &self.public_evidence),
+        ] {
+            if let Some(value) = value {
+                if value.trim().is_empty() {
+                    meta.as_object_mut().ok_or_else(invalid)?.remove(name);
+                } else {
+                    meta[name] = json!(value);
+                }
+            }
         }
         if self.operation == Operation::Deprecate {
             meta["banzi_archived"] = json!(true)
@@ -253,7 +283,7 @@ impl Draft {
         }
     }
     pub fn receipt(&self) -> Value {
-        json!({"proposal_id":self.proposal_id,"revision":self.revision,"status":self.status,"entry_version":self.candidate.entry_version})
+        json!({"proposal_id":self.proposal_id,"revision":self.revision,"status":self.status,"entry_version":self.candidate.entry_version,"sensitive":self.sensitive})
     }
     fn fingerprint(&self) -> Result<String> {
         let mut draft = self.clone();
@@ -268,19 +298,78 @@ impl Draft {
             "block":self.candidate.block,"key":self.candidate.destination()?,"from_key":self.candidate.from_key,"operation":self.candidate.operation,
             "entry_version":self.candidate.entry_version,"title":self.title,"tags":self.candidate.tags,"scope":self.candidate.scope,
             "uncertainties":self.candidate.uncertainties.len(),"evidence_chars":self.candidate.evidence.chars().count(),
-            "updated_at":self.updated_at,"created_at":self.created_at}),
+            "updated_at":self.updated_at,"created_at":self.created_at,"sensitive":self.sensitive}),
         )
     }
     fn advance(&mut self) -> Result<()> {
         self.revision += 1;
         self.updated_at = now();
         self.title = memory_title(self.candidate.content.as_deref().unwrap_or_default());
+        self.sensitive = self.candidate.sensitive();
         self.fingerprint = self.fingerprint()?;
         Ok(())
     }
 }
+struct TimeRange {
+    after: Option<chrono::DateTime<chrono::FixedOffset>>,
+    before: Option<chrono::DateTime<chrono::FixedOffset>>,
+}
+
+impl TimeRange {
+    fn new(p: &InboxFilter) -> Result<Self> {
+        let parse = |s: &str| {
+            chrono::DateTime::parse_from_rfc3339(s)
+                .map_err(|_| Error::InvalidParams("筛选时间须包含日期、时间与时区".into()))
+        };
+        Ok(Self {
+            after: p.after.as_deref().map(parse).transpose()?,
+            before: p.before.as_deref().map(parse).transpose()?,
+        })
+    }
+    fn contains(&self, value: &str) -> bool {
+        self.after.is_none() && self.before.is_none()
+            || chrono::DateTime::parse_from_rfc3339(value).is_ok_and(|v| {
+                self.after.is_none_or(|s| v >= s) && self.before.is_none_or(|s| v <= s)
+            })
+    }
+}
+
 impl InboxFilter {
-    fn matches(&self, d: &Draft) -> bool {
+    fn matches_source(&self, source: &Provenance) -> bool {
+        self.task
+            .as_ref()
+            .is_none_or(|v| Some(v) == source.task.as_ref())
+            && self.cycle.is_none_or(|n| Some(n) == source.cycle)
+            && self
+                .member
+                .as_ref()
+                .is_none_or(|v| Some(v) == source.member.as_ref())
+    }
+    fn matches_discarded(&self, record: &Decision, range: &TimeRange) -> bool {
+        if !self.matches_source(&record.source) || !range.contains(&record.at) {
+            return false;
+        }
+        let Some(query) = self.query.as_deref() else {
+            return true;
+        };
+        let (terms, tags) = search_filters(query, &[]);
+        let s = &record.source;
+        let fields = [
+            Some(record.proposal_id.as_str()),
+            s.member.as_ref().map(MemberId::as_str),
+            s.task.as_ref().map(TaskId::as_str),
+            s.session.as_ref().map(SessionId::as_str),
+            s.assignment.as_ref().map(AssignmentId::as_str),
+        ];
+        let text = fields
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase();
+        tags.is_empty() && terms.iter().all(|term| text.contains(term))
+    }
+    fn matches(&self, d: &Draft, range: &TimeRange) -> bool {
         if let Some(query) = self.query.as_deref().filter(|s| !s.trim().is_empty()) {
             let (terms, tags) = search_filters(query, &[]);
             let text = format!(
@@ -300,21 +389,13 @@ impl InboxFilter {
                 return false;
             }
         }
-        self.task
-            .as_ref()
-            .is_none_or(|v| Some(v) == d.source.task.as_ref())
-            && self.cycle.is_none_or(|n| Some(n) == d.source.cycle)
-            && self
-                .member
-                .as_ref()
-                .is_none_or(|v| Some(v) == d.source.member.as_ref())
+        self.matches_source(&d.source)
+            && range.contains(&d.updated_at)
             && self.block.as_ref().is_none_or(|v| v == &d.candidate.block)
             && self
                 .key
                 .as_deref()
                 .is_none_or(|k| canonical_key(k).ok() == d.candidate.destination().ok())
-            && self.after.as_ref().is_none_or(|s| &d.updated_at >= s)
-            && self.before.as_ref().is_none_or(|s| &d.updated_at <= s)
     }
 }
 
@@ -531,9 +612,12 @@ impl Memory {
         team: &TeamId,
         mut candidate: Candidate,
         source: Provenance,
-        sources: Vec<DraftRef>,
+        mut sources: Vec<DraftRef>,
     ) -> Result<Draft> {
         candidate.normalize()?;
+        // 只合并完全相同的引用，不能隐藏同一稿的修订冲突。
+        let mut seen = BTreeSet::new();
+        sources.retain(|r| seen.insert((r.proposal_id.clone(), r.expected_revision)));
         let m = self.mount(team, &candidate.block)?;
         if !m.writable() {
             return Err(Error::Denied("只能向可写块提议".into()));
@@ -562,6 +646,7 @@ impl Memory {
             binding: m.binding,
             commit,
             title: String::new(),
+            sensitive: false,
             created_at: date.clone(),
             updated_at: date,
             fingerprint: String::new(),
@@ -622,6 +707,12 @@ impl Memory {
         let d = if let Some(r) = edit {
             self.ensure_not_publishing(team, &r.proposal_id)?;
             let mut d = self.pending(team, &r)?;
+            candidate.content = candidate.content.or(d.candidate.content.take());
+            candidate.tags = candidate.tags.or(d.candidate.tags.take());
+            candidate.scope = candidate.scope.or(d.candidate.scope.take());
+            candidate.public_evidence = candidate
+                .public_evidence
+                .or(d.candidate.public_evidence.take());
             candidate.normalize()?;
             if !sources.is_empty()
                 || candidate.block != d.candidate.block
@@ -631,12 +722,6 @@ impl Memory {
                 || candidate.entry_version != d.candidate.entry_version
             {
                 return Err(invalid());
-            }
-            if candidate.content.is_none() {
-                candidate.content = d.previous.clone()
-            }
-            if candidate.tags.is_none() {
-                candidate.tags = d.candidate.tags
             }
             d.candidate = candidate;
             d.advance()?;
@@ -806,6 +891,14 @@ impl Memory {
         if !matches!(status, "pending" | "closed" | "discarded") {
             return Err(invalid());
         }
+        if status == "discarded"
+            && (p.block.is_some() || p.key.is_some() || p.entry_version.is_some())
+        {
+            return Err(Error::InvalidParams(
+                "已丢弃记录不保留记忆块、条目键或版本，请移除这些筛选条件".into(),
+            ));
+        }
+        let range = TimeRange::new(p)?;
         if p.entry_version.is_some() || status != "pending" {
             for entry in fs::read_dir(self.dirs.memory_decisions(team))? {
                 let entry = entry?;
@@ -842,23 +935,13 @@ impl Memory {
                     if status == "closed" {
                         if let Some(last) = record.accepted.last() {
                             let d = self.snapshot(team, id, last.revision, true)?;
-                            if p.matches(&d) {
+                            if p.matches(&d, &range) {
                                 let mut row = d.summary()?;
                                 row["status"] = json!("closed");
                                 items.push(row);
                             }
                         }
-                    } else if p
-                        .task
-                        .as_ref()
-                        .is_none_or(|t| Some(t) == record.source.task.as_ref())
-                        && p.cycle.is_none_or(|c| Some(c) == record.source.cycle)
-                        && p.member
-                            .as_ref()
-                            .is_none_or(|m| Some(m) == record.source.member.as_ref())
-                        && p.block.is_none()
-                        && p.key.is_none()
-                    {
+                    } else if p.matches_discarded(&record, &range) {
                         items.push(json!(record));
                     }
                 }
@@ -880,7 +963,7 @@ impl Memory {
                 let Ok(d) = self.manifest(team, &id) else {
                     continue;
                 };
-                if !p.matches(&d)
+                if !p.matches(&d, &range)
                     || self
                         .scope
                         .as_ref()
@@ -906,11 +989,19 @@ impl Memory {
                 items.push(value);
             }
         }
-        items.sort_by(|a, b| {
-            b["updated_at"]
+        let time = if status == "discarded" {
+            "at"
+        } else {
+            "updated_at"
+        };
+        items.sort_by_cached_key(|item| {
+            let at = item[time]
                 .as_str()
-                .cmp(&a["updated_at"].as_str())
-                .then(a["proposal_id"].as_str().cmp(&b["proposal_id"].as_str()))
+                .and_then(|v| chrono::DateTime::parse_from_rfc3339(v).ok());
+            (
+                std::cmp::Reverse(at),
+                item["proposal_id"].as_str().unwrap_or_default().to_owned(),
+            )
         });
         let total = items.len();
         let start = p.cursor.unwrap_or_default().min(total);

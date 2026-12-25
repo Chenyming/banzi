@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { ArrowDownToLine, ArrowUpFromLine, GitMerge, Sparkles } from 'lucide-react'
 import { Button, Problem } from '../components/ui'
 import { rpc } from '../store'
-import { MergeEditor, Patch, PublishFiles } from './compare'
+import { MergeEditor, Patch, PublishFiles, SensitiveNote } from './compare'
 import { useAction, useDesk } from './hooks'
 import { version, type Binding, type Block, type Publication, type Sync } from './model'
 
@@ -12,6 +12,7 @@ interface GitPreview {
   shared?: string[]; content?: string; message?: string; author?: string; committer?: string
   conflicts?: { path: string; base: string; local: string; remote: string; merged: string; ranges: { start: number; end: number }[] }[]
   diff?: string; publication?: Publication; preview_token?: string
+  sensitive?: boolean | null
 }
 const status: Record<string, string> = {
   up_to_date: '与远端一致', ahead: '本地领先', behind: '本地落后', unavailable: '远端不可用', diverged: '分支已分叉',
@@ -92,11 +93,14 @@ export function GitSource({ block, close }: { block: Block; close: () => void })
       {data.shared && <small>挂载组　{data.shared.join('、')}</small>}
       {preview.kind === 'initialize' && <>
         <div className="mem-note">将在本机新建独立分支和 MEMORY.md，推送需要另外确认。</div>
+        <SensitiveNote detected={data.sensitive === true} />
         <pre className="mem-text">{data.content}</pre>
         <p>{data.message} · 作者 {data.author} · 提交者 {data.committer}</p>
       </>}
       {preview.kind === 'push' && <>
         <div className="mem-note warning">推送后远端读者将能查看以下提交和文件变更。</div>
+        {data.sensitive === true && <div className="mem-note warning">待推送的提交可能包含敏感内容。请逐笔核对，后续删除的内容也会保留在 Git 历史中。</div>}
+        {data.sensitive === null && <div className="mem-note warning">未能完成敏感内容检查，请自行核对各笔提交。</div>}
         <span>远端 {version(data.remote)} → 本地 {version(data.commit)}</span>
         {data.commits?.map(c => <code key={c}>{c}</code>)}
         <Patch diff={data.diff} />

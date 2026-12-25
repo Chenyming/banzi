@@ -1,6 +1,6 @@
 # banzi 源码说明
 
-本文对应客户端协议 v38 与 SQLite v25。运行数据目录见[工作区与任务档案](../architecture/workspace-and-records.md)，系统总览见[设计总览](../README.md)。
+本文对应客户端协议 v39 与 SQLite v25。运行数据目录见[工作区与任务档案](../architecture/workspace-and-records.md)，系统总览见[设计总览](../README.md)。
 
 ## 仓库入口
 

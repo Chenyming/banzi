@@ -399,17 +399,20 @@ function queueSession(id: string, sub: Subscription) {
 // 管理员没有通用会话页和历史接口。只在工作台可见时按本组的当前会话续订。
 const curatorListeners = new Map<string, (event: SessionEvent | TurnNotice) => void>()
 export function watchCurator(team: string, session: string, cursor: number,
-  receive: (event: SessionEvent | TurnNotice) => void, failed: (error: unknown) => void) {
+  receive: (event: SessionEvent | TurnNotice) => void, failed: (error: unknown, resetCursor: boolean) => void) {
   const resource = `memory_curator:${team}:${session}`
   curatorListeners.set(session, receive)
-  void rpc('subscribe', { resource, cursor }).catch(error => {
-    if (curatorListeners.get(session) === receive) failed(error)
-  })
-  return () => {
+  const release = () => {
     if (curatorListeners.get(session) !== receive) return
     curatorListeners.delete(session)
     if (get().connection.phase === 'ready') void rpc('unsubscribe', { resource }).catch(() => {})
   }
+  void rpc('subscribe', { resource, cursor }).catch(error => {
+    if (curatorListeners.get(session) !== receive) return
+    release()
+    failed(error, cursor > 0 && error instanceof RpcError && error.code === -32602)
+  })
+  return release
 }
 
 function notice(method: string, params: unknown) {

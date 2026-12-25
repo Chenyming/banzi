@@ -123,8 +123,8 @@ export function MergeEditor({ text, change, left = '最新正式正文', right =
   </div>
 }
 
-export function SensitiveNote({ text }: { text: string }) {
-  if (!/(?:password|secret|token|密钥|密码|api[_-]?key)\s*[:=：]|-----BEGIN [A-Z ]*PRIVATE KEY|Bearer\s+\S{12}/i.test(text)) return null
+export function SensitiveNote({ text = '', detected }: { text?: string; detected?: boolean }) {
+  if (!detected && !/(?:password|passwd|secret(?:[_-]?(?:access[_-]?)?key)?|authorization|token|密钥|密码|(?:api|private)[_-]?key)["']?\s*[:=：]|-----BEGIN [A-Z0-9 -]*PRIVATE KEY|\b(?:Bearer|Basic)\s+\S+|xox[bpas]-|sk-(?:proj|ant)-|ghp_|github_pat_|AKIA/i.test(text)) return null
   return <div className="mem-note warning row"><AlertTriangle size={16} />可能包含敏感内容，请核对要保存或公开的文字。</div>
 }
 
@@ -139,8 +139,8 @@ export function PublishFiles({ plan, diff }: { plan: Publication; diff?: string 
     {diff && <details open className="mem-details"><summary>正式版本差异</summary><Patch diff={diff} /></details>}
     {plan.files.map(file => <details key={file.path} open className="mem-details">
       <summary>{file.after == null ? '删除' : file.before == null ? '新增' : '更新'} · {file.path}</summary>
+      <SensitiveNote detected={file.sensitive} />
       {file.after == null ? <span>归档后移除此路径。</span> : <>
-        <SensitiveNote text={file.after} />
         <pre className="mem-text">{file.after}</pre>
       </>}
     </details>)}

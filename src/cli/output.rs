@@ -243,6 +243,31 @@ fn task_tree(tree: &Value) -> String {
     lines.join("\n")
 }
 
+fn memory_warning(method: &str, value: &Value) -> Option<&'static str> {
+    let marked = |v: &Value| v["sensitive"] == true;
+    let publication = |v: &Value| rows(&v["publication"]["files"]).any(marked);
+    let detected = match method {
+        m::MEMORY_PUSH_PREVIEW => {
+            return match value["sensitive"].as_bool() {
+                Some(true) => {
+                    Some("待推送的提交可能包含敏感内容，请逐笔核对，包括后来删除的内容。")
+                }
+                None => Some("未能完成敏感内容检查，请自行核对各笔提交。"),
+                Some(false) => None,
+            };
+        }
+        m::INBOX_READ => marked(value) || marked(&value["original"]),
+        m::INBOX_LIST => rows(&value["items"]).any(marked),
+        m::MEMORY_INBOX_SAVE | m::MEMORY_REFRESH_BASELINE | m::MEMORY_INITIALIZE_PREVIEW => {
+            marked(value)
+        }
+        m::MEMORY_INBOX_PREVIEW => rows(&value["items"]).any(publication),
+        m::MEMORY_MERGE_PREVIEW => publication(value),
+        _ => false,
+    };
+    detected.then_some("可能包含敏感内容，请核对要保存或公开的文字。")
+}
+
 pub(super) fn render(method: &str, value: &Value, json: bool) -> Result<String> {
     if json {
         return Ok(serde_json::to_string_pretty(value)?);
@@ -339,7 +364,13 @@ pub(super) fn render(method: &str, value: &Value, json: bool) -> Result<String> 
                 )
             })
             .collect(),
-        _ => return Ok(serde_json::to_string_pretty(value)?),
+        _ => {
+            let body = serde_json::to_string_pretty(value)?;
+            return Ok(match memory_warning(method, value) {
+                Some(note) => format!("{note}\n{body}"),
+                None => body,
+            });
+        }
     };
     Ok(if lines.is_empty() {
         "暂无记录".into()
@@ -352,6 +383,42 @@ pub(super) fn render(method: &str, value: &Value, json: bool) -> Result<String> 
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn memory_warnings_leave_machine_output_intact() {
+        for (method, value, expected) in [
+            (
+                m::MEMORY_INBOX_SAVE,
+                json!({"sensitive":true}),
+                "可能包含敏感内容",
+            ),
+            (
+                m::MEMORY_INBOX_PREVIEW,
+                json!({"items":[{},{"publication":{"files":[{"sensitive":true}]}}]}),
+                "可能包含敏感内容",
+            ),
+            (
+                m::MEMORY_PUSH_PREVIEW,
+                json!({"sensitive":true}),
+                "待推送的提交",
+            ),
+            (
+                m::MEMORY_PUSH_PREVIEW,
+                json!({"sensitive":null}),
+                "未能完成",
+            ),
+        ] {
+            assert!(render(method, &value, false).unwrap().starts_with(expected));
+            assert_eq!(
+                render(method, &value, true).unwrap(),
+                serde_json::to_string_pretty(&value).unwrap()
+            );
+        }
+        let safe = json!({"sensitive":false});
+        assert_eq!(
+            render(m::MEMORY_PUSH_PREVIEW, &safe, false).unwrap(),
+            serde_json::to_string_pretty(&safe).unwrap()
+        );
+    }
     #[test]
     fn task_status_distinguishes_history_and_cumulative_limits() {
         let status = json!({

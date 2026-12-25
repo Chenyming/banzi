@@ -17,6 +17,7 @@ import {
   asRecord,
   asString,
   asStringArray,
+  defaultMemoryBlocks,
   hasOwnPath,
   isRecord,
   POLICY_CATEGORIES,
@@ -114,10 +115,7 @@ export function TeamForm({
 
   if (tab === 'basic') {
     const customMemoryBlocks = hasOwnPath(data, ['memory', 'blocks'])
-    const defaults = [
-      ...(teamName ? [`team:${teamName}`, `tasks:${teamName}`] : []),
-      'global',
-    ]
+    const defaults = defaultMemoryBlocks(teamName)
     const memoryBlockSuggestions = [...defaults, ...globalMemoryBlocks]
     const blocks = customMemoryBlocks ? asStringArray(memory.blocks) : defaults
     const branch = asString(repo.branch) || 'main'
@@ -514,7 +512,7 @@ export function TeamForm({
                       )}
                     </div>
                     <StringListField label="成员记忆范围" values={asStringArray(member.memory_blocks)}
-                      suggestions={asStringArray(memory.blocks).concat(globalMemoryBlocks)} help="未设置时沿用项目组挂载"
+                      suggestions={(memory.blocks == null ? defaultMemoryBlocks(teamName) : asStringArray(memory.blocks)).concat(globalMemoryBlocks)} help="未设置时沿用项目组挂载"
                       onChange={(next, remove) => onChange(['members', idx, 'memory_blocks'], remove ? undefined : next, remove ? null : tomlLiteral(next))} />
                     <TextareaField
                       label="职责说明"

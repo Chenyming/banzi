@@ -430,12 +430,10 @@ impl Orchestrator {
         let config = self.config.current();
         let team = config.team(&info.team)?;
         let member = team.member(info.member.as_str());
-        let curator = info.role == SessionRole::MemoryCurator;
         let mut writable_dirs = vec![];
-        if !curator
-            && info.role != SessionRole::Superagent
-            && let ToolAction::Read { paths } | ToolAction::Edit { paths } = &request.action
-        {
+        // 只有成员和直接会话可以按授权访问原生工具。
+        let native = matches!(info.role, SessionRole::Member | SessionRole::Direct);
+        if native && let ToolAction::Read { paths } | ToolAction::Edit { paths } = &request.action {
             let write = matches!(request.action, ToolAction::Edit { .. });
             let allowed = (|| -> Result<bool> {
                 use crate::workspace::access;
@@ -484,16 +482,16 @@ impl Orchestrator {
                 return Ok(());
             }
         }
-        let native_action_forbidden = match &request.action {
-            ToolAction::Edit { .. } | ToolAction::Execute { .. } => {
-                info.role == SessionRole::Superagent || curator
-            }
-            ToolAction::Read { .. } | ToolAction::Search | ToolAction::Fetch => {
-                info.role == SessionRole::Superagent
-            }
-            _ => false,
-        };
-        if native_action_forbidden {
+        if !native
+            && matches!(
+                &request.action,
+                ToolAction::Edit { .. }
+                    | ToolAction::Execute { .. }
+                    | ToolAction::Read { .. }
+                    | ToolAction::Search
+                    | ToolAction::Fetch
+            )
+        {
             let _ = request.responder.send(PermissionDecision::Deny {
                 message: "此工具不属于当前角色允许的操作".into(),
             });

@@ -22,16 +22,19 @@ function FilterForm({ inbox, filters, change, close }: {
   const tasks = useQuery<{ id: string; title: string }[]>('tasks/list', { team: team.name, all: true, limit: 100 })
   const members = [...(team.superagent ? ['superagent'] : []), ...team.members.map(m => m.id)]
   const blocks = inbox ? catalog?.available : catalog?.mounted
+  const discarded = inbox && next.status === 'discarded'
   return <Modal title={inbox ? '筛选本组草稿' : '筛选记忆'} close={close}>
     <form className="mem-form stack" onSubmit={event => { event.preventDefault(); change(next); close() }}>
-      <label>记忆块<Picker label="按记忆块筛选" value={next.block ?? ''} change={block => set({ ...next, block: block || undefined })}
-        options={[{ value: '', label: '全部' }, ...(blocks ?? []).map(value => ({ value, label: blockName(value) }))]} /></label>
+      {!discarded && <label>记忆块<Picker label="按记忆块筛选" value={next.block ?? ''} change={block => set({ ...next, block: block || undefined })}
+        options={[{ value: '', label: '全部' }, ...(blocks ?? []).map(value => ({ value, label: blockName(value) }))]} /></label>}
       {inbox ? <>
-        <label>状态<Picker label="草稿状态" value={next.status ?? ''} change={value => set({ ...next, status: value as Filters['status'] || undefined })}
+        <label>状态<Picker label="草稿状态" value={next.status ?? ''} change={value => set({ ...next, status: value as Filters['status'] || undefined,
+          ...(value === 'discarded' && { block: undefined, key: undefined }) })}
           options={[{ value: '', label: '待审' }, { value: 'closed', label: '已归档' }, { value: 'discarded', label: '已丢弃的操作记录' }]} /></label>
-        <label>条目键<input value={next.key ?? ''} onChange={e => set({ ...next, key: e.target.value })} placeholder="例如 bluetooth/reconnect.md" /></label>
+        {discarded ? <small>丢弃时已清除正文和目标。可按草稿编号、来源或丢弃时间筛选。</small>
+          : <label>条目键<input value={next.key ?? ''} onChange={e => set({ ...next, key: e.target.value })} placeholder="例如 bluetooth/reconnect.md" /></label>}
         <label>工作轮次<input type="number" min={1} value={next.cycle ?? ''} onChange={e => set({ ...next, cycle: Number(e.target.value) || undefined })} /></label>
-        <label>更新时间从<input type="datetime-local" value={next.after ?? ''} onChange={e => set({ ...next, after: e.target.value })} /></label>
+        <label>{discarded ? '丢弃时间从' : '更新时间从'}<input type="datetime-local" value={next.after ?? ''} onChange={e => set({ ...next, after: e.target.value })} /></label>
         <label>至<input type="datetime-local" value={next.before ?? ''} onChange={e => set({ ...next, before: e.target.value })} /></label>
       </> : <>
         <label>目录或路径前缀<input value={next.prefix ?? ''} onChange={e => set({ ...next, prefix: e.target.value })} placeholder="例如 bluetooth/" /></label>
@@ -65,6 +68,7 @@ function Heading({ item }: { item: Item }) {
     return <>
       <strong><span className="mem-pill amber">{operations[item.operation]}</span> {item.title || item.key}</strong>
       <span className="mem-snippet">{blockName(item.block)} / {item.key}</span>
+      {item.sensitive && <small className="warning">可能包含敏感内容</small>}
       <small>{item.source.member || '手写'}{item.source.task ? ` · ${item.source.task} 第 ${item.source.cycle} 轮` : ''}
         {item.accepted_count ? ' · 部分采纳' : ''}{item.sources?.length ? ` · 来源 ${item.sources.length} 稿` : ''}</small>
       <small className="row spread">{item.status === 'closed' ? '已归档' : !item.writable || item.conflict
@@ -138,7 +142,7 @@ export function Listing({ viewKey, inbox, page, error, loading, filters, change,
       </div>
       <div className="mem-search row">
         <Search size={15} />
-        <input type="search" aria-label={inbox ? '搜索草稿' : '检索记忆'} placeholder={inbox ? '搜索草稿或 #标签' : '搜索条目或 #标签'}
+        <input type="search" aria-label={inbox ? '搜索草稿' : '检索记忆'} placeholder={inbox ? filters.status === 'discarded' ? '搜索草稿编号或来源' : '搜索草稿或 #标签' : '搜索条目或 #标签'}
           value={filters.query ?? ''} onChange={e => change({ ...filters, query: e.target.value })} />
         <IconButton label="筛选" aria-pressed={refined} onClick={() => showFilter(true)}><ListFilter size={16} /></IconButton>
       </div>

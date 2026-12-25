@@ -114,9 +114,7 @@ impl Config {
         }
         global.validate()?;
         if check_fs {
-            global.memory.resolve_sources(dirs)?;
-        }
-        if check_fs {
+            global.resolve_memory_sources(dirs)?;
             for (name, agent) in &mut global.agents {
                 if let Some(file) = &agent.prompt_file {
                     let path = dirs.config.join(crate::paths::expand_tilde(file));

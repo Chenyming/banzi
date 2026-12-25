@@ -1,4 +1,4 @@
-//! v38 工作台、会话与工具的真实接线。只运行脚本引擎，不调用模型。
+//! v39 工作台、会话与工具的真实接线。只运行脚本引擎，不调用模型。
 use super::*;
 use banzi::api::{
     dispatch::{Conn, Identity, Origin, dispatch},
@@ -118,13 +118,12 @@ async fn curator_is_one_live_instance_with_dedicated_subscription_and_no_history
         m::SESSIONS_REOPEN,
         m::SESSIONS_MODELS,
     ] {
-        assert_eq!(
-            rpc(&h, method, json!({"session":s}))
-                .await
-                .unwrap_err()
-                .code(),
-            -32003
-        );
+        let params = if method == m::SESSIONS_PROMPT {
+            json!({"session":s, "content":text("通用入口")})
+        } else {
+            json!({"session":s})
+        };
+        assert_eq!(rpc(&h, method, params).await.unwrap_err().code(), -32003);
     }
     let tools = h.s.tools.tools(&s).unwrap();
     assert!(tools.iter().all(|t| t.name.starts_with("memory_")));
@@ -442,6 +441,71 @@ async fn dreaming_is_idempotent_paged_and_preserves_only_submitted_drafts_on_sto
 }
 
 #[tokio::test]
+async fn early_tool_waits_for_the_injected_version_of_the_observed_turn() {
+    use banzi::router::{Push, TurnState};
+    let h = setup(json!([{"steps":[{"type":"wait"}]}]), "read").await;
+    let row = publish(&h, create_item("global", "rule", "旧规则")).await;
+    let info = call(
+        &h,
+        m::SESSIONS_CREATE,
+        json!({"team":"demo","member":"dev"}),
+    )
+    .await;
+    let s: SessionId = serde_json::from_value(info["id"].clone()).unwrap();
+    let mut pushes = h.s.router.subscribe();
+    let prompt = rpc(
+        &h,
+        m::SESSIONS_PROMPT,
+        json!({"session":s,"content":text("请修订 @memory:global/rule")}),
+    );
+    tokio::pin!(prompt);
+    loop {
+        tokio::select! {
+            biased;
+            event = pushes.recv() => if matches!(event.unwrap(), Push::TurnState {state: TurnState::Running, ..}) { break },
+            result = &mut prompt => panic!("应先观察到轮次开始 {result:?}"),
+        }
+    }
+    let tool = h.s.tools.call(
+        &s,
+        "memory_propose",
+        json!({
+            "block":"global","operation":"revise","key":"rule","entry_version":row["entry_version"],
+            "content":"新规则","evidence":"用户要求修订"
+        }),
+    );
+    tokio::pin!(tool);
+    // 此刻投递还没有完成。不得提前判定用户缺少完整读取凭据。
+    assert!(futures_util::poll!(&mut tool).is_pending());
+    prompt.await.unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(3), tool)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(result["status"], "pending");
+    call(&h, m::SESSIONS_CANCEL, json!({"session":s})).await;
+}
+
+#[tokio::test]
+async fn session_methods_parse_their_own_parameters_before_looking_up_a_session() {
+    let h = setup(json!([]), "read").await;
+    let missing = json!({"session":"s_999999"});
+    assert!(matches!(
+        rpc(&h, m::SESSIONS_SET_MODEL, missing.clone()).await,
+        Err(banzi::Error::InvalidParams(_))
+    ));
+    assert!(matches!(
+        rpc(&h, m::SESSIONS_GET, missing.clone()).await,
+        Err(banzi::Error::NotFound(_))
+    ));
+    assert!(matches!(
+        rpc(&h, "sessions/unknown", missing.clone()).await,
+        Err(banzi::Error::MethodNotFound(_))
+    ));
+    assert!(rpc(&h, m::SESSIONS_LIST, missing).await.is_ok());
+}
+
+#[tokio::test]
 async fn ordinary_direct_turn_requires_full_current_read_and_archives_reference_events() {
     let h = setup(
         json!([{"contains":"摘录","steps":[{"type":"wait"}]}]),
@@ -639,8 +703,81 @@ async fn interrupted_archive_quarantines_only_its_files_and_never_replays_a_comm
         .is_err()
     );
     fs::remove_file(blocked).unwrap();
+    // 分支已推进，模拟进程在写工作树、刷新暂存区两个位置退出。
+    git::run_ok(
+        &root,
+        &[
+            "restore",
+            "--source=HEAD^",
+            "--staged",
+            "--worktree",
+            "--",
+            "恢复.md",
+            "_index.md",
+        ],
+    )
+    .await
+    .unwrap();
+    let reason =
+        h.s.orchestrator
+            .reconcile_memory(&team)
+            .await
+            .unwrap_err()
+            .to_string();
+    assert!(
+        reason.contains(head.trim())
+            && reason.contains("工作树 恢复.md")
+            && reason.contains("暂存区 _index.md"),
+        "{reason}"
+    );
+    assert!(!root.join("恢复.md").exists());
+    git::run_ok(
+        &root,
+        &[
+            "restore",
+            "--source=HEAD",
+            "--worktree",
+            "--",
+            "恢复.md",
+            "_index.md",
+        ],
+    )
+    .await
+    .unwrap();
+    let reason =
+        h.s.orchestrator
+            .reconcile_memory(&team)
+            .await
+            .unwrap_err()
+            .to_string();
+    assert!(reason.contains("暂存区 恢复.md"), "{reason}");
+    assert!(
+        !git::run(&root, &["diff", "--cached", "--quiet"])
+            .await
+            .unwrap()
+            .success
+    );
+    git::run_ok(
+        &root,
+        &[
+            "restore",
+            "--source=HEAD",
+            "--staged",
+            "--",
+            "恢复.md",
+            "_index.md",
+        ],
+    )
+    .await
+    .unwrap();
     fs::write(root.join("恢复.md"), "未经核实").unwrap();
-    assert!(h.s.orchestrator.reconcile_memory(&team).await.is_err());
+    let reason =
+        h.s.orchestrator
+            .reconcile_memory(&team)
+            .await
+            .unwrap_err()
+            .to_string();
+    assert!(reason.contains("另有改动") && !reason.contains("未经核实"));
     assert_eq!(
         fs::read_to_string(root.join("恢复.md")).unwrap(),
         "未经核实"

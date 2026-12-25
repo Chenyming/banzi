@@ -32,7 +32,8 @@ export function useQuery<T>(method: string, params?: object, tick = 0) {
   const generation = useData(s => s.generation)
   const config = useData(s => s.configGeneration)
   const [attempt, retry] = useState(0)
-  const key = params && JSON.stringify([method, params, generation, config])
+  // 主动重查立即废弃旧响应，定时刷新仍沿用同一资源的已加载数据。
+  const key = params && JSON.stringify([method, params, generation, config, attempt])
   const [state, set] = useState<{ key: string; data?: T; error?: string; loading: boolean }>()
   useEffect(() => {
     if (!ready || !key) return
@@ -44,7 +45,7 @@ export function useQuery<T>(method: string, params?: object, tick = 0) {
       if (current) set({ key, error: explain(error), loading: false })
     })
     return () => { current = false }
-  }, [method, key, tick, ready, attempt])
+  }, [method, key, tick, ready])
   const current = state?.key === key ? state : undefined
   return {
     data: current?.data, error: current?.error, loading: !!key && (!current || current.loading),

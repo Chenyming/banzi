@@ -24,7 +24,15 @@ export function ChatStream({ session, update, retry }: { session: string; update
         set(prev => applyFrames(prev, [event]))
         if (event.event.type === 'turn_completed') update()
       } else update()
-    }, error => setError(explain(error)))
+    }, (error, resetCursor) => {
+      if (resetCursor) {
+        // 不能把回退前的内容与重新读取的事件拼接。重试只订阅仍活动的同一实例。
+        cursor.current = 0
+        set(emptyTranscript)
+        update()
+      }
+      setError(explain(error) + (resetCursor ? '，请重试以重新读取当前会话。' : ''))
+    })
   }, [ready, team.name, session, retry, update, attempt])
   const rows = useMemo(() => foldReferences(stream.rows, stream.deliveryStates), [stream.rows, stream.deliveryStates])
   return <>

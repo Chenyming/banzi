@@ -244,6 +244,13 @@ impl Router {
             .next()
             .ok_or_else(|| Error::NotFound(format!("会话 {id}")))
     }
+    /// 投递者持有会话操作锁直到注入凭据入库，或失败轮次结束。
+    /// 工具只在取快照时等候，后续读取、写稿和回传均不占用此锁。
+    pub(crate) async fn session_after_delivery(&self, id: &SessionId) -> Result<SessionInfo> {
+        let operation = self.operation(id);
+        let _guard = operation.lock().await;
+        self.get_session(id)
+    }
     fn query_sessions(
         &self,
         team: Option<&TeamId>,

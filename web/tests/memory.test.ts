@@ -3,7 +3,7 @@ import test from 'node:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { RichText } from '../src/components/content'
-import { conflicts, diffLines, Patch } from '../src/memory/compare'
+import { conflicts, diffLines, Patch, SensitiveNote } from '../src/memory/compare'
 import {
   browseParams, combine, identity, literal, parseRefs, parseTarget, referenceGroups, type Picked,
 } from '../src/memory/model'
@@ -87,6 +87,15 @@ test('草稿和条目的查询字段分开，保留任务轮次、归档筛选�
   const common = { team: 'demo', query: '连接', task: 't', cursor: 30, limit: 30 }
   assert.deepEqual(params(false), { ...common, prefix: 'usb/', banzi_archived: true })
   assert.deepEqual(params(true), { ...common, inspect: true, cycle: 3, key: 'a.md', before: '2026-06-01T12:00:00.000Z' })
+  const discarded = browseParams('demo', true, { ...filters, block: 'global', status: 'discarded' }, 30)
+  assert.deepEqual(JSON.parse(JSON.stringify(discarded)), { ...common, inspect: true, cycle: 3, status: 'discarded', before: '2026-06-01T12:00:00.000Z' })
+})
+
+test('敏感提示适用于编辑时的本地输入和服务端检查结果', () => {
+  for (const params of [{ text: 'Authorization: 示例' }, { text: 'xoxb-example' }, { detected: true }]) {
+    assert.match(renderToStaticMarkup(createElement(SensitiveNote, params)), /可能包含敏感内容/)
+  }
+  assert.equal(renderToStaticMarkup(createElement(SensitiveNote, { text: '普通说明' })), '')
 })
 
 test('正文对比独立呈现多处编辑，长段截取上下文，超多行时保持有界', () => {

@@ -141,13 +141,14 @@ async fn dispatch_request(
     let orch = &services.orchestrator;
     let router = &services.router;
 
-    // 管理员专用订阅只针对活动实例，通用查看、重开、设置和 ACP 入口均不可用。
-    if method.starts_with("sessions/")
-        && let Some(s) = params["session"].as_str()
-        && router.get_session(&s.into())?.role == SessionRole::MemoryCurator
-    {
-        return Err(Error::unavailable());
-    }
+    // 先按已匹配的方法解析完整参数。通用会话操作不接受管理员实例。
+    let client_session = |id: &SessionId| {
+        let info = router.get_session(id)?;
+        if info.role == SessionRole::MemoryCurator {
+            return Err(Error::unavailable());
+        }
+        Ok(info)
+    };
     if router.is_stopping()
         && matches!(
             method,
@@ -192,13 +193,7 @@ async fn dispatch_request(
             let params: SubscribeParams = parse(params)?;
             let resource = Resource::parse(&params.resource)?;
             let cursor = match &resource {
-                Resource::Session(id) => {
-                    let info = router.get_session(id)?;
-                    if info.role == SessionRole::MemoryCurator {
-                        return Err(Error::unavailable());
-                    }
-                    info.last_seq
-                }
+                Resource::Session(id) => client_session(id)?.last_seq,
                 Resource::Curator(team, id) => {
                     orch.live_curator(team, id)?;
                     router.get_session(id)?.last_seq
@@ -339,14 +334,16 @@ async fn dispatch_request(
         m::SESSIONS_CREATE => json(orch.create_session(me(), parse(params)?).await?),
         m::SESSIONS_MODELS => {
             let p: SessionRef = parse(params)?;
+            client_session(&p.session)?;
             json(orch.session_models(&p.session).await?)
         }
         m::SESSIONS_GET => {
             let params: SessionRef = parse(params)?;
-            json(router.get_session(&params.session)?)
+            json(client_session(&params.session)?)
         }
         m::SESSIONS_HISTORY => {
             let params: SessionsHistoryParams = parse(params)?;
+            client_session(&params.session)?;
             let limit = params.limit.unwrap_or(50).min(500) as usize;
             let router = services.router.clone();
             json(
@@ -359,6 +356,7 @@ async fn dispatch_request(
         }
         m::SESSIONS_PROMPT => {
             let params: SessionsPromptParams = parse(params)?;
+            client_session(&params.session)?;
             json(
                 orch.prompt_with_context(
                     me(),
@@ -372,10 +370,12 @@ async fn dispatch_request(
         }
         m::SESSIONS_CANCEL => {
             let params: SessionRef = parse(params)?;
+            client_session(&params.session)?;
             json(router.cancel(&params.session).await?)
         }
         m::SESSIONS_CLOSE | m::SESSIONS_REOPEN => {
             let params: SessionRef = parse(params)?;
+            client_session(&params.session)?;
             json(
                 orch.change_member_session(me(), params.session, method == m::SESSIONS_REOPEN)
                     .await?,
@@ -383,6 +383,7 @@ async fn dispatch_request(
         }
         m::SESSIONS_SET_MODEL => {
             let params: SessionsSetModelParams = parse(params)?;
+            client_session(&params.session)?;
             json(
                 router
                     .set_config(
@@ -397,6 +398,7 @@ async fn dispatch_request(
         }
         m::SESSIONS_SET_MODE => {
             let params: SessionsSetModeParams = parse(params)?;
+            client_session(&params.session)?;
             json(
                 router
                     .set_config(
@@ -411,6 +413,7 @@ async fn dispatch_request(
         }
         m::SESSIONS_SET_THINKING => {
             let params: SessionsSetThinkingParams = parse(params)?;
+            client_session(&params.session)?;
             json(
                 router
                     .set_config(
@@ -425,14 +428,17 @@ async fn dispatch_request(
         }
         m::SESSIONS_RENAME => {
             let params: SessionsRenameParams = parse(params)?;
+            client_session(&params.session)?;
             json(router.rename_session(&params.session, &params.title)?)
         }
         m::SESSIONS_TAKE_OVER => {
             let params: SessionRef = parse(params)?;
+            client_session(&params.session)?;
             json(orch.take_over_session(me(), params.session).await?)
         }
         m::SESSIONS_HAND_BACK => {
             let params: SessionRef = parse(params)?;
+            client_session(&params.session)?;
             json(orch.hand_back_session(me(), params.session).await?)
         }
 

@@ -17,6 +17,42 @@ fn files() -> (tempfile::TempDir, Dirs) {
     (dir, dirs)
 }
 
+#[test]
+fn global_memory_keeps_prompt_files_and_local_git_out_of_config_mounts() {
+    let (_dir, dirs) = files();
+    let global = std::fs::read_to_string(dirs.global_config()).unwrap();
+    let reference = dirs.config.join("reference/hardware");
+    std::fs::create_dir_all(&reference).unwrap();
+    std::fs::write(reference.join("role.md"), "私有提示词").unwrap();
+    let mount = "[memory.blocks.hardware]\npath='reference/hardware'\n";
+    std::fs::write(dirs.global_config(), format!("{global}{mount}")).unwrap();
+    Config::load(&dirs, true).unwrap();
+    let with_prompt = global.replace(
+        "[agents.dev]",
+        "[agents.dev]\nprompt_file='reference/hardware/role.md'",
+    );
+    std::fs::write(dirs.global_config(), format!("{with_prompt}{mount}")).unwrap();
+    assert!(
+        Config::load(&dirs, true)
+            .unwrap_err()
+            .to_string()
+            .contains("prompt_file")
+    );
+    let repo = dirs.config.join("fixture");
+    std::fs::write(
+        dirs.global_config(),
+        format!("{global}[memory.blocks.hardware]\nsource='git'\nurl={repo:?}\nbranch='main'\n"),
+    )
+    .unwrap();
+    Config::load(&dirs, false).unwrap();
+    assert!(
+        Config::load(&dirs, true)
+            .unwrap_err()
+            .to_string()
+            .contains("重叠")
+    );
+}
+
 fn config_check(dirs: &Dirs, args: &[&str]) -> std::process::Output {
     std::process::Command::new(env!("CARGO_BIN_EXE_banzi"))
         .arg("--config-dir")

@@ -340,29 +340,67 @@ impl Memory {
         m: &Mount,
     ) -> Result<Vec<Value>> {
         self.verify_mount(&plan.team, m)?;
-        if m.binding != plan.binding
-            || m.version(&self.dirs).await?.as_ref() != Some(&intent.commit)
-        {
-            return Err(stale());
+        if m.binding != plan.binding {
+            return Err(binding_changed());
+        }
+        let unresolved = |what: &str| {
+            Error::conflict(
+                "entry_changed",
+                format!(
+                    "记忆块 {} 的分支 {} 需要核对提交 {}。{what}。请先备份其他改动，逐项核对分支、工作树和暂存区，再执行「核对归档」。核对不会重写文件或重置索引。",
+                    plan.block, plan.branch, intent.commit
+                ),
+            )
+        };
+        let head = m.version(&self.dirs).await?;
+        if head.as_ref() != Some(&intent.commit) {
+            return Err(unresolved(&format!(
+                "当前分支指向 {}",
+                head.as_deref().unwrap_or("空分支")
+            )));
         }
         let mut names = vec![];
+        let mut differences = vec![];
         for c in &plan.changes {
-            let path = target(m, c, false)?;
-            if read_optional(&path)? != c.after {
-                return Err(changed());
+            let state = match target(m, c, false).and_then(|p| read_optional(&p)) {
+                Ok(actual) if actual == c.after => None,
+                Ok(actual) if actual == c.before && c.after.is_none() => Some("尚未删除"),
+                Ok(actual) if actual == c.before => Some("尚未写入提交版本"),
+                Ok(_) => Some("另有改动"),
+                Err(_) => Some("无法安全读取"),
+            };
+            if let Some(state) = state {
+                differences.push(format!("工作树 {} {state}", c.path));
             }
             names.push(c.path.as_str());
         }
-        for cached in [false, true] {
-            let mut args = vec!["--literal-pathspecs", "diff", "--quiet", "--no-ext-diff"];
+        // 单独核对暂存区。仅检查本次发布的路径，不触及其他暂存内容。
+        for cached in [true, false] {
+            if names.is_empty() || !cached && !differences.is_empty() {
+                break;
+            }
+            let mut args = vec![
+                "--literal-pathspecs",
+                "diff",
+                "--no-renames",
+                "--relative",
+                "--name-only",
+                "-z",
+                "--no-ext-diff",
+            ];
             if cached {
                 args.push("--cached")
             }
             args.extend([&intent.commit, "--"]);
             args.extend_from_slice(&names);
-            if !git::run(&m.path, &args).await?.success {
-                return Err(changed());
+            let diff = git::run_ok(&m.path, &args).await?;
+            let area = if cached { "暂存区" } else { "工作树" };
+            for name in diff.split_terminator('\0') {
+                differences.push(format!("{area} {name} 与提交不一致"));
             }
+        }
+        if !differences.is_empty() {
+            return Err(unresolved(&differences.join("，")));
         }
         if let Some(b) = &m.binding {
             let mut state = b.state(&self.dirs)?;

@@ -316,6 +316,10 @@ export interface MemoryMounts {
   errors: { file: string; message: string }[]
 }
 
+export function defaultMemoryBlocks(name: string) {
+  return name ? [`team:${name}`, `tasks:${name}`, 'global'] : ['global']
+}
+
 export async function loadMemoryMounts(catalog: Catalog, read: (file: string) => Promise<DocResponse>): Promise<MemoryMounts> {
   const blocks: MemoryMounts['blocks'] = Object.create(null)
   const errors: MemoryMounts['errors'] = []
@@ -331,7 +335,7 @@ export async function loadMemoryMounts(catalog: Catalog, read: (file: string) =>
     if (error || !data || exists === false || data.name !== name) throw new Error('无法读取项目组或名称已变更')
     const memory = data.memory ?? {}
     if (!isRecord(memory)) throw new Error('记忆挂载格式错误')
-    const mounted = memory.blocks ?? []
+    const mounted = memory.blocks ?? defaultMemoryBlocks(name)
     if (!Array.isArray(mounted) || mounted.some(id => typeof id !== 'string')) throw new Error('记忆块列表格式错误')
     return { group: name, mounted: new Set(asStringArray(mounted)) }
   }))

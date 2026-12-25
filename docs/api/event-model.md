@@ -2,7 +2,7 @@
 
 本文定义 banzi 自研的统一会话事件模型，供 `banzi` 客户端协议、引擎适配器（内置与外置）、SQLite 会话快照共用。
 
-> 客户端使用 v38，适配器使用 v4。第 7 节说明 [Memory 参考事件和草稿工具的写档规则](#memory-reference)。
+> 客户端使用 v39，适配器使用 v4。第 7 节说明 [Memory 参考事件和草稿工具的写档规则](#memory-reference)。
 
 ---
 
@@ -53,7 +53,7 @@
 
 在[独立任务工作区](../architecture/workspace-and-records.md)中，banzi 将任务会话的统一事件经检查和脱敏后，按写入顺序追加到 `.banzi/conversations/<member>.ndjson`。普通成员各一份，带队人使用 `superagent.ndjson`。普通直接对话和管理员对话单独写档。
 
-每行保存一个事件。档案顶层的 `session_id` 取自线上信封的 `session`，其余字段沿用上表，保留 `event.type` 和脱敏后的载荷。线上协议 v38、适配器输出与 SQLite 快照的字段名不变。下例展示同一成员的两个 banzi 会话如何共用一份文件。
+每行保存一个事件。档案顶层的 `session_id` 取自线上信封的 `session`，其余字段沿用上表，保留 `event.type` 和脱敏后的载荷。线上协议 v39、适配器输出与 SQLite 快照的字段名不变。下例展示同一成员的两个 banzi 会话如何共用一份文件。
 
 ```jsonl
 {"session_id":"s_2","seq":38,"ts":"2026-12-24T02:30:00.000Z","source":"agent","assignment":"a_7","turn_id":"t_19","event":{"type":"turn_completed","reason":"completed"}}
@@ -62,7 +62,7 @@
 
 - 读取时按 `(session_id, seq)` 识别事件。切换模型、分派或原生上下文不自行分配新的 banzi 会话 ID。出现新 ID 时仍向同一个文件追加，不能按 `seq` 对整份文件重新排序。
 - 逐条事件以 SQLite `session_events` 为准。`snapshot_entries` 和 `sessions/history` 已经合并文本与工具更新，不能据此反推增量。引擎原生帧用于诊断，任务业务事件另写入 `.banzi/events.ndjson`。
-- 文件由系统维护，写入档案不触发 Git 提交。客户端在线读取会话仍遵循 [v38 订阅与断线续传](README.md#订阅与断线续传)，不能将档案行号当成订阅游标。
+- 文件由系统维护，写入档案不触发 Git 提交。客户端在线读取会话仍遵循 [v39 订阅与断线续传](README.md#订阅与断线续传)，不能将档案行号当成订阅游标。
 
 <a id="archive-redaction"></a>
 
@@ -77,6 +77,8 @@
 | `assistant_delta.text`、`thought_delta.text` | `(session_id, turn_id, event.type)`，回复和思考摘要分别处理 | 收到该轮 `turn_completed`，按 `seq` 拼接同一流后检查通过 |
 | `tool_call_updated.output_delta` | `(session_id, call_id)`，从调用开始持续跟踪 | 本轮结束前已收到对应工具可信终态，包含末次更新中的增量，完整输出检查通过 |
 | 消息、附件信息、工具标题与输入、差异、结果摘要、报错等 | 每条事件中的结构化字段 | 递归检查，命中敏感字段直接遮盖。即使同一条事件的增量已遮盖，也要检查其余字段 |
+
+结构化字段按名称遮盖认证头、令牌、密码和密钥。文本检查覆盖冒号或等号分隔的凭据、Basic 和 Bearer 认证、PEM 私钥头、常见令牌前缀及高熵字符串。命中只报告类别。这些启发式规则可能误报或漏报，导出前仍需人工核对。
 
 交错的事件不截断同一输出流。不同会话、不同调用、不同类型的增量不得拼接。无轮次的完整独立事件可单独检查。回复或思考摘要增量无法确定所属轮次时暂停追加并提示核对。工具更新即使没有 `turn_id`，只要能对应到已知调用，仍按该调用处理。若能识别调用但无法核实其开始边界或所属轮次，从首个可见片段起立即持续遮盖，不能把片段当作独立完整文本或等待一个未知的轮次结束。
 
@@ -230,7 +232,7 @@ SQLite `snapshot_entries` 按 `(session, seq)` 存储合并后的完整信封 JS
 | 置顶、索引、自动匹配 | `pinned`、`index`、`auto_match` |
 | 主动工具、沿关联查阅、手动 Dreaming | `tool`、`link`、`dreaming`。可核实的来源可并列，例如管理员在 Dreaming 中读取条目记 `["dreaming","tool"]` |
 
-同一轮实际投递按 `(block, canonical_key, entry_version)` 合并重复引用，合并次数附在保留的事件上。只合并真实覆盖的片段。不同版本、跨轮再次指定和工具逐次读取分别记录。界面可折叠展示，重连按 `(session, seq)` 去重。投递失败、取消和结果未知沿用投递账本，不能据此补记 `injected`。事件不推断模型是否采纳，不设置 `used`，不附加引用正文、私有草稿、绝对路径或凭据。
+同一轮实际投递按 `(block, canonical_key, entry_version)` 合并重复引用，合并次数附在保留的事件上。只合并真实覆盖的片段。不同版本、跨轮再次指定和工具逐次读取分别记录。界面可折叠展示，重连按 `(session, seq)` 去重。投递失败、取消和结果未知沿用投递账本，不能据此补记 `injected`。适配器在投递返回前发起的记忆工具调用先等待本轮投递结束，再核对实例、轮次和已写入的引用，避免读取凭据晚于工具校验。事件不推断模型是否采纳，不设置 `used`，不附加引用正文、私有草稿、绝对路径或凭据。
 
 ### 7.2 对话档案与草稿工具
 

@@ -1,6 +1,6 @@
 # banzi 客户端与界面体系
 
-[GUI 设计规范](gui-spec.md)定义页面、交互和验收条件。[Web 使用手册](web-guide.md)说明当前部署、操作与接入方法。客户端直接使用 [banzi 协议 v38](../api/README.md)，编辑器还可通过 `banzi acp` 接入。
+[GUI 设计规范](gui-spec.md)定义页面、交互和验收条件。[Web 使用手册](web-guide.md)说明当前部署、操作与接入方法。客户端直接使用 [banzi 协议 v39](../api/README.md)，编辑器还可通过 `banzi acp` 接入。
 
 ## 1. 客户端定位
 
@@ -10,7 +10,7 @@
 | **CLI (`banzi`)** | 本机 Unix socket（NDJSON） | 管理服务和设备、校验配置、编排任务、应答待办、查询诊断信息，支持 `--json` 脚本输出 |
 | **独立配置编辑器 (`banzi config`)** | 本机回环临时 HTTP 服务 | 无需启动 daemon 即可编辑全局、项目组和模板 TOML，校验磁盘配置 |
 | **ACP 编辑器 (`banzi acp`)** | stdio ACP v1 桥接 | 发起任务对话或直接对话、审批与提问。看板管理、成果发布与记忆审阅请用 Web |
-| **独立客户端（如移动端 App）** | WebSocket `banzi` 协议 v38 | 按协议实现，可聚合多个服务端档案并处理 `ntfy` 通知跳转 |
+| **独立客户端（如移动端 App）** | WebSocket `banzi` 协议 v39 | 按协议实现，可聚合多个服务端档案并处理 `ntfy` 通知跳转 |
 
 ## 2. 记忆工作台
 

@@ -2,7 +2,7 @@
 
 在全局 `config.toml` 里定义可复用的引擎和 agent，在 `teams/<项目组>.toml` 里决定谁带队、谁在哪个目录工作、可以调用哪些工具。两个文件都采用 TOML。首次配置可直接使用下面的最小示例。
 
-> 本手册对应客户端协议 v38。部署前先读[升级说明](#升级到-v38)。[记忆管理员](#memory-target)是项目组可选的独立位置。
+> 本手册对应客户端协议 v39。部署前先读[升级说明](#升级到-v39)。[记忆管理员](#memory-target)是项目组可选的独立位置。
 
 [独立配置编辑器](#独立配置编辑器) · [最小示例](#最小示例) · [目录与启动参数](#目录与启动参数) · [全局配置](#全局配置) · [项目组配置](#项目组配置) · [任务模板](#任务模板) · [检查与重载](#检查与重载)
 
@@ -230,7 +230,7 @@ banzi sessions set-thinking s_1 high
 | `[memory.blocks.<块名>].access` | `"read_only"` | Git 块可设 `"propose"` 允许提议与用户维护。目录块只读 |
 | `[memory.blocks.<块名>].match_version` | 未启用 | 在工作台查看 `MEMORY.md` 的匹配声明，确认后由 `memory/configure` 写入绑定与声明版本。版本变化后须重新确认 |
 | `[memory.blocks.<块名>].authority` | 未设置 | 由用户维护的块外权威快照目录，使用绝对路径。格式见[快照字段](../memory/design.md#authority) |
-| `[memory.blocks.<块名>].path` | `<数据目录>/memory/blocks/<块名>` | Markdown 目录，也可指定绝对路径、`~/` 或相对全局配置目录的路径。 |
+| `[memory.blocks.<块名>].path` | `<数据目录>/memory/blocks/<块名>` | Markdown 目录，可指定绝对路径或 `~/`。配置目录内只允许显式相对路径指向独立资料子目录，例如 `reference/hardware`。见[目录边界](../memory/blocks-and-git.md#source-boundaries)。 |
 | `[memory.blocks.<块名>].inject` | 省略，仅列简介 | `"index"` 注入该块的 `_index.md` 内容。`"search_only"` 仅显示简介，正文按需检索。实现只对字面值 `index` 开启索引注入。 |
 
 模板和任务可设 `memory = { blocks = ["jira_main"], refs = [{block="jira_main", key="PROJ-1234"}] }`。任务继承创建时的模板上限，`blocks = []` 禁用记忆。显式引用可超过五条，按预算展开。每次主动批量读取限五条，详见[工作台示例](../playbook/memory-blocks.md)。
@@ -397,13 +397,13 @@ timeout_minutes = 5
 
 包含多个源码库、记忆管理员和构建请求的示例见仓库的[全局配置示例](../../config.example/config.toml)和[项目组配置示例](../../config.example/teams/zed.toml)。
 
-## 升级到 v38
+## 升级到 v39
 
 1. 停止旧实例，备份配置、整个数据目录、外部代码及[记忆资料](deployment.md#memory-backup)。保留 Git 对象库、所有分支与索引、未提交和被忽略的文件。仅复制 linked worktree 会丢失共享 Git 对象。
 2. SQLite v24 将旧任务标记为 `legacy`，不会移动仓库或工作文件。缺少 `main/` 且发现旧 `repo/` 或 `meta/` 时初始化会停止。请勿直接改名或覆盖旧目录。
 3. 用独立的配置目录、数据目录、端口和 socket 验证新实例。受管数据仓库主分支须有提交，Git 须支持 `worktree add --orphan -b`。源码经 `roots` 授权，核对 `main/public/` 中可公开的内容及下方命令执行目录。
 4. SQLite v25 增加管理员活动会话唯一约束、任务创建幂等键、模板范围与任务外写档游标，移除定时复核调度。Memory 按新项目布局运行，不自动导入旧稿或恢复旧整理卡。旧的 `[[members]].role`、块级 `curator`、`review_hours` 和 `sync_fields` 不再使用。请保留备份并核对新的项目组位置和挂载。
-5. 运行 `banzi config check`，启动 daemon 后运行 `banzi teams check` 并同步技能。CLI、Web 和其他客户端使用 v38，外置适配器使用 v4。
+5. 运行 `banzi config check`，启动 daemon 后运行 `banzi teams check` 并同步技能。CLI、Web 和其他客户端统一使用 v39，外置适配器使用 v4。v39 继续使用 SQLite v25。
 
 ## 命令工具迁移示例
 
