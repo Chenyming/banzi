@@ -24,11 +24,14 @@ pub(super) fn build(
     let member_id = &request.instance.member;
     let member = team.member(member_id.as_str());
 
-    // 任务内的 Direct 会话仅用于记忆整理，角色变更不能使它降级成普通会话。
-    let curator = request.role == SessionRole::Direct && request.task.is_some();
-    let configured_curator =
-        member.is_some_and(|m| m.role == Some(crate::config::MemberRole::MemoryCurator));
-    if curator != configured_curator {
+    let curator = request.role == SessionRole::MemoryCurator;
+    if curator != (member_id.as_str() == crate::ids::MemberId::CURATOR)
+        || curator
+            && (request.task.is_some()
+                || request.resume.is_some()
+                || !request.skills.dirs.is_empty()
+                || !request.mcp_servers.is_empty())
+    {
         return Err(crate::Error::Denied("记忆管理员与会话位置不匹配".into()));
     }
 
@@ -36,26 +39,15 @@ pub(super) fn build(
     let (_agent_name, agent) = config.global.agent_for(team, member_id.as_str())?;
 
     // 按位置加的限制,不看 agent 定义写了什么:superagent 只能通过编排工具做事。
-    let deny_actions = if curator {
-        vec![
+    let deny_actions = match request.role {
+        SessionRole::Superagent | SessionRole::MemoryCurator => vec![
             ActionKind::Read,
             ActionKind::Edit,
             ActionKind::Execute,
             ActionKind::Delegate,
-        ]
-    } else {
-        match request.role {
-            SessionRole::Superagent => {
-                vec![
-                    ActionKind::Read,
-                    ActionKind::Edit,
-                    ActionKind::Execute,
-                    ActionKind::Delegate,
-                ]
-            }
-            SessionRole::Direct => vec![ActionKind::Delegate],
-            SessionRole::Member => Vec::new(),
-        }
+        ],
+        SessionRole::Direct => vec![ActionKind::Delegate],
+        SessionRole::Member => Vec::new(),
     };
 
     let mut mcp_servers = request.mcp_servers.clone();
@@ -82,11 +74,7 @@ pub(super) fn build(
         }
     }
 
-    let mut system_prompt = if curator {
-        Some(request.system_prompt.clone())
-    } else {
-        agent.system_prompt(&request.system_prompt)
-    };
+    let mut system_prompt = agent.system_prompt(&request.system_prompt);
 
     let mut deny_tools = agent.deny_tools.clone();
     for tool in &request.extra_deny_tools {
@@ -110,7 +98,7 @@ pub(super) fn build(
             cwd
         }
         (None, SessionRole::Direct) => access::direct_dir(dirs, &request.team, &request.cwd)?,
-        (Some(_), SessionRole::Direct) => access::owned_dir(
+        (None, SessionRole::MemoryCurator) => access::owned_dir(
             dirs,
             &dirs.curation_work(&request.team, member_id, &request.session),
             false,
@@ -146,7 +134,7 @@ pub(super) fn build(
     for dir in &mut skills.dirs {
         *dir = access::skill_dir(dirs, &request.team, member_id, dir)?;
     }
-    if member.is_some_and(|m| m.role.is_none()) && !add_dirs.is_empty() {
+    if member.is_some() && !add_dirs.is_empty() {
         let prompt = system_prompt.get_or_insert_with(String::new);
         prompt.push_str("\n# 附加目录\n");
         for dir in &add_dirs {
@@ -170,13 +158,17 @@ pub(super) fn build(
         thinking: agent.thinking.clone(),
         options: agent.options.clone(),
         max_turns: request.max_turns,
-        home: access::owned_dir(
-            dirs,
-            &dirs
-                .member_home(&request.team, member_id)
-                .join(request.task.as_ref().map_or("direct", |t| t.as_str())),
-            true,
-        )?,
+        home: if curator {
+            access::owned_dir(dirs, &request.cwd.with_file_name("home"), true)?
+        } else {
+            access::owned_dir(
+                dirs,
+                &dirs
+                    .member_home(&request.team, member_id)
+                    .join(request.task.as_ref().map_or("direct", |t| t.as_str())),
+                true,
+            )?
+        },
         env: instance_env(
             dirs,
             &request.team,
@@ -186,7 +178,7 @@ pub(super) fn build(
             0,
         ),
         resume: request.resume.clone(),
-        stderr_log: Some(
+        stderr_log: (request.role == SessionRole::Superagent).then_some(
             dirs.agent_log(&request.team, &request.instance)
                 .with_file_name(format!("{}-{}.log", member_id, request.session)),
         ),

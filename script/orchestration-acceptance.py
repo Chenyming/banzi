@@ -110,10 +110,11 @@ def initialize(engine, model, binary):
     for member in ROLES:
         if member == "lead":
             continue
-        team += f'[[members]]\nid="{member}"\nagent="{member}"\n'
         if member == "curator":
-            team += 'role="memory_curator"\n'
-        elif member == "review":
+            team += '[memory_curator]\nagent="curator"\n'
+            continue
+        team += f'[[members]]\nid="{member}"\nagent="{member}"\n'
+        if member == "review":
             team += 'add_dirs={source="read"}\n'
         else:
             team += 'add_dirs={source="write"}\ntools=["check"]\n'

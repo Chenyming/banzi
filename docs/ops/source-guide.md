@@ -1,6 +1,6 @@
 # banzi 源码说明
 
-本文对应客户端协议 v37 与 SQLite v24。运行数据目录见[工作区与任务档案](../architecture/workspace-and-records.md)，系统总览见[设计总览](../README.md)。[新版 Memory 实施索引](#memory-target)列出正式设计涉及的改动，其余文件表按当前源码说明。
+本文对应客户端协议 v38 与 SQLite v25。运行数据目录见[工作区与任务档案](../architecture/workspace-and-records.md)，系统总览见[设计总览](../README.md)。
 
 ## 仓库入口
 
@@ -31,20 +31,20 @@
 | 处理权限请求或提问 | 适配器将请求转成 `EngineEvent` → `orchestrator/sessions.rs` 和 `orchestrator/policy.rs` → 需要人工处理时由 `router/attention.rs` 登记。应答回到编排层，再经适配器写回引擎。 |
 | 分派和回送 | `api/dispatch.rs` 或 `tools/mod.rs` → `orchestrator/assign_flow.rs` 登记卡片并排队。成员投递委派后，`delegation.rs` 跟踪执行并向来源会话回送结果 |
 | 按任务预览提交与发布 | `orchestrator/commit.rs` 和 `orchestrator/publish.rs` 校验用户选择，`workspace/worktree.rs` 创建临时索引和确认后提交 |
-| 记忆查阅与草稿 | `orchestrator/{sessions,task_flow,assign_flow}.rs` 组装参考区。工具经 `tools/mod.rs` 和 `Orchestrator::session_memory` 取得有效范围。`memory.rs` 与 `memory/blocks.rs` 处理检索、读取、提议和版本，`orchestrator/task_flow.rs` 处理审核 |
+| 记忆查阅与草稿 | `orchestrator/memory_flow.rs` 组装实际接收位置的参考区，`memory_tools.rs` 处理 Agent 工具。入箱与归档分别见 `memory/drafts.rs` 和 `memory/publication.rs`。 |
 | 离线或在线编辑配置 | 独立命令 `banzi config` 或主 SPA `#/config` 共用 `src/config/editor/`（文件索引、路径校验、TOML 补丁与并发保存），运行中的服务通过 `daemon/reload` 热重载磁盘配置。 |
 
 依赖顺序以 [`src/lib.rs`](../../src/lib.rs) 为准，由 [`script/check-layers.py`](../../script/check-layers.py) 检查。任务、分派、授权等业务决定及业务事件集中在 `orchestrator/`。Router 管理会话流和待处理项，Host 托管实例，Engine 把引擎协议转换为统一接口。CLI、API 和工具层调用同一组编排操作。
 
 <a id="memory-target"></a>
 
-### 新版 Memory 实施索引
+### Memory 实现索引
 
-[正式设计及模块职责](../memory/design.md#implementation)是实施依据。以下三个跨模块检查点容易遗漏。
+[模块职责](../memory/design.md#implementation)按以下入口查阅。
 
-- **位置识别**　`src/host/spec.rs` 与 `src/orchestrator/sessions.rs` 在 v37 中按 `Direct` 是否带任务 ID 识别整理会话。调整时同步检查 `src/tools/catalog.rs`、`web/src/components/session.tsx` 和配置校验。
-- **任务解耦**　从 `src/orchestrator/{curation,memory_review}.rs` 追踪整理卡、复核和调度。联查 `assign_flow.rs`、`recovery.rs`、`reopen.rs`、`publish.rs`、`board.rs` 及 Router 的特殊投递条件。
-- **无任务档案**　`src/orchestrator/archive.rs` 和 `src/store/workspace-v24.sql` 的现行投影依赖任务 ID。按[会话事件与档案](../architecture/workspace-and-records.md#conversation-archives)区分任务、普通直接对话和管理员对话。
+- **位置识别**　`host/spec.rs`、`orchestrator/curation.rs`、`tools/catalog.rs` 分别约束独立管理员的启动参数、生命周期和工具表。管理员使用 `MemoryCurator`，与直接对话及任务成员分开。
+- **输入和归档**　`router/delivery.rs` 在实际投递前准备记忆参考，`memory/recall.rs` 裁剪预算并合并来源，`orchestrator/conversations.rs` 核对任务外会话的连续事件。三类对话都通过 `records/redact.rs` 过滤草稿工具和敏感片段。
+- **任务边界**　`orchestrator/curation/preview.rs` 核对材料与范围，`curation/dreaming.rs` 管理活动实例中的批次。调查建议由用户确认后创建普通任务，`memory_desk.rs` 只把必要的投稿与审阅事件写回原工作轮次。
 
 ## `src/` Rust 后端与客户端
 
@@ -59,7 +59,8 @@
 | `paths.rs` | 配置、数据、socket、项目仓库、任务目录和实例目录等路径的统一构造与解析。 |
 | `wire.rs` | 有大小上限的 NDJSON 输入读取，处理未结束的行及异步取消后续读。 |
 | `event.rs` | 统一会话事件和引擎控制类型，包括 prompt 内容块、事件信封、投递状态、工具、提问、权限与轮次结果。 |
-| `memory.rs`、`memory/{blocks,git_source,recovery,review,task_records}.rs` | 管理 Block 挂载、Git 来源与分支隔离、草稿审阅、恢复凭据、来源复核与本组任务只读视图。 |
+| `memory.rs`、`memory/{blocks,catalog,reference,recall,task_records}.rs` | 正式来源、任务摘要投影、双向关联、语法解析、检索与参考预算。 |
+| `memory/{drafts,publication,recovery,git_source,review}.rs` | 本组收件箱、留存及基线、发布意图与回执、Git 分支同步、手动快照核实。 |
 | `skills.rs` | 管理具名 Git 技能源 checkout、Skill 包规范与密钥校验、按位置配置选择及原子同步到成员私有目录。 |
 | `notify.rs` | 根据通知配置向 ntfy 发送人工待处理等通知。 |
 
@@ -68,7 +69,7 @@
 | 文件 | 职责 |
 | --- | --- |
 | `mod.rs` | 加载全局和各项目组 TOML，合并独立模板文件，解析提示词、规则文件和 agent 定义引用，汇总配置结果。 |
-| `global.rs` | 定义服务监听、引擎、agent、默认 superagent、技能源、凭据、限额、策略、记录和记忆块等全局配置。 |
+| `global.rs`、`sources.rs` | 服务监听、引擎、Agent、技能源、限额和记忆块登记，校验来源边界与实际路径。 |
 | `team.rs` | 定义项目组受管仓库、外部目录、superagent 位置、成员位置、附加目录权限、命令工具和任务模板。 |
 | `validate.rs` | 校验名称、引用、路径、技能来源与访问范围，检查目录权限、命令工具和模板之间的约束。 |
 | `watch.rs` | 加载、持有和发布配置快照，显式重载成功后切换生效版本，供运行中组件订阅。 |
@@ -83,9 +84,10 @@
 | `events.rs` | 定义业务事件的种类、操作者、序号和持久化读写。 |
 | `schema.sql`、`*-v*.sql` | 初始结构和按版本追加的迁移。顺序见 [`MIGRATIONS`](../../src/store/mod.rs)。核对当前状态时需考虑后续迁移 |
 | `sessions-v2.sql`、`session-model-v8.sql`、`deliveries-v11.sql` | 会话事件与快照、轮次标识、投递账本和幂等键 |
-| `board-v13.sql`、`memory-board-v15.sql`、`delegations-v20.sql`、`desk-v22.sql` | 看板版本、整理卡、委派回送、暂停与放行 |
-| `memory-v23.sql` | v37 任务记忆选择、块复核状态和定时调度 |
+| `board-v13.sql`、`memory-board-v15.sql`、`delegations-v20.sql`、`desk-v22.sql` | 看板版本、历史数据、委派回送、暂停与放行 |
+| `memory-v23.sql` | 任务记忆选择与块核实记录的初始表结构 |
 | `workspace-v24.sql` | 工作序号与完成历史、补充需求、归档顺序、工具及投递归属 |
+| `memory-v25.sql` | 管理员唯一活动会话、模板范围、创建任务幂等、任务外对话写档游标，移除定时复核调度 |
 
 ### `src/engine/` 引擎适配器
 
@@ -192,9 +194,9 @@
 | `breaker.rs` | 判断故障窗口是否达到熔断阈值，读取或记录成员熔断状态。 |
 | `template.rs` | 渲染模板参数，从分派记录生成分工示例 |
 | `recovery.rs` | 启动时核对中断状态和未完成意图，处理显式任务恢复、周期维护和记录清理。 |
-| `curation.rs` | v37 任务整理卡的创建、材料收集、状态更新与会话清理。 |
+| `curation.rs`、`curation/{preview,dreaming}.rs`、`conversations.rs` | 项目组管理员、材料预检、手动检查、未绑定任务的对话档案。 |
 | `member_chat.rs` | 处理任务内休眠成员唤醒、无活动分派的用户对话与上下文恢复确认。 |
-| `memory_desk.rs`、`memory_review.rs` | 管理记忆块登记、挂载与策略、Git 同步与推送及 v37 来源复核调度。 |
+| `memory_desk.rs`、`memory_flow.rs`、`memory_tools.rs`、`memory_review.rs` | 用户操作与发布、逐轮参考、工具来源验证、快照与核实记录。 |
 | `skills_flow.rs` | 处理 Skill 目录查询、位置级保存、同步成员副本及提议审核/发布/重命名迁移恢复。 |
 | `devices.rs` | 校验外部连接地址，注册设备并返回设备令牌及包含该令牌的连接链接。 |
 
@@ -269,7 +271,7 @@
 | `task-overview.tsx` | 展示任务概览（Agent 状态区与「未开始 / 执行中 / 已完成」固定三栏任务进度）。 |
 | `task-kanban.tsx` | 按请求 ID 合并卡片与执行信息，展示看板与详情，处理暂停、仅此卡继续与编辑排队卡。 |
 | `task-cycles.tsx` | 展示工作历史、重开确认、限额、档案状态与首条消息。 |
-| `memory.tsx` | 记忆工作台：全部记忆浏览检索、草稿收件箱、来源复核与管理记忆块。 |
+| `memory.tsx`、`../memory/` | 项目组工作台和专用组件。按组保留阅读与编辑，支持管理员对话、Dreaming、审阅和 Git 确认。 |
 | `workspace.tsx` | 工作台文件与会话分区、成员聚焦、侧栏和全屏操作 |
 | `task.tsx` | 显示任务详情、执行树、时间线和任务级操作，组织会话、差异与文件视图。 |
 | `forms.tsx` | 提供创建任务、建立直接会话和分派成员的表单。 |
@@ -286,7 +288,7 @@
 | `files.tsx` | 浏览可访问的工作区目录，按需展开目录并分页读取文件。 |
 | `content.tsx` | 渲染 Markdown、代码高亮和可导航的文件路径等会话与文件内容。 |
 | `drivers.ts` | 提供任务驱动方式标识映射。 |
-| `team-settings.tsx` | 提供运行中工作台的配置重载、提示词文件、技能选择与同步、记忆草稿审阅。 |
+| `team-settings.tsx` | 提供运行中工作台的配置重载、提示词文件、技能选择与同步。 |
 
 ### `web/src/protocol/` 协议与数据变换
 
@@ -395,7 +397,9 @@
 | `task_flow.rs` | 验证任务、分派、会话、限额、命令、交付、投递与重启恢复。 |
 | `task_flow/workspace.rs` | 验证工作树、工作序号、配额、会话归属、授权、档案重放与历史投递。 |
 | `storage_features.rs` | 验证记忆审阅与归档、导出内容扫描、原始日志刷新压缩和半行修复。 |
-| `memory_blocks.rs` | 验证 Memory Block 登记、分支隔离、挂载裁剪、来源复核与授权字段同步。 |
+| `memory_blocks.rs` | 真实 Git 来源、挂载范围、分叉与推送、缓存和绑定。 |
+| `storage_features/memory.rs`、`task_flow/memory.rs` | 版本与留存、管理员和成员授权、逐轮参考、批次停止及中断核对。 |
+| `web/tests/memory.e2e.mjs` | 隔离 daemon、多项目组、多窗口和手机布局，核对草稿与 Git 全流程。 |
 | `config_safety.rs` | 验证离线配置检查、路径边界、显式重载、资料分支、规则和记忆挂载。 |
 | `fake_script.rs` | 验证 fake 脚本解析、顺序输出、工具应答分支、会话隔离、取消和终态竞争。 |
 | `external_adapter.rs` | 用参考进程验证外置适配器协议、控制、模型查询、会话恢复和流大小限制，也含 Pi 共享缓存专项用例。 |

@@ -49,6 +49,22 @@ impl Router {
                         pushes.push(Push::SessionEvent(Arc::new(card)));
                     }
                 }
+                if task.is_none()
+                    && tx.query_row(
+                        "SELECT role='memory_curator' FROM sessions WHERE id=?",
+                        [crate::store::seq_of(delivery.session_id.as_str())],
+                        |r| r.get::<_, bool>(0),
+                    )?
+                {
+                    let event = Self::append_event(
+                        &tx,
+                        &delivery.session_id,
+                        Source::System,
+                        None,
+                        EventPayload::DeliveryStateChanged(delivery.clone()),
+                    )?;
+                    pushes.push(Push::SessionEvent(Arc::new(event)));
+                }
                 changes.push((delivery, team, task));
                 tx.execute("UPDATE delivery_history SET published=1 WHERE seq=?", [seq])?;
             }

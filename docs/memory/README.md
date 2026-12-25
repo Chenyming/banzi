@@ -16,6 +16,6 @@
 | 如何开发和验收 | [职责与交付范围](design.md#implementation) · [接口](../api/README.md#memory-target) · [事件](../api/event-model.md#memory-reference) · [需求与场景对照](../architecture/requirements.md#memory-requirements) |
 
 <a id="versions"></a>
-## 运行现有版本
+## 使用与接入
 
-客户端协议 v37 的可用功能以 [Web 操作手册](../ui/web-guide.md#memory-v37)、[TOML 配置手册](../ops/configuration.md#记忆-memory)和[现行接口](../api/README.md#文件记忆管理)为准。正式设计中尚未上线的配置和调用示例不能直接用于 v37。
+客户端协议 v38 配套 [Web 操作手册](../ui/web-guide.md#memory-workbench)、[TOML 配置手册](../ops/configuration.md#记忆-memory)和[用户方法与工具](../api/README.md#memory-target)。工作台按组管理草稿，外部 Git 来源在本地归档后另行确认推送。

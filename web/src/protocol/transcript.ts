@@ -1,8 +1,41 @@
-import type { SessionEvent, TurnState, Usage } from './types'
+import type { Delivery, MemoryReference, SessionEvent, TurnState, Usage } from './types'
 
-export interface Row { key: string; frame: SessionEvent }
+export interface Row { key: string; frame: SessionEvent; references?: MemoryReference[] }
+
+// 原始游标和服务端顺序保持不变。历史向前翻页后重新折叠跨页的同一轮参考。
+export function foldReferences(rows: Row[], states?: ReadonlyMap<string, Delivery['state']>) {
+  const groups = new Map<string, MemoryReference[]>()
+  // 普通直接对话不产生投递账本推送，异常结束时依照同一轮的结束事件显示。
+  const interrupted = new Set(rows.flatMap(({ frame }) => frame.turn_id && frame.event.type === 'turn_completed'
+    && (frame.event.error || frame.event.reason !== 'completed') ? [frame.turn_id] : []))
+  function groupKey({ session, turn_id, seq, event }: SessionEvent) {
+    if (turn_id) return JSON.stringify([session, 'turn', turn_id])
+    if (event.type === 'memory_reference') {
+      if (event.delivery_id) return JSON.stringify([session, 'delivery', event.delivery_id])
+      if (event.call_id) return JSON.stringify([session, 'call', event.call_id])
+    }
+    return JSON.stringify([session, 'seq', seq])
+  }
+  return rows.filter(row => {
+    const { event, turn_id } = row.frame
+    if (event.type !== 'memory_reference') return true
+    const key = groupKey(row.frame)
+    const group = groups.get(key)
+    const state = event.delivery_id && states?.get(event.delivery_id)
+    const uncertain = event.delivery_id && event.action !== 'unavailable' && state !== 'acknowledged'
+      && (state === 'uncertain' || (turn_id && interrupted.has(turn_id)))
+    const view = uncertain ? { ...event, reason: 'delivery_uncertain' } : event
+    if (group) group.push(view)
+    else groups.set(key, [view])
+    return !group
+  }).map(row => {
+    if (row.frame.event.type !== 'memory_reference') return row
+    return { ...row, references: groups.get(groupKey(row.frame)) }
+  })
+}
 export interface Transcript {
   rows: Row[]
+  deliveryStates?: ReadonlyMap<string, Delivery['state']>
   indexes: Map<string, number>
   cursor: number
   textTailAt?: number
@@ -43,6 +76,7 @@ function mergeTool(old: SessionEvent['event'], incoming: SessionEvent['event']):
 
 export function applyFrames(base: Transcript, frames: SessionEvent[], snapshot = false): Transcript {
   const next = { ...base, rows: [...base.rows], indexes: new Map(base.indexes) }
+  let states: Map<string, Delivery['state']> | undefined
   for (const frame of frames) {
     if (!snapshot && frame.seq <= next.cursor) continue
     const canExtendText = next.textTailAt === frame.seq - 1 && next.cursor === frame.seq - 1
@@ -73,7 +107,12 @@ export function applyFrames(base: Transcript, frames: SessionEvent[], snapshot =
       }
       continue
     }
-    // 投递状态只推进游标，异常操作入口由任务的 deliveries 提供。
+    // 账本本身不插入正文行，仅在参考区关联终态。任务异常处理入口仍由 deliveries 提供。
+    if (event.type === 'delivery_state_changed' && (event.state === 'uncertain' || event.state === 'acknowledged')) {
+      states ??= new Map(base.deliveryStates)
+      states.set(event.delivery_id, event.state)
+      next.deliveryStates = states
+    }
     if (event.type === 'settings_changed' || event.type === 'delivery_state_changed') {
       if (canExtendText) next.textTailAt = frame.seq
       continue
@@ -111,6 +150,7 @@ export function prependHistory(current: Transcript, entries: SessionEvent[]): Tr
   return {
     ...current,
     started: current.started ?? older.started,
+    deliveryStates: older.deliveryStates ? new Map([...older.deliveryStates, ...(current.deliveryStates ?? [])]) : current.deliveryStates,
     totalUsage: current.totalUsage ?? older.totalUsage,
     rows,
     indexes: new Map(rows.map((row, index) => [row.key, index])),

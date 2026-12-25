@@ -1004,7 +1004,7 @@ export default function ConfigApp({ nav, embedded = false, route, transport, nav
                 {kind === 'global' && globalTab === 'memory' && !!mounts?.errors.length &&
                   <section className="notice warning stack" role="status">
                     <strong>部分项目组挂载读取失败</strong>
-                    <p>管理员候选仅按已读取的项目组计算。共享块可能还有其他挂载组，请修复后再核对。</p>
+                    <p>共享块可能还有其他挂载组，请修复后再核对。</p>
                     {mounts.errors.map(({file, message}) => <div className="row wrap" key={file}>
                       <code>{file}</code><span>{message}</span>
                       <Button disabled={busy} onClick={() => {
@@ -1018,7 +1018,7 @@ export default function ConfigApp({ nav, embedded = false, route, transport, nav
                     mounts={mounts?.blocks}
                     configure={name => {
                       if (!canLeave()) return
-                      void run(async () => { await openFile(catalog.team_files[name]); setTeamTab('members') })
+                      void run(async () => { await openFile(catalog.team_files[name]); setTeamTab('basic') })
                     }}
                     tab={globalTab}
                     data={doc.data}

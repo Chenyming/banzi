@@ -283,6 +283,6 @@ SQLite 是运行时权威数据源。`Orchestrator` 写业务事件，`Router` �
 |---|---|
 | Git 提交 | 预览可选整个任务、档案文件或具体路径。临时索引与临时对象库只处理已检查的字节，确认后才写受管库。详见[提交与发布](orchestration.md#52-预览与确认) |
 | 归档 | 本地打包保留工作树、分支、未跟踪与忽略的普通文件。拒绝链接与设备文件，不提供自动释放、删除或跨库导入 |
-| 诊断 | 引擎 stderr 和原始帧在工作树外，见[诊断手册](../ops/diagnostics.md)。对话档案与命令日志另行保存 |
+| 诊断 | 带队人 stderr 与原始帧在工作树外。普通成员、直接对话仅保留协议定位，管理员无诊断帧。对话档案与命令日志另行保存，见[诊断手册](../ops/diagnostics.md) |
 
 相关文档见[需求索引](requirements.md)、[编排与交付](orchestration.md)、[配置与技能](config-and-skills.md)、[统一会话事件](../api/event-model.md)和[客户端接口](../api/README.md)。

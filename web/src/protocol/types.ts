@@ -17,7 +17,6 @@ export interface Member {
   agent: string
   engine: string
   add_dirs: Record<string, 'read' | 'write'>
-  role: 'memory_curator' | null
   tools: string[]
   allow_delegate: boolean
 }
@@ -176,8 +175,8 @@ export interface TaskTree {
     controls: {card:string; paused:boolean; released:boolean; brief:string|null; done_criteria:string|null; changed_at:string}[]
     phases: {card:string; state:string; at:string}[]
     revision: number
-    published: {cycle: number; card: BoardCard; version: number; curation_state?: string | null; curation_session?: string | null; assignment?: string; issue?: string; basis?: string}[]
-    history: {cycle: number; card: BoardCard; version: number; curation_state?: string | null; curation_session?: string | null; assignment?: string}[]
+    published: {cycle: number; card: BoardCard; version: number; assignment?: string; issue?: string; basis?: string}[]
+    history: {cycle: number; card: BoardCard; version: number; assignment?: string}[]
     hold?: string
     reason?: string
     edit_blocked?: string | null
@@ -255,7 +254,15 @@ export interface Usage {
 }
 export interface FileDiff { path: string; old_path?: string; patch?: string }
 export interface ToolOrigin { kind: string; name: string; input?: unknown }
+export interface MemoryReference {
+  type: 'memory_reference'; kind: string; block?: string; key?: string; entry_version?: string
+  delivery_id?: string; call_id?: string; commit?: string; origins: string[]; deduplicated: number
+  action: 'matched' | 'injected' | 'read' | 'unavailable'; reason?: string
+  coverage: 'none' | 'summary' | 'excerpt' | 'full'; start_char: number; chars: number
+}
+
 export type EventData =
+  | MemoryReference
   | { type: 'user_message'; text: string; attachments?: { name: string; path?: string }[] }
   | { type: 'assistant_delta' | 'thought_delta'; text: string }
   | ({ type: 'turn_started' | 'settings_changed' } & Settings)

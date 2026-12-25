@@ -38,6 +38,16 @@ pub async fn run_ok(dir: &Path, args: &[&str]) -> Result<String> {
     }
 }
 
+/// 记忆正文与文件名参与逐字节版本核对，不能用替代字符掩盖 Git 对象的编码错误。
+pub(crate) async fn read_utf8(dir: &Path, args: &[&str]) -> Result<String> {
+    let output = command(dir, args).output().await?;
+    if !output.status.success() {
+        return Err(Error::InvalidState("无法读取 Git 对象".into()));
+    }
+    String::from_utf8(output.stdout)
+        .map_err(|_| Error::InvalidState("Git 对象不是有效的 UTF-8 文本".into()))
+}
+
 /// 首次提交前也能取得符号分支名。
 pub async fn current_branch(repo: &Path) -> Result<String> {
     Ok(run_ok(repo, &["symbolic-ref", "--short", "HEAD"])
@@ -53,36 +63,7 @@ pub async fn is_clean(repo: &Path) -> Result<bool> {
         .is_empty())
 }
 
-/// daemon 可能由另一个 Git 工作树内的工具启动。`-C` 不会清除它继承的仓库、索引和对象库位置。
-fn isolated_command(dir: &Path, args: &[&str]) -> std::process::Command {
-    let mut cmd = std::process::Command::new("git");
-    for key in [
-        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-        "GIT_CONFIG",
-        "GIT_CONFIG_PARAMETERS",
-        "GIT_CONFIG_COUNT",
-        "GIT_OBJECT_DIRECTORY",
-        "GIT_DIR",
-        "GIT_WORK_TREE",
-        "GIT_IMPLICIT_WORK_TREE",
-        "GIT_GRAFT_FILE",
-        "GIT_INDEX_FILE",
-        "GIT_REPLACE_REF_BASE",
-        "GIT_PREFIX",
-        "GIT_SHALLOW_FILE",
-        "GIT_COMMON_DIR",
-        "GIT_NAMESPACE",
-        "GIT_QUARANTINE_PATH",
-    ] {
-        cmd.env_remove(key);
-    }
-    cmd.current_dir(dir)
-        .args(args)
-        .env("GIT_NO_REPLACE_OBJECTS", "1")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_EDITOR", "true");
-    cmd
-}
+use crate::paths::isolated_git as isolated_command;
 
 fn command(dir: &Path, args: &[&str]) -> Command {
     let mut cmd = Command::from(isolated_command(dir, args));
@@ -215,7 +196,7 @@ pub(super) async fn import_tree(
     Ok(())
 }
 
-pub(super) async fn update_index(
+pub(crate) async fn update_index(
     dir: &Path,
     env: &[(String, String)],
     entries: &[u8],
@@ -224,7 +205,7 @@ pub(super) async fn update_index(
     Ok(())
 }
 
-pub(super) async fn with_input(
+pub(crate) async fn with_input(
     dir: &Path,
     args: &[&str],
     env: &[(String, String)],

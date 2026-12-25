@@ -396,6 +396,22 @@ function queueSession(id: string, sub: Subscription) {
   })
 }
 
+// 管理员没有通用会话页和历史接口。只在工作台可见时按本组的当前会话续订。
+const curatorListeners = new Map<string, (event: SessionEvent | TurnNotice) => void>()
+export function watchCurator(team: string, session: string, cursor: number,
+  receive: (event: SessionEvent | TurnNotice) => void, failed: (error: unknown) => void) {
+  const resource = `memory_curator:${team}:${session}`
+  curatorListeners.set(session, receive)
+  void rpc('subscribe', { resource, cursor }).catch(error => {
+    if (curatorListeners.get(session) === receive) failed(error)
+  })
+  return () => {
+    if (curatorListeners.get(session) !== receive) return
+    curatorListeners.delete(session)
+    if (get().connection.phase === 'ready') void rpc('unsubscribe', { resource }).catch(() => {})
+  }
+}
+
 function notice(method: string, params: unknown) {
   if (!params || typeof params !== 'object') return
   if (method === 'daemon/config_changed') {
@@ -409,6 +425,8 @@ function notice(method: string, params: unknown) {
     else receiveAttention(item)
   } else if (method === 'sessions/event' || method === 'sessions/turn_state') {
     const id = (params as SessionEvent | TurnNotice).session
+    const curator = curatorListeners.get(id)
+    if (curator) return curator(params as SessionEvent | TurnNotice)
     const sub = subscriptions.get(`session:${id}`)
     if (method === 'sessions/turn_state') {
       for (const [task, tree] of Object.entries(get().tasks)) {

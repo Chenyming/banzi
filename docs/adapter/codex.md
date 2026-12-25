@@ -12,6 +12,12 @@ Codex 使用官方 app-server JSON-RPC over stdio，由 `src/engine/codex.rs` �
 
 2026-12-24 使用 Codex CLI 0.179.0 的本地 app-server 实测启动、切换与岗位限制，未发送模型请求。普通实例同时附加一个只读目录和一个可写目录时，`thread/start` 返回 `dangerFullAccess` 与 `never`。禁止编辑的岗位返回 `readOnly` 与 `untrusted`。目录清单表达授权意图，不能据此承诺隔离任务目录、只读公共文件或阻止 Shell 访问。可用 `cargo test --test codex_live codex_default_permissions_and_per_session_settings -- --ignored --exact` 复核。
 
+## 原生记忆隔离
+
+启用默认的 `memory.isolate_native` 时，适配器在实例独立的 `config.toml` 中将 `features.memories`、`memories.generate_memories` 和 `memories.use_memories` 设为 `false`。启动时再次校验 `options`，拒绝用点分键或嵌套表覆盖约束。项目组的 [Memory 挂载范围](../memory/design.md#storage)和逐轮参考由 daemon 单独核对。
+
+2026-12-25 用本机 Codex CLI 0.179.0 运行 `codex_default_permissions_and_per_session_settings`，在启用隔离的临时目录中验证 app-server 启动、设置切换和岗位权限。`native_memory_isolation_rejects_flat_and_nested_overrides` 验证点分键和嵌套表都不能重新打开原生记忆。这两项均不发送模型请求。真实模型在恢复会话和切换模式后的原生记忆行为需另行运行 `luna_native_memory_isolation_survives_options_resume_and_mode_change` 核对。
+
 ## 模型目录
 
 模型目录使用 app-server 的 `model/list`。解析器保留模型 ID、展示名、`supportedReasoningEfforts` 和默认 reasoning effort。上下文长度和输出上限只有在 Codex 明确返回时才填，缺失表示未知。`thinking_levels` 采用[通用协议](protocol.md)的三态语义。

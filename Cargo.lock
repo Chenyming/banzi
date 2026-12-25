@@ -163,6 +163,8 @@ dependencies = [
  "jsonschema",
  "libc",
  "mime_guess",
+ "percent-encoding",
+ "regex",
  "reqwest",
  "rusqlite",
  "schemars 1.2.3",

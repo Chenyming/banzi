@@ -61,13 +61,11 @@ export function rowsFor(tree: TaskTree): Row[] {
     const key = `${entry.cycle}:${entry.card.request_id || entry.card.key}`
     if ((latest.get(key)?.version ?? -1) <= (entry.version ?? 0)) latest.set(key, entry)
   }
-  const rows: Row[] = [...latest.values()].map(({ cycle, card, assignment, curation_state, curation_session, issue }) => {
+  const rows: Row[] = [...latest.values()].map(({ cycle, card, assignment, issue }) => {
     const a = assignment ? assignments.get(assignment) : undefined
     const request = card.request_id ? requests.get(card.request_id) : undefined
     if (request) represented.add(request.id)
-    const phases = curation_state ? tree.board.phases.filter(p => p.card === card.key) : []
-    const current = phases.slice(Math.max(0, phases.map(p => p.state).lastIndexOf('queued')))
-    const state = curation_state ?? a?.state ?? request?.state ?? 'awaiting_dispatch'
+    const state = a?.state ?? request?.state ?? 'awaiting_dispatch'
     return {
       cycle,
       id: card.key,
@@ -81,11 +79,11 @@ export function rowsFor(tree: TaskTree): Row[] {
           : '用户',
       member: a?.member ?? card.member,
       state: terminal.includes(state) ? state : a?.unreported ? 'unreported' : state,
-      start: a ? a.started_at : current.find(p => ['starting', 'running'].includes(p.state))?.at,
-      end: a ? a.ended_at : current.find(p => terminal.includes(p.state))?.at,
+      start: a?.started_at,
+      end: a?.ended_at,
       assignment: a,
       request,
-      session: a?.session ?? curation_session,
+      session: a?.session,
       reason: issue ?? a?.wait_reason ?? request?.reason ?? (state === "failed" ? a?.report?.summary : null),
     }
   })

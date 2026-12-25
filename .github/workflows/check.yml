@@ -36,5 +36,6 @@ jobs:
           npx --no-install playwright install --with-deps chromium
           npm run test:config
           npm run test:e2e
+          npm run test:memory
       - run: npm --prefix adapters/banzi-pi test
       - run: npm --prefix adapters/banzi-pi run test:daemon

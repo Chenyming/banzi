@@ -133,10 +133,10 @@ prompt = "审查 {target}，修复确认的问题并报告验证结果"
 ## 高频字段与校验陷阱
 
 - 工具名称不能使用系统保留名，例如 `report_task`、`request_delegate`、`team_info`、`assign_card`、`workspace_list`、`workspace_read`、`status`、`cancel`、`finish_task`、`get_result` 和 `memory_*`。
-- agent 定义名称和成员 `id` 不能使用 `superagent`。外部目录名称 `@repo` 是受管仓库保留名，不能在 `[roots.<name>]` 中使用。`skill_sources` 名称只能包含小写 ASCII 字母、数字、`-` 和 `_`。
+- agent 定义名称和成员 `id` 不能使用 `superagent`，成员 `id` 还需避开 `memory_curator`。外部目录名称 `@repo` 是受管仓库保留名，不能在 `[roots.<name>]` 中使用。`skill_sources` 名称只能包含小写 ASCII 字母、数字、`-` 和 `_`。
 - `repo.setup_hook` 与 `roots.<名>.commands` 已停用。工具的 `workdir` 默认 `home`，还可用 `shared` 或有写授权的 `root:<名>`。`check` 只随显式调用执行。成员的 `cache_env` 可使用 `{cache}`，例如 `CARGO_TARGET_DIR = "{cache}/target"`。`[superagent].extra_rules` 追加带队人提示词正文。
 - `members.allow_skill_propose` 默认关闭，只能出现在普通成员位置。superagent 和 `memory_curator` 不配置该字段。
-- 记忆块在全局配置中登记，项目组按顺序挂载，成员或 superagent 可用 `memory_blocks` 进一步收窄：
+- 记忆块在全局配置中登记，项目组按顺序挂载，成员、superagent 和独立的 `[memory_curator]` 位置可用 `memory_blocks` 进一步收窄。未指定的项目组默认挂载项目记忆、任务记录和全局记忆，显式 `blocks = []` 停用所有挂载。管理员按需设置，复用全局 agent 定义，不放入 `[[members]]`。以下示例假定已定义 `developer`：
 
 ```toml
 # 全局 config.toml
@@ -157,6 +157,10 @@ blocks = ["global", "release"]
 
 [superagent]
 memory_blocks = ["release"]
+
+[memory_curator]
+agent = "developer"
+memory_blocks = ["release", "global"]
 
 [[members]]
 id = "developer"

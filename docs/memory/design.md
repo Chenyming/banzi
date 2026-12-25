@@ -4,7 +4,7 @@
 
 本文规定 Memory 的产品行为、实现边界与验收标准。目录归属遵循[工作区定义](../architecture/workspace-and-records.md#1-一个项目组的目录)，Block、草稿和管理员会话按本文组织。本期不涉及已有项目迁移。
 
-> **发布范围**　文档修订基线 `8e07e75` 使用客户端协议 v37、适配器协议 v4。正式设计的[交付范围](#implementation)单独列出。运行现有版本请参照 [v37 操作手册](../ui/web-guide.md#memory-v37)与[配置手册](../ops/configuration.md#记忆-memory)。
+> **版本**　本设计对应[客户端协议 v38](../api/README.md#memory-target)、[适配器协议 v4](../adapter/protocol.md#memory-target)和 SQLite v25。参照 [Web 操作手册](../ui/web-guide.md#memory-workbench)与[配置手册](../ops/configuration.md#记忆-memory)开始使用。
 
 [工作台原型与预览](../ui/gui-spec.md#7-记忆与任务记录) · [需求与验收对照](../architecture/requirements.md#memory-requirements)
 
@@ -96,6 +96,8 @@ banzi 负责可确定的解析、检索、版本比较、记录、范围校验�
 | `<data>/memory/` | `global` 正式内容的独立 Git 仓库 |
 | `teams/<team>/meta/memory/` | `team:<team>` 正式内容，沿用资料分支 |
 | `teams/<team>/memory/` | 与 `main/`、`meta/`、`tasks/` 同级。`inbox/` 存待审草稿，`archived/` 存已采纳原稿，`decisions/` 存本组审阅记录，`conversations/` 存管理员脱敏对话。整个目录位于 Git 工作树外，禁止登记为 Block、直接注入提示词或作为 Agent 工作目录 |
+
+daemon 开始接受连接前准备内置库和各组的私有目录。首次使用时创建默认说明与索引。已有仓库按工作树核对缺少的文件，暂存区或提交历史中存在的文件交由用户恢复，不能用默认内容覆盖。自定义 Git 来源仍需用户主动获取或确认初始化。
 
 `inbox/` 是本组唯一待审草稿目录。[待审与已采纳原稿](#draft-lifecycle)都不进正式索引、不参与自动召回、不随任务提交或 Session 清理。任务完成、重开、更换 Agent、未配置管理员、目标卸载或降为只读均不删除草稿。失效目标不能归档，用户可以[另选目标](#baseline)。
 
@@ -230,7 +232,7 @@ memory_describe 了解其 MEMORY.md。按问题调用 memory_search，
 
 1. **显式关联**。当前用户指定条目优先，随后处理本次分派、任务和模板、位置与规则中的引用。用户选定的块和目录优先作为检索范围。所有来源都受有效挂载约束。
 2. **明确对象匹配**。从输入中查找完整稳定键、编号、路径、文件名、精确别名。若多个可见块同名命中，展示带块名的候选，不能任意选定修订对象。
-3. **关键词候选**。搜索标题、标签、别名、路径和正文。稳定排序为完整键优先，其次标题和别名、标签、路径、正文，再以挂载顺序和规范键打破平局。过滤无效、已废弃、冲突隔离和不可读内容。没有充分词法线索时允许不推荐。
+3. **关键词候选**。搜索标题、标签、别名、路径和正文。普通条目的列表、正文、草稿和索引共用标题。优先取 YAML `title` 首个非空行，缺少时依次取正文一级标题、首个非空行，最多显示 120 个 Unicode 字符。稳定排序为完整键优先，其次标题和别名、标签、路径、正文，再以挂载顺序和规范键打破平局。过滤无效、已废弃、冲突隔离和不可读内容。没有充分词法线索时允许不推荐。
 4. **当前 Agent 自主查阅**。沿用 `memory_list`、`memory_describe`、`memory_search`、`memory_read`。主动搜索支持按块、目录前缀和标签过滤，`#tag` 与 `tag:tag` 合并后全匹配。空查询只在显式浏览时按更新时间列出，单页最多 50 条，提供续页。自动联想绝不把空查询当作最近记忆列表。
 5. **按需展开关联**。读到正文中的链接后，由当前 Agent 或用户决定是否继续。系统不执行多跳自动扩展。
 
@@ -277,7 +279,7 @@ match:
 <a id="entry-version"></a>
 ### 4.6 条目版本如何计算
 
-服务端用 `serde_json::to_vec` 将有序元组 `[block, binding, canonical_key, text]` 序列化成紧凑 JSON，对所得 UTF-8 字节计算 SHA-256，输出由 64 个小写十六进制字符组成的 `entry_version`。同轮去重、读取凭据、草稿基线和权威快照共用该值。
+服务端用 `serde_json::to_vec` 将有序元组 `[block, binding, canonical_key, text]` 序列化成紧凑 JSON，对所得 UTF-8 字节计算 SHA-256，输出由 64 个小写十六进制字符组成的 `entry_version`。同轮去重、读取凭据、草稿基线和权威快照共用该值。历史正文也按原始 UTF-8 字节核对，编码无效的 Git 对象不生成替代文本和版本。
 
 - 内置块的归属已经编码进块名，`binding` 取 `null`。自定义目录使用规范化根路径字符串，Git 使用按 `url`、`branch` 顺序序列化的登记对象。路径和绑定仅用于服务端计算。键按第 3 节补齐扩展名，以 `/` 分隔。
 - 文件的 `text` 是完整 UTF-8 原文。包括 YAML、文件内的 `authority` 字段、空白和末尾换行，不重排字段、不转换 CRLF、不做 Unicode 归一化。任务视图使用返回的完整脱敏投影。摘录始终引用完整条目的版本。
@@ -444,7 +446,7 @@ match:
 
 ### 7.2 运行和访问边界
 
-- 管理员从[会话专用空目录](../architecture/sessions-and-prompts.md#21-位置与工作目录)启动，`add_dirs = []`，不复用旧目录或崩溃残留。无源码、`roots`、公共资料、任务私有目录、命令工具、外部 MCP、技能目录或成员委派能力。按岗位拒绝原生权限请求，不授予工作区文件工具。沿用[适配器会话时限](../adapter/protocol.md#memory-target)，不套用 v37 整理卡的五轮上限。
+- 管理员从[会话专用空目录](../architecture/sessions-and-prompts.md#21-位置与工作目录)启动，`add_dirs = []`，不复用旧目录或崩溃残留。无源码、`roots`、公共资料、任务私有目录、命令工具、外部 MCP、技能目录或成员委派能力。按岗位拒绝原生权限请求，不授予工作区文件工具。沿用[适配器会话时限](../adapter/protocol.md#memory-target)，没有单独的五轮上限。
 - 只能使用可见记忆工具、本组限定的草稿工具及产生普通任务建议的能力。管理员无法替用户批准、删除草稿、推送或改配置。工作台中的用户操作和 Agent 工具分开鉴权。
 - 用户可要求「参考 research、jira、specs，只整理 research」。本次操作的读取范围和提议目标分别裁剪。未授权资料、已卸载目标、只读目标不能靠正文或任务参数绕过。
 - 从任务页进入时，用户可以把所选任务的摘要、指定报告、草稿引用或消息片段带入工作台，保留来源与 `cycle`。编排器准备可用材料。不能反向浏览整个任务档案、读取成员私有文件。
@@ -563,7 +565,7 @@ match:
 <a id="implementation"></a>
 ## 11　接口边界与实现变更
 
-**版本边界**　v37 已支持 Block 挂载、按键检索、结构化引用、草稿审核和 Git 来源。项目组独立管理员、私有收件箱、手动 Dreaming、统一文字引用与逐轮参考事件属于正式设计的交付范围。实现时须解除管理员与任务看板、重开、成果发布和归档检查的绑定。运行 v37 时使用[现行手册](README.md#versions)。
+**版本边界**　v38 将项目组管理员、私有收件箱、手动 Dreaming、统一文字引用和逐轮参考事件接入工作台。管理员和草稿独立于任务看板、重开、成果发布和归档检查。管理员专用订阅仅对活动会话生效。
 
 ### 11.1 位置、工具和用户 API
 
@@ -579,7 +581,7 @@ match:
 
 ### 11.3 交付与验收
 
-正式设计按新项目布局实施，不涉及旧项目迁移。实现时一并核对[配置](../ops/configuration.md#memory-target)、[工作台接入](../ui/web-guide.md#memory-target)、[实战示例](../playbook/memory-blocks.md)及创建 Block 的 Skill。客户端协议 v37 的调用方式只适用于现有版本，详见[现行接口](../api/README.md#文件记忆管理)。
+Memory 采用新项目布局，不自动迁移旧项目。查阅[配置](../ops/configuration.md#memory-target)、[工作台接入](../ui/web-guide.md#memory-target)、[实战示例](../playbook/memory-blocks.md)和[创建记忆块的 Skill](../../skills/banzi-create-memory-block/SKILL.md)。后端用 `tests/storage_features/memory.rs`、`tests/task_flow/memory.rs` 和 `tests/memory_blocks.rs` 覆盖存储、会话与 Git。Web 使用 `npm --prefix web run test:memory` 连接隔离的 daemon 和 fake 引擎。
 
 <a id="tests"></a>
 ## 12　验收场景

@@ -110,7 +110,7 @@ pub enum Command {
     /// 同步成员技能。
     #[command(subcommand)]
     Skills(SkillsCommand),
-    /// 记忆审阅。
+    /// 查阅记忆、审阅本组草稿、管理 Git 同步和管理员会话。
     #[command(subcommand)]
     Memory(MemoryCommand),
     /// 熔断。
@@ -425,44 +425,269 @@ pub enum SkillsCommand {
     },
 }
 
+// Value 同时实现了 From<String>。显式指定解析器，避免把对象和数组作为普通字符串发给 daemon。
+fn parse_memory_json(input: &str) -> serde_json::Result<Value> {
+    serde_json::from_str(input)
+}
+
 #[derive(Subcommand, Debug)]
 pub enum MemoryCommand {
-    /// 从已结束的任务提炼记忆草稿。
-    Extract {
-        task: String,
-        #[arg(long)]
-        block: Option<String>,
-    },
-    /// 列出有效挂载和分支状态。
+    /// 列出挂载和分支状态。
     Blocks { team: String },
-    /// 按项目组检索，可限定记忆块。
+    /// 查看块说明、声明与授权。
+    Describe { team: String, block: String },
+    /// 按关键词、标签或目录查阅条目。
     Search {
         team: String,
         #[arg(default_value = "")]
         query: String,
         #[arg(long)]
         block: Option<String>,
+        #[arg(long)]
+        prefix: Option<String>,
+        #[arg(long = "tag")]
+        tags: Vec<String>,
+        #[arg(long)]
+        cursor: Option<usize>,
+        #[arg(long)]
+        limit: Option<usize>,
+        #[arg(long)]
+        archived: bool,
     },
-    /// 按块和键读取当前版本。
+    /// 读取一个条目。
     Read {
         team: String,
         block: String,
         key: String,
+        #[arg(long, default_value = "")]
+        commit: String,
     },
-    /// 同步所选分支的本地缓存。
-    Sync { team: String, block: String },
-    /// 复核整个块或一个条目。
-    Review {
+    /// 查看当前条目和最近的版本记录，可用 read --commit 查阅历史正文。
+    History {
+        team: String,
+        block: String,
+        key: String,
+    },
+    /// 获取分支状态，只做安全快进。
+    Fetch { team: String, block: String },
+    /// 核对该分支全部待推送提交与差异。
+    PushPreview { team: String, block: String },
+    /// 确认指定预览，推送已核对的本地提交。
+    Push {
+        team: String,
+        block: String,
+        preview_token: String,
+    },
+    /// 查看本组对指定记忆块或条目的核实记录。
+    Reviews {
         team: String,
         block: String,
         key: Option<String>,
     },
-    /// 待审阅的提议。
-    List,
-    /// 接受提议并提交到记忆仓库。
-    Accept { proposal: String },
-    /// 拒绝提议。
-    Reject { proposal: String },
+    /// 查看本组收件箱。
+    List {
+        team: String,
+        #[arg(long)]
+        status: Option<String>,
+        #[arg(long)]
+        task: Option<String>,
+        #[arg(long)]
+        cycle: Option<u32>,
+        #[arg(long)]
+        cursor: Option<usize>,
+    },
+    /// 读取本组草稿，或用 --accepted-revision 查阅已采纳版本。
+    Draft {
+        team: String,
+        proposal_id: String,
+        #[arg(long)]
+        accepted_revision: Option<u64>,
+    },
+    /// 用完整候选 JSON 保存草稿。
+    Save {
+        team: String,
+        #[arg(value_parser = parse_memory_json)]
+        candidate: Value,
+        #[arg(long)]
+        proposal_id: Option<String>,
+        #[arg(long)]
+        expected_revision: Option<u64>,
+    },
+    /// 对比草稿、原始基线与最新正文，不修改草稿。
+    Diff {
+        team: String,
+        proposal_id: String,
+        expected_revision: u64,
+    },
+    /// 预览一个或多个变更，items 为 JSON 数组。
+    Preview {
+        team: String,
+        #[arg(value_parser = parse_memory_json)]
+        items: Value,
+    },
+    /// 使用刚才核对的预览凭据执行本地归档。
+    Archive { team: String, preview_token: String },
+    /// 丢弃指定修订。部分采纳时用 --remaining-only 放弃余项。
+    Discard {
+        team: String,
+        proposal_id: String,
+        expected_revision: u64,
+        #[arg(long)]
+        remaining_only: bool,
+    },
+    /// 查询当前管理员会话，不启动实例。
+    Curator { team: String },
+    /// 执行工作台操作，传入含 team 的 JSON 对象。
+    Request {
+        operation: MemoryOperation,
+        #[arg(value_parser = parse_memory_json)]
+        params: Value,
+    },
+}
+
+#[derive(clap::ValueEnum, Debug, Clone)]
+pub enum MemoryOperation {
+    RefreshBaseline,
+    InitializePreview,
+    Initialize,
+    MergePreview,
+    Merge,
+    Reconcile,
+    Register,
+    Branches,
+    Configure,
+    Mounts,
+    CuratorPreview,
+    CuratorSend,
+    CuratorNew,
+    CuratorClose,
+    CuratorStop,
+    Dreaming,
+}
+
+fn memory_request(command: MemoryCommand) -> (&'static str, Value) {
+    use MemoryCommand::*;
+    match command {
+        Blocks { team } => (m::MEMORY_BLOCKS, json!({ "team":team })),
+        Describe { team, block } => (m::MEMORY_DESCRIBE, json!({"team":team,"block":block})),
+        Search {
+            team,
+            query,
+            block,
+            prefix,
+            tags,
+            cursor,
+            limit,
+            archived,
+        } => (
+            m::MEMORY_SEARCH,
+            json!({"team":team,"query":query,"block":block,"prefix":prefix,"tags":tags,"cursor":cursor,"limit":limit,"banzi_archived":archived}),
+        ),
+        Read {
+            team,
+            block,
+            key,
+            commit,
+        } => (
+            m::MEMORY_READ,
+            json!({"team":team,"block":block,"key":key,"commit":commit}),
+        ),
+        History { team, block, key } => (
+            m::MEMORY_HISTORY,
+            json!({"team":team,"block":block,"key":key}),
+        ),
+        Fetch { team, block } => (m::MEMORY_FETCH, json!({"team":team,"block":block})),
+        PushPreview { team, block } => (m::MEMORY_PUSH_PREVIEW, json!({"team":team,"block":block})),
+        Push {
+            team,
+            block,
+            preview_token,
+        } => (
+            m::MEMORY_PUSH,
+            json!({"team":team,"block":block,"preview_token":preview_token}),
+        ),
+        Reviews { team, block, key } => (
+            m::MEMORY_REVIEWS,
+            json!({"team":team,"block":block,"key":key.unwrap_or_default()}),
+        ),
+        List {
+            team,
+            status,
+            task,
+            cycle,
+            cursor,
+        } => (
+            m::INBOX_LIST,
+            json!({"team":team,"status":status.unwrap_or_else(||"pending".into()),"task":task,"cycle":cycle,"cursor":cursor}),
+        ),
+        Draft {
+            team,
+            proposal_id,
+            accepted_revision,
+        } => (
+            m::INBOX_READ,
+            json!({"team":team,"proposal_id":proposal_id,"accepted_revision":accepted_revision}),
+        ),
+        Save {
+            team,
+            candidate,
+            proposal_id,
+            expected_revision,
+        } => (
+            m::MEMORY_INBOX_SAVE,
+            json!({"team":team,"candidate":candidate,"proposal_id":proposal_id,"expected_revision":expected_revision}),
+        ),
+        Diff {
+            team,
+            proposal_id,
+            expected_revision,
+        } => (
+            m::MEMORY_INBOX_DIFF,
+            json!({"team":team,"proposal_id":proposal_id,"expected_revision":expected_revision}),
+        ),
+        Preview { team, items } => (m::MEMORY_INBOX_PREVIEW, json!({"team":team,"items":items})),
+        Archive {
+            team,
+            preview_token,
+        } => (
+            m::INBOX_ARCHIVE,
+            json!({"team":team,"preview_token":preview_token}),
+        ),
+        Discard {
+            team,
+            proposal_id,
+            expected_revision,
+            remaining_only,
+        } => (
+            m::INBOX_DISCARD,
+            json!({"team":team,"proposal_id":proposal_id,"expected_revision":expected_revision,"remaining_only":remaining_only}),
+        ),
+        Curator { team } => (m::MEMORY_CURATOR_GET, json!({"team":team})),
+        Request { operation, params } => {
+            use MemoryOperation::*;
+            (
+                match operation {
+                    RefreshBaseline => m::MEMORY_REFRESH_BASELINE,
+                    InitializePreview => m::MEMORY_INITIALIZE_PREVIEW,
+                    Initialize => m::MEMORY_INITIALIZE,
+                    MergePreview => m::MEMORY_MERGE_PREVIEW,
+                    Merge => m::MEMORY_MERGE,
+                    Reconcile => m::MEMORY_RECONCILE,
+                    Register => m::MEMORY_REGISTER,
+                    Branches => m::MEMORY_BRANCHES,
+                    Configure => m::MEMORY_CONFIGURE,
+                    Mounts => m::MEMORY_MOUNTS,
+                    CuratorPreview => m::MEMORY_CURATOR_PREVIEW,
+                    CuratorSend => m::MEMORY_CURATOR_SEND,
+                    CuratorNew => m::MEMORY_CURATOR_NEW,
+                    CuratorClose => m::MEMORY_CURATOR_CLOSE,
+                    CuratorStop => m::MEMORY_CURATOR_STOP,
+                    Dreaming => m::MEMORY_DREAMING,
+                },
+                params,
+            )
+        }
+    }
 }
 
 #[derive(Subcommand, Debug)]
@@ -697,35 +922,7 @@ fn request_for(command: Command) -> Result<(&'static str, Value)> {
         Command::Skills(SkillsCommand::Sync { team, member }) => {
             (m::SKILLS_SYNC, json!({ "team": team, "member": member }))
         }
-        Command::Memory(command) => match command {
-            MemoryCommand::Extract { task, block } => {
-                (m::MEMORY_EXTRACT, json!({ "task": task,"block":block }))
-            }
-            MemoryCommand::Blocks { team } => (m::MEMORY_BLOCKS, json!({"team":team})),
-            MemoryCommand::Search { team, query, block } => (
-                m::MEMORY_SEARCH,
-                json!({"team":team,"query":query,"block":block}),
-            ),
-            MemoryCommand::Read { team, block, key } => {
-                (m::MEMORY_READ, json!({"team":team,"block":block,"key":key}))
-            }
-            MemoryCommand::Sync { team, block } => {
-                (m::MEMORY_SYNC, json!({"team":team,"block":block}))
-            }
-            MemoryCommand::Review { team, block, key } => (
-                m::MEMORY_REVIEW,
-                json!({"team":team,"block":block,"key":key.unwrap_or_default()}),
-            ),
-            MemoryCommand::List => (m::MEMORY_PROPOSALS, json!({})),
-            MemoryCommand::Accept { proposal } => (
-                m::MEMORY_DECIDE,
-                json!({ "proposal": proposal, "accept": true }),
-            ),
-            MemoryCommand::Reject { proposal } => (
-                m::MEMORY_DECIDE,
-                json!({ "proposal": proposal, "accept": false }),
-            ),
-        },
+        Command::Memory(command) => memory_request(command),
         Command::Breakers(command) => match command {
             BreakersCommand::List => (m::BREAKERS_LIST, json!({})),
             BreakersCommand::Reset { target } => (m::BREAKERS_RESET, json!({ "target": target })),
@@ -760,6 +957,7 @@ fn tasks_request(command: TasksCommand) -> Result<(&'static str, Value)> {
             (
                 m::TASKS_CREATE,
                 to_value(&CreateTaskParams {
+                    idempotency_key: None,
                     memory: None,
                     max_turns,
                     max_cards,
@@ -1066,4 +1264,38 @@ fn print_team_checks(config: &Config, dirs: &Dirs) {
 
 fn to_value<T: serde::Serialize>(params: &T) -> Result<Value> {
     Ok(serde_json::to_value(params)?)
+}
+
+#[cfg(test)]
+mod memory_tests {
+    use super::*;
+
+    #[test]
+    fn structured_memory_arguments_arrive_as_values() {
+        let request = |args: &[&str]| {
+            let cli =
+                Cli::try_parse_from(["banzi", "memory"].into_iter().chain(args.iter().copied()))
+                    .unwrap();
+            let Command::Memory(command) = cli.command else {
+                panic!("应解析为记忆操作")
+            };
+            memory_request(command)
+        };
+        let (_, save) = request(&["save", "demo", r#"{"content":"正文\n第二行"}"#]);
+        assert_eq!(save["candidate"]["content"], "正文\n第二行");
+        let (_, preview) = request(&[
+            "preview",
+            "demo",
+            r#"[{"proposal_id":"p_1","expected_revision":2}]"#,
+        ]);
+        assert_eq!(preview["items"][0]["expected_revision"], 2);
+        let (method, params) = request(&[
+            "request",
+            "curator-new",
+            r#"{"team":"demo","expected_session":null}"#,
+        ]);
+        assert_eq!(method, m::MEMORY_CURATOR_NEW);
+        assert_eq!(params, json!({"team":"demo","expected_session":null}));
+        assert!(Cli::try_parse_from(["banzi", "memory", "preview", "demo", "[{"]).is_err());
+    }
 }

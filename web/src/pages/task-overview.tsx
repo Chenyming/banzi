@@ -31,7 +31,7 @@ export function AgentOverview({ tree, team, open, start }: { tree: TaskTree; tea
   const names = new Set([
     'superagent',
     ...tree.eligible_members,
-    ...(team?.members.filter((m) => !m.role).map((m) => m.id) ?? []),
+    ...(team?.members.map((m) => m.id) ?? []),
   ])
   const agents = [...names].map((name) => {
     const base = tree.sessions.findLast((s) => s.member === name && s.cycle === tree.task.cycle)

@@ -1,74 +1,141 @@
-//! 记忆块的可见范围、可读版本与固定写入目标。
+//! 可见范围、来源绑定和逐文件边界。所有用户与 Agent 共用。
 use super::*;
-use crate::ids::MemberId;
-use serde_json::Value;
+use rusqlite::OptionalExtension;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Target {
-    pub block: String,
-    pub binding: Option<Binding>,
-    pub commit: Option<String>,
-    pub scope: String,
-    pub shared: Vec<TeamId>,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-pub struct Destination {
-    #[serde(skip)]
-    pub expected_binding: Option<Binding>,
-    #[serde(skip)]
-    pub expected_shared: Option<Vec<TeamId>>,
-    #[serde(skip)]
-    pub preserve_body: bool,
-    #[serde(skip)]
-    pub archived: bool,
-    #[serde(skip)]
-    pub fields: Option<Value>,
-    #[serde(skip)]
-    pub messages: Option<Value>,
-    pub block: Option<String>,
-    pub key: Option<String>,
-    pub scope: Option<String>,
-    pub version: Option<String>,
-    #[serde(default)]
-    pub create: bool,
-}
-
-pub(super) fn entry_path(key: &str) -> String {
-    if key.ends_with(".md") {
-        key.into()
-    } else {
-        format!("{key}.md")
-    }
-}
 impl Mount {
-    // 同名同文的两个分支也不能共用修订凭据。
-    pub(super) fn entry_version(&self, path: &str, text: &str) -> Result<String> {
-        Ok(git_source::digest(serde_json::to_vec(&(
-            &self.name,
-            &self.binding,
-            path,
-            text,
-        ))?))
+    pub(super) fn entry_version(&self, key: &str, text: &str) -> Result<String> {
+        // Git 绑定必须按结构体的 url、branch 顺序序列化，不能先转成排序后的 JSON 对象。
+        let bytes = if self.directory() {
+            serde_json::to_vec(&(&self.name, self.path.canonicalize()?, key, text))?
+        } else {
+            serde_json::to_vec(&(&self.name, &self.binding, key, text))?
+        };
+        Ok(git_source::digest(bytes))
+    }
+    pub(super) fn directory(&self) -> bool {
+        self.layer.is_none() && self.binding.is_none() && !self.tasks()
+    }
+    pub(super) fn tasks(&self) -> bool {
+        self.name.starts_with("tasks:")
     }
     pub(super) fn writable(&self) -> bool {
         self.layer.is_some() || self.allow_write
     }
+    pub(super) fn identity(&self) -> Result<String> {
+        self.entry_version("", "")
+    }
     pub(super) async fn version(&self, dirs: &Dirs) -> Result<Option<String>> {
-        if let Some(b) = &self.binding {
-            let head = b.verify(dirs).await?;
-            if !git::is_clean(&self.path).await? {
-                return Err(Error::InvalidState(format!(
-                    "{} 工作树存在未提交修改，须先核对",
-                    self.name
-                )));
-            }
-            return Ok(Some(head));
+        if let Some(source) = &self.binding {
+            return source.verify(dirs).await.map(Some);
         }
         if self.layer.is_some() && self.path.is_dir() {
-            return Ok(git_source::head(&self.path).await.ok());
+            if self.layer == Some(Layer::Global)
+                && (self.path.join(".git").is_symlink()
+                    || !self.path.join(".git").is_dir()
+                    || git::current_branch(&self.path).await? != "main")
+            {
+                return Err(binding_changed());
+            }
+            return match git_source::head(&self.path).await {
+                Ok(sha) => Ok(Some(sha)),
+                Err(e) => {
+                    // 只有尚无提交的内置仓库可以使用空基线。
+                    if self.layer == Some(Layer::Global)
+                        && git::run_ok(&self.path, &["rev-list", "--max-count=1", "--all"])
+                            .await?
+                            .is_empty()
+                    {
+                        Ok(None)
+                    } else {
+                        Err(e)
+                    }
+                }
+            };
         }
         Ok(None)
+    }
+    pub(super) fn path_for(&self, key: &str, create: bool) -> Result<PathBuf> {
+        if self.tasks() || canonical_key(key)? != key || self.path.is_symlink() {
+            return Err(Error::unavailable());
+        }
+        let mut at = self.path.clone();
+        let mut parts = key.split('/').peekable();
+        while let Some(name) = parts.next() {
+            if !self.directory()
+                && (matches!(name.to_ascii_lowercase().as_str(), "proposals" | "_inbox")
+                    || self.layer == Some(Layer::Global)
+                        && at == self.path
+                        && name.eq_ignore_ascii_case("blocks"))
+            {
+                return Err(Error::unavailable());
+            }
+            at.push(name);
+            match at.symlink_metadata() {
+                Ok(m)
+                    if parts.peek().is_some()
+                        && m.is_dir()
+                        && at.join(".git").symlink_metadata().is_err() => {}
+                Ok(m) if parts.peek().is_none() && m.is_file() => (),
+                Ok(_) => return Err(Error::unavailable()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    if create && parts.peek().is_some() {
+                        std::fs::create_dir(&at)?;
+                    }
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Ok(at)
+    }
+    /// 目录源可以被外部更新。某个目录在遍历时被移走，只影响本次枚举的完整性。
+    pub(super) fn paths(&self) -> (Vec<String>, bool) {
+        let mut files = vec![];
+        let mut incomplete = false;
+        let mut dirs = vec![self.path.clone()];
+        while let Some(dir) = dirs.pop() {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                incomplete = true;
+                continue;
+            };
+            for entry in entries {
+                let Ok(e) = entry else {
+                    incomplete = true;
+                    continue;
+                };
+                let Some(name) = e.file_name().to_str().map(String::from) else {
+                    continue;
+                };
+                let path = e.path();
+                let Ok(ty) = e.file_type() else {
+                    incomplete = true;
+                    continue;
+                };
+                if name.starts_with('.') || ty.is_symlink() || name.chars().any(char::is_control) {
+                    continue;
+                }
+                if ty.is_dir() {
+                    if path.join(".git").symlink_metadata().is_ok()
+                        || !self.directory()
+                            && (matches!(
+                                name.to_ascii_lowercase().as_str(),
+                                "_inbox" | "proposals"
+                            ) || self.layer == Some(Layer::Global)
+                                && path.parent() == Some(&self.path)
+                                && name.eq_ignore_ascii_case("blocks"))
+                    {
+                        continue;
+                    }
+                    dirs.push(path);
+                } else if ty.is_file()
+                    && name.ends_with(".md")
+                    && let Ok(rel) = path.strip_prefix(&self.path)
+                {
+                    files.push(rel.to_string_lossy().into_owned());
+                }
+            }
+        }
+        files.sort();
+        (files, incomplete)
     }
 }
 
@@ -77,7 +144,62 @@ impl Memory {
         self.mounts(team)?
             .into_iter()
             .find(|m| m.name == name)
-            .ok_or_else(|| Error::Denied(format!("未挂载记忆块 {name} 或当前成员、任务不可访问")))
+            .ok_or_else(Error::unavailable)
+    }
+    pub(super) fn verify_mount(&self, team: &TeamId, m: &Mount) -> Result<()> {
+        let current = self.mount(team, &m.name)?;
+        if current.path != m.path
+            || current.binding != m.binding
+            || current.branch != m.branch
+            || current.writable() != m.writable()
+        {
+            return Err(binding_changed());
+        }
+        if m.tasks() {
+            return Ok(());
+        }
+        if m.layer == Some(Layer::Team) {
+            self.check_team_memory(team)?;
+        }
+        if m.directory() {
+            let policy = self.policy(&m.name).ok_or_else(Error::unavailable)?;
+            policy.verify_source(&self.dirs, &m.name)?;
+            if m.path.starts_with(&self.dirs.data) {
+                access::owned_dir(&self.dirs, &m.path, false)?;
+            }
+        } else {
+            access::owned_dir(&self.dirs, &m.path, false)?;
+        }
+        if !m.path.is_dir() || m.path.is_symlink() {
+            return Err(Error::unavailable());
+        }
+        Ok(())
+    }
+    pub(super) fn policy(&self, block: &str) -> Option<crate::config::MemoryBlock> {
+        self.config
+            .as_ref()?
+            .current()
+            .global
+            .memory
+            .blocks
+            .get(block)
+            .cloned()
+    }
+    pub(crate) fn names(&self, team: &TeamId) -> Result<Vec<String>> {
+        Ok(self.mounts(team)?.into_iter().map(|m| m.name).collect())
+    }
+    pub(crate) fn writable(&self, team: &TeamId, name: &str) -> bool {
+        self.mount(team, name).is_ok_and(|m| m.writable())
+    }
+    pub(crate) fn narrow(&self, team: &TeamId, selection: &[String]) -> Result<Self> {
+        let mut result = self.clone();
+        result.scope = Some(
+            self.names(team)?
+                .into_iter()
+                .filter(|n| selection.contains(n))
+                .collect(),
+        );
+        Ok(result)
     }
     pub fn scoped(
         &self,
@@ -91,10 +213,16 @@ impl Memory {
         };
         let config = config.current();
         let group = config.team(team)?;
-        let mut names = group.mounted_memory();
+        let mut names = self.names(team)?;
         if let Some(id) = member {
             let selected = if id.as_str() == MemberId::SUPERAGENT {
                 &group.superagent.memory_blocks
+            } else if id.as_str() == MemberId::CURATOR {
+                &group
+                    .memory_curator
+                    .as_ref()
+                    .ok_or_else(Error::unavailable)?
+                    .memory_blocks
             } else {
                 &group
                     .member(id.as_str())
@@ -106,11 +234,16 @@ impl Memory {
             }
         }
         if let Some(task) = task {
-            let raw: Option<String> = self.task_store()?.conn().query_row(
-                "SELECT memory FROM tasks WHERE id=? AND team=?",
-                rusqlite::params![crate::ids::parse_seq(task.as_str(), "t_")?, team.as_str()],
-                |r| r.get(0),
-            )?;
+            let raw: Option<String> = self
+                .task_store()?
+                .conn()
+                .query_row(
+                    "SELECT memory FROM tasks WHERE id=? AND team=?",
+                    rusqlite::params![crate::ids::parse_seq(task.as_str(), "t_")?, team.as_str()],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .ok_or_else(Error::unavailable)?;
             if let Some(raw) = raw {
                 let selection: crate::config::MemorySelection = serde_json::from_str(&raw)?;
                 if let Some(list) = selection.blocks {
@@ -149,176 +282,192 @@ impl Memory {
         only: Option<&str>,
         user: bool,
     ) -> Result<Vec<Value>> {
-        let mut values = Vec::new();
+        let mut values = vec![];
         for m in self.mounts(team)? {
-            if only.is_some_and(|b| b != m.name) {
+            if only.is_some_and(|name| name != m.name) {
                 continue;
             }
-            let _source_guard = if let Some(source) = m.binding.as_ref() {
-                Some(self.source_guard(source).await)
-            } else {
-                None
-            };
+            let _lock = self.mount_guard(&m).await;
             let mut error = None;
-            let commit = m.version(&self.dirs).await.unwrap_or_else(|e| {
-                error = Some(e.to_string());
+            let commit = match self.verify_mount(team, &m) {
+                Ok(()) => m.version(&self.dirs).await,
+                Err(e) => Err(e),
+            }
+            .unwrap_or_else(|_| {
+                error = Some("资料暂不可用，请核对来源");
                 None
             });
-            let backend = if m.binding.is_some() || m.layer.is_some() {
-                "git"
-            } else if m.name.starts_with("tasks:") {
+            let backend = if m.tasks() {
                 "sqlite"
-            } else {
+            } else if m.directory() {
                 "directory"
+            } else {
+                "git"
             };
-            let mut value = json!({"block":m.name,"backend":backend,"description":m.description,"branch":m.branch,"commit":commit,"writable":m.writable(),"layer":m.layer});
-            if let Some(source) = &m.binding {
-                let state = source.state(&self.dirs)?;
-                if let Some(issue) = &state.error {
-                    error = Some(issue.clone())
-                }
-                if user {
-                    value["binding"] = json!(source);
-                    if commit.is_some() {
-                        value["pending"] = json!(source.pending(&self.dirs, &state).await?)
-                    }
-                }
-                value["sync"] = json!(state);
-            } else if backend == "directory" && !m.path.is_dir() {
-                error = Some("资料目录不可用".to_string())
-            }
-            if error.is_some() {
-                value["writable"] = json!(false);
-                value["error"] = json!(error)
-            }
+            let policy = self.policy(&m.name);
+            let rules = if m.tasks() {
+                Some(m.description.clone())
+            } else if error.is_none() {
+                self.read_published(team, &m, "MEMORY.md")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+            } else {
+                None
+            };
+            let mut value = json!({"block":m.name,"description":m.description,"backend":backend,
+                "layer":m.layer,"branch":m.branch,"commit":commit,"readable":error.is_none(),"writable":m.writable() && error.is_none(),
+                "propose":m.writable() && error.is_none(),"missing_rules":rules.is_none(),"error":error,
+                "inject":if m.index{"index"}else{"search_only"}});
             if user {
                 value["shared"] = json!(self.sharing(team, &m.name));
-                if let Some(handle) = &self.config
-                    && let Some(block) = handle.current().global.memory.blocks.get(&m.name)
-                {
-                    value["authority"] = json!(block.authority);
-                    value["curator"] = json!(block.curator);
-                    value["review_hours"] = json!(block.review_hours);
-                    value["sync_fields"] = json!(block.sync_fields);
+                value["authority"] = json!(policy.as_ref().and_then(|p| p.authority.as_ref()));
+                value["binding"] = json!(m.binding);
+                if m.directory() {
+                    value["path"] = json!(m.path);
+                }
+                if let Some(b) = &m.binding {
+                    value["pending"] = json!([]);
+                    if let Ok(state) = b.state(&self.dirs) {
+                        // 访问策略允许初始化时，本地工作树还不存在，因此 writable 此刻仍为 false。
+                        let fresh = state.synced.is_none()
+                            && state.remote.is_none()
+                            && m.path.try_exists().is_ok_and(|present| !present);
+                        value["can_initialize"] = json!(fresh && m.writable());
+                        if fresh {
+                            value["error"] = json!(if m.writable() {
+                                "尚未获取本地副本。可获取远端更新，或为不存在的新分支预览初始化。"
+                            } else {
+                                "尚未获取本地副本，请获取远端更新。"
+                            });
+                        }
+                        if commit.is_some() {
+                            match b.pending(&self.dirs, &state).await {
+                                Ok(pending) => value["pending"] = json!(pending),
+                                Err(_) => {
+                                    value["error"] = json!("无法核对待推送提交，请检查分支状态")
+                                }
+                            }
+                        }
+                        value["sync"] = json!(state);
+                    } else {
+                        value["error"] = json!("无法读取同步记录，请核对本地分支与缓存");
+                    }
                 }
             }
-            if only.is_some() && value["error"].is_null() {
-                let rules = if backend != "sqlite" && m.path.join("MEMORY.md").try_exists()? {
-                    self.read_published(team, &m.name, "MEMORY.md")?
-                } else {
-                    None
-                };
-                value["rules"] = json!(rules.unwrap_or_else(|| if m.description.is_empty() {
-                    "使用块内 Markdown 相对路径查阅，修订时保留证据与来源。".into()
-                } else {
-                    m.description.clone()
-                }));
+            if only.is_some() {
+                let rules = rules.unwrap_or_else(|| {
+                    format!("{} 说明待补充，按 Markdown 相对路径查阅。", m.description)
+                });
+                value["match_enabled"] = json!(false);
+                if let Some(p) = &policy
+                    && error.is_none()
+                {
+                    match reference::Matcher::compile(&rules, &m.identity()?) {
+                        Ok(Some(matcher)) => {
+                            value["match_version"] = json!(matcher.version);
+                            value["match_enabled"] =
+                                json!(p.match_version.as_ref() == Some(&matcher.version));
+                        }
+                        Ok(None) => {}
+                        Err(e) => value["match_error"] = json!(e.to_string()),
+                    }
+                }
+                value["rules"] = json!(rules);
             }
-            values.push(value)
+            values.push(value);
         }
         if only.is_some() && values.is_empty() {
-            return Err(Error::Denied("当前范围不可用的记忆块".into()));
+            return Err(Error::unavailable());
         }
         Ok(values)
     }
+
+    pub(super) fn read_published(&self, team: &TeamId, m: &Mount, key: &str) -> Result<String> {
+        if m.tasks() {
+            return self.read_task(team, key).map_err(|_| Error::unavailable());
+        }
+        let path = m.path_for(key, false)?;
+        let size = path
+            .symlink_metadata()
+            .map_err(|_| Error::unavailable())?
+            .len();
+        if size > MAX_ENTRY as u64 {
+            return Err(Error::EntryTooLarge);
+        }
+        self.published_text(&path, &self.unsettled()?)?
+            .filter(|s| !empty_index(key, s))
+            .ok_or_else(Error::unavailable)
+    }
+    pub async fn read_block(&self, team: &TeamId, block: &str, key: &str) -> Result<String> {
+        let m = self.mount(team, block)?;
+        let _lock = self.mount_guard(&m).await;
+        self.verify_mount(team, &m)
+            .map_err(|_| Error::unavailable())?;
+        m.version(&self.dirs)
+            .await
+            .map_err(|_| Error::unavailable())?;
+        self.read_published(team, &m, &canonical_key(key)?)
+    }
+    pub async fn read(&self, team: &TeamId, layer: Layer, key: &str) -> Result<String> {
+        let name = if layer == Layer::Team {
+            format!("team:{team}")
+        } else {
+            "global".into()
+        };
+        self.read_block(team, &name, key).await
+    }
     pub async fn document(&self, team: &TeamId, block: &str, key: &str) -> Result<Value> {
         let m = self.mount(team, block)?;
-        let _source_guard = if let Some(source) = m.binding.as_ref() {
-            Some(self.source_guard(source).await)
-        } else {
-            None
-        };
-        let commit = m.version(&self.dirs).await?;
-        let path = entry_path(key);
-        let text = self
-            .read_published(team, block, &path)?
-            .ok_or_else(|| Error::InvalidState("条目等待核对".into()))?;
-        let (yaml, body) = markdown_parts(&text);
-        let meta = yaml.and_then(|y| serde_yaml_ng::from_str::<Value>(y).ok());
-        let writable = m.writable()
-            && check_target(&m.path, &path, false).is_ok()
-            && m.binding
-                .as_ref()
-                .map(|b| b.state(&self.dirs))
-                .transpose()?
-                .is_none_or(|s| s.error.is_none());
-        let mut history = vec![];
-        if let Some(sha) = &commit
-            && check_target(&m.path, &path, false).is_ok()
-        {
-            let log = git::run_ok(
-                &m.path,
-                &[
-                    "--literal-pathspecs",
-                    "log",
-                    "-30",
-                    "--format=%H %cI %s",
-                    sha,
-                    "--",
-                    &path,
-                ],
+        let key = canonical_key(key)?;
+        let (mut doc, version) = {
+            let _lock = self.mount_guard(&m).await;
+            self.verify_mount(team, &m)
+                .map_err(|_| Error::unavailable())?;
+            let commit = m
+                .version(&self.dirs)
+                .await
+                .map_err(|_| Error::unavailable())?;
+            let text = self.read_published(team, &m, &key)?;
+            let version = m.entry_version(&key, &text)?;
+            let mut history = vec![];
+            if let Some(sha) = &commit {
+                history = git::run_ok(
+                    &m.path,
+                    &[
+                        "--literal-pathspecs",
+                        "log",
+                        "-30",
+                        "--format=%H %cI %s",
+                        sha,
+                        "--",
+                        &key,
+                    ],
+                )
+                .await?
+                .lines()
+                .map(String::from)
+                .collect();
+            }
+            let (yaml, body) = markdown_parts(&text);
+            let meta = yaml.and_then(|y| serde_yaml_ng::from_str::<Value>(y).ok());
+            (
+                json!({"block":block,"path":key,"key":key,"title":entry_title(meta.as_ref(),body),"content":text,"body":body,"metadata":meta,
+             "entry_version":version,"banzi_archived":archived(&text),"commit":commit,"history":history,
+             "branch":m.branch,"shared":self.sharing(team,block),"writable":m.writable()}),
+                version,
             )
-            .await?;
-            history = log.lines().map(String::from).collect();
-        }
-        Ok(
-            json!({"block":block,"path":path,"key":path,"title":memory_title(&text),"content":body.trim(),"metadata":meta,"commit":commit,"version":m.entry_version(&path,&text)?,"history":history,"branch":m.branch,"shared":self.sharing(team,block),"writable":writable}),
-        )
-    }
-    pub(super) fn proposal_root(&self, p: &Proposal) -> Result<PathBuf> {
-        if let Some(b) = p.target.as_ref().and_then(|t| t.binding.as_ref()) {
-            return Ok(b.root(&self.dirs));
-        }
-        self.root(p.layer, p.team.as_ref())
-    }
-    pub(super) async fn check_binding(&self, p: &Proposal) -> Result<()> {
-        let Some(team) = p.team.as_ref() else {
-            return Ok(());
         };
-        let layer = match p.layer {
-            Layer::Global => "global".to_string(),
-            Layer::Team => format!("team:{team}"),
-        };
-        let block = p.target.as_ref().map_or(layer.as_str(), |t| &t.block);
-        let m = self.mount(team, block)?;
-        if !m.writable()
-            || m.binding.as_ref() != p.target.as_ref().and_then(|t| t.binding.as_ref())
-            || m.path != self.proposal_root(p)?
+        let entries = self.catalog(team).await?;
+        if let Some(entry) = entries
+            .iter()
+            .find(|e| e.target.block == block && e.target.key == key && e.version == version)
         {
-            return Err(Error::Denied("记忆来源或写入授权已变化，保留原草稿".into()));
+            doc["links"] = json!(entry.links);
+            doc["backlinks"] = json!(entry.backlinks);
         }
-        if let Some(target) = &p.target {
-            if self.sharing(team, block) != target.shared {
-                return Err(Error::InvalidState("共享范围已变化，请核对草稿".into()));
-            }
-            if let Some(source) = &target.binding {
-                let state = source.state(&self.dirs)?;
-                if state.error.is_some() || state.synced.is_none() {
-                    return Err(Error::InvalidState("记忆来源未同步，请核对原分支".into()));
-                }
-                let head = m.version(&self.dirs).await?;
-                if let Some(base) = &target.commit
-                    && !git::run(
-                        &m.path,
-                        &[
-                            "merge-base",
-                            "--is-ancestor",
-                            base,
-                            head.as_deref().unwrap_or(""),
-                        ],
-                    )
-                    .await?
-                    .success
-                {
-                    return Err(Error::InvalidState("原分支历史已变化，保留草稿".into()));
-                }
-            }
-        }
-        Ok(())
+        Ok(doc)
     }
-}
 
-impl Memory {
     pub async fn history_content(
         &self,
         team: &TeamId,
@@ -327,24 +476,31 @@ impl Memory {
         sha: &str,
     ) -> Result<Value> {
         let m = self.mount(team, block)?;
-        let _source_guard = if let Some(source) = m.binding.as_ref() {
-            Some(self.source_guard(source).await)
-        } else {
-            None
-        };
-        let path = entry_path(key);
-        check_target(&m.path, &path, false)?;
+        let _lock = self.mount_guard(&m).await;
+        self.verify_mount(team, &m)?;
+        let path = canonical_key(key)?;
+        if self.unsettled()?.contains(&m.path_for(&path, false)?) {
+            return Err(Error::unavailable());
+        }
         let current = m
             .version(&self.dirs)
             .await?
-            .ok_or_else(|| Error::InvalidParams("该来源无 Git 历史".into()))?;
+            .ok_or_else(Error::unavailable)?;
         if !matches!(sha.len(), 40 | 64)
             || !sha.bytes().all(|c| c.is_ascii_hexdigit())
             || !git::run(&m.path, &["merge-base", "--is-ancestor", sha, &current])
                 .await?
                 .success
         {
-            return Err(Error::Denied("该版本不在所选分支历史内".into()));
+            return Err(Error::unavailable());
+        }
+        let ls = git::run_ok(
+            &m.path,
+            &["--literal-pathspecs", "ls-tree", sha, "--", &path],
+        )
+        .await?;
+        if !ls.starts_with("100644 blob ") && !ls.starts_with("100755 blob ") {
+            return Err(Error::unavailable());
         }
         let spec = format!("{sha}:./{path}");
         if git::run_ok(&m.path, &["cat-file", "-s", &spec])
@@ -352,72 +508,72 @@ impl Memory {
             .trim()
             .parse::<usize>()
             .unwrap_or(usize::MAX)
-            > 256 * 1024
+            > MAX_ENTRY
         {
-            return Err(Error::LimitExceeded("历史版本超过 256 KiB".into()));
+            return Err(Error::EntryTooLarge);
         }
-        Ok(json!({"commit":sha,"content":git::run_ok(&m.path,&["show",&spec]).await?}))
+        let text = git::read_utf8(&m.path, &["cat-file", "blob", &spec]).await?;
+        Ok(
+            json!({"block":block,"key":path,"commit":sha,"entry_version":m.entry_version(&path,&text)?,"content":text,"banzi_archived":archived(&text)}),
+        )
     }
     pub fn file_version(path: &Path) -> Result<String> {
         Ok(git_source::digest(std::fs::read(path)?))
     }
-}
 
-impl Memory {
-    pub(crate) fn restrict(mut self, team: &TeamId, name: &str) -> Result<Self> {
-        if !self.mount(team, name)?.writable() {
-            return Err(Error::Denied("只能向可写记忆块提议".into()));
-        }
-        self.scope = Some(vec![name.into()]);
-        self.references.retain(|r| r.block == name);
-        Ok(self)
-    }
     pub(crate) fn with_refs(
         mut self,
         team: &TeamId,
         refs: &[crate::config::MemoryRef],
     ) -> Result<Self> {
-        if refs.len() > 5 {
-            return Err(Error::LimitExceeded("卡片最多引用 5 条记忆".into()));
-        }
         for r in refs {
             self.mount(team, &r.block)?;
-            if r.key.trim().is_empty() || r.key.len() > 512 || r.key.chars().any(char::is_control) {
-                return Err(Error::InvalidParams("无效的记忆引用".into()));
-            }
+            Reference::new(&r.block, &r.key)?;
         }
         self.references.splice(0..0, refs.iter().cloned());
         Ok(self)
     }
-    pub(crate) async fn agent_entry(&self, team: &TeamId, block: &str, key: &str) -> Result<Value> {
+    pub async fn agent_entry(&self, team: &TeamId, block: &str, key: &str) -> Result<Value> {
         let m = self.mount(team, block)?;
-        let _source_guard = if let Some(source) = m.binding.as_ref() {
-            Some(self.source_guard(source).await)
-        } else {
-            None
-        };
-        let commit = m.version(&self.dirs).await?;
-        let text = self
-            .read_published(team, block, &entry_path(key))?
-            .ok_or_else(|| Error::InvalidState("条目待核对".into()))?;
+        let _lock = self.mount_guard(&m).await;
+        self.verify_mount(team, &m)
+            .map_err(|_| Error::unavailable())?;
+        let key = canonical_key(key)?;
+        let commit = m
+            .version(&self.dirs)
+            .await
+            .map_err(|_| Error::unavailable())?;
+        let text = self.read_published(team, &m, &key)?;
         Ok(
-            json!({"block":block,"key":key,"version":m.entry_version(&entry_path(key),&text)?,"commit":commit,"content":text}),
+            json!({"block":block,"key":key,"entry_version":m.entry_version(&key,&text)?,"commit":commit,"banzi_archived":archived(&text),"content":text}),
         )
     }
-    pub(crate) async fn agent_entries(&self, team: &TeamId, items: &[ReadItem]) -> Result<Value> {
+    pub(crate) async fn agent_entries(
+        &self,
+        team: &TeamId,
+        items: &[ReadItem],
+    ) -> Result<Vec<Value>> {
         if !(1..=5).contains(&items.len()) {
             return Err(Error::InvalidParams("一次读取 1 至 5 条记忆".into()));
         }
+        let mut total = 0;
         let mut rows = vec![];
-        let mut size = 0;
         for item in items {
-            let entry = self.agent_entry(team, &item.block, &item.path).await?;
-            size += entry["content"].as_str().map_or(0, str::len);
-            if size > 256 * 1024 {
-                return Err(Error::LimitExceeded("读取总量超过 256 KiB".into()));
+            let row = self.agent_entry(team, &item.block, &item.key).await?;
+            total += row["content"].as_str().map_or(0, str::len);
+            if total > MAX_ENTRY {
+                return Err(Error::LimitExceeded(
+                    "读取总量超过 256 KiB，请分批读取".into(),
+                ));
             }
-            rows.push(entry);
+            rows.push(row)
         }
-        Ok(Value::Array(rows))
+        Ok(rows)
     }
+}
+pub(super) fn empty_index(key: &str, text: &str) -> bool {
+    key == "_index.md"
+        && (text.trim().is_empty()
+            || text.trim() == INITIAL_INDEX.trim()
+            || text.trim() == "# 记忆索引")
 }

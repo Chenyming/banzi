@@ -9,6 +9,11 @@ use banzi::{
 };
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
+
+// 每套隔离夹具都要克隆仓库、建资料工作树和初始化数据库。限制无关测试同时建库的数量，
+// 在首次连通后立即释放，不限制各用例内部的并发请求、断线重连或重复启动。
+static COLD_STARTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+
 struct Harness {
     _dir: tempfile::TempDir,
     services: Arc<Services>,
@@ -22,6 +27,7 @@ impl Drop for Harness {
     }
 }
 async fn harness(turns: Value) -> Harness {
+    let _startup = COLD_STARTS.acquire().await.unwrap();
     let dir = tempfile::tempdir().unwrap();
     let dirs = Dirs {
         config: dir.path().join("config"),
@@ -591,6 +597,7 @@ async fn luna_acp_restarts_across_idle_output_permission_and_offline() {
 
 async fn acp_restart_case(mode: &str, real_codex: bool) {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let startup = COLD_STARTS.acquire().await.unwrap();
     let dir = tempfile::tempdir().unwrap();
     let dirs = Dirs {
         config: dir.path().join("config"),
@@ -621,7 +628,7 @@ async fn acp_restart_case(mode: &str, real_codex: bool) {
                 json!({"type":"permission","tool_name":"fake","input":{},"action":{"kind":"other"},"on_allow":[{"type":"message","text":"SHOULD_NOT_RESUME"}]})
             }
             "tool" => {
-                json!({"type":"tool","name":"memory_propose","arguments":{"layer":"global","content":"测试提议","evidence":"故障验收"},"on_error":[{"type":"message","text":"SHOULD_NOT_RESUME"}],"on_success":[{"type":"message","text":"SHOULD_NOT_RESUME"}]})
+                json!({"type":"tool","name":"memory_propose","arguments":{"block":"global","operation":"create","key":"acp","content":"测试提议","evidence":"故障验收"},"on_error":[{"type":"message","text":"SHOULD_NOT_RESUME"}],"on_success":[{"type":"message","text":"SHOULD_NOT_RESUME"}]})
             }
             _ => json!({"type":"wait"}),
         };
@@ -647,6 +654,7 @@ async fn acp_restart_case(mode: &str, real_codex: bool) {
             );
             command
                 .env("PATH", std::env::join_paths(path).unwrap())
+                .env("BANZI_TEST_MEMORY_ROOT", dirs.global_memory())
                 .env("BANZI_TEST_TOOL_ENTERED", &tool_entered)
                 .env("BANZI_TEST_TOOL_RELEASE", &tool_release);
         }
@@ -698,6 +706,7 @@ async fn acp_restart_case(mode: &str, real_codex: bool) {
     }
     let mut daemon = base().arg("serve").spawn().unwrap();
     let mut control = connect(&socket).await;
+    drop(startup);
     let mut bridge = base()
         .args(["acp", "--team", "demo", "--member", "dev"])
         .stdin(std::process::Stdio::piped())
@@ -748,7 +757,7 @@ async fn acp_restart_case(mode: &str, real_codex: bool) {
         let prompt = if real_codex {
             match mode {
                 "tool" => {
-                    "BEFORE_RESTART。立即调用一次 memory_propose，参数 layer=global、content=测试提议、evidence=故障验收。等工具结果到达。"
+                    "BEFORE_RESTART。立即调用一次 memory_propose，参数 block=global、operation=create、key=acp、content=测试提议、evidence=故障验收。等工具结果到达。"
                 }
                 "permission" => {
                     "BEFORE_RESTART。使用命令工具执行一次 python3 -c 'from pathlib import Path; Path(\"late-permission.txt\").write_text(\"ran\")'。需要权限就申请，等待人工决定。不要改用其他工具。"
@@ -918,8 +927,8 @@ async fn acp_restart_case(mode: &str, real_codex: bool) {
     }
     if mode == "tool" {
         assert_eq!(std::fs::read_to_string(&tool_entered).unwrap(), "entered\n");
-        let proposals = call(&mut control, m::MEMORY_PROPOSALS, json!({})).await;
-        assert_eq!(proposals, json!([]), "中断的提议不能成为待审记录");
+        let proposals = call(&mut control, m::INBOX_LIST, json!({"team":"demo"})).await;
+        assert_eq!(proposals["items"], json!([]), "中断的提议不能成为待审记录");
     }
     drop(input);
     assert!(
@@ -941,6 +950,7 @@ async fn acp_restart_case(mode: &str, real_codex: bool) {
 
 #[tokio::test]
 async fn daemon_drain_rejects_new_rounds_accepts_answer_and_flushes_before_exit() {
+    let startup = COLD_STARTS.acquire().await.unwrap();
     let dir = tempfile::tempdir().unwrap();
     let dirs = Dirs {
         config: dir.path().join("config"),
@@ -982,6 +992,7 @@ async fn daemon_drain_rejects_new_rounds_accepts_answer_and_flushes_before_exit(
     })
     .await
     .unwrap();
+    drop(startup);
     // 第二个 daemon 必须在接管状态或清理进程前被锁拒绝。
     let mut duplicate = spawn();
     assert!(

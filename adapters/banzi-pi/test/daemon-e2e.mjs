@@ -30,6 +30,9 @@ const provider = createServer(async (request, response) => {
   const calls = [
     ['find', { pattern: 'AGENTS.md', path: root }],
     ['grep', { pattern: '保留规则', path: root, glob: 'AGENTS.md' }],
+    ['memory_read', { block: 'team:demo', key: 'pi/guide' }],
+    ['memory_propose', { block: 'team:demo', key: 'pi/result', operation: 'create',
+      content: '# Pi 工具回显\n仅提交草稿', evidence: '本机离线联调的私有依据' }],
   ].map(([name, args], index) => ({ index, id: `search_${index}`, type: 'function',
     function: { name, arguments: q(args) } }))
   const answer = results.length ? { content: 'bundled-pi-ok' } : { tool_calls: calls }
@@ -154,18 +157,32 @@ add_dirs = { src = "read" }
   }
   const prompt = (session, text) => rpc('sessions/prompt', { session, content: [{ type: 'text', text }] })
   const history = async session => (await rpc('sessions/history', { session })).entries.map(item => item.event)
-  await rpc('hello', { protocol: 37, client: { name: 'pi-daemon-test', version: '1' } })
+  await rpc('hello', { protocol: 38, client: { name: 'pi-daemon-test', version: '1' } })
   const health = await rpc('teams/check')
   assert.equal(health.engines.pi.version, '0.76.0')
   assert.equal(health.engines.pi.ok, true)
   await access(join(tmp, 'data', 'runtime', 'pi', 'install.lock'))
+  const preview = await rpc('memory/inbox_preview', { team: 'demo', items: [{ candidate: {
+    block: 'team:demo', key: 'pi/guide', operation: 'create', content: '# Pi 操作说明\n本地验证正文', evidence: '用户维护',
+  } }] })
+  const published = await rpc('memory/inbox_archive', { team: 'demo', preview_token: preview.preview_token })
+  assert(published.items[0].archived)
   const packaged = await rpc('sessions/create', { team: 'demo', member: 'packaged' })
-  await prompt(packaged.id, '验证随 banzi 发布的 Pi')
+  await prompt(packaged.id, '验证随 banzi 发布的 Pi，读取 @memory:team:demo/pi/guide ，将结果记入 pi/result 草稿。')
   await until('内置 Pi SDK 本地模型回显', async () => (await history(packaged.id))
     .some(event => event.type === 'assistant_delta' && event.text.includes('bundled-pi-ok')))
   assert.equal(servedModel, 'packaged')
   assert.match(q(searchResults[0]), /AGENTS\.md/)
   assert.match(q(searchResults[1]), /保留规则/)
+  assert.match(q(searchResults[2]), /本地验证正文/)
+  assert.match(q(searchResults[3]), /proposal_id/)
+  const refs = (await history(packaged.id)).filter(e => e.type === 'memory_reference' && e.key === 'pi/guide.md')
+  for (const action of ['injected', 'read']) {
+    assert(refs.some(row => row.action === action && row.coverage === 'full'
+      && row.entry_version === published.items[0].entry_version), q(refs))
+  }
+  assert.equal((await rpc('memory/inbox_list', { team: 'demo' })).total, 1)
+  await assert.rejects(rpc('memory/read', { team: 'demo', block: 'team:demo', key: 'pi/result' }))
   const direct = await rpc('sessions/create', { team: 'demo', member: 'dev' })
   assert(direct.capabilities.permission_requests)
   assert.deepEqual(await readdir(direct.cwd), [])
@@ -248,7 +265,7 @@ add_dirs = { src = "read" }
   await rpc('tasks/finish', { task: task.id, expected_cycle: 2, summary: '第二轮通过' })
   const archived = await rpc('tasks/check_archive', {task: task.id})
   assert(!archived.archive.pending && !archived.archive.error)
-  console.log('真实 daemon 验证通过，覆盖内置 Pi 本地对话、审批、带队人工具、分派、规则保护、成员上报、两次工作和档案核对')
+  console.log('真实 daemon 验证通过，覆盖内置 Pi 本地对话、记忆注入与读取、按要求投稿、审批、带队人工具、分派、规则保护、成员上报、两次工作和档案核对')
 } catch (error) {
   console.error(log.slice(-6000))
   throw error

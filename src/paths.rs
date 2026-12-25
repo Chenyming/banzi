@@ -15,13 +15,14 @@
 //! ├─ sessions/<会话>/                    不属于任何任务的会话记录
 //! ├─ logs/banzi.log
 //! └─ teams/<项目组>/
+//!    ├─ memory/{inbox,archived,decisions,conversations}/   本组私有资料
 //!    ├─ meta/memory/                     项目组记忆
 //!    ├─ main/public/                      项目公共资料
 //!    ├─ direct-workspaces/session-*/       直接对话
 //!    ├─ runtime/<成员>/<任务>/              成员引擎运行环境
 //!    ├─ runtime/<成员>/curation/<会话>/work/ 记忆整理与复核
-//!    ├─ logs/agents/<实例>.log              成员进程日志
-//!    ├─ logs/sessions/<任务>/<会话>.ndjson  任务内原始协议帧
+//!    ├─ logs/agents/<成员>-<会话>.log         带队人进程日志
+//!    ├─ logs/sessions/<任务>/<会话>.ndjson   任务内诊断帧，普通成员限协议定位
 //!    ├─ cache/<成员>/<任务>/     构建缓存,同一任务内复用
 //!    └─ tasks/<任务>/
 //!       ├─ AGENTS.md
@@ -129,6 +130,26 @@ impl Dirs {
     pub fn team_memory(&self, team: &TeamId) -> PathBuf {
         self.team_meta(team).join("memory")
     }
+    pub fn private_memory(&self, team: &TeamId) -> PathBuf {
+        self.team(team).join("memory")
+    }
+    pub fn memory_inbox(&self, team: &TeamId) -> PathBuf {
+        self.private_memory(team).join("inbox")
+    }
+    pub fn memory_archive(&self, team: &TeamId) -> PathBuf {
+        self.private_memory(team).join("archived")
+    }
+    pub fn memory_decisions(&self, team: &TeamId) -> PathBuf {
+        self.private_memory(team).join("decisions")
+    }
+    pub fn curator_conversation(&self, team: &TeamId, session: &SessionId) -> PathBuf {
+        self.private_memory(team)
+            .join("conversations")
+            .join(format!("{session}.ndjson"))
+    }
+    pub fn direct_conversation(&self, session: &SessionId) -> PathBuf {
+        self.direct_session(session).join("conversation.ndjson")
+    }
     pub fn member_home(&self, team: &TeamId, member: &MemberId) -> PathBuf {
         self.team(team).join("runtime").join(member.as_str())
     }
@@ -224,6 +245,37 @@ fn home_dir() -> PathBuf {
     std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| Path::new("/").to_path_buf())
+}
+
+/// daemon 可能由另一个 Git 工作树内的工具启动。`-C` 不会清除它继承的仓库、索引和对象库位置。
+pub(crate) fn isolated_git(dir: &Path, args: &[&str]) -> std::process::Command {
+    let mut cmd = std::process::Command::new("git");
+    for key in [
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_CONFIG",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_CONFIG_COUNT",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_IMPLICIT_WORK_TREE",
+        "GIT_GRAFT_FILE",
+        "GIT_INDEX_FILE",
+        "GIT_REPLACE_REF_BASE",
+        "GIT_PREFIX",
+        "GIT_SHALLOW_FILE",
+        "GIT_COMMON_DIR",
+        "GIT_NAMESPACE",
+        "GIT_QUARANTINE_PATH",
+    ] {
+        cmd.env_remove(key);
+    }
+    cmd.current_dir(dir)
+        .args(args)
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_EDITOR", "true");
+    cmd
 }
 
 #[cfg(test)]

@@ -5,7 +5,7 @@
 | Playbook | 适用场景 |
 |---|---|
 | **[任务模板与项目组模板](templates.md)** | 复用重复任务流程、参数化提示词、限定可执行成员范围、从跑通的任务沉淀模板、复制项目组蓝图 |
-| **[定义与挂载 Memory Block](memory-blocks.md)** | 选择自定义块来源、编写 `MEMORY.md`、验证 v37 挂载，按正式设计演练文字引用、手动 Dreaming 与批量核实 |
+| **[定义与挂载 Memory Block](memory-blocks.md)** | 选择自定义块来源、编写 `MEMORY.md`、验证挂载，演练文字引用、手动 Dreaming 与批量核实 |
 
 ---
 

@@ -1,3 +1,4 @@
+import { literal, parseRefs } from '../memory/model'
 import { drivers } from '../components/drivers'
 import { useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
@@ -40,21 +41,15 @@ export function FormDialog<T>({ title, description, close, submit, complete, chi
   </Modal>
 }
 
-function parseRefs(text: string) {
-  return text.split('\n').map(line => line.trim()).filter(Boolean).map(line => {
-    const [block, ...parts] = line.split('/')
-    return { block, key: parts.join('/') }
-  })
-}
 function References({ value, change }: { value: string; change: (v: string) => void }) {
   return <label>记忆引用<textarea rows={2} value={value} onChange={e => change(e.target.value)}
-    placeholder="从记忆工作台复制，每行一个 块名/条目键，最多 5 条" /></label>
+    placeholder="每行一个，例如 @memory:global、@memory:{research/蓝牙 回连.md}" /></label>
 }
 
 function useTaskSettings(task?: Task) {
   const [mode, setMode] = useState(task?.memory?.blocks ? 'custom' : 'inherit')
   const [names, setNames] = useState(task?.memory?.blocks?.join(', ') ?? '')
-  const [refs, setRefs] = useState(task?.memory?.refs.map(r => `${r.block}/${r.key}`).join('\n') ?? '')
+  const [refs, setRefs] = useState(task?.memory?.refs.map(literal).join('\n') ?? '')
   const memory = mode === 'custom' || refs.trim() || task?.memory ? {
     blocks: mode === 'custom' ? names.split(/[,，\s]+/).filter(Boolean) : undefined, refs: parseRefs(refs),
   } : undefined
@@ -141,12 +136,12 @@ export function CreateTask({ teams, preferred, close, complete }: {
 }
 
 export function CreateSession({ teams, close, complete }: { teams: Team[]; close: () => void; complete: (session: Session) => void }) {
-  const options = teams.filter(team => team.ok && team.members.some(item => !item.role))
+  const options = teams.filter(team => team.ok && team.members.length)
   const [name, setTeam] = useState(options[0]?.name ?? '')
   const team = options.find(item => item.name === name)
   const [member, setMember] = useState('')
   const [title, setTitle] = useState('')
-  const members = (team?.members ?? []).filter(item => !item.role)
+  const members = team?.members ?? []
   const id = member || members[0]?.id || ''
   return <FormDialog title="新建直接对话" label="创建对话" close={close} complete={complete} disabled={!name || !id}
     submit={() => rpc<Session>('sessions/create', { team: name, member: id, title: title.trim() || undefined })}>
@@ -158,7 +153,7 @@ export function CreateSession({ teams, close, complete }: { teams: Team[]; close
 }
 
 export function eligibleMembers(team: Team | undefined, origin?: string) {
-  return (team?.members ?? []).filter(member => !member.role && member.id !== origin)
+  return (team?.members ?? []).filter(member => member.id !== origin)
 }
 
 export function AssignDialog({ tree, team, request, continuation, close }: {

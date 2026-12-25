@@ -3,6 +3,7 @@ use super::assignment::{AssignmentEvent as AE, AssignmentState as AS};
 use super::db::{id, name};
 use super::task::{Driver, TaskEvent as TE, TaskState as TS};
 use super::*;
+use crate::config::MemorySelection;
 use crate::error::Error;
 use crate::event::{Prompt, Source};
 use crate::host::{LaunchRequest, SessionRole};
@@ -11,9 +12,10 @@ use crate::router::attention::{AttentionKind as AK, AttentionOption, NewAttentio
 use crate::router::{NewSession, TurnState};
 use crate::store::events::{BusinessEvent, EventKind as EK};
 use crate::workspace::worktree;
+use rusqlite::OptionalExtension;
 use rusqlite::params;
-use serde::Serialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 pub(super) fn task_required(task: Option<TaskId>) -> Result<TaskId> {
     task.ok_or_else(|| Error::InvalidParams("缺少 task".into()))
@@ -22,16 +24,60 @@ pub(super) fn prompt(text: String, source: Source) -> Prompt {
     Prompt::text(source, text)
 }
 
-#[derive(Debug, Serialize)]
-pub struct MemoryDecisionResult {
-    pub decided: bool,
-    pub archived: bool,
-    pub pushed: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub push_error: Option<String>,
+/// 模板的限制固化在任务上。用户以后清空选择也只能继承这个上限。
+fn task_memory(
+    template: Option<&MemorySelection>,
+    selected: Option<&MemorySelection>,
+) -> Result<Option<MemorySelection>> {
+    if template.is_none() && selected.is_none() {
+        return Ok(None);
+    }
+    let mut result = selected.cloned().unwrap_or_default();
+    if let Some(cap) = template.and_then(|s| s.blocks.as_ref()) {
+        if let Some(blocks) = &result.blocks {
+            if blocks.iter().any(|b| !cap.contains(b)) {
+                return Err(Error::Denied("所选记忆块超出模板范围".into()));
+            }
+        } else {
+            result.blocks = Some(cap.clone())
+        }
+    }
+    Ok(Some(result))
 }
 
 impl Orchestrator {
+    pub(super) fn template_memory(&self, task: &TaskId) -> Result<Option<MemorySelection>> {
+        let raw: Option<String> = self.store.conn().query_row(
+            "SELECT template_memory FROM tasks WHERE id=?",
+            [id(task.as_str(), "t_")?],
+            |r| r.get(0),
+        )?;
+        Ok(raw.map(|s| serde_json::from_str(&s)).transpose()?)
+    }
+    fn existing_creation(
+        &self,
+        team: &TeamId,
+        key: &str,
+        fingerprint: &str,
+    ) -> Result<Option<TaskInfo>> {
+        let row: Option<(i64, String)> = self
+            .store
+            .conn()
+            .query_row(
+                "SELECT id,creation_fingerprint FROM tasks WHERE team=? AND creation_key=?",
+                params![team.as_str(), key],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        match row {
+            Some((seq, f)) if f == fingerprint => self.task_info(&TaskId::from_seq(seq)).map(Some),
+            Some(_) => Err(Error::conflict(
+                "request_conflict",
+                "同一次建任务确认的参数已变化",
+            )),
+            None => Ok(None),
+        }
+    }
     pub(super) fn list_task_rows(
         &self,
         team: Option<TeamId>,
@@ -92,9 +138,7 @@ impl Orchestrator {
                 team.members
                     .iter()
                     .filter(|m| {
-                        m.role.is_none()
-                            && scope
-                                .is_none_or(|t| t.members.is_empty() || t.members.contains(&m.id))
+                        scope.is_none_or(|t| t.members.is_empty() || t.members.contains(&m.id))
                     })
                     .map(|m| m.id.clone())
                     .collect()
@@ -128,9 +172,12 @@ impl Orchestrator {
             cursor: self.store.last_event_seq()?,
         })
     }
-    pub fn set_task_settings(&self, caller: Caller, p: TaskSettings) -> Result<TaskInfo> {
+    pub fn set_task_settings(&self, caller: Caller, mut p: TaskSettings) -> Result<TaskInfo> {
         Self::require_me(&caller)?;
         let task = self.task_info(&p.task)?;
+        if p.memory.is_some() {
+            p.memory = task_memory(self.template_memory(&p.task)?.as_ref(), p.memory.as_ref())?;
+        }
         if let Some(s) = &p.memory {
             self.config.current().team(&task.team)?.check_memory(s)?;
         }
@@ -156,6 +203,18 @@ impl Orchestrator {
         Self::require_me(&caller)?;
         let config = self.config.current();
         let team = config.team(&params.team)?;
+        let creation = if let Some(key) = params.idempotency_key.as_deref() {
+            if key.trim().is_empty() || key.len() > 256 || key.chars().any(char::is_control) {
+                return Err(Error::InvalidParams("无效的 idempotency_key".into()));
+            }
+            let digest = format!("{:x}", Sha256::digest(serde_json::to_vec(&params)?));
+            if let Some(task) = self.existing_creation(&params.team, key, &digest)? {
+                return Ok(task);
+            }
+            Some(digest)
+        } else {
+            None
+        };
         let template = params
             .template
             .as_deref()
@@ -164,11 +223,9 @@ impl Orchestrator {
                     .ok_or_else(|| Error::NotFound(format!("模板 {n}")))
             })
             .transpose()?;
-        let memory = params
-            .memory
-            .as_ref()
-            .or_else(|| template.and_then(|t| t.memory.as_ref()));
-        if let Some(s) = memory {
+        let ceiling = template.and_then(|t| t.memory.as_ref());
+        let memory = task_memory(ceiling, params.memory.as_ref())?;
+        if let Some(s) = &memory {
             team.check_memory(s)?;
         }
         let defaults = &config.global.limits;
@@ -185,6 +242,7 @@ impl Orchestrator {
             .or_else(|| template.and_then(|t| t.hint_dispatch))
             .unwrap_or(defaults.hint_dispatch);
         limits::validate(max_turns, max_cards)?;
+        let rendered_template = params.prompt.is_none();
         let text = match params.prompt {
             Some(s) if !s.trim().is_empty() => s,
             Some(_) => return Err(Error::InvalidParams("任务说明不能为空".into())),
@@ -201,6 +259,11 @@ impl Orchestrator {
                 .transpose()?)
             .unwrap_or_default();
         let workspace = self.workspace_ops.lock().await;
+        if let (Some(key), Some(digest)) = (&params.idempotency_key, &creation)
+            && let Some(task) = self.existing_creation(&params.team, key, digest)?
+        {
+            return Ok(task);
+        }
         crate::workspace::managed::verify_main(&self.dirs, team)?;
         crate::workspace::access::check_public(&self.dirs, &params.team)?;
         let bases = json!({});
@@ -211,7 +274,7 @@ impl Orchestrator {
         let task = {
             let conn = self.store.conn();
             let tx = conn.unchecked_transaction()?;
-            tx.execute("INSERT INTO tasks(team,title,prompt,template,driver,state,wait_reason,base_branches,created_at,updated_at,max_turns,max_cards,hint_dispatch,memory,workspace_mode,cycle_started_at) VALUES(?,?,?,?,?,'new','queued',?,?,?,?,?,?,?,'independent',?)",params![params.team.as_str(),title,text,params.template,name(&driver)?,serde_json::to_string(&bases)?,now,now,max_turns,max_cards,hint_dispatch,memory.map(serde_json::to_string).transpose()?,now])?;
+            tx.execute("INSERT INTO tasks(team,title,prompt,template,driver,state,wait_reason,base_branches,created_at,updated_at,max_turns,max_cards,hint_dispatch,memory,workspace_mode,cycle_started_at,template_memory,creation_key,creation_fingerprint,rendered_template) VALUES(?,?,?,?,?,'new','queued',?,?,?,?,?,?,?,'independent',?,?,?,?,?)",params![params.team.as_str(),title,text,params.template,name(&driver)?,serde_json::to_string(&bases)?,now,now,max_turns,max_cards,hint_dispatch,memory.as_ref().map(serde_json::to_string).transpose()?,now,ceiling.map(serde_json::to_string).transpose()?,params.idempotency_key,creation,rendered_template])?;
             let task = TaskId::from_seq(tx.last_insert_rowid());
             tx.execute(
                 "INSERT INTO task_boards(task_id) VALUES(?)",
@@ -368,11 +431,6 @@ impl Orchestrator {
         let mut text = prompts::superagent_first_prompt(
             &text,
             &self.dirs.task(&task.team, &task.id).to_string_lossy(),
-            &self
-                .memory
-                .scoped(&task.team, Some(&MemberId::superagent()), Some(&task.id))?
-                .injection(&task.team)
-                .await?,
         );
         let loaded = self
             .load_skills(
@@ -1006,7 +1064,7 @@ impl Orchestrator {
             if let Some(t)=&item.task {
                 let seq=id(t.as_str(),"t_")?;
                 let current=db::task_on(tx,&self.dirs,t)?;
-                if current.state.is_terminal() && !matches!(item.kind, AK::MemoryProposal|AK::BreakerOpened) {
+                if current.state.is_terminal() && !matches!(item.kind, AK::BreakerOpened) {
                     return Err(Error::InvalidState("任务已结束，待办失效".into()));
                 }
                 if current.state==TS::Running && let Some(reason)=db::pending_decision(tx,seq)? {
@@ -1035,14 +1093,12 @@ impl Orchestrator {
         if item.kind == AK::Delegation {
             return Err(Error::InvalidParams("请通过分派或取消处理委派请求".into()));
         }
-        let external = matches!(
-            item.kind,
-            AK::MemoryProposal | AK::MergeConfirm | AK::BreakerOpened
-        ) || item.kind == AK::TaskWaiting
-            && item
-                .options
-                .iter()
-                .any(|o| matches!(o.id.as_str(), "recover" | "cancel" | "confirm_commit"));
+        let external = matches!(item.kind, AK::MergeConfirm | AK::BreakerOpened)
+            || item.kind == AK::TaskWaiting
+                && item
+                    .options
+                    .iter()
+                    .any(|o| matches!(o.id.as_str(), "recover" | "cancel" | "confirm_commit"));
         if !external {
             return self.complete_task_item(caller, item, answer).await;
         }
@@ -1070,14 +1126,6 @@ impl Orchestrator {
         let option = answer.option.as_deref().unwrap_or_default();
         let attention = &self.router.attention;
         match item.kind {
-            AK::MemoryProposal => {
-                let proposal = item.payload["id"]
-                    .as_str()
-                    .ok_or_else(|| Error::InvalidParams("缺少提议 ID".into()))?;
-                self.decide_memory(caller, proposal, option == "accept")
-                    .await?;
-                return attention.get(&item.id);
-            }
             AK::BreakerOpened if option == "reset" => {
                 let target = item.payload["target"]
                     .as_str()
@@ -1223,247 +1271,6 @@ impl Orchestrator {
 }
 
 impl Orchestrator {
-    pub async fn propose_memory(
-        &self,
-        session: &SessionId,
-        params: crate::memory::ProposeParams,
-    ) -> Result<crate::memory::Proposal> {
-        self.propose_to_block(session, params, Default::default())
-            .await
-    }
-    pub async fn propose_to_block(
-        &self,
-        session: &SessionId,
-        params: crate::memory::ProposeParams,
-        destination: crate::memory::Destination,
-    ) -> Result<crate::memory::Proposal> {
-        let info = self.router.get_session(session)?;
-        if info.role == SessionRole::Superagent
-            && let Some(task) = &info.task
-        {
-            self.authorize_task(
-                &Caller::Superagent {
-                    task: task.clone(),
-                    session: session.clone(),
-                },
-                &self.task_info(task)?,
-            )?;
-        }
-        let review = self.investigation(session)?;
-        if let Some(r) = &review
-            && (destination.block.as_ref() != Some(&r.block)
-                || destination
-                    .key
-                    .as_deref()
-                    .is_none_or(|k| k != r.key && format!("{k}.md") != r.key)
-                || destination.version.as_ref() != Some(&r.version)
-                || destination.create)
-        {
-            return Err(Error::Denied("来源复核只能修订本次选定的原条目".into()));
-        }
-        let proposal = self
-            .session_memory(session)?
-            .propose_from(
-                &info.team,
-                info.task.as_ref(),
-                info.assignment.as_ref(),
-                Some(&info.member),
-                params,
-                destination,
-            )
-            .await?;
-        let mut event = BusinessEvent::new(
-            EK::MemoryProposed,
-            if info.role == SessionRole::Superagent {
-                crate::store::events::Actor::Superagent
-            } else {
-                crate::store::events::Actor::Member
-            },
-        );
-        if let Some(r) = review {
-            self.store.conn().execute("UPDATE memory_reviews SET result=json_set(result,'$.status','待审修订','$.proposal',?) WHERE team=? AND block=? AND binding=? AND entry=? AND fingerprint=? AND json_extract(result,'$.status')='已交管理员'",
-                params![proposal.id,info.team.as_str(),r.block,r.binding,r.key,r.fingerprint])?;
-        }
-        event.team = Some(info.team.clone());
-        event.task = info.task.clone();
-        event.assignment = info.assignment.clone();
-        event.session = Some(session.clone());
-        event.data = json!(proposal);
-        self.store.append_event(&event)?;
-        Ok(proposal)
-    }
-    pub async fn decide_memory(
-        &self,
-        caller: Caller,
-        proposal: &str,
-        accept: bool,
-    ) -> Result<MemoryDecisionResult> {
-        self.review_memory(caller, proposal, accept, None).await
-    }
-    pub async fn review_memory(
-        &self,
-        caller: Caller,
-        proposal: &str,
-        accept: bool,
-        edits: Option<&crate::memory::DraftEdits>,
-    ) -> Result<MemoryDecisionResult> {
-        Self::require_me(&caller)?;
-        if accept {
-            self.sync_review_source(&caller, proposal).await?;
-        }
-        let _decision = self.memory_decisions.lock().await;
-        self.apply_review_locked(caller, proposal, accept, edits)
-            .await
-    }
-    pub(super) async fn apply_review_locked(
-        &self,
-        caller: Caller,
-        proposal: &str,
-        accept: bool,
-        edits: Option<&crate::memory::DraftEdits>,
-    ) -> Result<MemoryDecisionResult> {
-        // 未核对完成前禁止丢弃原稿或改变回退依据。
-        let pending = {
-            let conn = self.store.conn();
-            conn.prepare("SELECT id,data FROM intents WHERE kind='memory_decide' AND json_extract(data,'$.proposal')=? ORDER BY id")?
-                .query_map([proposal],|r|Ok((r.get::<_,i64>(0)?,db::decode::<Value>(r.get(1)?)?)))?
-                .collect::<rusqlite::Result<Vec<_>>>()?
-        };
-        for (intent, data) in pending {
-            self.reconcile_review_intent(intent, &data).await?;
-            if let Some(done) = self.memory.decision(proposal)? {
-                if done != accept {
-                    return Err(Error::InvalidState("归档已经完成，不能反向处理".into()));
-                }
-                return self.memory_decision_result(&caller, proposal, accept).await;
-            }
-        }
-        if let Some(done) = self.memory.decision(proposal)? {
-            if done != accept {
-                return Err(Error::InvalidState("归档已经完成，不能反向处理".into()));
-            }
-            return self.memory_decision_result(&caller, proposal, accept).await;
-        }
-        if let Some(edits) = edits {
-            self.memory.edit_draft(proposal, edits).await?;
-        }
-        let draft = self
-            .memory
-            .proposals(None)
-            .await?
-            .into_iter()
-            .find(|d| d.id == proposal)
-            .ok_or_else(|| Error::NotFound(format!("草稿 {proposal}")))?;
-        let target = self.memory.review_target(&draft)?;
-        if accept {
-            self.memory.check_archive_target(&draft).await?;
-        }
-        let data = json!({"proposal":proposal,"accept":accept,"target":target});
-        let intent = self.intent("memory_decide", data.clone())?;
-        if let Err(error) = self.memory.decide(proposal, accept).await {
-            // 校验失败尚未改动记忆,不要把已拒绝的尝试留作重启后待执行动作。
-            if matches!(
-                error,
-                Error::InvalidParams(_)
-                    | Error::InvalidState(_)
-                    | Error::Denied(_)
-                    | Error::NotFound(_)
-            ) {
-                self.intent_done(intent)?;
-            } else {
-                self.reconcile_review_intent(intent, &data).await?;
-                if self.memory.decision(proposal)? == Some(accept) {
-                    return self.memory_decision_result(&caller, proposal, accept).await;
-                }
-            }
-            return Err(error);
-        }
-        self.finish_memory_decision(&caller, proposal, accept, intent)?;
-        self.memory_decision_result(&caller, proposal, accept).await
-    }
-    async fn memory_decision_result(
-        &self,
-        caller: &Caller,
-        proposal: &str,
-        accept: bool,
-    ) -> Result<MemoryDecisionResult> {
-        let mut result = MemoryDecisionResult {
-            decided: true,
-            archived: accept,
-            pushed: false,
-            push_error: None,
-        };
-        if accept
-            && matches!(caller, Caller::Me { .. })
-            && let Some(receipt) = self.memory.decision_receipt(proposal)?
-        {
-            match self.memory.push_proposal(&receipt.proposal).await {
-                Ok(pushed) => result.pushed = pushed,
-                Err(error) => result.push_error = Some(error.to_string()),
-            }
-        }
-        Ok(result)
-    }
-    pub(super) fn finish_memory_decision(
-        &self,
-        caller: &Caller,
-        proposal: &str,
-        accept: bool,
-        intent: i64,
-    ) -> Result<()> {
-        let pending = self
-            .router
-            .attention
-            .open_items()?
-            .into_iter()
-            .find(|i| i.kind == AK::MemoryProposal && i.payload["id"] == proposal);
-        let recorded: bool = self.store.conn().query_row("SELECT EXISTS(SELECT 1 FROM events WHERE kind='memory_decided' AND json_extract(data,'$.proposal')=?)", [proposal], |r|r.get(0))?;
-        if recorded {
-            return self.intent_done(intent);
-        }
-        let mut event = BusinessEvent::new(EK::MemoryDecided, db::actor(caller));
-        event.data = json!({"proposal":proposal,"accept":accept});
-        if let Some(receipt) = self.memory.decision_receipt(proposal)? {
-            event.team = receipt.proposal.team;
-            event.task = receipt.proposal.task;
-            event.assignment = receipt.proposal.assignment;
-        }
-        if let Some(item) = pending {
-            event.team = item.team.clone();
-            event.task = item.task.clone();
-            event.assignment = item.assignment.clone();
-            let by = match &caller {
-                Caller::Me { device } => device.as_str(),
-                _ => "system",
-            };
-            self.router.attention.resolve_with(
-                &item.id,
-                by,
-                Answer {
-                    option: Some(if accept { "accept" } else { "reject" }.into()),
-                    text: None,
-                    updated_input: None,
-                },
-                |tx, item| {
-                    Store::append_event_on(tx, &event)?;
-                    let mut resolved = BusinessEvent::new(EK::AttentionResolved, db::actor(caller));
-                    resolved.team = item.team.clone();
-                    resolved.task = item.task.clone();
-                    resolved.data = json!({"item":item});
-                    Store::append_event_on(tx, &resolved)?;
-                    tx.execute("DELETE FROM intents WHERE id=?", [intent])?;
-                    Ok(())
-                },
-            )?;
-        } else {
-            self.mutate(event, |tx| {
-                tx.execute("DELETE FROM intents WHERE id=?", [intent])?;
-                Ok(())
-            })?;
-        }
-        self.intent_done(intent)?;
-        Ok(())
-    }
     pub async fn get_team(&self, caller: Caller) -> Result<Value> {
         let task = match &caller {
             Caller::Superagent { task, .. } => {
@@ -1486,7 +1293,7 @@ impl Orchestrator {
                 )
             })
             .collect();
-        let members:Vec<Value>=team.members.iter().map(|m|json!({"member":m.id,"description":config.global.description_of(m),"add_dirs":m.external_access(team),"role":m.role,"tools":m.tools,"allow_delegate":m.role.is_none() && m.allow_delegate,"skills":m.skills,"skill_sources":m.skill_sources})).collect();
+        let members:Vec<Value>=team.members.iter().map(|m|json!({"member":m.id,"description":config.global.description_of(m),"add_dirs":m.external_access(team),"tools":m.tools,"allow_delegate":m.allow_delegate,"skills":m.skills,"skill_sources":m.skill_sources})).collect();
         Ok(
             json!({"team":task.team,"task":task.id,"driver":task.driver,"rules":team.rules_text.clone(),"task_dir":self.dirs.task(&task.team,&task.id),"roots":roots,"members":members}),
         )

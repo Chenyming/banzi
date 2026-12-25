@@ -2,14 +2,14 @@
 
 banzi 是面向单用户的自托管多智能体协作管理系统。服务端（daemon）、CLI、Web 指挥台、ACP 编辑器桥接与内置 Pi 运行环境打包在同一个 `banzi` 二进制中。它将现成的编码智能体（Codex、Antigravity CLI、Pi、外置自定义 Agent 等）组织为可复用的**项目组**，围绕**任务看板**、**工作树隔离**、**统一授权**与**分治记忆**展开可控协作。
 
-> **阅读版本**　[Memory 正式设计](memory/design.md)与[需求验收索引](architecture/requirements.md#memory-requirements)规定开发目标。现行客户端协议为 [v37](api/README.md)，运行与部署请使用[配置手册](ops/configuration.md)和 [Web 使用指南](ui/web-guide.md)。尚未上线的契约单独标注。
+> 本仓库使用[客户端协议 v38](api/README.md)、适配器协议 v4 和 SQLite v25。[记忆工作台](ui/web-guide.md#memory-workbench) · [配置手册](ops/configuration.md) · [Memory 设计](memory/design.md) · [验收索引](architecture/requirements.md#memory-requirements)
 
 ## 1. 文档导航
 
 | 我要查什么 | 主要依据 | 相关参考 |
 |---|---|---|
 | 系统约束、编排与会话 | [核心需求索引](architecture/requirements.md) | [任务看板](architecture/orchestration.md) · [会话与提示词](architecture/sessions-and-prompts.md) · [重开任务](architecture/task-reopen.md) |
-| 项目目录、文件权限和档案 | [工作区与任务档案](architecture/workspace-and-records.md) | [工作区验收](ops/workspace-acceptance.md) · [升级前检查](ops/configuration.md#升级到-v37) |
+| 项目目录、文件权限和档案 | [工作区与任务档案](architecture/workspace-and-records.md) | [工作区验收](ops/workspace-acceptance.md) · [升级前检查](ops/configuration.md#升级到-v38) |
 | 配置、技能源与模板 | [配置与共享技能源](architecture/config-and-skills.md) | [TOML 字段](ops/configuration.md) · [任务和项目组模板](playbook/templates.md) |
 | 查阅、整理与发布知识 | [Memory 正式设计](memory/design.md) | [模块导航](memory/README.md) · [Block 与 Git 来源](memory/blocks-and-git.md) · [定义和挂载示例](playbook/memory-blocks.md) |
 | 客户端与引擎协议 | [客户端协议](api/README.md) · [会话事件模型](api/event-model.md) | [适配器索引](adapter/README.md) · [适配器协议](adapter/protocol.md) · [fake 测试脚本](api/06-fake.md) |
@@ -60,7 +60,7 @@ flowchart LR
         cli["CLI (banzi ...)"]
         bridge["ACP 桥接 (banzi acp)"]
         web["内置 Web SPA (/ws)"]
-        app["外部客户端 (banzi 协议 v37)"]
+        app["外部客户端 (banzi 协议 v38)"]
     end
 
     subgraph daemon["banzi serve (Rust 单体 daemon)"]
@@ -120,7 +120,7 @@ flowchart LR
  7  router                            会话流、历史快照合并、attention 待处理项、投递账本与推送
  8  orchestrator                      核心编排：状态机、看板、委派、授权、限额、唤醒、恢复、熔断
  9  tools                             按角色/位置生成的 banzi 工具目录与 InBand/Relay 统一分发
-10  api                               banzi 客户端协议 v37 定义、方法分发、文件读取与 socket 客户端
+10  api                               banzi 客户端协议 v38 定义、方法分发、文件读取与 socket 客户端
 11  gateway  daemon                   Unix socket / WebSocket 网关、内置 Web 服务、daemon 装配与维护循环
 12  acp_bridge  cli                   客户端侧：ACP v1 投影桥接、CLI 命令、fake-agent、adapter-check、独立配置服务
 ```
@@ -146,9 +146,9 @@ flowchart LR
 
 ## 6. 核心协议与版本基线
 
-- **客户端协议**：`banzi` JSON-RPC 2.0 协议版本 **37**（`src/api/mod.rs::PROTOCOL_VERSION`），本机 Unix socket 采用 NDJSON，远程 WebSocket（`/ws`）采用文本帧，单帧上限 16 MiB UTF-8。握手严格校验版本，不做跨版本兼容。
+- **客户端协议**：`banzi` JSON-RPC 2.0 协议版本 **38**（`src/api/mod.rs::PROTOCOL_VERSION`），本机 Unix socket 采用 NDJSON，远程 WebSocket（`/ws`）采用文本帧，单帧上限 16 MiB UTF-8。握手严格校验版本，不做跨版本兼容。
 - **外置适配器协议**：版本 **4**（`src/engine/external.rs::ADAPTER_PROTOCOL_VERSION`），stdio JSON-RPC 2.0，供自研 Agent 与 `banzi pi` 等边车实现。
-- **数据库 Schema**：SQLite WAL，迁移至 **v24**（`src/store/mod.rs::MIGRATIONS`）。
+- **数据库 Schema**：SQLite WAL，迁移至 **v25**（`src/store/mod.rs::MIGRATIONS`）。
 - **常用命令速览**：
   ```sh
   banzi config check                 # 离线校验全局配置、项目组与模板

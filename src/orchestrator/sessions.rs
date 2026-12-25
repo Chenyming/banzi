@@ -114,6 +114,7 @@ impl Orchestrator {
                 [super::db::id(session.as_str(), "s_")?],
             )?;
         }
+        self.archive_conversation(&session, false)?;
         let mut event = BusinessEvent::new(EventKind::SessionClosed, super::db::actor(&caller));
         event.team = Some(info.team.clone());
         event.task = info.task.clone();
@@ -155,8 +156,7 @@ impl Orchestrator {
         let (engine, cwd, instance, pending_dir) = {
             let config = self.config.current();
             let team = config.team(&params.team)?;
-            let member = team
-                .member(params.member.as_str())
+            team.member(params.member.as_str())
                 .ok_or_else(|| Error::NotFound(format!("成员 {}", params.member)))?;
             let active = self.host.instances();
             if active.iter().any(|i| {
@@ -165,9 +165,6 @@ impl Orchestrator {
                 return Err(Error::LimitExceeded(
                     "成员正在使用，请在当前会话继续或稍后再试".into(),
                 ));
-            }
-            if member.role.is_some() {
-                return Err(Error::Denied("此角色由任务结束流程启动".into()));
             }
             if params.workdir.is_some() {
                 return Err(Error::InvalidParams(
@@ -236,12 +233,10 @@ impl Orchestrator {
             .load_skills(&info.team, None, None, &info.member, member.preload.clone())
             .await?;
         let mut system = format!(
-            "{}\n{}",
-            team.rules_text.clone(),
-            self.memory
-                .scoped(&info.team, Some(&info.member), info.task.as_ref())?
-                .injection(&info.team)
-                .await?
+            "{}\n{}\n{}",
+            team.rules_text,
+            prompts::MEMORY_GUIDE,
+            prompts::DRAFT_GUIDE
         );
         for skill in &loaded {
             system.push_str(&format!("\n# 技能:{}\n{}\n", skill.name, skill.content));
@@ -368,25 +363,27 @@ impl Orchestrator {
                     .end_observed_turn(session, &turn, stop_reason, error.clone())
                     .await?;
                 let info = self.router.get_session(session)?;
-                if info.role == SessionRole::Direct && info.task.is_some() {
-                    let curation_error = error.as_deref().or_else(|| {
-                        (stop_reason != crate::event::StopReason::EndTurn)
-                            .then_some("记忆整理未正常结束")
-                    });
-                    self.finish_curation(session, curation_error).await?;
+                if info.role == SessionRole::MemoryCurator {
+                    return self.curator_finished(&info, stop_reason, error).await;
                 }
                 if let Some(task) = info.task {
                     self.archive_changed(&task);
+                } else if let Err(e) = self.archive_conversation(session, false) {
+                    tracing::warn!(session_id=%session,code=e.code(),"直接对话档案需核对");
                 }
                 self.flush_wakes(session).await?;
                 self.schedule().await
             }
             EngineEvent::Exited { code } => {
                 self.clear_pending(session)?;
-                self.finish_curation(session, Some("整理进程提前退出"))
-                    .await?;
+                if self.router.get_session(session)?.role == SessionRole::MemoryCurator {
+                    return self.curator_exited(session).await;
+                }
                 self.interrupt_session_assignment(session, code).await?;
                 self.router.close_session(session)?;
+                if self.router.get_session(session)?.task.is_none() {
+                    self.archive_conversation(session, false)?;
+                }
                 self.schedule().await
             }
             _ => Ok(()),
@@ -409,7 +406,7 @@ impl Orchestrator {
         request: PermissionRequest,
     ) -> Result<()> {
         let info = self.router.get_session(session)?;
-        if info.role == SessionRole::Direct && info.task.is_some() {
+        if info.role == SessionRole::MemoryCurator {
             let _ = request.responder.send(PermissionDecision::Deny {
                 message: "整理会话仅可使用记忆工具".into(),
             });
@@ -433,8 +430,7 @@ impl Orchestrator {
         let config = self.config.current();
         let team = config.team(&info.team)?;
         let member = team.member(info.member.as_str());
-        let curator =
-            member.is_some_and(|m| m.role == Some(crate::config::MemberRole::MemoryCurator));
+        let curator = info.role == SessionRole::MemoryCurator;
         let mut writable_dirs = vec![];
         if !curator
             && info.role != SessionRole::Superagent
@@ -572,6 +568,12 @@ impl Orchestrator {
         request: QuestionRequest,
     ) -> Result<()> {
         let info = self.router.get_session(session)?;
+        if info.role == SessionRole::MemoryCurator {
+            let _ = request
+                .responder
+                .send("请在本组记忆管理员对话中直接说明所需信息。".into());
+            return Ok(());
+        }
         {
             let mut runtime = self
                 .runtime

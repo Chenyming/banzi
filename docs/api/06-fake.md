@@ -108,7 +108,7 @@ TMPDIR="$PWD/tmp" TEMP="$PWD/tmp" TMP="$PWD/tmp" \
 
 工具必须在 `SessionSpec.banzi_tools.tools` 或之后 `set_tools` 提供的表里。检查在执行步骤时发生,所以等待权限/提问期间也可更新工具表。已有请求不撤回;之后的调用使用最新表。未登记的工具不向上游派发,本轮以错误结束。参数的业务验证仍由 ToolService 负责,fake 不执行 JSON Schema 校验。`echo_result` 默认 false;开启后先把结果文字作为消息发出,再按 `is_error` 选择分支。
 
-**Memory 目标验收（尚未上线）。** [记忆参考事件](event-model.md#memory-reference)由 daemon 在真实匹配、投递或访问时生成。测试通过带 `@memory:` 的用户消息触发注入，通过 `tool` 步骤实际调用 `memory_search`、`memory_read`，核对同轮重复引用只附一次正文、重复主动读取逐次记录。不要用 `update` 模拟服务端的 `memory_reference`。管理员测试应覆盖空上下文启动、工具范围、退出后的脱敏归档与禁止恢复。fake 本身不支持续接，具备续接能力的适配器仍须单独核对。
+**Memory 联调。** [记忆参考事件](event-model.md#memory-reference)由 daemon 在真实匹配、投递或访问时生成。测试通过带 `@memory:` 的用户消息触发注入，通过 `tool` 步骤实际调用 `memory_search`、`memory_read`，核对同轮重复引用只附一次正文、重复主动读取逐次记录。不要用 `update` 模拟服务端的 `memory_reference`。管理员测试应覆盖空上下文启动、工具范围、退出后的脱敏归档与禁止恢复。fake 本身不支持续接，具备续接能力的适配器仍须单独核对。
 
 ## 生命周期与能力边界
 

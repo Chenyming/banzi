@@ -67,6 +67,7 @@ pub enum Resource {
     Attention,
     Task(TaskId),
     Session(SessionId),
+    Curator(TeamId, SessionId),
 }
 
 impl Resource {
@@ -76,6 +77,14 @@ impl Resource {
             None if text == "attention" => Ok(Resource::Attention),
             Some(("task", id)) if !id.is_empty() => Ok(Resource::Task(id.into())),
             Some(("session", id)) if !id.is_empty() => Ok(Resource::Session(id.into())),
+            Some(("memory_curator", rest)) => {
+                let (team, session) = rest
+                    .split_once(':')
+                    .filter(|(team, _)| crate::config::valid_name(team))
+                    .ok_or_else(|| Error::InvalidParams("无效的管理员资源".into()))?;
+                crate::ids::parse_seq(session, "s_")?;
+                Ok(Resource::Curator(team.into(), session.into()))
+            }
             _ => Err(Error::InvalidParams(format!("未知资源:{text}"))),
         }
     }
@@ -88,6 +97,7 @@ impl std::fmt::Display for Resource {
             Resource::Attention => f.write_str("attention"),
             Resource::Task(id) => write!(f, "task:{id}"),
             Resource::Session(id) => write!(f, "session:{id}"),
+            Resource::Curator(team, id) => write!(f, "memory_curator:{team}:{id}"),
         }
     }
 }
@@ -146,7 +156,6 @@ pub struct MemberSummary {
     /// 该定义用的引擎(配置里的引擎名)。
     pub engine: String,
     pub add_dirs: std::collections::BTreeMap<String, crate::config::Access>,
-    pub role: Option<crate::config::MemberRole>,
     pub tools: Vec<String>,
     pub allow_delegate: bool,
 }
@@ -330,22 +339,6 @@ pub struct AttentionAnswerParams {
 pub struct BreakersResetParams {
     /// `member:<项目组>/<成员>` 或 `tool:<项目组>/<工具>`。
     pub target: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DraftRef {
-    pub proposal: String,
-}
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ArchiveDraftParams {
-    pub proposal: String,
-    #[serde(flatten)]
-    pub edits: crate::memory::DraftEdits,
-}
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct MemoryDecideParams {
-    pub proposal: String,
-    pub accept: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

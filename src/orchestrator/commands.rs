@@ -188,7 +188,7 @@ impl Orchestrator {
         let member = team
             .member(a.member.as_str())
             .ok_or_else(|| Error::Config("成员已被删除".into()))?;
-        if member.role.is_some() || !member.tools.iter().any(|n| n == tool) {
+        if !member.tools.iter().any(|n| n == tool) {
             return Err(Error::Denied("该成员未配置此命令工具".into()));
         }
         let tool_config = team

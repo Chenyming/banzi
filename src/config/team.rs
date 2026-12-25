@@ -24,6 +24,8 @@ pub struct TeamConfig {
     /// superagent 位置:每个项目组有且只有一个(R-TEAM-9)。
     #[serde(default)]
     pub superagent: TeamSuperagentConfig,
+    /// 独立的组级会话，不进入任务成员名册。
+    pub memory_curator: Option<MemoryCuratorConfig>,
     /// 成员:每个条目引用一个 agent 定义,加上只属于本项目的绑定。
     #[serde(default)]
     pub members: Vec<MemberConfig>,
@@ -141,11 +143,11 @@ pub enum WriteMode {
     Direct,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum MemberRole {
-    /// 记忆管理员:任务结束后整理记忆提议(R-MEM-3)。没有工作目录。
-    MemoryCurator,
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryCuratorConfig {
+    pub agent: String,
+    pub memory_blocks: Option<Vec<String>>,
 }
 
 /// 成员(`[[members]]`):名单中的一个岗位(R-TEAM-3)= 一个 agent 定义 + 只属于本项目的绑定
@@ -193,7 +195,6 @@ pub struct MemberConfig {
     /// 进程级环境变量;`{cache}` 替换为该实例的缓存目录(方案第 2 节)。
     #[serde(default)]
     pub cache_env: BTreeMap<String, String>,
-    pub role: Option<MemberRole>,
     /// 在模式默认策略之上额外放行的类别(方案 4.7)。
     #[serde(default)]
     pub auto_approve: Vec<String>,
@@ -311,7 +312,30 @@ pub struct MemorySelection {
 #[serde(deny_unknown_fields)]
 pub struct MemoryRef {
     pub block: String,
+    #[serde(default)]
     pub key: String,
+}
+
+/// 结构化选择和文字引用共用的相对路径段校验。调用者先处理整块与目录结尾。
+pub(crate) fn valid_memory_path(path: &str) -> bool {
+    path.len() <= 4096
+        && !path.chars().any(char::is_control)
+        && path
+            .split('/')
+            .all(|part| !part.is_empty() && !part.starts_with('.') && part.len() <= 255)
+}
+
+impl MemoryRef {
+    fn valid_key(&self) -> bool {
+        if self.key.is_empty() {
+            return true;
+        }
+        if let Some(dir) = self.key.strip_suffix('/') {
+            return valid_memory_path(dir);
+        }
+        valid_memory_path(&self.key)
+            && (self.key.ends_with(".md") || valid_memory_path(&format!("{}.md", self.key)))
+    }
 }
 impl TeamConfig {
     pub fn mounted_memory(&self) -> Vec<String> {
@@ -332,16 +356,13 @@ impl TeamConfig {
                 .collect::<std::collections::BTreeSet<_>>()
                 .len()
                 != allowed.len()
-            || selection.refs.len() > 5
-            || selection.refs.iter().any(|r| {
-                !allowed.contains(&r.block)
-                    || r.key.trim().is_empty()
-                    || r.key.len() > 512
-                    || r.key.chars().any(char::is_control)
-            })
+            || selection
+                .refs
+                .iter()
+                .any(|r| !allowed.contains(&r.block) || !r.valid_key())
         {
             return Err(crate::Error::InvalidParams(
-                "记忆选择须在本组挂载范围内，引用最多 5 条".into(),
+                "记忆选择须在本组挂载范围内，引用须为有效键".into(),
             ));
         }
         Ok(())

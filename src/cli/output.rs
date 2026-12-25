@@ -232,16 +232,6 @@ fn task_tree(tree: &Value) -> String {
             ));
         }
     }
-    for card in rows(&board["published"]).filter(|c| !c["curation_state"].is_null()) {
-        lines.push(format!(
-            "  {}记忆整理  [{}] 用户 → {}  {}  {}",
-            cycle_label(card),
-            field(card, "curation_state"),
-            field(&card["card"], "member"),
-            field(card, "curation_session"),
-            field(card, "issue")
-        ));
-    }
     for item in rows(&tree["attention"]) {
         lines.push(format!(
             "  待处理 {}  [{}] {}",

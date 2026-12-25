@@ -104,7 +104,6 @@ impl Orchestrator {
         let team = config.team(&task.team)?;
         let member = team
             .member(info.member.as_str())
-            .filter(|m| m.role.is_none())
             .ok_or_else(|| Error::Denied("该成员已不可用".into()))?;
         assign_flow::check_template(&self.store.conn(), tid, team, &info.member)?;
         if let Some(reason) = self.member_breaker(&task.team, info.member.as_str())? {
@@ -257,7 +256,6 @@ impl Orchestrator {
         let tid = id(task.id.as_str(), "t_")?;
         if !lead {
             team.member(p.member.as_str())
-                .filter(|m| m.role.is_none())
                 .ok_or_else(|| Error::Denied("仅能向本任务的普通成员或带队人发消息".into()))?;
             assign_flow::check_template(&self.store.conn(), tid, team, &p.member)?;
         }

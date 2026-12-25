@@ -27,7 +27,7 @@ pub async fn recover_on_start(orch: &Orchestrator) -> Result<usize> {
     {
         let conn = orch.store.conn();
         let tx = conn.unchecked_transaction()?;
-        let ended = tx.prepare("SELECT DISTINCT t.id FROM tasks t JOIN attention n ON n.task_id=t.id WHERE t.ended_at IS NOT NULL AND n.resolved_at IS NULL AND n.kind NOT IN ('memory_proposal','breaker_opened')")?
+        let ended = tx.prepare("SELECT DISTINCT t.id FROM tasks t JOIN attention n ON n.task_id=t.id WHERE t.ended_at IS NOT NULL AND n.resolved_at IS NULL AND n.kind <>'breaker_opened'")?
             .query_map([], |row| row.get::<_,i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
         let mut pushes = Vec::new();
         for seq in ended {
@@ -46,7 +46,7 @@ pub async fn recover_on_start(orch: &Orchestrator) -> Result<usize> {
         }
     }
     orch.reconcile_local_intents().await?;
-    orch.interrupt_curations()?;
+    orch.retire_curators_on_start().await?;
     orch.refresh_rosters()?;
     let mut interrupted = 0;
     for task in orch.list_task_rows(None, false)? {
@@ -109,108 +109,6 @@ pub async fn recover_on_start(orch: &Orchestrator) -> Result<usize> {
 }
 
 impl Orchestrator {
-    /// 运行中归档失败和启动恢复共用同一套核对。冲突保留意图，读取端据此隔离。
-    pub(super) async fn reconcile_review_intent(
-        &self,
-        intent: i64,
-        data: &serde_json::Value,
-    ) -> Result<()> {
-        let proposal = data["proposal"]
-            .as_str()
-            .ok_or_else(|| Error::InvalidState("审阅意图缺少提议".into()))?;
-        let accept = data["accept"]
-            .as_bool()
-            .ok_or_else(|| Error::InvalidState("审阅意图缺少决定".into()))?;
-        match self.memory.decision_receipt(proposal)? {
-            Some(receipt) if receipt.accept != accept => {
-                // 旧版本归档失败后仍可能生成丢弃凭据，草稿已删，只能从凭据定位文件。
-                if accept {
-                    let target = self.memory.review_target(&receipt.proposal)?;
-                    self.store.conn().execute(
-                        "UPDATE intents SET data=json_set(data,'$.target',?1) WHERE id=?2",
-                        params![target.to_string_lossy(), intent],
-                    )?;
-                    if self.memory.discard_verified(&receipt.proposal).await? {
-                        return self.intent_done(intent);
-                    }
-                }
-                return Err(Error::InvalidState(
-                    "审阅凭据与意图冲突，请核对正文和索引".into(),
-                ));
-            }
-            Some(_) => {}
-            None => {
-                let mut draft = self
-                    .memory
-                    .proposals(None)
-                    .await?
-                    .into_iter()
-                    .find(|p| p.id == proposal)
-                    .ok_or_else(|| Error::NotFound(format!("草稿 {proposal}")))?;
-                self.store.conn().execute(
-                    "UPDATE intents SET data=json_set(data,'$.target',?1) WHERE id=?2",
-                    params![self.memory.review_target(&draft)?.to_string_lossy(), intent],
-                )?;
-                let result = if accept {
-                    self.memory.reconcile_review(&draft).await
-                } else {
-                    Ok(false)
-                };
-                if !matches!(result, Ok(true)) {
-                    let conflict = result.is_err();
-                    let reason = match result {
-                        Err(error) => format!("审核中断，{error}"),
-                        _ => "归档未完成，请重新审核草稿".to_owned(),
-                    };
-                    self.memory.refresh_review_diff(&mut draft)?;
-                    let attention = &self.router.attention;
-                    if let Some(old) = attention
-                        .open_items()?
-                        .into_iter()
-                        .find(|i| i.kind == AK::MemoryProposal && i.payload["id"] == proposal)
-                    {
-                        attention.update_open(&old.id, |item| {
-                            let processing = item.payload["processing"] == true;
-                            item.payload = json!(&draft);
-                            if processing {
-                                item.payload["processing"] = json!(true);
-                            }
-                            item.payload["reason"] = json!(reason);
-                            Ok(())
-                        })?;
-                    } else {
-                        let mut payload = json!(&draft);
-                        payload["reason"] = json!(reason);
-                        self.add_attention(crate::router::attention::NewAttention {
-                            kind: AK::MemoryProposal,
-                            team: draft.team,
-                            task: draft.task,
-                            assignment: draft.assignment,
-                            session: None,
-                            title: "记忆草稿待重新审核".into(),
-                            payload,
-                            options: [("accept", "接受"), ("reject", "丢弃")]
-                                .into_iter()
-                                .map(|(id, label)| crate::router::attention::AttentionOption {
-                                    id: id.into(),
-                                    label: label.into(),
-                                    desc: None,
-                                })
-                                .collect(),
-                        })?;
-                    }
-                    if conflict {
-                        return Err(Error::InvalidState(
-                            "归档存在冲突，已隔离该条目，请核对正文、索引和暂存区后重新审核".into(),
-                        ));
-                    }
-                    return self.intent_done(intent);
-                }
-            }
-        }
-        self.finish_memory_decision(&Caller::System, proposal, accept, intent)
-    }
-
     /// 只补做可核对的本地副作用;不重跑检查命令,不重发未知 prompt。
     async fn reconcile_local_intents(&self) -> Result<()> {
         let intents = self
@@ -227,10 +125,10 @@ impl Orchestrator {
             .collect::<rusqlite::Result<Vec<_>>>()?;
         for (intent, kind, data) in intents {
             let data: serde_json::Value = serde_json::from_str(&data)?;
-            if kind == "memory_decide" {
-                let result = self.reconcile_review_intent(intent, &data).await;
-                if let Err(error) = result {
-                    tracing::warn!(intent,%error,"记忆审阅恢复未完成,保留意图");
+            if matches!(kind.as_str(), "memory_publish" | "memory_receipt") {
+                let team: TeamId = serde_json::from_value(data["team"].clone())?;
+                if let Err(error) = self.reconcile_publications(&team).await {
+                    tracing::warn!(intent,%error,"记忆归档未核实，保留现场");
                 }
                 continue;
             }
@@ -415,8 +313,15 @@ impl Orchestrator {
                         .num_seconds()
                         >= config.global.limits.idle_timeout_minutes as i64 * 60)
             {
-                self.host.stop(&instance.session).await?;
-                self.router.close_session(&instance.session)?;
+                if session.role == crate::host::SessionRole::MemoryCurator {
+                    self.reclaim_curator(&session).await?;
+                } else {
+                    self.host.stop(&instance.session).await?;
+                    self.router.close_session(&instance.session)?;
+                    if session.task.is_none() {
+                        self.archive_conversation(&session.id, false)?;
+                    }
+                }
             }
         }
         self.flush_archives()?;

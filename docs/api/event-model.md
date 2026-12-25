@@ -2,7 +2,7 @@
 
 本文定义 banzi 自研的统一会话事件模型，供 `banzi` 客户端协议、引擎适配器（内置与外置）、SQLite 会话快照共用。
 
-> 第 1–6 节描述客户端协议 v37 及适配器协议 v4 的现行行为。第 7 节列出 [Memory 目标事件与档案](#memory-reference)，尚未上线。
+> 客户端使用 v38，适配器使用 v4。第 7 节说明 [Memory 参考事件和草稿工具的写档规则](#memory-reference)。
 
 ---
 
@@ -10,7 +10,7 @@
 
 - **单一真相源**：客户端协议的会话流（`sessions/event`、`sessions/history`）、引擎适配器输出（`src/event.rs` 与 `docs/adapter/protocol.md`）、SQLite 会话快照（`snapshot_entries`）全部共用本模型。
 - **单向边缘投影**：编辑器侧的 ACP v1 仅在 `src/acp_bridge.rs`（`banzi acp`）中作为纯函数单向投影，不反向约束内核、存储或客户端。
-- **与原始消息流分离**：引擎与适配器之间的原生消息（如 Codex app-server JSON-RPC、`agy` headless stream-json）保存在任务工作树外。任务内路径为 `teams/<项目组>/logs/sessions/<任务>/<会话>.ndjson`，任务外直接对话为 `sessions/<会话>/raw.ndjson`，正常关闭后压缩为 `.ndjson.zst`。这些诊断数据未经档案脱敏。
+- **诊断流独立保存**　任务内诊断路径为 `teams/<项目组>/logs/sessions/<任务>/<会话>.ndjson`，普通直接对话为 `sessions/<会话>/raw.ndjson`。正常关闭后压缩为 `.ndjson.zst`。管理员禁写原始帧。普通成员和直接对话仅保留可识别帧的协议定位字段（`method`、`type`、`jsonrpc` 和数值 `id`），避免无工具标识的参数片段绕过脱敏。带队人保留原始协议日志，按私有数据管理。
 
 ---
 
@@ -51,9 +51,9 @@
 
 ### 任务对话档案与线上信封的对应关系
 
-在 v37 的[独立任务工作区](../architecture/workspace-and-records.md) 中，banzi 将任务会话的统一事件经检查和脱敏后，按写入顺序追加到 `.banzi/conversations/<member>.ndjson`。普通成员各一份，带队人使用 `superagent.ndjson`。关联任务的记忆整理会话使用整理成员自己的文件。任务外的直接对话不归入任务档案。
+在[独立任务工作区](../architecture/workspace-and-records.md)中，banzi 将任务会话的统一事件经检查和脱敏后，按写入顺序追加到 `.banzi/conversations/<member>.ndjson`。普通成员各一份，带队人使用 `superagent.ndjson`。普通直接对话和管理员对话单独写档。
 
-每行保存一个事件。档案顶层的 `session_id` 取自线上信封的 `session`，其余字段沿用上表，保留 `event.type` 和脱敏后的载荷。线上协议 v37、适配器输出与 SQLite 快照的字段名不变。下例展示同一成员的两个 banzi 会话如何共用一份文件。
+每行保存一个事件。档案顶层的 `session_id` 取自线上信封的 `session`，其余字段沿用上表，保留 `event.type` 和脱敏后的载荷。线上协议 v38、适配器输出与 SQLite 快照的字段名不变。下例展示同一成员的两个 banzi 会话如何共用一份文件。
 
 ```jsonl
 {"session_id":"s_2","seq":38,"ts":"2026-12-24T02:30:00.000Z","source":"agent","assignment":"a_7","turn_id":"t_19","event":{"type":"turn_completed","reason":"completed"}}
@@ -62,13 +62,13 @@
 
 - 读取时按 `(session_id, seq)` 识别事件。切换模型、分派或原生上下文不自行分配新的 banzi 会话 ID。出现新 ID 时仍向同一个文件追加，不能按 `seq` 对整份文件重新排序。
 - 逐条事件以 SQLite `session_events` 为准。`snapshot_entries` 和 `sessions/history` 已经合并文本与工具更新，不能据此反推增量。引擎原生帧用于诊断，任务业务事件另写入 `.banzi/events.ndjson`。
-- 文件由系统维护，写入档案不触发 Git 提交。客户端在线读取会话仍遵循 [v37 订阅与断线续传](README.md#订阅与断线续传)，不能将档案行号当成订阅游标。
+- 文件由系统维护，写入档案不触发 Git 提交。客户端在线读取会话仍遵循 [v38 订阅与断线续传](README.md#订阅与断线续传)，不能将档案行号当成订阅游标。
 
 <a id="archive-redaction"></a>
 
 ### 流式事件的档案脱敏
 
-**实时订阅与写入任务分支的时机分开。** 在线事件仍实时送达。任务档案使用 SQLite 中逐条持久化的事件，按轮次缓冲、检查，再逐行追加。单个文本流或命令日志的检查上限为 1 MiB。SQLite 的 `archive_order` 记下会话事件的顺序和关闭位置，恢复进程后仍按当时的边界重放。不得把未检查的片段先写进工作树、临时文件或 Git 对象库再覆盖。这套规则仅约束任务档案，不能据此推断在线会话、SQLite 或诊断记录已脱敏。
+**实时订阅与写入任务分支的时机分开。** 在线事件仍实时送达。任务档案使用 SQLite 中逐条持久化的事件，按轮次缓冲、检查，再逐行追加。单个文本流或命令日志的检查上限为 1 MiB。SQLite 的 `archive_order` 记下会话事件的顺序和关闭位置，恢复进程后仍按当时的边界重放。不得把未检查的片段先写进工作树、临时文件或 Git 对象库再覆盖。三类对话共用写盘前的检查逻辑。在线会话和 SQLite 运行数据仍须按私有内容管理。
 
 #### 按输出流确定检查范围
 
@@ -146,7 +146,7 @@
 |---|---|---|---|
 | `attention_ref` | daemon | `attention_id`: string、`kind`: CardKind、`summary`: string、`status`: `pending` \| `resolved`、`resolution?`: `{ "by": string, "at": string, "choice": string }` | 在会话流中定位待处理项及其处理结果，详细载荷由 `attention/list` 提供 |
 
-- v37 的 `CardKind` 包含 `permission`、`question`、`merge_proposal`、`delegation_dispatch`、`access_request`、`memory_proposal`、`task_waiting`、`assignment_ended`、`breaker_opened`，以及历史 `plan_approval`、`plan_modified`。它由[待处理项的 `AttentionKind` 映射](../../src/router/attention.rs)而来。仅有关联会话的待办生成 `attention_ref`，审核中断后重建的 `memory_proposal` 可能没有会话。
+- `CardKind` 包括 `permission`、`question`、`merge_proposal`、`delegation_dispatch`、`access_request`、`task_waiting`、`assignment_ended`、`breaker_opened` 和历史 `plan_approval`、`plan_modified`。仅有关联会话的待办生成 `attention_ref`，映射见[待办处理](../../src/router/attention.rs)。草稿收件箱独立于待办。
 
 ### 3.5 任务看板与投递事件
 
@@ -200,13 +200,13 @@ SQLite `snapshot_entries` 按 `(session, seq)` 存储合并后的完整信封 JS
 
 <a id="memory-reference"></a>
 
-## 7. Memory 目标事件与档案（尚未上线）
+## 7. Memory 参考事件与档案
 
 ### 7.1 记忆参考
 
 按 [Memory 正式设计](../memory/design.md#events)，由 daemon 根据实际匹配、投递与工具返回生成 `memory_reference`。信封 `source=system`，引用来源另记在 `event.origins`。该事件经 `sessions/event` 发送，按同一语义写入脱敏对话档案。适配器不发送此事件。用户输入保留确认发送的原文，未发送的管理员受限引用只留在用户编辑区。动态参考区与原文分开，工具展示事件不能代替实际访问记录。
 
-以下为目标 NDJSON 示例。线上信封使用 `session`，档案使用 `session_id`。版本值仅作示意。
+以下为 NDJSON 示例。线上信封使用 `session`，档案使用 `session_id`。版本值仅作示意。
 
 ```jsonl
 {"session_id":"s_89","seq":42,"ts":"2026-12-24T02:30:00.000Z","source":"system","turn_id":"t_19","event":{"type":"memory_reference","delivery_id":"dl_19","kind":"entry","block":"research","key":"bluetooth/reconnect.md","entry_version":"b2a9f1b8d7a6cdef0123456789abcdef0123456789abcdef0123456789abcdef","origins":["user_message","auto_match"],"action":"injected","coverage":"excerpt","start_char":0,"chars":1600,"deduplicated":1}}
@@ -238,7 +238,7 @@ SQLite `snapshot_entries` 按 `(session, seq)` 存储合并后的完整信封 JS
 
 三类档案均执行[写盘前脱敏](#archive-redaction)。检查用户消息、展开参考区、工具参数与结果，逐条核对轮次边界及跨片段遮盖。记忆编辑或归档时允许保留用户确认的正文，不影响对话档案的脱敏要求。不得修改原稿、依据或正式内容来替代档案脱敏。
 
-**草稿工具优先于通用工具归档规则。** 任务、普通直接对话、管理员三类档案与诊断日志中的 `memory_propose`、`memory_draft_*` 调用只保留事件定位、工具名、`call_id`、范围内可见的草稿 ID 与状态。按 `(session_id, call_id)` 覆盖整次调用，省略参数、结果、错误和增量中的正文、依据、原文、基线与差异。保留事件顺序，不能只按密钥特征过滤，也不能用原始帧或独立日志补回省略内容。无法可靠识别或分离的片段不落入诊断文件。
+**草稿工具优先于通用工具归档规则。** 任务、普通直接对话、管理员三类档案与诊断日志中的 `memory_propose`、`memory_draft_*` 调用只保留事件定位、工具名、`call_id`、可识别的状态。草稿 ID 与修订号另由业务事件记录。按 `(session_id, call_id)` 覆盖整次调用，省略参数、结果、错误和增量中的正文、依据、原文、基线与差异。保留事件顺序，不能只按密钥特征过滤，也不能用原始帧或独立日志补回省略内容。无法可靠识别或分离的片段不落入诊断文件。
 
 **业务事件由 Orchestrator 写入。** 任务运行时，成员投稿记录在本次任务与 `cycle`。终态后，只有用户审阅原任务草稿时才补写相关记忆业务事件，即使任务已重开也归原 `cycle`。任务仅记录必要的来源定位、草稿 ID、修订号、操作与结果。管理员讨论、查阅、Dreaming 或另拟候选均不回填任务。`memory_reference` 不进入 `task.json.memory_events`。
 

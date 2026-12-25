@@ -31,8 +31,6 @@ fn blocker(conn: &Connection, task: &TaskInfo) -> Result<Option<String>> {
     }
     let tid = id(task.id.as_str(), "t_")?;
     let reason = conn.query_row("SELECT CASE
-        WHEN EXISTS(SELECT 1 FROM board_cards WHERE task_id=?1 AND curation_state IN ('queued','starting','running'))
-          THEN '记忆整理或来源复核仍在进行'
         WHEN EXISTS(SELECT 1 FROM task_boards WHERE task_id=?1 AND (merging OR hold IS NOT NULL))
           THEN '任务看板仍有待处理操作'
         WHEN EXISTS(SELECT 1 FROM assignments WHERE task_id=?1 AND state IN ('queued','running','waiting','blocked'))

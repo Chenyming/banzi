@@ -6,6 +6,7 @@
 
 pub mod editor;
 mod global;
+mod sources;
 mod team;
 mod validate;
 pub mod watch;
@@ -112,6 +113,9 @@ impl Config {
             }
         }
         global.validate()?;
+        if check_fs {
+            global.memory.resolve_sources(dirs)?;
+        }
         if check_fs {
             for (name, agent) in &mut global.agents {
                 if let Some(file) = &agent.prompt_file {
@@ -324,6 +328,14 @@ impl GlobalConfig {
         if member == crate::ids::MemberId::SUPERAGENT {
             return self.superagent_agent(team);
         }
+        if member == crate::ids::MemberId::CURATOR {
+            let name = &team
+                .memory_curator
+                .as_ref()
+                .ok_or_else(|| Error::Config("本组未配置记忆管理员".into()))?
+                .agent;
+            return self.agent(name).map(|agent| (name.as_str(), agent));
+        }
         let member = team
             .member(member)
             .ok_or_else(|| Error::NotFound(format!("成员 {member}")))?;
@@ -339,9 +351,6 @@ impl GlobalConfig {
 
     /// 成员的职责说明:成员条目里写了就用它,否则用 agent 定义的。校验保证两处至少有一处。
     pub fn description_of<'a>(&'a self, member: &'a MemberConfig) -> &'a str {
-        if member.role == Some(MemberRole::MemoryCurator) {
-            return "只读记忆管理员，核对任务记录并提交可复用经验或修订草稿";
-        }
         member
             .description
             .as_deref()
@@ -435,7 +444,8 @@ mod tests {
     fn example_config_parses_and_validates() {
         let config = Config::load(&example_dirs(), false).unwrap();
         let team = config.team(&TeamId::from("zed")).unwrap();
-        assert_eq!(team.members.len(), 7);
+        assert_eq!(team.members.len(), 6);
+        assert_eq!(team.memory_curator.as_ref().unwrap().agent, "assistant");
         assert!(!team.member("server-build").unwrap().allow_delegate);
         assert!(team.member("server-dev").unwrap().allow_delegate);
     }

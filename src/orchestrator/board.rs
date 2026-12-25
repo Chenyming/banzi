@@ -24,18 +24,16 @@ pub(super) fn read_plan(conn: &Connection, task: i64) -> Result<BoardPlan> {
         )
         .optional()?
         .unwrap_or_default();
-    let mut stmt=conn.prepare("SELECT spec,version,assignment_id,issue,basis,current,curation_state,curation_session,cycle FROM board_cards WHERE task_id=? ORDER BY rowid")?;
+    let mut stmt=conn.prepare("SELECT spec,version,assignment_id,issue,basis,current,cycle FROM board_cards WHERE task_id=? AND assignment_id IS NOT NULL ORDER BY rowid")?;
     let mut rows = stmt.query([task])?;
     while let Some(row) = rows.next()? {
         let card = PublishedCard {
-            cycle: row.get(8)?,
+            cycle: row.get(6)?,
             card: decode(row.get(0)?)?,
             version: row.get(1)?,
             assignment: row.get::<_, Option<i64>>(2)?.map(AssignmentId::from_seq),
             issue: row.get(3)?,
             basis: row.get(4)?,
-            curation_state: row.get(6)?,
-            curation_session: row.get::<_, Option<i64>>(7)?.map(SessionId::from_seq),
         };
         if row.get::<_, bool>(5)? {
             plan.published.push(card);
@@ -195,7 +193,7 @@ pub(super) fn record_assignment_card(
 /// 在业务事务里只追加真正改变的阶段。审批起止另取待办的创建和应答时间。
 pub(super) fn record_phases(tx: &Connection, task: i64) -> Result<()> {
     tx.execute("WITH cards(card,state) AS (
-        SELECT c.card,CASE WHEN a.preparing AND a.state='queued' THEN 'preparing' ELSE coalesce(a.state,c.curation_state) END FROM board_cards c LEFT JOIN assignments a ON a.id=c.assignment_id WHERE c.task_id=?1 AND c.current
+        SELECT c.card,CASE WHEN a.preparing AND a.state='queued' THEN 'preparing' ELSE a.state END FROM board_cards c LEFT JOIN assignments a ON a.id=c.assignment_id WHERE c.task_id=?1 AND c.current
         UNION ALL SELECT 'c_'||id,CASE WHEN state='pending' THEN 'awaiting_dispatch' ELSE state END FROM delegations WHERE task_id=?1 AND assignment_id IS NULL
     ), phases AS (
         SELECT c.card, CASE WHEN c.state IN ('queued','awaiting_dispatch') AND
@@ -382,10 +380,7 @@ fn update_queued(
         if args.continue_of.is_some() && changed {
             return Err(Error::Denied("续接卡必须由原执行者继续".into()));
         }
-        if team
-            .member(member.as_str())
-            .is_none_or(|m| m.role.is_some())
-        {
+        if team.member(member.as_str()).is_none() {
             return Err(Error::Denied("请选择普通任务成员".into()));
         }
         assign_flow::check_template(tx, task, team, member)?;

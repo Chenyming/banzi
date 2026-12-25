@@ -11,7 +11,7 @@ pub(crate) struct Snapshot {
     #[serde(default)]
     pub fields: std::collections::BTreeMap<String, String>,
     pub candidate: Option<String>,
-    pub review_task: Option<TaskId>,
+    pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
     pub entry_version: Option<String>,
     #[serde(default)]
     pub verified: bool,
@@ -19,8 +19,6 @@ pub(crate) struct Snapshot {
 pub(crate) struct Evidence {
     pub snapshot: Snapshot,
     pub fingerprint: String,
-    pub updates: Option<Value>,
-    pub matched_fields: bool,
 }
 impl Memory {
     pub(crate) fn review_binding(&self, team: &TeamId, block: &str) -> Result<String> {
@@ -30,7 +28,11 @@ impl Memory {
             .as_ref()
             .and_then(|h| h.current().global.memory.blocks.get(block).cloned());
         Ok(git_source::digest(serde_json::to_vec(&(
-            block, m.binding, m.path, policy,
+            block,
+            m.binding,
+            m.path,
+            m.branch,
+            policy.map(|p| (p.authority, p.resolved_sources)),
         ))?))
     }
 
@@ -54,13 +56,17 @@ impl Memory {
         let key = doc["key"]
             .as_str()
             .ok_or_else(|| Error::InvalidParams("缺少条目键".into()))?;
-        check_target(&m.path, key, false)?;
+        self.verify_mount(team, &m)?;
+        policy.verify_source(&self.dirs, block)?;
+        m.path_for(key, false)?;
         let mut path = base.to_path_buf();
         let name = key
             .strip_suffix(".md")
             .ok_or_else(|| Error::InvalidParams("无法映射条目键".into()))?;
         for part in format!("{name}.json").split('/') {
-            valid_component(part)?;
+            if part.starts_with('.') || part.is_empty() {
+                return Err(Error::unavailable());
+            }
             path.push(part);
             if path.is_symlink() {
                 return Err(Error::Denied("来源包含符号链接".into()));
@@ -79,7 +85,7 @@ impl Memory {
             ));
         }
         let raw = std::fs::read_to_string(path).map_err(|_| missing())?;
-        if !crate::records::trace::scan_secrets(&raw).is_empty() {
+        if crate::records::redact::sensitive(&raw) {
             return Err(Error::Denied("依据可能包含密钥".into()));
         }
         let snapshot: Snapshot = serde_json::from_str(&raw)
@@ -98,6 +104,8 @@ impl Memory {
             let state = source.state(&self.dirs)?;
             if state.error.is_some()
                 || state.synced.is_none()
+                || state.sync_state != "up_to_date"
+                || state.remote.as_ref().is_none_or(|v| doc["commit"] != *v)
                 || tokio::time::timeout(
                     std::time::Duration::from_secs(30),
                     source.remote_head(&m.path),
@@ -111,34 +119,17 @@ impl Memory {
                 ));
             }
         }
-        let mut fields = doc["metadata"]["authority"].clone();
-        let mut changed = false;
-        for k in &policy.sync_fields {
-            if let Some(value) = snapshot.fields.get(k) {
-                if !matches!(k.as_str(), "status" | "fix_version")
-                    || !m.writable()
-                    || (!fields.is_null() && !fields.is_object())
-                    || (!fields[k].is_null() && !fields[k].is_string())
-                {
-                    return Err(Error::Denied("授权或字段边界发生变化".into()));
-                }
-                if fields[k] != *value {
-                    fields[k] = json!(value);
-                    changed = true
-                }
-            }
+        if snapshot
+            .expires_at
+            .is_some_and(|ts| ts <= chrono::Utc::now())
+        {
+            return Err(Error::InvalidState("权威快照已过期".into()));
         }
-        let fingerprint = git_source::digest(serde_json::to_vec(&(&snapshot, &doc["version"]))?);
-        let matched_fields = !changed
-            && policy
-                .sync_fields
-                .iter()
-                .any(|name| snapshot.fields.contains_key(name));
+        let fingerprint =
+            git_source::digest(serde_json::to_vec(&(&snapshot, &doc["entry_version"]))?);
         Ok(Evidence {
             snapshot,
             fingerprint,
-            updates: changed.then_some(fields),
-            matched_fields,
         })
     }
 }

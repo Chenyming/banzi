@@ -521,11 +521,10 @@ pub struct MemoryBlock {
     pub url: Option<String>,
     pub branch: Option<String>,
     pub access: Option<String>,
-    pub curator: Option<String>,
-    pub review_hours: Option<u32>,
+    pub match_version: Option<String>,
     pub authority: Option<String>,
-    #[serde(default)]
-    pub sync_fields: Vec<String>,
+    #[serde(skip)]
+    pub resolved_sources: Vec<std::path::PathBuf>,
     #[serde(default)]
     pub description: String,
     pub path: Option<String>,
@@ -602,22 +601,19 @@ impl MemoryBlock {
         {
             return Err(bad("目录只允许只读访问，Git 来源请填写 source = git"));
         }
-        if self.review_hours == Some(0)
-            || (!self.writable() && (self.review_hours.is_some() || !self.sync_fields.is_empty()))
-        {
-            return Err(bad("定期复核和字段同步需要可写块和正数间隔"));
-        }
         if self
             .authority
             .as_deref()
             .is_some_and(|s| !std::path::Path::new(s).is_absolute())
-            || (!self.sync_fields.is_empty() && self.authority.is_none())
-            || self
-                .sync_fields
-                .iter()
-                .any(|s| !matches!(s.as_str(), "status" | "fix_version"))
         {
-            return Err(bad("同步须指定权威数据目录和 status 或 fix_version 字段"));
+            return Err(bad("快照根目录须为绝对路径"));
+        }
+        if self
+            .match_version
+            .as_deref()
+            .is_some_and(|s| s.len() != 64 || !s.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            return Err(bad("match_version 应使用说明页返回的完整版本"));
         }
         Ok(())
     }

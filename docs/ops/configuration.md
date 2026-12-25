@@ -2,7 +2,7 @@
 
 在全局 `config.toml` 里定义可复用的引擎和 agent，在 `teams/<项目组>.toml` 里决定谁带队、谁在哪个目录工作、可以调用哪些工具。两个文件都采用 TOML。首次配置可直接使用下面的最小示例。
 
-> 本手册给出客户端协议 v37 可用的配置。部署旧实例前先读[升级说明](#升级到-v37)。[Memory 正式设计](#memory-target)尚未上线，勿将新版 `[memory_curator]` 写入 v37 配置。
+> 本手册对应客户端协议 v38。部署前先读[升级说明](#升级到-v38)。[记忆管理员](#memory-target)是项目组可选的独立位置。
 
 [独立配置编辑器](#独立配置编辑器) · [最小示例](#最小示例) · [目录与启动参数](#目录与启动参数) · [全局配置](#全局配置) · [项目组配置](#项目组配置) · [任务模板](#任务模板) · [检查与重载](#检查与重载)
 
@@ -18,7 +18,7 @@ banzi --config-dir /srv/banzi/config config --port 8787 --no-open
 `--port` 默认取系统分配的空闲端口。`--no-open` 只打印地址。在远端主机运行第二条命令时，可用 `ssh -L 8787:127.0.0.1:8787 用户@主机` 转发端口，然后在自己的浏览器中打开终端打印的完整链接。
 
 - **新建**　可从空白、已有项目组或项目组模板生成 `teams/<标识>.toml`。复制后核对受管仓库、目录授权和记忆挂载。内置块 `team:<组>`、`tasks:<组>` 的组名随副本变更，自定义块和顺序保留。项目组模板、独立任务模板的文件规则见[模板手册](../playbook/templates.md)。
-- **编辑**　选择表单或 TOML 源码。列表项和键值对用「添加」或回车确认。切换文件前处理「输入未完成」提示。外部编辑导致保存冲突时，页面保留草稿。模型、权限和当前 v37 的管理员选择见 [Web 操作手册](../ui/web-guide.md#memory-v37)。
+- **编辑**　选择表单或 TOML 源码。列表项和键值对用「添加」或回车确认。切换文件前处理「输入未完成」提示。外部编辑导致保存冲突时，页面保留草稿。模型、权限和项目组管理员选择见 [Web 操作手册](../ui/web-guide.md#memory-workbench)。
 - **生效**　「检查配置」读取已保存文件。在线工作台可「保存并生效」，或逐个「仅保存」后统一重载。独立编辑器保存后显示磁盘检查结果，另在运行中的服务执行 `banzi reload`。需重启的项目见[检查与重载](#检查与重载)。
 
 ## 最小示例
@@ -218,7 +218,7 @@ banzi sessions set-thinking s_1 high
 
 ### 记忆 `[memory]`
 
-自定义 Block 先在全局登记，再按项目组挂载。[本地只读目录](../memory/blocks-and-git.md#32-登记本地只读目录)用 TOML 登记，[Git 分支](../memory/blocks-and-git.md#2-独立-git-记忆源与分支隔离)也可在工作台登记。**v37 用户确认归档外部 Git 草稿时，服务可能随即尝试推送。** 结果核对见[记忆诊断](diagnostics.md#memory)。
+自定义 Block 先在全局登记，再按项目组挂载。可以在 TOML 或工作台「管理记忆块」中登记[只读目录](../memory/blocks-and-git.md#32-登记本地只读目录)和 [Git 分支](../memory/blocks-and-git.md#2-独立-git-记忆源与分支隔离)。保存登记后单独核对并保存挂载顺序。已有分支点击「获取远端更新」，空的可写分支先预览并确认初始化。
 
 | 表与字段 | 默认值 | 用法与示例 |
 | --- | --- | --- |
@@ -228,27 +228,25 @@ banzi sessions set-thinking s_1 high
 | `[memory.blocks.<块名>].url` | Git 来源必填 | 不含凭据的仓库地址或绝对路径。凭据由宿主 Git 管理 |
 | `[memory.blocks.<块名>].branch` | Git 来源必填 | Git 分支名，例如 `"release/2.x"`。与 `url` 一起确定来源 |
 | `[memory.blocks.<块名>].access` | `"read_only"` | Git 块可设 `"propose"` 允许提议与用户维护。目录块只读 |
-| `[memory.blocks.<块名>].curator` | 终态任务提炼时取本组首位记忆管理员 | v37 指定 `role = "memory_curator"` 的成员 ID。仅显式指定时，所有挂载组都须有该 ID 的管理员。通过快照的 `review_task` 派卡须显式指定 |
+| `[memory.blocks.<块名>].match_version` | 未启用 | 在工作台查看 `MEMORY.md` 的匹配声明，确认后由 `memory/configure` 写入绑定与声明版本。版本变化后须重新确认 |
 | `[memory.blocks.<块名>].authority` | 未设置 | 由用户维护的块外权威快照目录，使用绝对路径。格式见[快照字段](../memory/design.md#authority) |
-| `[memory.blocks.<块名>].review_hours` | 关闭 | v37 可写 Git 块的定期复核间隔，单位为小时，须为正整数 |
-| `[memory.blocks.<块名>].sync_fields` | `[]` | v37 可写 Git 块允许自动同步的字段，可选 `status`、`fix_version`。自动同步需要 `authority`，不会推送 |
 | `[memory.blocks.<块名>].path` | `<数据目录>/memory/blocks/<块名>` | Markdown 目录，也可指定绝对路径、`~/` 或相对全局配置目录的路径。 |
 | `[memory.blocks.<块名>].inject` | 省略，仅列简介 | `"index"` 注入该块的 `_index.md` 内容。`"search_only"` 仅显示简介，正文按需检索。实现只对字面值 `index` 开启索引注入。 |
 
-模板和任务可设 `memory = { blocks = ["jira_main"], refs = [{block="jira_main", key="PROJ-1234"}] }`。v37 每组结构化引用最多 5 条。实际范围受[项目组挂载与位置](#项目组记忆技能和带队人)限制。分步操作见[挂载与试读](../playbook/memory-blocks.md)。
+模板和任务可设 `memory = { blocks = ["jira_main"], refs = [{block="jira_main", key="PROJ-1234"}] }`。任务继承创建时的模板上限，`blocks = []` 禁用记忆。显式引用可超过五条，按预算展开。每次主动批量读取限五条，详见[工作台示例](../playbook/memory-blocks.md)。
 
 <a id="memory-target"></a>
 
-#### 正式设计的配置差异（尚未上线）
+#### 项目组记忆管理员
 
-每个项目组可在 `teams/<组>.toml` 中单独设置一个 `[memory_curator]`，替代 v37 的 `[[members]].role` 与块级 `curator`。共享同一 Block 的项目组可各自选用不同的 Agent。
+每个项目组可在 `teams/<组>.toml` 中单独设置一个 `[memory_curator]`。共享同一 Block 的项目组可各自选用不同的 Agent。留空时仍可浏览、投稿和人工审阅。
 
 | 项目组字段 | 默认值 | 用法 |
 |---|---|---|
 | `[memory_curator].agent` | 配置该位置时必填 | 引用全局 `[agents.<名称>]`，例如 `agent = "librarian"`。管理员不列入普通成员及派卡名单 |
 | `[memory_curator].memory_blocks` | 继承本组挂载 | 只能收窄[有效范围](../memory/design.md#storage)，例如 `memory_blocks = ["team:demo", "research"]`。空数组禁用查阅 |
 
-按 [D5](../memory/design.md#decisions)，`authority` 只供用户手动发起的 [Dreaming](../memory/design.md#dreaming)查阅。新版取消 `review_hours` 定期复核、`sync_fields` 自动写回和 `review_task` 自动排卡。本地归档与远端推送分开确认。部署时另核对[本组私有数据备份范围](deployment.md#memory-backup)。
+`authority` 只供用户在[手动 Dreaming](../memory/design.md#authority)中选作依据。没有周期任务或自动写回。本地归档与远端推送分开确认。单独备份[本组私有数据](deployment.md#memory-backup)。
 
 ## 项目组配置
 
@@ -320,7 +318,6 @@ add_dirs = { source = "read" }
 | `allow_skill_propose` | `false` | 是否允许该普通成员通过 `skill_propose` 提交创建/更新/删除/重命名提议。`memory_curator` 强制禁用。 |
 | `memory_blocks` | 继承项目组 | 可选，进一步收窄本成员可见的记忆块清单。 |
 | `cache_env` | `{}` | 给该成员配置环境变量，值中的 `{cache}` 替换为该成员缓存目录（`cache/<成员>/<任务 ID 或 direct>/`）。例如 `{ CARGO_TARGET_DIR = "{cache}/target" }`。 |
-| `role` | 省略，普通成员 | v37 的 `"memory_curator"` 固定为只读记忆管理员。成员及 Agent 的职责和角色提示词不会覆盖此岗位。在终态任务提炼或来源复核整理卡中运行，可检索、读取及提议，不能承接普通卡。省略 `add_dirs` 和 `tools`。新设计采用[项目组独立位置](#memory-target) |
 | `auto_approve` | `[]` | 在模式策略之外自动放行的类别名，例如 `["registered_commands"]`。可选类别见“限额、授权、熔断和恢复”。 |
 | `auto_approve_commands` | `[]` | 在模式策略之外放行的命令前缀，如 `["cargo check"]`。按整条命令或带参数边界的前缀匹配，追加的复杂 shell 表达式不能靠普通前缀放行。 |
 
@@ -400,12 +397,13 @@ timeout_minutes = 5
 
 包含多个源码库、记忆管理员和构建请求的示例见仓库的[全局配置示例](../../config.example/config.toml)和[项目组配置示例](../../config.example/teams/zed.toml)。
 
-## 升级到 v37
+## 升级到 v38
 
 1. 停止旧实例，备份配置、整个数据目录、外部代码及[记忆资料](deployment.md#memory-backup)。保留 Git 对象库、所有分支与索引、未提交和被忽略的文件。仅复制 linked worktree 会丢失共享 Git 对象。
 2. SQLite v24 将旧任务标记为 `legacy`，不会移动仓库或工作文件。缺少 `main/` 且发现旧 `repo/` 或 `meta/` 时初始化会停止。请勿直接改名或覆盖旧目录。
 3. 用独立的配置目录、数据目录、端口和 socket 验证新实例。受管数据仓库主分支须有提交，Git 须支持 `worktree add --orphan -b`。源码经 `roots` 授权，核对 `main/public/` 中可公开的内容及下方命令执行目录。
-4. 运行 `banzi config check`，启动 daemon 后运行 `banzi teams check` 并同步技能。CLI、Web 和其他客户端使用 v37，外置适配器使用 v4。
+4. SQLite v25 增加管理员活动会话唯一约束、任务创建幂等键、模板范围与任务外写档游标，移除定时复核调度。Memory 按新项目布局运行，不自动导入旧稿或恢复旧整理卡。旧的 `[[members]].role`、块级 `curator`、`review_hours` 和 `sync_fields` 不再使用。请保留备份并核对新的项目组位置和挂载。
+5. 运行 `banzi config check`，启动 daemon 后运行 `banzi teams check` 并同步技能。CLI、Web 和其他客户端使用 v38，外置适配器使用 v4。
 
 ## 命令工具迁移示例
 

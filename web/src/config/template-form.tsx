@@ -33,7 +33,7 @@ export function TemplateForm({
 }) {
   const [collapsedSteps, setCollapsedSteps] = useState<Record<string, boolean>>({})
   const memberIds = Array.isArray(team.members)
-    ? team.members.map((m) => (isRecord(m) && !m.role && typeof m.id === 'string' ? m.id : '')).filter(Boolean)
+    ? team.members.map((m) => (isRecord(m) && typeof m.id === 'string' ? m.id : '')).filter(Boolean)
     : []
   const steps = Array.isArray(data.reference_flow) ? data.reference_flow : []
 

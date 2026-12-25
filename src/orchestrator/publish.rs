@@ -1,5 +1,5 @@
 //! 发布与归档由用户显式发起。只写选择的公共文件，不移动或释放原工作树。
-use super::{db::id, *};
+use super::*;
 use crate::{
     Error,
     records::redact,
@@ -247,10 +247,8 @@ impl Orchestrator {
         Self::require_me(&caller)?;
         let _workspace = self.workspace_ops.lock().await;
         let info = self.task_info(&task)?;
-        if !info.state.is_terminal() || info.archive.pending || self.store.conn().query_row(
-            "SELECT EXISTS(SELECT 1 FROM board_cards WHERE task_id=? AND curation_state IN ('queued','starting','running'))",
-            [id(task.as_str(),"t_")?],|r|r.get::<_,bool>(0))? {
-            return Err(Error::InvalidState("请在任务结束、整理完成并核对档案后归档".into()));
+        if !info.state.is_terminal() || info.archive.pending {
+            return Err(Error::InvalidState("请在任务结束并核对档案后归档".into()));
         }
         let root = worktree::verify_task(&self.dirs, &info.team, &task).await?;
         let manifest = self.verify_archive(&info)?;

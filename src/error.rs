@@ -30,6 +30,13 @@ pub enum Error {
     InvalidState(String),
     #[error("{0}")]
     FreshSessionRequired(String),
+    #[error("{message}")]
+    Conflict {
+        reason: &'static str,
+        message: String,
+    },
+    #[error("记忆条目超过 256 KiB，请在来源拆分后读取")]
+    EntryTooLarge,
     /// 调用方无权做这件事,例如任务现在由我驱动时 superagent 调用编排工具(R-TASK-14)、成员调用编排工具(R-LIM-6)。
     #[error("不允许:{0}")]
     Denied(String),
@@ -54,6 +61,17 @@ pub enum Error {
 }
 
 impl Error {
+    pub fn conflict(reason: &'static str, message: impl Into<String>) -> Self {
+        Self::Conflict {
+            reason,
+            message: message.into(),
+        }
+    }
+
+    pub fn unavailable() -> Self {
+        Self::NotFound("记忆不可用".into())
+    }
+
     /// JSON-RPC 错误码。-327xx 为 JSON-RPC 保留段,-320xx 为 banzi 自己的业务错误。
     /// 这张表是接口文档(docs/api/)的一部分,改动要同步提升协议版本。
     pub fn code(&self) -> i32 {
@@ -64,9 +82,11 @@ impl Error {
             Error::VersionMismatch { .. } => -32001,
             Error::Unauthorized => -32002,
             Error::NotFound(_) => -32003,
-            Error::InvalidState(_) | Error::FreshSessionRequired(_) => -32004,
+            Error::InvalidState(_) | Error::Conflict { .. } | Error::FreshSessionRequired(_) => {
+                -32004
+            }
             Error::Denied(_) => -32005,
-            Error::LimitExceeded(_) => -32006,
+            Error::EntryTooLarge | Error::LimitExceeded(_) => -32006,
             Error::BreakerOpen(_) => -32007,
             Error::Config(_) => -32008,
             Error::NotImplemented { .. } => -32099,
@@ -75,6 +95,8 @@ impl Error {
 
     pub fn to_rpc(&self) -> RpcError {
         let data = match self {
+            Error::Conflict { reason, .. } => Some(serde_json::json!({"reason":reason})),
+            Error::EntryTooLarge => Some(serde_json::json!({"reason":"too_large"})),
             Error::FreshSessionRequired(_) => Some(serde_json::json!({"fresh_required":true})),
             Error::VersionMismatch { client, server } => {
                 Some(serde_json::json!({ "client": client, "server": server }))

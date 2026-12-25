@@ -15,9 +15,9 @@ banzi 面向一位同时指挥多个 Agent 的开发者。打开界面时，用�
 | 切换项目组、查阅记忆、审核草稿、管理员对话与 Dreaming | [7. 记忆与任务记录](#7-记忆与任务记录) |
 | 确认按钮边界、对比度、键盘无障碍与性能准则 | [8. 通用界面规范与组件体系](#8-通用界面规范与组件体系) · [9. 验收场景](#9-验收场景) |
 
-[Web 使用与后端接入](web-guide.md) · [客户端协议 v37](../api/README.md) · [任务看板与编排](../architecture/orchestration.md) · [任务工作台原型](prototypes/task-desk.html)
+[Web 使用与后端接入](web-guide.md) · [客户端协议 v38](../api/README.md) · [任务看板与编排](../architecture/orchestration.md) · [任务工作台原型](prototypes/task-desk.html)
 
-> **记忆功能的版本边界**　记忆工作台、项目组岗位、记忆参考及任务与记忆的交互按 [Memory 正式设计](../memory/design.md)描述下一版目标。当前 Web v37 的操作见[使用手册](web-guide.md#memory-v37)，开发范围见[实现差异](../memory/design.md#implementation)。
+> [记忆工作台使用手册](web-guide.md#memory-workbench)给出操作路径。权限、版本、留存和投递规则见 [Memory 设计](../memory/design.md)及[服务端协议](../api/README.md#memory-target)。
 
 ---
 
@@ -273,7 +273,7 @@ Web 指挥台
 
 ### 3.5 数据边界与时间线可读性
 
-- **会话事实**　只展示引擎或 banzi 实际产生的事件，不倒推思考或编造进度百分比。快照去重与订阅规则见 [Web 同步引擎](web-guide.md#22-四类资源游标隔离与状态合并)。
+- **会话事实**　只展示引擎或 banzi 实际产生的事件，不倒推思考或编造进度百分比。快照去重与订阅规则见 [Web 同步引擎](web-guide.md#22-资源游标隔离与状态合并)。
 - **任务时间线（`tasks/trace`）可读性与性能**：时间线每行首层清晰展示**时间、操作者、关联卡片短描述与可读业务动作**，将内部分派编号（如 `a_1`）、事件枚举名与原始 JSON 载荷收入二级「详情」折叠块；日志文件引用统一渲染为文件定位链接 + 独立「复制绝对路径」按钮；长事件列表采用分段加载或虚拟滚动，实时游标刷新时保持用户当前阅读滚动位置不跳动。
 
 ---
@@ -463,9 +463,9 @@ Web 指挥台
 
 ## 7. 记忆与任务记录
 
-[项目组记忆工作台原型](prototypes/memory-workbench.html) · [桌面](prototypes/memory-workbench.png) · [手机](prototypes/memory-workbench-mobile.png) · [共享归档确认](prototypes/memory-workbench-archive.png) · [实现差异](../memory/design.md#implementation)
+[项目组记忆工作台原型](prototypes/memory-workbench.html) · [桌面](prototypes/memory-workbench.png) · [手机](prototypes/memory-workbench-mobile.png) · [共享归档确认](prototypes/memory-workbench-archive.png) · [模块职责](../memory/design.md#implementation)
 
-**原型用于体验布局与操作路径。** HTML 与截图保留原样，使用示例数据和预设回复。下一版按本节验收。联调时请注意以下差异。
+**原型用于体验布局与操作路径。** HTML 与截图保留原样，使用示例数据和预设回复。真实工作台按以下规则连接 daemon。
 
 | 离线原型的简化处理 | 正式界面的依据 |
 |---|---|
@@ -634,7 +634,7 @@ Web 指挥台
 
 ### 9.1 回归样本与实测范围
 
-以下记录用于复现问题和选择验收样本。新版记忆工作台仍需单独验收。
+以下记录用于复现问题和选择验收样本。记忆工作台单独运行 `npm --prefix web run test:memory` 验证。
 
 - **2026-12-23，协议 v35**　使用当时服务下发的前端资源和合成数据，在无界面 Chrome 中测量 69 种页面与状态、759 组基础布局。工作台在 `320 × 640` 总览中仅露出约 `2px` 的「发送」按钮，`375 × 812` 长设置值加休眠提示时完全不可见，`812 × 375` 聚焦时底部被裁切。六种视口、两种会话模式和长短值共 24 组对照中，本地试排使裁切从 15 组降至 0 组。此轮未覆盖真机、读屏或完整键盘操作。
 - **长文本与对比度样本**　同日现场有 415 字符的执行说明，首句长达 125 字符。复测时检查全文展开和排队编辑后的标题更新。当时 `--strong-border` 对 `--raised` 在浅色和深色下约为 `1.67:1` 与 `1.77:1`，复测按[当前对比度要求](#81-色彩对比度四级表面与焦点可见性)判断。

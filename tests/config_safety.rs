@@ -417,19 +417,21 @@ async fn published_memory_blocks_preserve_external_directories_and_summarize_the
     }
     symlink(global.join("_inbox"), dirs.data.join("inbox-alias")).unwrap();
     let mut config = std::fs::read_to_string(dirs.global_config()).unwrap();
-    for (name, path) in [
-        ("wiki", &external),
-        ("alias", &dirs.data.join("inbox-alias")),
-        ("parent", &dirs.data),
-    ] {
-        config.push_str(&format!("\n[memory.blocks.{name}]\npath={path:?}\n"));
+    config.push_str(&format!("\n[memory.blocks.wiki]\npath={external:?}\n"));
+    for path in [&dirs.data.join("inbox-alias"), &dirs.data] {
+        std::fs::write(
+            dirs.global_config(),
+            format!("{config}\n[memory.blocks.invalid]\npath={path:?}\n"),
+        )
+        .unwrap();
+        assert!(ConfigHandle::load(dirs.clone()).is_err());
     }
     config.push_str("\n[memory.blocks.local]\n");
     std::fs::write(dirs.global_config(), config).unwrap();
     std::fs::write(
         dirs.teams_config_dir().join("demo.toml"),
         "name='demo'
-repo.url='./fixture'\n[memory]\nblocks=['wiki','global','local','alias','parent']",
+repo.url='./fixture'\n[memory]\nblocks=['wiki','global','local']",
     )
     .unwrap();
     let handle = ConfigHandle::load(dirs.clone()).unwrap();
@@ -448,7 +450,8 @@ repo.url='./fixture'\n[memory]\nblocks=['wiki','global','local','alias','parent'
     for folder in ["proposals", "blocks", "_inbox"] {
         let path = format!("{folder}/published.md");
         let hit = hits.iter().find(|h| h.path == path).unwrap();
-        assert_eq!(hit.snippet, "# 标题\n正文一\n正文二");
+        assert_eq!(hit.title, "标题");
+        assert_eq!(hit.snippet, "正文一\n正文二\n正文三");
         assert_eq!(
             memory.read_block(&team, "wiki", &path).await.unwrap(),
             header
@@ -471,8 +474,7 @@ repo.url='./fixture'\n[memory]\nblocks=['wiki','global','local','alias','parent'
         ("wiki", ".hidden/published.md"),
         ("global", "_inbox/note.md"),
         ("global", "blocks/local/note.md"),
-        ("alias", "note.md"),
-        ("parent", "memory/proposals/note.md"),
+        ("global", "proposals/note.md"),
     ] {
         assert!(memory.read_block(&team, block, path).await.is_err());
         let hits = memory
@@ -485,6 +487,30 @@ repo.url='./fixture'\n[memory]\nblocks=['wiki','global','local','alias','parent'
         memory.read_block(&team, "local", "note.md").await.unwrap(),
         "条目"
     );
+
+    // 一个来源的单个坏文件和整个目录暂时移走都不能影响其他块。
+    std::fs::write(external.join("broken.md"), [0xff, 0xfe]).unwrap();
+    let page = memory.browse(&team, &Default::default()).await.unwrap();
+    assert!(
+        page["incomplete"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "wiki")
+    );
+    assert_eq!(page["counts"]["wiki"], 5);
+    assert_eq!(page["counts"]["local"], 1);
+    std::fs::rename(&external, external.with_file_name("offline")).unwrap();
+    let page = memory.browse(&team, &Default::default()).await.unwrap();
+    assert!(
+        page["incomplete"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "wiki")
+    );
+    assert!(page["counts"].get("wiki").is_none());
+    assert_eq!(page["counts"]["local"], 1);
 }
 
 #[tokio::test]

@@ -30,7 +30,7 @@ pub(super) fn suggested_assignment(
 ) -> Result<AssignParams> {
     let task = id(req.task.as_str(), "t_")?;
     let member = MemberId::from(hint);
-    if team.member(hint).is_none_or(|m| m.role.is_some()) {
+    if team.member(hint).is_none() {
         return Err(Error::InvalidParams("建议目标不在可执行成员中".into()));
     }
     super::assign_flow::check_template(conn, task, team, &member)?;
@@ -268,7 +268,7 @@ impl Orchestrator {
         let team = config.team(&task.team)?;
         if !team
             .member(requester.member.as_str())
-            .is_some_and(|m| m.role.is_none() && m.allow_delegate)
+            .is_some_and(|m| m.allow_delegate)
         {
             return Err(Error::Denied("当前成员无投卡权限".into()));
         }

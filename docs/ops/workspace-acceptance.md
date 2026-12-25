@@ -1,10 +1,10 @@
 # 独立任务工作区验收
 
-适用于 banzi 协议 v37、SQLite v24 和任务档案格式 v1。验收目标见[工作区核对清单](../architecture/workspace-and-records.md#6-实施核对清单)、[任务重开](../architecture/task-reopen.md#6-实施和验收)和[档案脱敏](../api/event-model.md#archive-redaction)。
+适用于 banzi 协议 v38、SQLite v25 和任务档案格式 v1。验收目标见[工作区核对清单](../architecture/workspace-and-records.md#6-实施核对清单)、[任务重开](../architecture/task-reopen.md#6-实施和验收)和[档案脱敏](../api/event-model.md#archive-redaction)。
 
 <a id="memory-target"></a>
 
-新版记忆功能的[验收场景](../memory/design.md#tests)另列。下方命令与历史结果只覆盖 v37，不能据此判定新版设计已经通过验收。
+记忆工作台另有[验收场景](../memory/design.md#tests)。后端分别运行 `cargo test --test task_flow memory::`、`cargo test --test storage_features` 和 `cargo test --test memory_blocks`。执行 `cargo build` 后再用 `npm --prefix web run test:memory` 验证 Web。下文历史结果仍对应各自测试日期的版本。
 
 ## 在临时项目组复现
 
@@ -49,7 +49,7 @@ npm --prefix adapters/banzi-pi run test:daemon
 
 默认测试会跳过真实模型和独立故障卷等需要特殊环境的用例。真实磁盘满测试会**填满指定卷**，只能在专门新建、不含其他文件且不超过 64 MiB 的一次性挂载卷上显式执行。日常回归通过 SQLite 页数上限与事务故障注入覆盖回滚路径。
 
-这些检查不迁移已有实例。升级旧数据前请单独核对[备份及迁移范围](configuration.md#升级到-v37)。
+这些检查不迁移已有实例。升级旧数据前请单独核对[备份及迁移范围](configuration.md#升级到-v38)。
 
 ## 2026-12-24 本地验收记录
 
@@ -67,3 +67,19 @@ npm --prefix adapters/banzi-pi run test:daemon
 本次新增 6 项 Rust 测试，并扩充带队人目录浏览和浏览器发布用例。Rust 1.95.0 与 1.100.0 各通过 321 项，失败 0 项，默认跳过 11 项。两套工具链均通过格式和严格 Clippy 检查。分层检查、CLI 验收、Web 构建、38 项 Web 单测、两套浏览器回归、14 项 Pi 测试及本地 daemon 联调均通过。
 
 另用临时项目组在发布复核期间修改源文件，确认系统拒绝写入，原公共目录保留，新建的空子目录已撤回。浏览器连续触发同一操作两次时，每轮预览或确认只发出一个请求。
+
+## 2026-12-25 Memory 本地验收记录
+
+按 `8e07e75` 和 `583afee` 实现，在 macOS 使用隔离的项目组、临时数据目录和本地 Git 仓库验收。客户端协议 v38，SQLite v25，外置适配器协议 v4。
+
+| 范围 | 验证结果 |
+|---|---|
+| 后端与工作区 | Rust 1.95.0 和 1.100.0 各有 344 项通过，0 项失败，11 项默认跳过。两套工具链均通过格式和严格 Clippy 检查。分层检查通过。`script/workspace-acceptance.py` 通过，`script/orchestration-acceptance.py --engine fake` 生成的项目组配置检查通过。 |
+| 范围与留存 | fake 引擎验证挂载收窄、按接收位置投递、完整读取凭据、跨组隔离、任务结束与重开。Dreaming 选中 100 条，检查 40 条后其中 1 条发生变化。停止时显示 39 条已查、1 条因变化跳过、60 条未查。已提交的 5 份草稿保留，迟到投稿被拒。 |
+| Git 与恢复 | 本地仓库验证草稿修订冲突、改投、同键恢复、手动核对未完成写入、分叉合并、推送失败与回执。初始化不覆盖已暂存或已从版本历史删除的说明和索引。 |
+| Web | 45 项单测、生产构建、`test:memory`、`test:e2e` 和 `test:config` 通过。使用 Chromium 连接真实 daemon，覆盖 340–1440 像素视口、双窗口、切组、跨页选择、两处 Git 冲突分别处理和单独推送。 |
+| Pi | 14 项测试通过。内置 Pi 0.76.0 连接本机模拟模型端点，核对同一条目的注入版本、工具读取及本组投稿，再验证权限、分派和重开。 |
+
+会话测试中，独立测试环境同时冷启动的数量上限为 4。首次连接后立即释放名额，保留原有的 10 秒启动检查和用例内的并发、重连、重复启动验证。
+
+另行运行默认跳过的 [Codex 本机启动与权限测试](../adapter/codex.md#原生记忆隔离)，未发送模型请求。本轮未运行需要在线模型的 Luna、agy 用例及需要独立测试卷的磁盘写满用例。Linux 浏览器回归已加入 `npm run test:memory`，以上结果来自本机。

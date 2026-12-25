@@ -31,7 +31,6 @@ pub enum AttentionKind {
     /// `request_access`:首版只是告知“需要我在配置中登记并热加载”,应答即确认已读。
     AccessRequest,
     /// 记忆提议(阶段 3)。
-    MemoryProposal,
     /// 历史会话中的计划改动记录。
     PlanTampered,
     /// 任务转“等待我”:限额超出、合并停下、重启后中断等(方案 4.4)。选项按原因不同:
@@ -128,7 +127,6 @@ impl AttentionItem {
             A::PlanApproval => K::PlanApproval,
             A::MergeConfirm => K::MergeProposal,
             A::AccessRequest => K::AccessRequest,
-            A::MemoryProposal => K::MemoryProposal,
             A::PlanTampered => K::PlanModified,
             A::TaskWaiting => K::TaskWaiting,
             A::AssignmentEnded => K::AssignmentEnded,

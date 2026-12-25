@@ -82,10 +82,8 @@ id = "reviewer"
 agent = "reviewer"               # 职责说明用 agent 定义的
 add_dirs = { server = "read", app = "read" }
 
-[[members]]
-id = "curator"
+[memory_curator]
 agent = "assistant"
-role = "memory_curator"
 
 # ---- 命令工具(第 4.3 节)----
 [[tools]]

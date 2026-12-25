@@ -929,329 +929,6 @@ async fn restart_interrupts_and_explicit_recovery_preserves_assignment() {
 }
 
 #[tokio::test]
-async fn memory_curator_runs_on_request_and_user_archives_the_draft() {
-    let h=setup(json!([{"steps":[{"type":"tool","name":"memory_propose","arguments":{"layer":"team","content":"# 检查约定\n结束前检查状态与事件。","evidence":"此任务的验收记录"}}]}]),"read").await;
-    let path = h.s.orchestrator.dirs.teams_config_dir().join("demo.toml");
-    let mut text = std::fs::read_to_string(&path).unwrap();
-    text.push_str("\n[[members]]\nid='curator'\nagent='dev'\nrole='memory_curator'\n");
-    std::fs::write(path, text).unwrap();
-    h.s.config.reload().unwrap();
-    let task = create(&h, Driver::Me).await;
-    h.s.orchestrator
-        .finish(
-            me(),
-            serde_json::from_value(json!({"task":task,"expected_cycle":1,"summary":"整理验收"}))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    h.s.orchestrator.maintain().await.unwrap();
-    assert_eq!(
-        h.s.store
-            .conn()
-            .query_row(
-                "SELECT count(*) FROM board_cards WHERE curation_state IS NOT NULL",
-                [],
-                |r| r.get::<_, i64>(0)
-            )
-            .unwrap(),
-        0
-    );
-    let team = "demo".into();
-    let records =
-        h.s.memory
-            .search_blocks(&team, "整理验收", Some("tasks:demo"), &[])
-            .await
-            .unwrap();
-    assert_eq!(records.len(), 1);
-    assert_eq!(records[0].path, format!("{task}.md"));
-    assert!(
-        h.s.memory
-            .read_block(&team, "tasks:other", &records[0].path)
-            .await
-            .is_err()
-    );
-    assert!(
-        h.s.memory
-            .read_block(&team, "tasks:demo", "../t_1.md")
-            .await
-            .is_err()
-    );
-    assert!(
-        h.s.memory
-            .read_block(&team, "tasks:demo", &records[0].path)
-            .await
-            .unwrap()
-            .contains("整理验收")
-    );
-    commit_task(&h, task.clone()).await;
-    let root = h.s.orchestrator.dirs.task(&team, &task);
-    let baseline = banzi::workspace::git::run_ok(&root, &["rev-parse", "HEAD"])
-        .await
-        .unwrap();
-    let entry = std::fs::read(root.join("AGENTS.md")).unwrap();
-    let finished = tree(&h, &task).await;
-    assert_eq!(
-        h.s.orchestrator
-            .worktree_status(me(), task.clone())
-            .await
-            .unwrap()["changed"],
-        0
-    );
-    h.s.orchestrator.extract_memory(me(), &task).unwrap();
-    let queued = tree(&h, &task).await;
-    assert!(
-        queued
-            .reopen_preview
-            .as_ref()
-            .unwrap()
-            .blocked
-            .as_ref()
-            .unwrap()
-            .contains("整理")
-    );
-    assert!(
-        h.s.orchestrator
-            .reopen_task(
-                me(),
-                ReopenTask {
-                    task: task.clone(),
-                    expected_cycle: 1,
-                    reason: None
-                }
-            )
-            .await
-            .is_err()
-    );
-    assert_eq!(
-        queued
-            .board
-            .published
-            .last()
-            .unwrap()
-            .curation_state
-            .as_deref(),
-        Some("queued")
-    );
-    assert!(h.s.orchestrator.extract_memory(me(), &task).is_err());
-    h.s.orchestrator.maintain().await.unwrap();
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            if !h.s.memory.proposals(None).await.unwrap().is_empty() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap();
-    let p = h.s.memory.proposals(None).await.unwrap().remove(0);
-    assert!(
-        h.s.orchestrator
-            .dirs
-            .global_memory()
-            .join("_inbox")
-            .join(&p.id)
-            .join("content.md")
-            .is_file()
-    );
-    assert!(
-        h.s.memory
-            .read(
-                &"demo".into(),
-                banzi::memory::Layer::Global,
-                &format!("_inbox/{}/content.md", p.id)
-            )
-            .await
-            .is_err()
-    );
-    assert_eq!(p.task, Some(task.clone()));
-    wait(&h, &task, |t| {
-        t.board
-            .published
-            .iter()
-            .any(|c| c.curation_state.as_deref() == Some("done"))
-    })
-    .await;
-    let completed = tree(&h, &task).await;
-    assert_eq!(completed.task.state, TaskState::Done);
-    assert_eq!(completed.task.cycle, 1);
-    assert_eq!(
-        json!(finished.completion_history),
-        json!(completed.completion_history)
-    );
-    let curator = completed
-        .sessions
-        .iter()
-        .find(|s| s.member.as_str() == "curator")
-        .unwrap();
-    assert_eq!(curator.cycle, Some(1));
-    assert!(
-        curator
-            .cwd
-            .ends_with(format!("runtime/curator/curation/{}/work", curator.id))
-    );
-    wait(&h, &task, |t| {
-        t.reopen_preview
-            .as_ref()
-            .is_some_and(|r| r.blocked.is_none())
-    })
-    .await;
-    assert!(!curator.cwd.exists());
-    assert!(root.join(".banzi/conversations/curator.ndjson").is_file());
-    assert_eq!(std::fs::read(root.join("AGENTS.md")).unwrap(), entry);
-    assert_eq!(
-        banzi::workspace::git::run_ok(&root, &["rev-parse", "HEAD"])
-            .await
-            .unwrap(),
-        baseline
-    );
-    assert!(
-        h.s.orchestrator
-            .worktree_status(me(), task.clone())
-            .await
-            .unwrap()["changed"]
-            .as_u64()
-            .unwrap()
-            > 0
-    );
-    let delivered:String=h.s.store.conn().query_row("SELECT p.state FROM session_prompts p JOIN board_cards b ON p.session_id=b.curation_session WHERE b.curation_state='done'",[],|r|r.get(0)).unwrap();
-    assert_eq!(delivered, "acknowledged");
-    assert!(completed.assignments.is_empty());
-    assert!(
-        completed
-            .board
-            .published
-            .last()
-            .unwrap()
-            .curation_session
-            .is_some()
-    );
-    assert!(
-        !h.s.router
-            .attention
-            .open_items()
-            .unwrap()
-            .iter()
-            .any(|i| i.payload["id"] == p.id)
-    );
-    assert!(
-        h.s.memory
-            .search(&"demo".into(), "检查约定")
-            .await
-            .unwrap()
-            .is_empty()
-    );
-    let reopened =
-        h.s.orchestrator
-            .reopen_task(
-                me(),
-                ReopenTask {
-                    task: task.clone(),
-                    expected_cycle: 1,
-                    reason: None,
-                },
-            )
-            .await
-            .unwrap();
-    assert_eq!(reopened.cycle, 2);
-    h.s.orchestrator
-        .review_memory(
-            me(),
-            &p.id,
-            true,
-            Some(&banzi::memory::DraftEdits {
-                content: "# 检查约定\n人工审核过的经验".into(),
-                tags: Some(vec!["后端".into(), "登录".into()]),
-                path: None,
-                layer: Some(banzi::memory::Layer::Global),
-            }),
-        )
-        .await
-        .unwrap();
-    assert!(
-        !h.s.router
-            .attention
-            .open_items()
-            .unwrap()
-            .iter()
-            .any(|i| i.payload["id"] == p.id)
-    );
-    assert!(
-        !h.s.memory
-            .search(&"demo".into(), "检查约定")
-            .await
-            .unwrap()
-            .is_empty()
-    );
-    assert!(
-        h.s.orchestrator
-            .dirs
-            .global_memory()
-            .join(&p.path)
-            .is_file()
-    );
-    let receipt: Value = serde_json::from_slice(
-        &std::fs::read(
-            h.s.orchestrator
-                .dirs
-                .data
-                .join("memory-decisions")
-                .join(format!("{}.json", p.id)),
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    assert!(
-        receipt["proposal"]["diff"]
-            .as_str()
-            .unwrap()
-            .contains("人工审核过的经验")
-    );
-    let hits =
-        h.s.memory
-            .search_blocks(
-                &"demo".into(),
-                "#后端 tag:登录 人工审核",
-                None,
-                &["登录".into()],
-            )
-            .await
-            .unwrap();
-    assert_eq!(hits.len(), 1);
-    assert_eq!(hits[0].tags, ["后端", "登录"]);
-    assert_eq!(
-        h.s.memory
-            .search_blocks(&"demo".into(), "", None, &["后端".into(), "登录".into()])
-            .await
-            .unwrap()
-            .len(),
-        1
-    );
-    assert!(
-        h.s.memory
-            .search_blocks(&"demo".into(), "", None, &["无关".into()])
-            .await
-            .unwrap()
-            .is_empty()
-    );
-    let snapshot: Value =
-        serde_json::from_slice(&std::fs::read(root.join(".banzi/task.json")).unwrap()).unwrap();
-    assert_eq!(snapshot["cycle"], 2);
-    let memory = snapshot["memory_events"].as_array().unwrap();
-    for kind in ["memory_proposed", "memory_decided"] {
-        assert!(
-            memory
-                .iter()
-                .any(|e| e["proposal"] == p.id && e["cycle"] == 1 && e["kind"] == kind),
-            "{memory:?}"
-        );
-    }
-    assert!(h.s.host.instances().is_empty());
-    h.s.orchestrator.cancel_task(me(), task, 2).await.unwrap();
-}
-
-#[tokio::test]
 async fn crash_breaker_reset_starts_a_new_failure_window() {
     let h = setup(json!([{"steps":[{"type":"exit","code":17}]}]), "read").await;
     for _ in 0..3 {
@@ -1384,20 +1061,25 @@ async fn recovery_keeps_user_commit_and_finishes_memory_decision_exactly_once() 
         .unwrap();
     let info = h.s.router.get_session(&session).unwrap();
     std::fs::write(info.cwd.join("recovered.txt"), "已完成但数据库未落盘\n").unwrap();
-    let proposal =
-        h.s.orchestrator
-            .propose_memory(
-                &session,
-                banzi::memory::ProposeParams {
-                    path: None,
-                    layer: banzi::memory::Layer::Team,
-                    content: "# 恢复经验\n先检查已完成的副作用".into(),
-                    evidence: "崩溃窗口验收".into(),
-                },
+    let submitted=h.s.tools.call(&session,"memory_propose",json!({"block":"team:demo","operation":"create","key":"recovery","content":"# 恢复经验\n先检查已完成的副作用","evidence":"崩溃窗口验收"})).await.unwrap();
+    let preview =
+        h.s.memory
+            .inbox_preview(
+                &"demo".into(),
+                serde_json::from_value(
+                    json!([{"proposal_id":submitted["proposal_id"],"expected_revision":1}]),
+                )
+                .unwrap(),
             )
             .await
             .unwrap();
-    h.s.memory.decide(&proposal.id, true).await.unwrap(); // 模拟 Git 已完成、编排事务尚未完成。
+    let token = preview["preview_token"].as_str().unwrap();
+    let archive =
+        h.s.memory
+            .inbox_archive(&"demo".into(), token)
+            .await
+            .unwrap();
+    assert_eq!(archive["items"][0]["archived"], true, "{archive}"); // 模拟 Git 已完成、编排事件尚未落盘。
     // 手动提交属于用户，重启不得根据提交记录推断工作已完成。
     let commit = banzi::workspace::git::run_ok;
     commit(&info.cwd, &["add", "recovered.txt"]).await.unwrap();
@@ -1410,13 +1092,8 @@ async fn recovery_keeps_user_commit_and_finishes_memory_decision_exactly_once() 
         .trim()
         .to_owned();
     let commit_intent = json!({"task":task,"assignment":aid,"cwd":info.cwd,"report":{"status":"done","summary":"旧版提交"}});
-    for (kind, data) in [
-        ("auto_commit", commit_intent),
-        (
-            "memory_decide",
-            json!({"proposal":proposal.id,"accept":true}),
-        ),
-    ] {
+    {
+        let (kind, data) = ("auto_commit", commit_intent);
         h.s.store
             .conn()
             .execute(
@@ -1457,7 +1134,7 @@ async fn recovery_keeps_user_commit_and_finishes_memory_decision_exactly_once() 
             .open_items()
             .unwrap()
             .iter()
-            .any(|i| i.payload["id"] == proposal.id)
+            .any(|i| i.payload["id"] == submitted["proposal_id"])
     );
     for (kind, expected) in [("assignment_reported", 0), ("memory_decided", 1)] {
         let count: i64 = s
@@ -3149,49 +2826,6 @@ async fn business_outcome_is_returned_without_judging_the_report() {
 }
 
 #[tokio::test]
-async fn memory_card_revalidates_role_and_keeps_original_task_and_history() {
-    let h = setup(json!([]), "read").await;
-    let path = h.s.orchestrator.dirs.teams_config_dir().join("demo.toml");
-    let original = std::fs::read_to_string(&path).unwrap();
-    let configured = format!(
-        "{original}\n[[members]]\nid='curator'\nagent='dev'\nrole='memory_curator'\ndescription='错误的分派职责'\n"
-    );
-    std::fs::write(&path, &configured).unwrap();
-    h.s.config.reload().unwrap();
-    let prompt =
-        h.s.orchestrator
-            .preview_prompt(&"demo".into(), &"curator".into())
-            .unwrap();
-    assert!(prompt.contains("只读记忆管理员"));
-    assert!(!prompt.contains("错误的分派职责"));
-    let task = create(&h, Driver::Me).await;
-    assert!(h.s.orchestrator.extract_memory(me(), &task).is_err());
-    h.s.orchestrator
-        .cancel_task(me(), task.clone(), 1)
-        .await
-        .unwrap();
-    h.s.orchestrator.extract_memory(me(), &task).unwrap();
-    std::fs::write(&path, &original).unwrap();
-    h.s.config.reload().unwrap();
-    h.s.orchestrator.maintain().await.unwrap();
-    let failed = tree(&h, &task).await;
-    assert_eq!(failed.task.state, TaskState::Cancelled);
-    let old = failed.board.published.last().unwrap();
-    assert_eq!(old.curation_state.as_deref(), Some("failed"));
-    assert!(old.curation_session.is_none());
-    std::fs::write(&path, configured).unwrap();
-    h.s.config.reload().unwrap();
-    h.s.orchestrator.extract_memory(me(), &task).unwrap();
-    let again = tree(&h, &task).await;
-    assert_eq!(again.board.history.last().unwrap().version, old.version);
-    assert_eq!(
-        again.board.published.last().unwrap().version,
-        old.version + 1
-    );
-    assert_eq!(again.task.state, TaskState::Cancelled);
-}
-
-#[tokio::test]
 async fn failed_branch() {
     let h = setup(json!([{"steps":[]},{"steps":[]}]), "worktree").await;
     let task = create(&h, Driver::Me).await;
@@ -3805,171 +3439,6 @@ async fn revision_ignored_files() {
         "样例"
     );
 }
-#[tokio::test]
-async fn revision_memory_replay_edited_draft() {
-    let h = setup(json!([{"steps":[{"type":"wait"}]}]), "worktree").await;
-    let p =
-        h.s.memory
-            .propose(
-                &"demo".into(),
-                None,
-                None,
-                banzi::memory::ProposeParams {
-                    path: None,
-                    layer: banzi::memory::Layer::Global,
-                    content: "# 原稿一".into(),
-                    evidence: "恢复审阅测试".into(),
-                },
-            )
-            .await
-            .unwrap();
-    h.s.store
-        .conn()
-        .execute(
-            "INSERT INTO intents(kind,data,created_at) VALUES('memory_decide',?,?)",
-            rusqlite::params![
-                json!({"proposal":p.id,"accept":true}).to_string(),
-                chrono::Utc::now().to_rfc3339()
-            ],
-        )
-        .unwrap();
-    let root = h.s.orchestrator.dirs.global_memory();
-    let draft = root.join("_inbox").join(&p.id).join("content.md");
-    let content = std::fs::read_to_string(&draft)
-        .unwrap()
-        .replace("原稿一", "未审核二");
-    std::fs::write(draft, content).unwrap();
-    let s = restart_services(&h).await;
-    assert_eq!(s.memory.decision(&p.id).unwrap(), None);
-    assert!(!root.join(&p.path).exists());
-    assert!(
-        s.router
-            .attention
-            .open_items()
-            .unwrap()
-            .iter()
-            .any(|i| i.kind == AttentionKind::MemoryProposal
-                && i.payload["id"] == p.id
-                && i.payload["diff"].as_str().unwrap().contains("未审核二"))
-    );
-}
-
-#[tokio::test]
-async fn revision_memory_partial_commit_and_conflict() {
-    use banzi::workspace::git::run_ok;
-    for mode in ["staged", "committed", "conflict"] {
-        let h = setup(json!([]), "worktree").await;
-        let p =
-            h.s.memory
-                .propose(
-                    &"demo".into(),
-                    None,
-                    None,
-                    banzi::memory::ProposeParams {
-                        path: None,
-                        layer: banzi::memory::Layer::Global,
-                        content: "# 测试归档".into(),
-                        evidence: "故障恢复".into(),
-                    },
-                )
-                .await
-                .unwrap();
-        h.s.store
-            .conn()
-            .execute(
-                "INSERT INTO intents(kind,data,created_at) VALUES('memory_decide',?,?)",
-                rusqlite::params![
-                    json!({"proposal":p.id,"accept":true}).to_string(),
-                    chrono::Utc::now().to_rfc3339()
-                ],
-            )
-            .unwrap();
-        let root = h.s.orchestrator.dirs.global_memory();
-        let target = root.join(&p.path);
-        std::fs::copy(root.join("_inbox").join(&p.id).join("content.md"), &target).unwrap();
-        run_ok(&root, &["add", "--", &p.path]).await.unwrap();
-        if mode == "committed" {
-            run_ok(
-                &root,
-                &[
-                    "-c",
-                    "user.name=banzi",
-                    "-c",
-                    "user.email=banzi@localhost",
-                    "commit",
-                    "-m",
-                    &format!("记忆:{};来源:直接提议", p.id),
-                ],
-            )
-            .await
-            .unwrap();
-        } else if mode == "conflict" {
-            std::fs::write(&target, "外部改动").unwrap();
-            std::fs::write(
-                root.join("_index.md"),
-                format!(
-                    "# 保留其他内容\n- [[{}]]:测试归档\n",
-                    p.path.trim_end_matches(".md")
-                ),
-            )
-            .unwrap();
-        }
-        let s = restart_services(&h).await;
-        if mode == "committed" {
-            assert_eq!(s.memory.decision(&p.id).unwrap(), Some(true));
-            assert_eq!(
-                run_ok(&root, &["rev-list", "--count", "HEAD"])
-                    .await
-                    .unwrap()
-                    .trim(),
-                "1"
-            );
-        } else {
-            assert_eq!(s.memory.decision(&p.id).unwrap(), None);
-            assert!(
-                s.router
-                    .attention
-                    .open_items()
-                    .unwrap()
-                    .iter()
-                    .any(|i| i.payload["id"] == p.id)
-            );
-            if mode == "conflict" {
-                assert_eq!(std::fs::read_to_string(&target).unwrap(), "外部改动");
-                let prompt = s.memory.injection(&"demo".into()).await.unwrap();
-                assert!(prompt.contains("保留其他内容") && !prompt.contains("测试归档"));
-                assert!(
-                    s.memory
-                        .read(&"demo".into(), banzi::memory::Layer::Global, &p.path)
-                        .await
-                        .is_err()
-                );
-                assert!(
-                    s.memory
-                        .search(&"demo".into(), "外部改动")
-                        .await
-                        .unwrap()
-                        .is_empty()
-                );
-                assert!(
-                    s.orchestrator
-                        .decide_memory(me(), &p.id, false)
-                        .await
-                        .is_err()
-                );
-                assert_eq!(s.memory.decision(&p.id).unwrap(), None);
-            } else {
-                assert!(!target.exists());
-                assert!(
-                    run_ok(&root, &["diff", "--cached", "--name-only"])
-                        .await
-                        .unwrap()
-                        .is_empty()
-                );
-            }
-        }
-    }
-}
 fn legacy_merge_notice(
     h: &Harness,
     task: &TaskId,
@@ -4081,62 +3550,7 @@ mod board_review;
 
 #[path = "task_flow/kanban.rs"]
 mod kanban;
+#[path = "task_flow/memory.rs"]
+mod memory;
 #[path = "task_flow/workspace.rs"]
 mod workspace;
-
-#[tokio::test]
-async fn memory_review_queues_a_scoped_curator_and_keeps_the_original() {
-    let h = setup(json!([]), "read").await;
-    let orch = &h.s.orchestrator;
-    let team = "demo".into();
-    let task = create(&h, Driver::Me).await;
-    orch.finish(
-        me(),
-        serde_json::from_value(
-            json!({"task":task,"expected_cycle":1,"summary":"保留原始任务结果"}),
-        )
-        .unwrap(),
-    )
-    .await
-    .unwrap();
-    let facts = orch.dirs.config.join("facts");
-    std::fs::create_dir(&facts).unwrap();
-    let global = orch.dirs.global_config();
-    let group = orch.dirs.teams_config_dir().join("demo.toml");
-    let config = std::fs::read_to_string(&global).unwrap();
-    std::fs::write(&global,format!("{config}\n[memory.blocks.topic]\nsource='git'\nurl={:?}\nbranch='knowledge'\ncurator='curator'\naccess='propose'\nauthority={facts:?}\n",h.repo)).unwrap();
-    let text = std::fs::read_to_string(&group).unwrap();
-    std::fs::write(group,format!("{text}\n[[members]]\nid='curator'\nagent='dev'\nrole='memory_curator'\n[memory]\nblocks=['topic','global']\n")).unwrap();
-    h.s.config.reload().unwrap();
-    orch.initialize_memory().await;
-    let write = json!({"team":"demo","block":"topic","key":"a","scope":"测试","evidence":"原依据","content":"原始结论","create":true});
-    orch.memory_write(me(), serde_json::from_value(write).unwrap(), false)
-        .await
-        .unwrap();
-    let doc = h.s.memory.document(&team, "topic", "a").await.unwrap();
-    let snapshot = json!({"key":"a","evidence":"测试报告已经更新","version":"42","review_task":task,"entry_version":doc["version"]});
-    std::fs::write(facts.join("a.json"), snapshot.to_string()).unwrap();
-    let scenario = json!({"version":2,"turns":[{"steps":[{"type":"tool","name":"memory_propose","arguments":{"block":"topic","key":"a","version":doc["version"],"content":"建议修订","evidence":"测试报告"}}]}]});
-    std::fs::write(orch.dirs.config.join("scenario.json"), scenario.to_string()).unwrap();
-    let location =
-        || serde_json::from_value(json!({"team":"demo","block":"topic","key":"a"})).unwrap();
-    let result = orch.run_memory_review(me(), location()).await.unwrap();
-    assert_eq!(result[0]["status"], "已交管理员", "{result:?}");
-    orch.maintain().await.unwrap();
-    wait(&h, &task, |t| {
-        t.board
-            .published
-            .iter()
-            .any(|c| c.curation_state.as_deref() == Some("done"))
-    })
-    .await;
-    assert_eq!(
-        orch.memory_reviews(location()).unwrap()[0]["status"],
-        "待审修订"
-    );
-    assert_eq!(h.s.memory.inbox(&team).await.unwrap().len(), 1);
-    assert_eq!(
-        h.s.memory.document(&team, "topic", "a").await.unwrap()["content"],
-        "原始结论"
-    );
-}

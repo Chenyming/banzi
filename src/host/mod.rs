@@ -38,6 +38,8 @@ pub enum SessionRole {
     Member,
     /// 不属于任何任务的直接对话(`sessions/create`)。
     Direct,
+    #[serde(rename = "memory_curator")]
+    MemoryCurator,
 }
 
 /// 引擎事件的去向。由 `daemon` 实现并注入:
@@ -355,12 +357,14 @@ impl Host {
             return Err(Error::Config("此引擎不支持恢复会话".into()));
         }
         engine::prepare_runtime_home(adapter.as_ref(), &config.global, &spec)?;
-        let cache =
-            self.dirs
-                .instance_cache(&request.team, &request.instance, request.task.as_ref());
-        std::fs::create_dir_all(&cache)?;
-        std::fs::File::open(&cache)?
-            .set_times(std::fs::FileTimes::new().set_modified(std::time::SystemTime::now()))?;
+        if request.role != SessionRole::MemoryCurator {
+            let cache =
+                self.dirs
+                    .instance_cache(&request.team, &request.instance, request.task.as_ref());
+            std::fs::create_dir_all(&cache)?;
+            std::fs::File::open(&cache)?
+                .set_times(std::fs::FileTimes::new().set_modified(std::time::SystemTime::now()))?;
+        }
         let tools = spec.banzi_tools.tools.clone();
 
         let (sender, mut receiver) = mpsc::unbounded_channel();
@@ -819,11 +823,15 @@ fn definition(
     use sha2::{Digest, Sha256};
     let member = team.member(member);
     let bindings = member.map(|m| {
-        let paths = m.external_access(team).into_iter().map(|(name, access)| {
-            let root = team.roots.get(&name).map(|r| (&r.path, r.max_access));
-            (name, (access, root))
-        }).collect::<BTreeMap<_, _>>();
-        serde_json::json!({"add_dirs":paths,"role":m.role,"env":m.cache_env,"allow_delegate":m.allow_delegate})
+        let paths = m
+            .external_access(team)
+            .into_iter()
+            .map(|(name, access)| {
+                let root = team.roots.get(&name).map(|r| (&r.path, r.max_access));
+                (name, (access, root))
+            })
+            .collect::<BTreeMap<_, _>>();
+        serde_json::json!({"add_dirs":paths,"env":m.cache_env,"allow_delegate":m.allow_delegate})
     });
     let servers = agent
         .mcp

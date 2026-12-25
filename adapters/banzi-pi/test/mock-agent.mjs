@@ -9,7 +9,8 @@ const text = message => (Array.isArray(message?.content) ? message.content : [])
 function offlineStream(model, context, options) {
   const stream = createAssistantMessageEventStream()
   const last = context.messages.at(-1)
-  const instructions = text(last)
+  // 测试命令只取用户给出的指令。保留上下文中的动态记忆参考，供 history 断言核对。
+  const instructions = text(last).split('\n\n# 记忆参考（', 1)[0].trimEnd()
   const elapsed = options?.signal
   const call = (name, args) => ({ type: 'toolCall', id: `mock-${randomUUID()}`, name, arguments: args })
   queueMicrotask(() => {

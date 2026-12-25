@@ -86,7 +86,6 @@ pub enum CardKind {
     MergeProposal,
     DelegationDispatch,
     AccessRequest,
-    MemoryProposal,
     PlanModified,
     TaskWaiting,
     AssignmentEnded,
@@ -248,9 +247,73 @@ pub struct Delivery {
     pub preview: String,
 }
 
+/// 自研事件仅由 daemon 产生，不接受适配器伪造的参考记录。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryOrigin {
+    UserMessage,
+    UserSelection,
+    SystemPrompt,
+    ProjectRule,
+    Template,
+    Task,
+    Assignment,
+    Delegation,
+    Pinned,
+    Index,
+    AutoMatch,
+    Tool,
+    Link,
+    Dreaming,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReferenceAction {
+    Matched,
+    Injected,
+    Read,
+    Unavailable,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Coverage {
+    None,
+    Summary,
+    Excerpt,
+    Full,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MemoryReference {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delivery_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub call_id: Option<String>,
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub block: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub entry_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+    pub origins: Vec<MemoryOrigin>,
+    pub deduplicated: usize,
+    pub action: ReferenceAction,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    pub coverage: Coverage,
+    pub start_char: usize,
+    pub chars: usize,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum EventPayload {
+    MemoryReference(MemoryReference),
     UserMessage {
         text: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]

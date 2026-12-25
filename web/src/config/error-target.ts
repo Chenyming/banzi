@@ -44,7 +44,7 @@ export function globalErrorTarget(message: string): ErrorTarget<GlobalTab> {
 }
 
 const itemFields = new Map([
-  ['members.id', '成员 ID'], ['members.agent', 'Agent 定义'], ['members.role', '特殊岗位'],
+  ['members.id', '成员 ID'], ['members.agent', 'Agent 定义'],
   ['members.description', '职责说明'], ['tools.name', '工具名'], ['tools.command', '引用命令键'],
   ['tools.workdir', '命令工作目录'], ['tools.description', '用途说明'], ['tools.input_schema', '参数 Schema（JSON）'],
   ['templates.id', '模板标识'], ['templates.title', '模板标题'], ['templates.prompt', '任务提示词'],
@@ -54,6 +54,7 @@ export function teamErrorTarget(message: string): ErrorTarget<TeamTab> | undefin
   // 无效 ID 本身可能为空或包含空格、冒号和配置路径，保留冒号后的原始值。
   const invalid = message.match(/成员\s+ID\s+无效\s*[:：]([^\r\n]*)/)
   if (invalid) return { page: 'members', name: invalid[1], label: '成员 ID' }
+  if (/memory_curator|记忆管理员/.test(message)) return { page: 'basic', label: '管理员 Agent' }
   if (message.includes('repo.setup_hook')) return { page: 'roots' }
   const directory = message.match(/工具\s+(\S+)\s+的 workdir/)
   if (directory) return { page: 'tools', name: directory[1], label: '命令工作目录' }

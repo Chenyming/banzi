@@ -2,7 +2,7 @@
 
 [实战手册](README.md) · [Block 与 Git 来源](../memory/blocks-and-git.md) · [配置字段](../ops/configuration.md#记忆-memory)
 
-本例为 `demo` 组接入一份只读硬件规格，以及同一工单库的主线和维护分支。前三节可在 v37 操作，最后一节演练[正式设计](../memory/design.md)中的新版能力。
+本例为 `demo` 组接入一份只读硬件规格，以及同一工单库的主线和维护分支。前三节完成登记、挂载和试读，随后用工作台或 CLI 审阅和发布。
 
 ## 1. 准备块说明
 
@@ -46,7 +46,7 @@ access = "read_only"
 inject = "search_only"
 ```
 
-Git 来源也可以在 Web「记忆工作台 → 管理记忆块 → 登记 Git 分支」中查询并登记。若填写新分支名，先核对[初始化条件](../memory/blocks-and-git.md#22-首次登记与自动初始化分支)。`read_only` 不创建分支。
+Git 来源也可以在 Web「记忆工作台 → 管理记忆块 → 登记自定义 Block」中查询并登记。若填写新分支名，先核对[初始化条件](../memory/blocks-and-git.md#22-首次登记与初始化分支)。`read_only` 不创建分支。
 
 将以下节选合入 `demo` 组配置。假设 `coder` 已在全局定义，模板为成员预选一条工单记录。创建任务时的设置优先级见[模板手册](templates.md)。
 
@@ -64,7 +64,7 @@ agent = "coder"
 description = "负责主线开发与问题修复"
 memory_blocks = ["team:demo", "tasks:demo", "jira_main", "hardware_specs"]
 
-# 3. 模板级预选与条目引用（v37 的 refs 最多 5 条，不能扩大范围）
+# 3. 模板预选条目，显式任务设置不能扩大模板允许范围
 [[templates]]
 id = "fix-jira"
 title = "修复指定工单"
@@ -79,23 +79,23 @@ memory = { blocks = ["jira_main", "team:demo"], refs = [{ block = "jira_main", k
 ```sh
 banzi config check && banzi reload
 banzi memory blocks demo
-banzi memory sync demo jira_main
+banzi memory fetch demo jira_main
 banzi memory search demo "PROJ-1234" --block jira_main
 banzi memory read demo jira_main PROJ-1234
 ```
 
 用 `developer` 确认可见范围。普通直接对话应可查 `hardware_specs`，但不能对该只读块提交草稿。由上面的模板新建任务且未覆盖设置时，该成员只能查 `team:demo` 和 `jira_main`。查看另一块或更换成员后，重新核对 `memory_list` 与 `memory_describe` 返回的范围和说明。
 
-> 试读到此结束。v37 批准外部 Git 草稿后可能随即推送。操作前请核对[版本与配置](../ops/configuration.md#记忆-memory)。
+> 远端不可用时，已核实的缓存仍可查阅。授权或绑定变化后须重新核对。确认归档只产生本地提交，另行预览并确认推送。
 
-## 4. 在新版工作台核实这一批工单
+## 4. 在工作台核实这一批工单
 
-以下为正式设计的验收示例，v37 不支持 `[memory_curator]`。在全局定义 `librarian` 后，用[项目组位置](../ops/configuration.md#memory-target)指定本组管理员。
+在全局定义 `librarian` 后，用[项目组位置](../ops/configuration.md#memory-target)指定本组管理员。
 
-> **[D5 来源复核](../memory/design.md#decisions)**　新版取消 `review_hours` 定期复核、`sync_fields` 自动写回和 `review_task` 自动排卡。即使配置了 `authority`，也由用户手动发起检查，快照仅作依据。
+> 可选的 `authority` 快照只在用户发起 Dreaming 并明确勾选时提供核对依据，不会自动改写正式内容或创建调查任务。
 
 ```toml
-# teams/demo.toml 节选，仅用于正式设计
+# teams/demo.toml 节选
 [memory_curator]
 agent = "librarian"
 memory_blocks = ["team:demo", "jira_main", "hardware_specs"]
@@ -108,4 +108,24 @@ memory_blocks = ["team:demo", "jira_main", "hardware_specs"]
 5. **确认发布**。核对目标、Diff、共享组和可公开字段。用户确认本地归档后，其他已挂载组只看到获准发布的正式内容。原稿、基线与审阅依据可在本组查阅。需要推送时另行核对远端分支和待推提交。
 6. **切换工作**。管理员窗口最大化再还原，所选内容不变。点击「新建会话」后以空上下文继续。草稿保留，旧对话仅留本组脱敏 NDJSON。未配置管理员时仍可查阅、生成草稿、手工归档和使用普通任务。
 
-完整边界见 [记忆验收场景](../memory/design.md#tests)和[实现差异](../memory/design.md#implementation)。
+## 5. 用 CLI 逐步核对同一份草稿
+
+下面使用尚未占用的 `team:demo/release/checklist.md` 示范。先运行前三条，在输出中记下 `proposal_id` 和 `revision`。示例正文与依据应换成实际内容。
+
+```sh
+banzi --json memory save demo '{"block":"team:demo","operation":"create","key":"release/checklist","content":"# 发布前核对\n\n核实版本和验证记录。","evidence":"本组发布流程"}'
+banzi --json memory list demo
+banzi --json memory curator demo
+```
+
+将 `p_…` 和 `1` 替换为实际 ID 与修订号，检查内容、基线和待发布差异。
+
+```sh
+banzi --json memory draft demo p_…
+banzi --json memory diff demo p_… 1
+banzi --json memory preview demo '[{"proposal_id":"p_…","expected_revision":1}]'
+```
+
+确认预览后执行 `banzi --json memory archive demo <preview_token>`。冲突或切换目标后重新预览。若目标为外部 Git 来源，再用 `banzi --json memory push-preview demo jira_main` 核对仓库与待推列表，明确确认后才执行 `banzi --json memory push demo jira_main <推送凭据>`。
+
+完整边界见[验收场景](../memory/design.md#tests)和[工作台接口](../api/README.md#memory-target)。

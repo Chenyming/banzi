@@ -2,6 +2,8 @@ import { Copy, FileCode2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { memo, useEffect, useMemo, useState } from 'react'
 import Markdown from 'react-markdown'
+import { remarkMemory } from '../memory/markdown'
+import { parseTarget, type Target } from '../memory/model'
 import remarkGfm from 'remark-gfm'
 import highlight from 'highlight.js/lib/core'
 import bash from 'highlight.js/lib/languages/bash'
@@ -78,13 +80,16 @@ function markdownPath(href: string, cwd?: string) {
   try { return pathFrom(decodeURIComponent(href.split(/[?#]/)[0]), cwd) } catch { return undefined }
 }
 
-export const RichText = memo(function RichText({ text, cwd, open }: { text: string; cwd?: string; open?: (path: string) => void }) {
+export const RichText = memo(function RichText({ text, cwd, open, memory }: { text: string; cwd?: string; open?: (path: string) => void; memory?: (target: Target) => void }) {
   return <div className="markdown"><Markdown
-    remarkPlugins={[remarkGfm]}
+    remarkPlugins={memory ? [remarkGfm, remarkMemory] : [remarkGfm]}
     skipHtml
     components={{
       img: ({ alt }) => <span>{alt}</span>,
-      a: ({ href, children }) => {
+      a: ({ href, children, node }) => {
+        const target = node?.properties['data-memory'] ?? node?.properties.dataMemory
+        if (memory && typeof target === 'string') return <button type="button" className="mem-link"
+          onClick={() => memory(parseTarget(target))}>{children}</button>
         const path = href && !href.startsWith('#') ? markdownPath(href, cwd) : undefined
         return path && open
           ? <PathChip open={open} path={path} label={children}/>

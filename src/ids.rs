@@ -105,6 +105,7 @@ string_id!(
 );
 
 impl MemberId {
+    pub const CURATOR: &'static str = "memory_curator";
     pub const SUPERAGENT: &'static str = "superagent";
 
     pub fn superagent() -> Self {

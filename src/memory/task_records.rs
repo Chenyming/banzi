@@ -1,20 +1,20 @@
 //! 项目任务记录是受挂载范围约束的只读视图，随任务变化，不复制会话、派发依据或草稿。
-use super::{Error, Memory, Result, SearchHit, TaskId, TeamId};
+use super::{Error, Memory, Result, TaskId, TeamId};
 use crate::store::Store;
 use rusqlite::{OptionalExtension, Row, params};
 use std::time::SystemTime;
 
 const FIELDS: &str =
     "SELECT id,title,state,summary,created_at,updated_at,ended_at FROM tasks WHERE team=?1";
-struct Record {
-    path: String,
-    title: String,
-    text: String,
-    updated: SystemTime,
+pub(super) struct Record {
+    pub path: String,
+    pub title: String,
+    pub text: String,
+    pub updated: SystemTime,
 }
 
 fn field(text: &str, max: usize) -> String {
-    if !crate::records::trace::scan_secrets(text).is_empty() {
+    if crate::records::redact::sensitive(text) {
         return "〔疑似密钥，已略〕".into();
     }
     if text.chars().nth(max).is_none() {
@@ -70,42 +70,11 @@ impl Memory {
             .map(|r| r.text)
             .ok_or_else(|| Error::NotFound(format!("任务记录 {path}")))
     }
-    pub(super) fn search_tasks(
-        &self,
-        team: &TeamId,
-        terms: &[String],
-        hits: &mut Vec<(SystemTime, SearchHit)>,
-    ) -> Result<()> {
+    pub(super) fn task_records(&self, team: &TeamId) -> Result<Vec<Record>> {
         let conn = self.task_store()?.conn();
-        let mut stmt = conn.prepare(&format!("{FIELDS} ORDER BY updated_at DESC,id DESC"))?;
-        let rows = stmt.query_map([team.as_str()], record)?;
-        let mut count = 0;
-        for row in rows {
-            let r = row?;
-            let Some(snippet) = super::search_snippet(terms, &r.path, &r.text, &r.text) else {
-                continue;
-            };
-            hits.push((
-                r.updated,
-                SearchHit {
-                    scope: Some(team.to_string()),
-                    key: r.path.clone(),
-                    branch: None,
-                    commit: None,
-                    updated_at: chrono::DateTime::<chrono::Utc>::from(r.updated).to_rfc3339(),
-                    block: format!("tasks:{team}"),
-                    layer: None,
-                    path: r.path,
-                    title: r.title,
-                    snippet,
-                    tags: Vec::new(),
-                },
-            ));
-            count += 1;
-            if count == 50 {
-                break;
-            }
-        }
-        Ok(())
+        let mut stmt = conn.prepare(FIELDS)?;
+        Ok(stmt
+            .query_map([team.as_str()], record)?
+            .collect::<rusqlite::Result<Vec<_>>>()?)
     }
 }

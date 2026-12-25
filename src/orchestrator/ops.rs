@@ -55,6 +55,7 @@ pub struct HandOverParams {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct CreateTaskParams {
+    pub idempotency_key: Option<String>,
     pub memory: Option<crate::config::MemorySelection>,
     pub max_turns: Option<u32>,
     pub max_cards: Option<u32>,
@@ -550,9 +551,6 @@ pub struct BoardCard {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PublishedCard {
     pub cycle: u32,
-    /// 仅终态后发布的记忆整理卡具有独立会话和状态。
-    pub curation_state: Option<String>,
-    pub curation_session: Option<SessionId>,
     pub card: BoardCard,
     pub version: i64,
     pub assignment: Option<AssignmentId>,
@@ -755,4 +753,77 @@ pub struct WorkspaceQuery {
     #[serde(default)]
     pub offset: u64,
     pub limit: Option<usize>,
+}
+
+/// Agent 只能提供候选字段。来源、接收位置和轮次由工具通道确定。
+#[derive(Deserialize, JsonSchema)]
+pub struct MemoryProposal {
+    #[serde(default)]
+    pub sources: Vec<crate::memory::DraftRef>,
+    #[serde(flatten)]
+    pub candidate: crate::memory::Candidate,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryRead {
+    pub block: Option<String>,
+    pub key: Option<String>,
+    pub items: Option<Vec<crate::memory::ReadItem>>,
+    /// 沿正文中的引用查阅时，提供本轮已读条目。服务端重新核对版本和实际关联。
+    pub via: Option<crate::memory::ReadItem>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DraftList {
+    pub task: Option<TaskId>,
+    pub cycle: Option<u32>,
+    pub cursor: Option<usize>,
+    pub limit: Option<usize>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DraftLookup {
+    pub proposal_id: String,
+    pub expected_revision: Option<u64>,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DreamingList {
+    pub cursor: Option<usize>,
+    pub limit: Option<usize>,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DreamingCheck {
+    pub block: String,
+    pub key: String,
+    pub entry_version: String,
+    #[serde(default)]
+    pub insufficient: bool,
+    #[serde(default)]
+    pub investigate: bool,
+}
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SuggestedTask {
+    pub title: String,
+    pub prompt: String,
+    pub refs: Vec<crate::config::MemoryRef>,
+    pub deliverables: String,
+}
+
+pub(crate) enum MemoryTool {
+    List,
+    Describe(String),
+    Search(crate::memory::Browse),
+    Read(MemoryRead),
+    Propose(Box<MemoryProposal>),
+    Drafts(DraftList),
+    Draft(DraftLookup, bool),
+    Dreaming(DreamingList),
+    Check(DreamingCheck),
+    Suggest(SuggestedTask),
 }

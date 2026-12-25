@@ -1,10 +1,13 @@
 import { RpcError } from '../protocol/connection'
 import { Command, ProcessBlock, ProcessText, TurnActivity } from './activity'
-import { turnActivity } from '../protocol/transcript'
+import { MemoryReferences } from '../memory/references'
+import { MemoryNavigation } from '../memory/hooks'
+import { SessionMaterials } from '../memory/handoff'
+import { turnActivity, foldReferences } from '../protocol/transcript'
 import { Mailbox } from './delivery'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { Bot, ChevronDown, GitBranch, Maximize2, Minimize2, Pencil, Send, Square, Terminal } from 'lucide-react'
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import type { Row } from '../protocol/transcript'
 import type { Assignment, Attention, ModelInfo, Session, Settings, Task } from '../protocol/types'
@@ -54,18 +57,22 @@ function filePaths(paths: (string | undefined)[], cwd: string | undefined, open:
   return [...new Set(resolved)].map(path => <PathChip key={path} path={path} open={open} />)
 }
 
-const EventRow = memo(function EventRow({ row, identity, thinking, current, cwd, taskDir, actions, attached, attention }: {
-  row: Row; identity: string; thinking: boolean; current: boolean; cwd?: string; taskDir?: string; actions: AttentionActions
+const EventRow = memo(function EventRow({ row, team, identity, thinking, current, cwd, taskDir, actions, attached, attention }: {
+  row: Row; team?: string; identity: string; thinking: boolean; current: boolean; cwd?: string; taskDir?: string; actions: AttentionActions
   attached?: Attention[]; attention?: Attention
 }) {
   const { event, source, ts } = row.frame
+  const navigate = useContext(MemoryNavigation)
+  const memory = (target: import('../memory/model').Target) => { if (team) navigate(team, { target }) }
   switch (event.type) {
+    case 'memory_reference':
+      return <MemoryReferences entries={row.references ?? [event]} open={memory} />
     case 'user_message':
     case 'assistant_delta': {
       const label = actorLabel[source]
       return <div className={`message ${source}`}>
         <div className="message-meta row"><span className={`actor ${source}`}>{label}</span><time>{clock(ts)}</time></div>
-        <RichText text={event.text} cwd={cwd} open={actions.openFile} />
+        <RichText text={event.text} cwd={cwd} open={actions.openFile} memory={memory} />
         {event.type === 'user_message' && filePaths(event.attachments?.map(item => item.path) ?? [], cwd, actions.openFile)}
       </div>
     }
@@ -203,8 +210,7 @@ export const SessionPanel = memo(function SessionPanel({ id, title, assignment, 
   const attention = useMemo(() => Object.values(allAttention).filter(item => item.session === id && ['permission','question'].includes(item.kind)), [allAttention, id])
   const info = view?.info ?? initialSnapshot ?? metadata
   const direct = info?.role === 'direct' && !info.task
-  const curator = info?.role === 'direct' && !!info.task
-  const readOnly = curator || info?.status === 'closed' || (!!info?.task && (!task || info.cycle !== task.cycle || !!task.ended_at))
+  const readOnly = info?.status === 'closed' || (!!info?.task && (!task || info.cycle !== task.cycle || !!task.ended_at))
   const rows = view?.stream.rows ?? noRows
   const draftKey = `banzi.draft:${serverId}:${id}`
   const [draft, setDraft] = useState(() => getDraft(draftKey))
@@ -278,10 +284,11 @@ export const SessionPanel = memo(function SessionPanel({ id, title, assignment, 
     return byRow
   }, [rows, attention])
   const visibleRows = useMemo(() => {
-    if (!attachedByRow.size) return rows
+    const folded = foldReferences(rows, view?.stream.deliveryStates)
+    if (!attachedByRow.size) return folded
     const attachedIds = new Set([...attachedByRow.values()].flatMap(items => items.map(item => item.id)))
-    return rows.filter(row => row.frame.event.type !== 'attention_ref' || !attachedIds.has(row.frame.event.attention_id))
-  }, [rows, attachedByRow])
+    return folded.filter(row => row.frame.event.type !== 'attention_ref' || !attachedIds.has(row.frame.event.attention_id))
+  }, [rows, attachedByRow, view?.stream.deliveryStates])
   const virtual = useVirtualizer({
     count: visibleRows.length,
     getScrollElement: () => scroll.current,
@@ -438,6 +445,7 @@ export const SessionPanel = memo(function SessionPanel({ id, title, assignment, 
             aria-label={percent === undefined ? '暂无上下文统计' : `上下文窗口占用 ${percent}%`}>
             <span role="tooltip">{percent === undefined ? '暂无上下文统计' : `上下文 ${usageFormat.format(used!)} / ${usageFormat.format(windowSize!)} · ${percent}%`}</span>
           </span>
+          {info && !collapsed && <SessionMaterials session={info} rows={rows} older={view?.before != null && !paging ? () => void historyPage() : undefined} />}
           {info && onReopen && <MemberSessionActions session={info} onReopen={onReopen} />}
           {direct && !readOnly && <IconButton label="重命名对话" disabled={!connected} onClick={() => { setValue(info.title); setRenaming(true) }}><Pencil size={15} /></IconButton>}
           {focus && <IconButton label={expanded ? '返回总览' : '放大会话'} onClick={focus}>{expanded ? <Minimize2 size={16} /> : <Maximize2 size={16} />}</IconButton>}
@@ -450,7 +458,7 @@ export const SessionPanel = memo(function SessionPanel({ id, title, assignment, 
           {assignment?.branch && <><span className="separator" /><span className="row"><GitBranch size={13} /><code>{assignment.branch}</code></span></>}
         </div>
         {task && <div className="session-ownership row spread wrap">
-          <span>{curator ? '记忆整理与来源复核 · 只读' : readOnly ? '历史会话 · 只读' : superagent ? driven === 'me' ? '手动 (me) · 仅响应我的对话' : '自动派发 · 可直接发消息'
+          <span>{readOnly ? '历史会话 · 只读' : superagent ? driven === 'me' ? '手动 (me) · 仅响应我的对话' : '自动派发 · 可直接发消息'
             : info.taken_over ? '会话已接管' : driven === 'me' ? '手动 (me) · 直连成员' : '自动派发 · 可直连或接管'}</span>
           {info.role === 'member' && !readOnly && (info.taken_over || driven !== 'me') && <Button disabled={!connected} onClick={() => void control(info.taken_over ? 'sessions/hand_back' : 'sessions/take_over')}>{info.taken_over ? '交回会话' : '接管会话'}</Button>}
         </div>}
@@ -472,7 +480,7 @@ export const SessionPanel = memo(function SessionPanel({ id, title, assignment, 
           const row = visibleRows[item.index]
           const event = row.frame.event
           return <div className="virtual-row" key={item.key} data-index={item.index} ref={virtual.measureElement} style={{ transform: `translateY(${item.start}px)` }}>
-            <EventRow row={row} identity={`${draftKey}:${row.key}`}
+            <EventRow row={row} team={info?.team} identity={`${draftKey}:${row.key}`}
               thinking={connected && activity?.thoughtSeq === row.frame.seq}
               current={connected && turn !== 'idle' && row.frame.turn_id === activity?.turn}
               cwd={info?.cwd} taskDir={task?.task_dir} actions={actions}

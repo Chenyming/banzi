@@ -141,11 +141,83 @@ pub struct Conversation {
     pub warning: bool,
 }
 
+/// 草稿内容只属于项目组收件箱。先按整次调用移除私有载荷，再进入通用分片脱敏。
+fn omit_private_tools(rows: &mut [Value]) {
+    let mut hidden = HashMap::new();
+    for row in rows.iter() {
+        let e = &row["event"];
+        let Some(call) = e["call_id"].as_str() else {
+            continue;
+        };
+        let name = e["name"]
+            .as_str()
+            .or_else(|| e["origin"]["name"].as_str())
+            .unwrap_or_default();
+        if let Some(index) = name
+            .find("memory_propose")
+            .or_else(|| name.find("memory_draft_"))
+        {
+            let name = &name[index..];
+            let public = match name {
+                "memory_propose" | "memory_draft_read" | "memory_draft_diff"
+                | "memory_draft_list" => name,
+                _ => "memory_draft",
+            };
+            hidden.insert(
+                (row["session_id"].to_string(), call.to_string()),
+                public.to_owned(),
+            );
+        }
+    }
+    for row in rows {
+        let e = &row["event"];
+        if !matches!(
+            e["type"].as_str(),
+            Some("tool_call_started" | "tool_call_updated")
+        ) {
+            continue;
+        }
+        let Some(call) = e["call_id"].as_str() else {
+            continue;
+        };
+        if let Some(name) = hidden.get(&(row["session_id"].to_string(), call.to_owned())) {
+            let mut record = serde_json::json!({"type":e["type"],"call_id":call,"name":name});
+            if let Some(status @ ("running" | "completed" | "declined" | "cancelled" | "failed")) =
+                e["status"].as_str()
+            {
+                record["status"] = status.into();
+            }
+            row["event"] = record;
+        }
+    }
+}
+
+/// 诊断原始帧可能先于工具名送达，也可能只含无标识的参数增量。
+/// 可投稿的会话仅留协议定位，不落原始载荷、自由文本、错误或无法解析的帧。
+pub(crate) fn diagnostic_frame(message: &str) -> Option<String> {
+    let raw: Value = serde_json::from_str(message).ok()?;
+    let mut result = serde_json::Map::new();
+    for key in ["method", "type", "jsonrpc"] {
+        if let Some(value) = raw[key].as_str().filter(|s| {
+            s.len() <= 96
+                && s.bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"./_-".contains(&c))
+        }) {
+            result.insert(key.to_owned(), Value::String(value.into()));
+        }
+    }
+    if raw["id"].is_number() {
+        result.insert("id".into(), raw["id"].clone());
+    }
+    (!result.is_empty()).then(|| Value::Object(result).to_string())
+}
+
 /// 重建流边界只依赖原始顺序。终态之后的迟到片段单独遮盖，不能回头改变已经写出的行。
 pub fn conversation(
     mut rows: Vec<Value>,
     boundaries: &HashSet<(String, i64)>,
 ) -> Result<Conversation> {
+    omit_private_tools(&mut rows);
     let mut texts = HashMap::<(String, String, String), Stream>::new();
     let mut calls = HashMap::<(String, String), Call>::new();
     let mut ended = HashSet::new();
@@ -301,6 +373,46 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[test]
+    fn private_memory_calls_drop_every_piece_even_without_credentials() {
+        for name in [
+            "memory_propose",
+            "mcp__banzi__memory_draft_diff",
+            "memory_draft_read",
+            "memory_draft_list",
+        ] {
+            let events = vec![
+                row(
+                    Some("1"),
+                    json!({"type":"tool_call_started","name":name,"call_id":"c1","input":{"content":"私有正文","evidence":"仅限组内"}}),
+                ),
+                row(
+                    Some("1"),
+                    json!({"type":"tool_call_updated","call_id":"c1","status":"running","output_delta":"私有结果"}),
+                ),
+                row(
+                    Some("1"),
+                    json!({"type":"tool_call_updated","call_id":"c1","status":"failed","error":"私有错误","result_summary":"私有摘要"}),
+                ),
+                end(),
+            ];
+            let data = conversation(events, &HashSet::new()).unwrap();
+            let body = json!(data.rows).to_string();
+            assert!(
+                !body.contains("私有") && !body.contains("仅限组内"),
+                "{body}"
+            );
+            assert_eq!(data.rows[2]["event"]["status"], "failed");
+            assert_eq!(data.rows.len(), 4);
+            assert!(!data.pending);
+        }
+        assert_eq!(
+            diagnostic_frame(r#"{"id":1,"method":"tool","params":{"content":"私有正文"}}"#)
+                .map(|frame| serde_json::from_str::<Value>(&frame).unwrap()),
+            Some(json!({"id":1,"method":"tool"}))
+        );
+        assert!(diagnostic_frame("私有增量").is_none());
+    }
     fn row(turn: Option<&str>, event: Value) -> Value {
         json!({"session_id":"s_1","turn_id":turn,"event":event})
     }

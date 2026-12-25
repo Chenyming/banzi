@@ -158,7 +158,7 @@ codex_home = "~/.codex"       # 已登录账号的凭据来源
 | 命令工具和委派 | 在 `[repo.commands]` 登记命令，由 `[[tools]]` 引用。命令的 `workdir` 默认是 `home`，也可选择 `shared` 或获准写入的 `root:<名称>`。成员用 `tools = ["check"]` 声明工具。设置 `allow_delegate = false` 可禁止该成员投卡，仍可接单和上报。 |
 | 技能、记忆和运行策略 | 在 `[skill_sources.<源>]` 登记 Git 技能源，项目组位置通过 `skill_sources` 和 `skills` 选择后手动同步。`[memory.blocks.<名称>]` 登记记忆块，项目组 `[memory].blocks` 选择挂载项。并发与运行上限在 `[limits]`，授权在 `[policies.*]`，中断恢复在 `[recovery]`。 |
 
-[记忆工作台](docs/ui/web-guide.md#memory-v37)按项目组展示已挂载的正式记忆和任务摘要。使用 v37 时，批准外部 Git 草稿归档可能随即触发推送。请核对本地提交与远端结果。项目组管理员、手动 Dreaming 和单独确认推送的规则见 [Memory 正式设计](docs/memory/design.md)。
+打开[记忆工作台](docs/ui/web-guide.md#memory-workbench)，按项目组查阅知识和任务摘要。用 `@memory:块名/条目` 引用，或明确要求成员生成草稿。审核后先归档到本机，外部 Git 来源另行确认推送。可选的[项目组记忆管理员](docs/ops/configuration.md#memory-target)在独立会话内整理草稿，按用户选择执行手动 Dreaming。
 
 普通成员按 Agent 定义的权限运行。附加目录的只读标记不会自动降低全权限，原生命令能否受到限制取决于引擎。superagent 和记忆管理员使用各自的工具限制。新会话使用 agent 定义的 `model` 和 `thinking`。在 Web 会话页可以修改当前会话的模型和思考强度，也可以运行 `banzi sessions set-model s_1 <模型ID>` 和 `banzi sessions set-thinking s_1 high`。修改在空闲时保存，下一轮生效。
 
@@ -222,7 +222,7 @@ banzi devices add web --url ws://127.0.0.1:8765/ws
 
 例如，`banzi --config-dir /srv/banzi/config --data-dir /srv/banzi/data --json status` 会连接使用这套目录的本机 daemon。同时运行多个 daemon 时，为每个实例分别指定数据目录、`gateway.socket` 和 `gateway.listen`。
 
-| 常用命令（现行 v37） | 用途 |
+| 常用命令（现行 v38） | 用途 |
 | --- | --- |
 | `banzi status --watch` | 持续查看运行中的任务和待处理项 |
 | `banzi tasks create --team demo --driver collab "任务说明"` | 选择驱动方，可用 `me`、`collab`、`superagent` |
@@ -237,8 +237,8 @@ banzi devices add web --url ws://127.0.0.1:8765/ws
 | `banzi sessions log <会话 ID>`、`banzi tasks trace t_1` | 查看会话记录或任务时间线 |
 | `banzi skills sync <项目组> [成员]` | 同步指定空闲成员的技能，省略成员时处理全组 |
 | `banzi memory blocks <项目组>`、`banzi memory search <项目组> [关键词]`、`banzi memory read <项目组> <块名> <键>` | 查看挂载、检索或按键读取 |
-| `banzi memory sync <项目组> <块名>`、`banzi memory review <项目组> <块名> [键]` | 同步 Git 分支、按来源复核。新版设计将来源复核改为手动 [Dreaming](docs/memory/design.md#dreaming) |
-| `banzi memory extract <任务 ID>`、`banzi memory list` | v37 在已结束任务的看板创建整理卡、列出待审提议。新版设计在[本组记忆工作台](docs/ui/gui-spec.md#7-记忆与任务记录)整理草稿 |
+| `banzi memory fetch <项目组> <块名>`、`banzi memory push-preview <项目组> <块名>` | 获取 Git 分支更新或预览待推提交。推送另需确认 |
+| `banzi memory list <项目组>`、`banzi memory curator <项目组>` | 查看本组待审稿与当前管理员状态。更多命令见[记忆操作示例](docs/playbook/memory-blocks.md) |
 | `banzi acp --team demo` | 将本机 daemon 作为 stdio agent 接入 ACP 编辑器 |
 | `banzi recover <任务 ID>` | 核对工作区后恢复中断的分派。确认可新建会话时加 `--allow-fresh` |
 | `banzi tasks status t_1` | 查看每张卡的概要、来源、执行方和状态。使用 `--json` 获取完整说明与请求信封 |
@@ -267,6 +267,6 @@ python3 script/check-layers.py
 
 运行 `cargo build --locked` 后，可用 `python3 -B script/workspace-acceptance.py -v` 在隔离目录中验收上述示例、跨重启的任务重开和导出。详见[工作区验收](docs/ops/workspace-acceptance.md)。
 
-远程客户端使用 banzi 协议 v37。外置适配器可用 `banzi adapter-check -- <程序> [参数…]` 自检。[系统总览](docs/README.md) · [客户端协议](docs/api/README.md) · [适配器协议](docs/adapter/protocol.md) · [源码说明](docs/ops/source-guide.md)
+远程客户端使用 banzi 协议 v38。外置适配器可用 `banzi adapter-check -- <程序> [参数…]` 自检。[系统总览](docs/README.md) · [客户端协议](docs/api/README.md) · [适配器协议](docs/adapter/protocol.md) · [源码说明](docs/ops/source-guide.md)
 
 许可证为 [GPL-3.0-or-later](LICENSE)。

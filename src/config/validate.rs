@@ -1,7 +1,7 @@
 //! 项目组配置校验(方案 3.3;R-TEAM-2、3、4)。`teams check` 和热加载共用。
 //! 返回所有错误而不是遇到第一个就停,方便一次改完。
 
-use super::{Access, GlobalConfig, MemberRole, TeamConfig};
+use super::{Access, GlobalConfig, TeamConfig};
 use crate::paths::expand_tilde;
 use std::collections::BTreeSet;
 
@@ -44,6 +44,7 @@ pub fn validate_team(global: &GlobalConfig, team: &TeamConfig, check_fs: bool) -
         .iter()
         .map(|m| &m.memory_blocks)
         .chain([&team.superagent.memory_blocks])
+        .chain(team.memory_curator.iter().map(|m| &m.memory_blocks))
         .flatten()
     {
         if let Err(e) = registered.check_memory(&super::MemorySelection {
@@ -58,26 +59,19 @@ pub fn validate_team(global: &GlobalConfig, team: &TeamConfig, check_fs: bool) -
             errors.push(e.to_string())
         }
     }
-    for id in team.mounted_memory() {
-        if let Some(curator) = global
-            .memory
-            .blocks
-            .get(&id)
-            .and_then(|b| b.curator.as_deref())
-            && !team
-                .member(curator)
-                .is_some_and(|m| m.role == Some(MemberRole::MemoryCurator))
-        {
-            errors.push(format!(
-                "记忆块 {id} 指定的 {curator} 必须是本组 memory_curator"
-            ));
-        }
+    if let Some(curator) = &team.memory_curator
+        && !global.agents.contains_key(&curator.agent)
+    {
+        errors.push(format!(
+            "memory_curator 引用了不存在的 agent 定义 {}",
+            curator.agent
+        ));
     }
     if !valid_name(&team.name) {
         errors.push("项目组名称必须是普通路径段".into());
     }
     for member in &team.members {
-        if !valid_name(&member.id) {
+        if !valid_name(&member.id) || member.id == crate::ids::MemberId::CURATOR {
             errors.push(format!("成员 ID 无效:{}", member.id));
         }
     }
@@ -222,6 +216,12 @@ pub fn validate_team(global: &GlobalConfig, team: &TeamConfig, check_fs: bool) -
             "memory_search",
             "memory_read",
             "memory_propose",
+            "memory_draft_list",
+            "memory_draft_read",
+            "memory_draft_diff",
+            "memory_dreaming_list",
+            "memory_dreaming_check",
+            "memory_suggest_task",
             "assign",
             "assign_card",
             "get_team",
@@ -274,11 +274,7 @@ pub fn validate_team(global: &GlobalConfig, team: &TeamConfig, check_fs: bool) -
         }
         match global.agents.get(&member.agent) {
             None => errors.push(format!("{who} 引用了不存在的 agent 定义 {}", member.agent)),
-            Some(agent)
-                if member.role.is_none()
-                    && member.description.is_none()
-                    && agent.description.is_none() =>
-            {
+            Some(agent) if member.description.is_none() && agent.description.is_none() => {
                 errors.push(format!(
                     "{who} 没有职责说明:在成员条目或 agent 定义 {} 里写 description",
                     member.agent
@@ -287,17 +283,6 @@ pub fn validate_team(global: &GlobalConfig, team: &TeamConfig, check_fs: bool) -
             Some(_) => {}
         }
         let access = member.external_access(team);
-        if member.role == Some(MemberRole::MemoryCurator) {
-            if !access.is_empty() || !member.tools.is_empty() {
-                errors.push(format!(
-                    "{who} 是记忆管理员，不能附加外部目录或登记命令工具"
-                ));
-            }
-            if member.allow_skill_propose {
-                errors.push(format!("{who} 是 memory_curator，不能开启 Skill 提议"));
-            }
-            continue;
-        }
         for (name, permission) in access.clone() {
             match team.roots.get(&name) {
                 None => errors.push(format!("{who} 的 add_dirs 引用了未登记的路径 {name}")),
@@ -533,21 +518,25 @@ mod tests {
     }
 
     #[test]
-    fn memory_curator_cannot_enable_skill_proposals() {
-        let config = team(
-            r#"
-            [[members]]
-            id = "curator"
-            agent = "p"
-            description = "整理"
-            role = "memory_curator"
-            allow_skill_propose = true
-        "#,
-        );
-        let errors = validate_team(&global(), &config, false);
+    fn memory_curator_is_not_a_member_or_skill_position() {
+        let config = team("[memory_curator]\nagent='p'\nmemory_blocks=['global']");
+        assert!(config.members.is_empty());
         assert!(
-            errors.iter().any(|e| e.contains("不能开启 Skill 提议")),
-            "{errors:?}"
+            !validate_team(&global(), &config, false)
+                .iter()
+                .any(|e| e.contains("memory_curator"))
+        );
+        assert!(
+            toml::from_str::<super::super::MemoryCuratorConfig>(
+                "agent='p'\nallow_skill_propose=true"
+            )
+            .is_err()
+        );
+        assert!(
+            toml::from_str::<super::super::MemberConfig>(
+                "agent='p'\nid='curator'\nrole='memory_curator'"
+            )
+            .is_err()
         );
     }
 }

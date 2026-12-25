@@ -43,6 +43,7 @@ mod board;
 pub mod breaker;
 mod commands;
 mod commit;
+mod conversations;
 mod curation;
 mod db;
 mod decision;
@@ -52,7 +53,9 @@ mod inspection;
 pub mod limits;
 mod member_chat;
 pub mod memory_desk;
+mod memory_flow;
 mod memory_review;
+mod memory_tools;
 pub mod ops;
 pub mod policy;
 pub mod prompts;
@@ -123,7 +126,7 @@ pub struct Orchestrator {
     launching: tokio::sync::Mutex<()>,
     workspace_ops: tokio::sync::Mutex<()>,
     recording: Mutex<()>,
-    memory_reviews: tokio::sync::Mutex<()>,
+    curators: Mutex<std::collections::HashMap<SessionId, curation::State>>,
     memory_decisions: tokio::sync::Mutex<()>,
     skill_migrations: tokio::sync::Mutex<()>,
     restarting_direct: tokio::sync::Mutex<()>,
@@ -136,7 +139,7 @@ impl Orchestrator {
         let team = config.team(team)?;
         let (_, agent) = config.global.agent_for(team, member.as_str())?;
         let instructions = match team.member(member.as_str()) {
-            Some(m) if m.role == Some(crate::config::MemberRole::MemoryCurator) => {
+            None if member.as_str() == MemberId::CURATOR => {
                 return Ok(prompts::MEMORY_CURATOR_PROMPT.into());
             }
             Some(m) => prompts::member_system_prompt(
@@ -274,7 +277,7 @@ impl Orchestrator {
             launching: tokio::sync::Mutex::new(()),
             workspace_ops: tokio::sync::Mutex::new(()),
             recording: Mutex::new(()),
-            memory_reviews: tokio::sync::Mutex::new(()),
+            curators: Default::default(),
             memory_decisions: tokio::sync::Mutex::new(()),
             skill_migrations: tokio::sync::Mutex::new(()),
             restarting_direct: tokio::sync::Mutex::new(()),

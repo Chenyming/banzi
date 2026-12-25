@@ -6,6 +6,8 @@ import { AttentionList } from './components/attention'
 import type { AttentionActions } from './components/attention'
 import { locateFile, teamRoots } from './protocol/workspace'
 import type { TaskTree, Session } from './protocol/types'
+import type { Handoff } from './memory/model'
+import { MemoryNavigation } from './memory/hooks'
 import { MemoryPage } from './pages/memory'
 import { SessionPanel } from './components/session'
 import { Blank, Button, IconButton, Modal, HeaderActions, PageHeader, Picker, Problem, Status } from './components/ui'
@@ -21,7 +23,7 @@ import ConfigApp from './config/App'
 import type { ConfigTransport, ReloadOutcome } from './config/App'
 
 type Page = 'board' | 'team' | 'task' | 'direct' | 'files' | 'memory' | 'config' | 'nav'
-interface Route { page: Page; id?: string; tab?: TaskTab; detail?: string; root?: string; task?: string }
+interface Route { page: Page; memory?: Handoff; id?: string; tab?: TaskTab; detail?: string; root?: string; task?: string }
 type Theme = 'system' | 'light' | 'dark'
 const themes = [{ value: 'system', label: '跟随系统' }, { value: 'light', label: 'One Light' }, { value: 'dark', label: 'One Dark' }]
 
@@ -321,7 +323,9 @@ function Workbench({ theme, setTheme }: { theme: Theme; setTheme: (theme: Theme)
   const openTask = (id: string, detail?: string) => go({ page: 'task', id, tab: detail ? 'agents' : 'summary', detail })
   const nav = <IconButton className="mobile-nav" label="打开导航" onClick={() => { setPreviousPage(target); go({ page: 'nav' }) }}><Menu size={20} /></IconButton>
 
-  return <div className={`app-shell ${viewingNav ? 'show-nav' : ''}`} data-sidebar-collapsed={collapsed}>
+  const openMemory = (id: string, memory: Handoff) => go({ page: 'memory', id, memory })
+  return <MemoryNavigation.Provider value={openMemory}><div className={`app-shell ${viewingNav ? 'show-nav' : ''}`}
+    data-memory={!viewingNav && target.page === 'memory'} data-sidebar-collapsed={collapsed}>
     <Sidebar route={target} go={go} newSession={() => setNewSession(true)}
       settings={() => setSettings(true)} theme={theme} setTheme={setTheme}
       collapsed={collapsed} toggle={() => setCollapsed(value => !value)} />
@@ -346,7 +350,12 @@ function Workbench({ theme, setTheme }: { theme: Theme; setTheme: (theme: Theme)
         session={route.tab === 'agents' ? route.detail : undefined}
         pendingRequest={request} clearRequest={() => setRequest(undefined)} nav={nav} teamPage={openTeam} actions={actions}
         navigate={(tab, detail) => go({ page: 'task', id: route.id, tab, detail }, route.tab === tab)} />}
-      {route.page === 'memory' && <MemoryPage nav={nav} teams={teams} current={route.id} tab={route.detail} choose={memory} />}
+      <MemoryPage nav={nav} teams={teams} active={route.page === 'memory'} current={route.page === 'memory' ? route.id : undefined}
+        tab={route.page === 'memory' ? route.detail : undefined} handoff={route.memory}
+        choose={(id, transfer) => go({ page: 'memory', id, memory: transfer })}
+        tasks={openTeam} home={() => go({ page: 'board' })} task={openTask} settings={id => go({ page: 'config', id, detail: 'basic' })}
+        light={theme === 'light' || (theme === 'system' && document.documentElement.dataset.theme === 'light')}
+        theme={() => setTheme(document.documentElement.dataset.theme === 'light' ? 'dark' : 'light')} />
       {route.page === 'config' && <ConfigApp nav={nav} embedded transport={configTransport} route={route} navigate={detail => go({page:'config',id:'@global',detail})} />}
       {route.page === 'direct' && <>
         <PageHeader><div className="row">{nav}<h1>直接对话</h1></div>
@@ -374,7 +383,7 @@ function Workbench({ theme, setTheme }: { theme: Theme; setTheme: (theme: Theme)
       <Login key={device} embedded />
       <hr/><Button variant="danger" onClick={signOut}>断开并清除令牌</Button>
     </Modal>}
-  </div>
+  </div></MemoryNavigation.Provider>
 }
 
 export default function App() {

@@ -136,6 +136,12 @@ pub struct HistoryPage {
     pub before: Option<u64>,
 }
 
+/// 仅在真正投递时构造动态参考区。队列和原始消息始终保留用户确认过的内容。
+#[async_trait::async_trait]
+pub(crate) trait DeliveryContext: Send + Sync {
+    async fn prepare(&self, info: &SessionInfo, prompt: &Prompt) -> Result<crate::memory::Recall>;
+}
+
 pub struct Router {
     #[allow(dead_code)]
     store: Store,
@@ -144,6 +150,7 @@ pub struct Router {
     pushes: broadcast::Sender<Push>,
     pub attention: attention::Attention,
     operations: Mutex<HashMap<SessionId, Arc<tokio::sync::Mutex<()>>>>,
+    pub(crate) delivery_context: std::sync::OnceLock<std::sync::Weak<dyn DeliveryContext>>,
     pub(crate) delivery_recorder: std::sync::OnceLock<delivery::RecordDelivery>,
     stopping: std::sync::atomic::AtomicBool,
     diagnostics: diagnostics::Turns,
@@ -159,6 +166,7 @@ impl Router {
             pushes,
             operations: Mutex::new(HashMap::new()),
             delivery_recorder: Default::default(),
+            delivery_context: Default::default(),
             diagnostics: Default::default(),
             stopping: std::sync::atomic::AtomicBool::new(false),
         }
@@ -174,6 +182,9 @@ impl Router {
         self.pushes.subscribe()
     }
     pub fn push(&self, push: Push) {
+        if matches!(&push,Push::SessionsChanged(info) if info.role==SessionRole::MemoryCurator) {
+            return;
+        }
         if let Push::SessionEvent(event) = &push
             && tracing::enabled!(tracing::Level::INFO)
         {
@@ -256,7 +267,7 @@ impl Router {
                     EXISTS(SELECT 1 FROM assignments a JOIN current_interruptions i ON i.assignment_id=a.id WHERE a.session_id=s.id),s.cycle
              FROM sessions s LEFT JOIN tasks t ON t.id=s.task_id
              WHERE (?1 IS NULL OR s.team=?1) AND (?2 IS NULL OR s.task_id=?2)
-               AND s.id BETWEEN ?3 AND ?4 ORDER BY s.id DESC LIMIT ?5",
+               AND (?6 OR s.role<>'memory_curator') AND s.id BETWEEN ?3 AND ?4 ORDER BY s.id DESC LIMIT ?5",
         )?;
         let mut rows = stmt.query(params![
             team.map(TeamId::as_str),
@@ -264,6 +275,7 @@ impl Router {
             id.unwrap_or(1),
             id.unwrap_or_else(|| before.map_or(i64::MAX, |seq| seq.saturating_sub(1))),
             limit.map_or(-1, i64::from),
+            id.is_some(),
         ])?;
         let mut sessions = Vec::new();
         while let Some(row) = rows.next()? {
@@ -378,6 +390,10 @@ impl Router {
         assignment: Option<&AssignmentId>,
         payload: EventPayload,
     ) -> Result<SessionEvent> {
+        // 真实提议可用本轮已交付的全文作基线，参考事件只能来自 daemon。
+        if matches!(payload, EventPayload::MemoryReference(_)) && source != Source::System {
+            return Err(Error::Denied("记忆参考只能由系统记录".into()));
+        }
         let (seq,boundary,turn_id,member_assignment):(i64,bool,Option<String>,Option<i64>)=tx.query_row(
             "SELECT last_seq,merge_boundary,turn_id,(SELECT assignment_id FROM session_binding WHERE id=s.id) FROM sessions s WHERE s.id=?",
             [seq_of(session.as_str())],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
@@ -493,7 +509,7 @@ impl Router {
             "INSERT INTO session_prompts(session_id,prompt,generation,assignment_id)
              SELECT s.id,?2,s.generation,(SELECT max(id) FROM assignments WHERE session_id=s.id AND state IN ('running','waiting','blocked')) FROM sessions s LEFT JOIN tasks t ON t.id=s.task_id
              WHERE s.id=?1 AND s.closed_at IS NULL AND NOT s.user_closed
-             AND (s.task_id IS NULL OR s.cycle=t.cycle AND (s.role='direct' OR t.ended_at IS NULL))
+             AND (s.task_id IS NULL OR s.cycle=t.cycle AND t.ended_at IS NULL)
              AND NOT (s.role='superagent' AND t.driver='me' AND ?3)",
             params![
                 seq_of(session.as_str()),
@@ -537,7 +553,7 @@ impl Router {
             }
             let next: Option<(i64, String,i64)> = tx
                 .query_row(
-                    "SELECT id,coalesce(batch_prompt,prompt),generation FROM session_prompts WHERE session_id=?1 AND state='queued' AND generation=(SELECT generation FROM sessions WHERE id=?1) AND (json_extract(coalesce(batch_prompt,prompt),'$.source')<>'system' OR NOT EXISTS(SELECT 1 FROM board_held_sessions WHERE id=?1) OR EXISTS(SELECT 1 FROM board_cards WHERE curation_session=?1 AND current=1 AND curation_state='running')) ORDER BY id LIMIT 1",
+                    "SELECT id,coalesce(batch_prompt,prompt),generation FROM session_prompts WHERE session_id=?1 AND state='queued' AND generation=(SELECT generation FROM sessions WHERE id=?1) AND (json_extract(coalesce(batch_prompt,prompt),'$.source')<>'system' OR NOT EXISTS(SELECT 1 FROM board_held_sessions WHERE id=?1)) ORDER BY id LIMIT 1",
                     [seq_of(session.as_str())],
                     |r| Ok((r.get(0)?, r.get(1)?,r.get(2)?)),
                 )
@@ -597,6 +613,26 @@ impl Router {
         let started = std::time::Instant::now();
         let mut prompt = prompt;
         let info = self.get_session(session)?;
+        let mut references = vec![];
+        if let Some(provider) = self
+            .delivery_context
+            .get()
+            .and_then(std::sync::Weak::upgrade)
+        {
+            match provider.prepare(&info, &prompt).await {
+                Ok(recall) => {
+                    references = recall.events;
+                    if !recall.text.is_empty() {
+                        prompt.content.push(PromptBlock::Text { text: recall.text });
+                    }
+                }
+                Err(error) if info.role == SessionRole::MemoryCurator => {
+                    self.finish_turn(session, None, StopReason::Error, Some(error.to_string()))?;
+                    return Err(error);
+                }
+                Err(_) => tracing::warn!(event="memory.omitted",session_id=%session),
+            }
+        }
         if info.role == SessionRole::Member && info.assignment.is_none() {
             prompt.content.insert(0,PromptBlock::Text{text:"【任务内用户对话】当前没有分派，在原工作树按权限处理并直接回复用户，不要上报、委派或沿用旧卡临时授权。\n".into()});
         }
@@ -607,6 +643,23 @@ impl Router {
                 self.finish_turn(session, None, StopReason::Error, Some(error.to_string()))?;
             }
             return Err(error);
+        }
+        if !references.is_empty() && self.is_current_generation(session, generation) {
+            let conn = self.store.conn();
+            let tx = conn.unchecked_transaction()?;
+            let mut pushes = Vec::with_capacity(references.len());
+            for mut reference in references {
+                reference.delivery_id = Some(format!("dl_{id}"));
+                let event = Self::append_event(
+                    &tx,
+                    session,
+                    Source::System,
+                    info.assignment.as_ref(),
+                    EventPayload::MemoryReference(reference),
+                )?;
+                pushes.push(Push::SessionEvent(Arc::new(event)));
+            }
+            self.commit_with_pushes(tx, pushes)?;
         }
         Ok(())
     }

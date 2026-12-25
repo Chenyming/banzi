@@ -1,300 +1,429 @@
-//! 未完成的审阅只核对已发生的效果，不替用户批准草稿。
+//! 归档使用临时索引，先生成可逐字核对的提交，再登记其精确 ID。
+//! 进程重启只查实已发生的移动和落盘结果，不重放提交、合并或推送。
+use super::publication::{Change, Publication, read_optional};
 use super::*;
+use rusqlite::params;
+use std::fs;
 
-impl Memory {
-    pub(crate) fn review_target(&self, p: &Proposal) -> Result<PathBuf> {
-        let root = self.proposal_root(p)?;
-        Ok(root
-            .canonicalize()
-            .or_else(|_| std::path::absolute(&root))?
-            .join(&p.path))
+#[derive(Serialize, Deserialize)]
+struct Intent {
+    team: TeamId,
+    block: String,
+    commit: String,
+    token: String,
+    paths: Vec<PathBuf>,
+    plan_hash: String,
+    drafts: Vec<String>,
+}
+
+fn hex(id: &str) -> Result<()> {
+    if id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(stale());
     }
+    Ok(())
+}
 
-    /// 旧凭据与意图互相矛盾时，不凭文件名删除内容。用户恢复原文后才解除隔离。
-    pub(crate) async fn discard_verified(&self, proposal: &Proposal) -> Result<bool> {
-        let root = self.proposal_root(proposal)?;
-        let _source_guard = proposal
-            .target
-            .as_ref()
-            .and_then(|target| target.binding.as_ref())
-            .map(|source| self.source_guard(source));
-        let _source_guard = match _source_guard {
-            Some(guard) => Some(guard.await),
-            None => None,
-        };
-        let _write = self.writes.lock().await;
-        check_target(&root, &proposal.path, false)?;
-        check_target(&root, "_index.md", false)?;
-        if git::run(&root, &["rev-parse", "--verify", "--quiet", "HEAD"])
-            .await?
-            .success
-        {
-            return Ok(git::run_ok(
-                &root,
-                &[
-                    "status",
-                    "--porcelain",
-                    "--ignored",
-                    "--untracked-files=all",
-                    "--",
-                    &proposal.path,
-                    "_index.md",
-                ],
-            )
-            .await?
-            .is_empty());
+pub(super) async fn commit_tree(
+    root: &Path,
+    tree: &str,
+    parents: &[String],
+    message: &str,
+) -> Result<String> {
+    let mut args = vec!["-c", "commit.gpgSign=false", "commit-tree", tree];
+    for p in parents {
+        args.extend(["-p", p])
+    }
+    args.extend(["-m", message]);
+    let env = ["AUTHOR", "COMMITTER"]
+        .into_iter()
+        .flat_map(|k| {
+            [
+                (format!("GIT_{k}_NAME"), "banzi".into()),
+                (format!("GIT_{k}_EMAIL"), "banzi@localhost".into()),
+            ]
+        })
+        .collect::<Vec<_>>();
+    Ok(git::run_env(root, &args, &env).await?.trim().to_string())
+}
+
+fn target(m: &Mount, c: &Change, create: bool) -> Result<PathBuf> {
+    if c.path == ".gitignore" && m.layer == Some(Layer::Global) {
+        let path = m.path.join(&c.path);
+        if !path.is_symlink() {
+            return Ok(path);
         }
-        Ok(!root.join(&proposal.path).try_exists()?
-            && std::fs::read_to_string(root.join("_index.md"))? == INITIAL_INDEX
-            && git::run(
-                &root,
-                &[
-                    "diff",
-                    "--cached",
-                    "--quiet",
-                    "--",
-                    &proposal.path,
-                    "_index.md",
-                ],
-            )
-            .await?
-            .success)
     }
+    m.path_for(&c.path, create)
+}
 
-    pub(super) fn unsettled(&self) -> Result<Vec<PathBuf>> {
+async fn verify_base(m: &Mount, plan: &Publication) -> Result<()> {
+    if m.binding.is_some() && !git::is_clean(&m.path).await? {
+        return Err(Error::InvalidState("工作树或暂存区有改动，请先核对".into()));
+    }
+    // 另一位 Git 使用者正在写索引时，在移动分支之前退出。
+    let lock = git::run_ok(
+        &m.path,
+        &[
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-path",
+            "index.lock",
+        ],
+    )
+    .await?;
+    if Path::new(lock.trim_end()).symlink_metadata().is_ok() {
+        return Err(busy());
+    }
+    let names: Vec<_> = plan.changes.iter().map(|c| c.path.as_str()).collect();
+    for cached in [false, true] {
+        let mut args = vec!["--literal-pathspecs", "diff", "--no-ext-diff", "--quiet"];
+        if cached {
+            args.push("--cached")
+        }
+        args.push("--");
+        args.extend_from_slice(&names);
+        if !git::run(&m.path, &args).await?.success {
+            return Err(changed());
+        }
+    }
+    for c in &plan.changes {
+        let path = target(m, c, false)?;
+        let actual = read_optional(&path)?;
+        if actual != c.before
+            && !(m.layer.is_some()
+                && c.before.is_none()
+                && matches!(c.path.as_str(), "MEMORY.md" | "_index.md" | ".gitignore")
+                && actual == c.after)
+        {
+            return Err(changed());
+        }
+    }
+    Ok(())
+}
+impl Memory {
+    fn intentions(&self) -> Result<Vec<(i64, Intent)>> {
         let Some(store) = &self.store else {
-            return Ok(Vec::new());
+            return Ok(vec![]);
         };
         let conn = store.conn();
-        Ok(conn
-            .prepare(
-                "SELECT json_extract(data,'$.target') FROM intents WHERE kind='memory_decide'
-            AND json_extract(data,'$.accept')=1 AND json_extract(data,'$.target') IS NOT NULL",
-            )?
-            .query_map([], |r| Ok(PathBuf::from(r.get::<_, String>(0)?)))?
-            .collect::<rusqlite::Result<_>>()?)
+        let mut stmt =
+            conn.prepare("SELECT id,data FROM intents WHERE kind='memory_publish' ORDER BY id")?;
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get::<_, String>(1)?)))?
+            .map(|r| {
+                let (id, text) = r?;
+                Ok((id, serde_json::from_str(&text)?))
+            })
+            .collect()
     }
-
-    pub(crate) async fn check_archive_target(&self, draft: &Proposal) -> Result<()> {
-        self.check_binding(draft).await?;
-        let root = self.proposal_root(draft)?.canonicalize()?;
-        let hidden = self.unsettled()?;
-        if hidden.contains(&root.join(&draft.path)) {
-            return Err(Error::InvalidState("此条目有未处理的归档".into()));
-        }
-        if hidden.iter().any(|p| p.starts_with(&root))
-            && (hidden.contains(&root.join("_index.md"))
-                || !git::run_ok(
-                    &root,
-                    &["status", "--porcelain", "--", "_index.md", ".gitignore"],
-                )
-                .await?
-                .is_empty())
+    pub(super) fn unsettled(&self) -> Result<Vec<PathBuf>> {
+        Ok(self
+            .intentions()?
+            .into_iter()
+            .flat_map(|(_, i)| i.paths)
+            .collect())
+    }
+    pub(super) fn ensure_not_publishing(&self, team: &TeamId, id: &str) -> Result<()> {
+        if self
+            .intentions()?
+            .iter()
+            .any(|(_, i)| &i.team == team && i.drafts.iter().any(|s| s == id))
         {
-            return Err(Error::InvalidState(
-                "该记忆库的共享索引有未处理的归档，请先核对".into(),
-            ));
+            return Err(Error::conflict("busy", "该稿有尚未核实的归档，请先核对"));
         }
         Ok(())
     }
-
-    /// 正式条目和索引中对应的自动链接同时隔离。自定义挂载也用实际路径判断。
     pub(super) fn published_text(&self, path: &Path, hidden: &[PathBuf]) -> Result<Option<String>> {
         if hidden.iter().any(|p| p == path) {
             return Ok(None);
         }
-        let mut text = std::fs::read_to_string(path)?;
-        if path.file_name().is_some_and(|n| n == "_index.md")
-            && let Some(root) = path.parent()
+        let mut text = fs::read_to_string(path)?;
+        if text.len() > MAX_ENTRY {
+            return Err(Error::EntryTooLarge);
+        }
+        if path.file_name().is_some_and(|s| s == "_index.md")
+            && let Some(base) = path.parent()
         {
-            for target in hidden {
-                if let Ok(relative) = target.strip_prefix(root) {
-                    let link =
-                        format!("[[{}]]", relative.to_string_lossy().trim_end_matches(".md"));
+            for p in hidden {
+                if let Ok(rel) = p.strip_prefix(base) {
+                    let rel = rel.to_string_lossy();
+                    let link = format!("[[{}]]", rel.strip_suffix(".md").unwrap_or(&rel));
                     text = text
                         .split_inclusive('\n')
-                        .filter(|line| !line.contains(&link))
-                        .collect();
+                        .filter(|l| !l.contains(&link))
+                        .collect()
                 }
             }
         }
         Ok(Some(text))
     }
-
-    pub(crate) fn refresh_review_diff(&self, proposal: &mut Proposal) -> Result<()> {
-        valid_component(&proposal.id)?;
-        let dir = self.dirs.global_memory().join("_inbox").join(&proposal.id);
-        let previous = read_optional(&dir.join("previous.md"))?;
-        let content = std::fs::read_to_string(dir.join("content.md"))?;
-        proposal.diff = proposal_diff(&proposal.path, previous.as_deref(), &content);
+    fn receipt_path(&self, team: &TeamId, token: &str) -> Result<PathBuf> {
+        hex(token)?;
+        Ok(self
+            .dirs
+            .memory_decisions(team)
+            .join(format!("archive-{token}.json")))
+    }
+    pub(crate) fn archive_receipt(&self, team: &TeamId, token: &str) -> Result<Option<Value>> {
+        let path = self.receipt_path(team, token)?;
+        if !path.try_exists()? {
+            return Ok(None);
+        }
+        if !path.symlink_metadata()?.is_file() {
+            return Err(stale());
+        }
+        Ok(Some(serde_json::from_slice(&fs::read(path)?)?))
+    }
+    pub(super) fn save_receipt(&self, team: &TeamId, token: &str, items: &[Value]) -> Result<()> {
+        let path = self.receipt_path(team, token)?;
+        atomic_write(&path, &serde_json::to_vec_pretty(&json!({"items":items}))?)?;
+        fs::File::open(self.dirs.memory_decisions(team))?.sync_all()?;
         Ok(())
     }
-
-    /// 返回 true 表示已查到本次归档提交，可补记完成事件。
-    pub(crate) async fn reconcile_review(&self, proposal: &Proposal) -> Result<bool> {
-        valid_component(&proposal.id)?;
-        let root = self.proposal_root(proposal)?;
-        let _source_guard = proposal
-            .target
-            .as_ref()
-            .and_then(|target| target.binding.as_ref())
-            .map(|source| self.source_guard(source));
-        let _source_guard = match _source_guard {
-            Some(guard) => Some(guard.await),
-            None => None,
-        };
-        let _write = self.writes.lock().await;
-        let external = proposal.target.as_ref().and_then(|t| t.binding.as_ref());
-        if let Some(source) = external {
-            source.verify(&self.dirs).await?;
-        }
-        if external.is_none()
-            && proposal.layer == Layer::Team
-            && let Some(team) = &proposal.team
-        {
-            self.check_team_memory(team)?;
-        }
-        let dir = self.dirs.global_memory().join("_inbox").join(&proposal.id);
-        let path = &proposal.path;
-        check_target(&root, path, false)?;
-        check_target(&root, "_index.md", false)?;
-        let head = git::run(&root, &["rev-parse", "--verify", "--quiet", "HEAD"])
-            .await?
-            .success;
-        if head {
-            let marker = format!("记忆:{};来源:", proposal.id);
-            let entry = git::run_ok(
-                &root,
-                &[
-                    "log",
-                    "-1",
-                    "--format=%H %s",
-                    "--fixed-strings",
-                    "--grep",
-                    &marker,
-                    "--",
-                    path,
-                    "_index.md",
-                    ".gitignore",
-                ],
-            )
-            .await?;
-            if let Some((sha, subject)) = entry.split_once(' ')
-                && subject.starts_with(&marker)
+    fn plan_path(&self, i: &Intent) -> Result<PathBuf> {
+        hex(&i.token)?;
+        hex(&i.plan_hash)?;
+        Ok(self
+            .dirs
+            .memory_decisions(&i.team)
+            .join(format!(".pending-{}.json", i.plan_hash)))
+    }
+    pub(super) async fn write_publication(
+        &self,
+        m: &Mount,
+        plan: &Publication,
+        token: &str,
+    ) -> Result<String> {
+        verify_base(m, plan).await?;
+        let dir = tempfile::tempdir_in(self.dirs.private_memory(&plan.team))?;
+        let env = [(
+            "GIT_INDEX_FILE".into(),
+            dir.path().join("index").to_string_lossy().into_owned(),
+        )];
+        let top = PathBuf::from(
+            git::run_ok(&m.path, &["rev-parse", "--show-toplevel"])
+                .await?
+                .trim_end(),
+        );
+        let prefix = m
+            .path
+            .canonicalize()?
+            .strip_prefix(top.canonicalize()?)
+            .map_err(|_| binding_changed())?
+            .to_owned();
+        let parent = plan.parents.first().map(String::as_str);
+        git::run_env(&top, &["read-tree", parent.unwrap_or("--empty")], &env).await?;
+        let mut edits = Vec::new();
+        let zeros = "0".repeat(
+            if git::run_ok(&top, &["rev-parse", "--show-object-format"])
+                .await?
+                .trim()
+                == "sha256"
             {
-                let archived = git::run_ok(&root, &["show", &format!("{sha}:./{path}")]).await?;
-                if archived != std::fs::read_to_string(dir.join("content.md"))? {
-                    return Err(Error::InvalidState(
-                        "归档提交与草稿不符，保留现场，请先核对".into(),
-                    ));
-                }
-                self.record_decision(proposal, true, &dir)?;
-                return Ok(true);
-            }
-        }
-        let previous = read_optional(&dir.join("previous.md"))?;
-        let current = read_optional(&root.join(path))?;
-        let content = std::fs::read_to_string(dir.join("content.md"))?;
-        if current != previous && current.as_ref() != Some(&content) {
-            return Err(Error::InvalidState(
-                "目标记忆另有修改，保留现场，请先核对".into(),
-            ));
-        }
-        // 只回退可由原文和草稿重建且逐字一致的写入。无法确认的编辑交给用户。
-        if external.is_some() {
-            // 独立仓库只写入目标条目，绝不操作其他块的索引。
-            let staged = git::run(
-                &root,
-                &[
-                    "--literal-pathspecs",
-                    "diff",
-                    "--cached",
-                    "--quiet",
-                    "--",
-                    path,
-                ],
-            )
-            .await?;
-            if !staged.success {
-                if git::run_ok(&root, &["show", &format!(":./{path}")]).await? != content {
-                    return Err(Error::InvalidState("暂存区另有修改，保留现场".into()));
-                }
-                git::run_ok(
-                    &root,
-                    &["--literal-pathspecs", "reset", "--quiet", "--", path],
+                64
+            } else {
+                40
+            },
+        );
+        for c in &plan.changes {
+            let key = prefix.join(&c.path);
+            let (mode, id) = if let Some(content) = &c.after {
+                let blob = git::with_input(
+                    &top,
+                    &["hash-object", "-w", "--stdin"],
+                    &[],
+                    content.as_bytes(),
                 )
                 .await?;
-            }
-            if current != previous {
-                match previous {
-                    Some(text) => atomic_write(&root.join(path), text.as_bytes())?,
-                    None => std::fs::remove_file(root.join(path))?,
-                }
-            }
-            return Ok(false);
+                ("100644", blob.trim().to_owned())
+            } else {
+                ("0", zeros.clone())
+            };
+            edits.extend_from_slice(format!("{mode} {id}\t{}\0", key.display()).as_bytes());
         }
-        let index = root.join("_index.md");
-        let before = if path == "_index.md" {
-            previous.clone()
-        } else if head {
-            let original = git::run(&root, &["show", "HEAD:./_index.md"]).await?;
-            original.success.then_some(original.stdout)
+        git::update_index(&top, &env, &edits).await?;
+        let tree = git::run_env(&top, &["write-tree"], &env).await?;
+        let commit = commit_tree(&top, tree.trim(), &plan.parents, &plan.message).await?;
+        let body = serde_json::to_vec(plan)?;
+        let intention = Intent {
+            team: plan.team.clone(),
+            block: m.name.clone(),
+            token: token.into(),
+            commit: commit.clone(),
+            plan_hash: git_source::digest(&body),
+            drafts: plan
+                .drafts
+                .iter()
+                .chain(&plan.originals)
+                .map(|d| d.proposal_id.clone())
+                .collect(),
+            paths: plan.changes.iter().map(|c| m.path.join(&c.path)).collect(),
+        };
+        // 从这一刻起，异常只允许核查。SQLite 不保存草稿正文或证据。
+        let file = self.plan_path(&intention)?;
+        verify_base(m, plan).await?;
+        self.verify_mount(&plan.team, m)?;
+        if !m.writable()
+            || self.sharing(&plan.team, &m.name) != plan.shared
+            || m.version(&self.dirs).await?.as_deref() != parent
+        {
+            return Err(stale());
+        }
+        let branch = git::run_ok(&top, &["symbolic-ref", "HEAD"])
+            .await?
+            .trim()
+            .to_owned();
+        if self.config.is_some() && branch != format!("refs/heads/{}", plan.branch) {
+            return Err(binding_changed());
+        }
+        atomic_write(&file, &body)?;
+        let intent = if let Some(store) = &self.store {
+            let conn = store.conn();
+            conn.execute(
+                "INSERT INTO intents(kind,data,created_at) VALUES('memory_publish',?,?)",
+                params![serde_json::to_string(&intention)?, drafts::now()],
+            )?;
+            Some(conn.last_insert_rowid())
         } else {
             None
-        }
-        .unwrap_or_else(|| INITIAL_INDEX.to_owned());
-        let after = if path == "_index.md" {
-            content.clone()
-        } else {
-            updated_index(&before, path, previous.as_deref(), &content)
         };
-        let now = std::fs::read_to_string(&index)?;
-        if now != before && now != after {
-            return Err(Error::InvalidState(
-                "记忆索引另有修改，保留现场，请先核对".into(),
-            ));
-        }
-        let mut staged = vec![];
-        for (name, expected) in [
-            (path.as_str(), content.as_str()),
-            ("_index.md", &after),
-            (".gitignore", INITIAL_IGNORE),
-        ] {
-            if !git::run(&root, &["diff", "--cached", "--quiet", "--", name])
-                .await?
-                .success
-            {
-                let value = git::run_ok(&root, &["show", &format!(":./{name}")]).await?;
-                if value != expected {
-                    return Err(Error::InvalidState(format!(
-                        "{name} 暂存区另有修改，保留现场，请先核对"
-                    )));
-                }
-                staged.push(name);
+        git::run_ok(
+            &top,
+            &["update-ref", &branch, &commit, parent.unwrap_or(&zeros)],
+        )
+        .await?;
+        for c in &plan.changes {
+            let path = target(m, c, true)?;
+            let actual = read_optional(&path)?;
+            if actual == c.after {
+                continue;
+            }
+            if actual != c.before {
+                return Err(changed());
+            }
+            if let Some(text) = &c.after {
+                atomic_write(&path, text.as_bytes())?;
+            } else {
+                fs::remove_file(&path)?;
             }
         }
-        if !staged.is_empty() {
-            let mut args = vec!["reset", "--quiet", "--"];
-            args.extend(staged);
-            git::run_ok(&root, &args).await?;
+        // 选择保留本地全文的合并也会生成双亲提交。空路径集不能退化为重置整个索引。
+        if !plan.changes.is_empty() {
+            let mut args = vec!["--literal-pathspecs", "reset", "--quiet", &commit, "--"];
+            args.extend(plan.changes.iter().map(|c| c.path.as_str()));
+            git::run_ok(&m.path, &args).await?;
         }
-        if now != before {
-            atomic_write(&index, before.as_bytes())?;
-        }
-        if current != previous && path != "_index.md" {
-            match previous {
-                Some(text) => atomic_write(&root.join(path), text.as_bytes())?,
-                None => std::fs::remove_file(root.join(path))?,
-            }
-        }
-        Ok(false)
+        self.complete_intent(intent, &intention, plan, m).await?;
+        Ok(commit)
     }
-}
 
-fn read_optional(path: &Path) -> Result<Option<String>> {
-    match std::fs::read_to_string(path) {
-        Ok(text) => Ok(Some(text)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e.into()),
+    fn retire_intent(&self, id: Option<i64>, intent: &Intent) -> Result<()> {
+        if let (Some(id), Some(store)) = (id, &self.store) {
+            // 正式提交和本组回执已核对。保留最小定位直到编排层确认事件已写。
+            if self.archive_receipt(&intent.team, &intent.token)?.is_some() {
+                store.conn().execute("UPDATE intents SET kind='memory_receipt',data=? WHERE id=? AND kind='memory_publish'",
+                    params![json!({"team":intent.team,"token":intent.token}).to_string(),id])?;
+            } else {
+                store.conn().execute(
+                    "DELETE FROM intents WHERE id=? AND kind='memory_publish'",
+                    [id],
+                )?;
+            }
+        }
+        fs::remove_file(self.plan_path(intent)?)?;
+        Ok(())
+    }
+    async fn complete_intent(
+        &self,
+        id: Option<i64>,
+        intent: &Intent,
+        plan: &Publication,
+        m: &Mount,
+    ) -> Result<Vec<Value>> {
+        self.verify_mount(&plan.team, m)?;
+        if m.binding != plan.binding
+            || m.version(&self.dirs).await?.as_ref() != Some(&intent.commit)
+        {
+            return Err(stale());
+        }
+        let mut names = vec![];
+        for c in &plan.changes {
+            let path = target(m, c, false)?;
+            if read_optional(&path)? != c.after {
+                return Err(changed());
+            }
+            names.push(c.path.as_str());
+        }
+        for cached in [false, true] {
+            let mut args = vec!["--literal-pathspecs", "diff", "--quiet", "--no-ext-diff"];
+            if cached {
+                args.push("--cached")
+            }
+            args.extend([&intent.commit, "--"]);
+            args.extend_from_slice(&names);
+            if !git::run(&m.path, &args).await?.success {
+                return Err(changed());
+            }
+        }
+        if let Some(b) = &m.binding {
+            let mut state = b.state(&self.dirs)?;
+            state.local = Some(intent.commit.clone());
+            state.sync_state = "ahead".into();
+            state.error = None;
+            b.save(&self.dirs, &state)?;
+        }
+        let rows = self.finish_publication(plan, &intent.commit)?;
+        if !rows.is_empty() {
+            let mut all = self
+                .archive_receipt(&plan.team, &intent.token)?
+                .and_then(|v| v["items"].as_array().cloned())
+                .unwrap_or_default();
+            all.retain(|r| r["block"] != plan.block);
+            all.extend(rows.iter().cloned());
+            self.save_receipt(&plan.team, &intent.token, &all)?;
+        }
+        self.retire_intent(id, intent)?;
+        Ok(rows)
+    }
+    /// 只补齐已落地提交的私有回执。不把同文的其他提交判定为成功。
+    pub(crate) async fn reconcile(&self, team: &TeamId) -> Result<Vec<Value>> {
+        self.ensure_private(team)?;
+        let _lock = self.draft_lock(team)?;
+        let mut rows = vec![];
+        for (id, intent) in self
+            .intentions()?
+            .into_iter()
+            .filter(|(_, i)| i.team == *team)
+        {
+            let path = self.plan_path(&intent)?;
+            if !path.symlink_metadata()?.is_file() {
+                return Err(stale());
+            }
+            let bytes = fs::read(&path)?;
+            if git_source::digest(&bytes) != intent.plan_hash {
+                return Err(stale());
+            }
+            let plan: Publication = serde_json::from_slice(&bytes)?;
+            let m = self.mount(team, &intent.block)?;
+            let _guard = self.mount_guard(&m).await;
+            self.verify_mount(team, &m)?;
+            if m.binding != plan.binding {
+                return Err(binding_changed());
+            }
+            if m.version(&self.dirs).await?.as_ref() == plan.parents.first() {
+                verify_base(&m, &plan).await?;
+                self.retire_intent(Some(id), &intent)?;
+            } else {
+                rows.extend(self.complete_intent(Some(id), &intent, &plan, &m).await?);
+            }
+        }
+        Ok(rows)
+    }
+    pub(crate) fn unresolved(&self, team: &TeamId) -> Result<Vec<String>> {
+        Ok(self
+            .intentions()?
+            .into_iter()
+            .filter(|(_, i)| i.team == *team)
+            .map(|(_, i)| i.block)
+            .collect())
     }
 }

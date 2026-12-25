@@ -405,7 +405,7 @@ impl Orchestrator {
             |r| r.get::<_, bool>(0),
         )?;
         let ids=tx.prepare("SELECT n.id FROM attention n WHERE n.task_id=?1 AND n.resolved_at IS NULL
-            AND n.kind NOT IN ('memory_proposal','breaker_opened') AND (
+            AND n.kind <>'breaker_opened' AND (
                 ?2 OR (n.assignment_id IS NOT NULL AND json_extract(n.payload,'$.outcome') IS NULL AND NOT EXISTS(SELECT 1 FROM board_cards c WHERE c.current=1 AND c.assignment_id=n.assignment_id))
                 OR (n.kind IN ('question','permission') AND EXISTS(
                     SELECT 1 FROM assignments a WHERE a.id=n.assignment_id AND

@@ -16,7 +16,7 @@ use std::fmt::Write;
 /// 历史职责只取自当时的业务事件。档案重建不再依赖当前配置，也不从历史恢复任何授权。
 pub(super) fn roster(config: &crate::config::Config, team: &crate::config::TeamConfig) -> Value {
     Value::Array(
-        team.members.iter().filter(|member| member.role.is_none())
+        team.members.iter()
             .map(|member| json!({"id":member.id, "description":config.global.description_of(member)}))
             .collect()
     )
@@ -167,13 +167,8 @@ fn snapshot(conn: &Connection, dirs: &Dirs, task: &TaskId, recheck: bool) -> Res
             .iter()
             .filter(|e| e["kind"].as_str().is_some_and(|s| s.starts_with("memory_")))
             .map(|e| {
-                let proposal = if e["kind"] == "memory_proposed" {
-                    &e["data"]["id"]
-                } else {
-                    &e["data"]["proposal"]
-                };
-                json!({"seq":e["seq"], "cycle":e["cycle"], "kind":e["kind"],
-                    "proposal":proposal, "accept":e["data"]["accept"]})
+                json!({"seq":e["seq"],"cycle":e["cycle"],"kind":e["kind"],
+                      "proposal_id":e["data"]["proposal_id"],"revision":e["data"]["revision"],"action":e["data"]["action"]})
             })
             .collect::<Vec<_>>()
     );
@@ -412,6 +407,7 @@ impl Orchestrator {
 
     /// 会话增量和审批可能没有同一时刻的编排事件。只消费新的版本，不重试写入失败的档案。
     pub(crate) fn flush_archives(&self) -> Result<()> {
+        self.flush_conversations()?;
         let tasks = self
             .store
             .conn()

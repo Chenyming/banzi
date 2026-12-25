@@ -39,6 +39,8 @@ pub fn build(dirs: Dirs, config: ConfigHandle, store: Store) -> Arc<Services> {
         Notifier::new(&global.notify),
     ));
     let _ = orchestrator.self_ref.set(Arc::downgrade(&orchestrator));
+    let provider: Arc<dyn crate::router::DeliveryContext> = orchestrator.clone();
+    let _ = router.delivery_context.set(Arc::downgrade(&provider));
     let tools = Arc::new(ToolService::new(
         config.clone(),
         router.clone(),
@@ -130,7 +132,8 @@ impl SessionSink for EventWiring {
             tokio::spawn(async move {
                 let mut last_caller = tools.caller(&session).ok();
                 let mut raw: Option<crate::records::raw::RawWriter> = None;
-                let mut raw_disabled = false;
+                let role = router.get_session(&session).ok().map(|s| s.role);
+                let mut raw_disabled = matches!(role, None | Some(crate::host::SessionRole::MemoryCurator));
                 while let Some((event, turn)) = receiver.recv().await {
                     let exited = matches!(event, EngineEvent::Exited { .. });
                     if let EngineEvent::Exited { code } = &event {
@@ -176,7 +179,17 @@ impl SessionSink for EventWiring {
                             router.set_engine_session_id(&session, &id)
                         }
                         EngineEvent::Raw { dir, message } => {
-                            if raw.is_none() && !raw_disabled {
+                            if raw_disabled {
+                                continue;
+                            }
+                            let message = if role == Some(crate::host::SessionRole::Superagent) {
+                                message
+                            } else if let Some(frame) = crate::records::redact::diagnostic_frame(&message) {
+                                frame
+                            } else {
+                                continue;
+                            };
+                            if raw.is_none() {
                                 let info = router.get_session(&session);
                                 let path = info.map(|s| match s.task {
                                     Some(task) => {
@@ -343,6 +356,8 @@ async fn serve_locked(dirs: Dirs, lock: &mut std::fs::File) -> Result<()> {
             });
     }
 
+    // 先准备本地内置块，确保首个连接不会看到尚未创建的收件箱和空挂载。
+    services.orchestrator.initialize_memory().await;
     let global = config.current().global.clone();
     let socket = std::path::absolute(expand_tilde(&global.gateway.socket))?;
     lock.set_len(0)?;
@@ -355,18 +370,6 @@ async fn serve_locked(dirs: Dirs, lock: &mut std::fs::File) -> Result<()> {
     let mut websocket_task = tokio::spawn({
         let services = services.clone();
         async move { crate::gateway::serve_websocket(services, &global.gateway.listen).await }
-    });
-    let reviews = tokio::spawn({
-        let orch = services.orchestrator.clone();
-        async move {
-            orch.initialize_memory().await;
-            loop {
-                if let Err(e) = orch.scheduled_memory_review().await {
-                    tracing::warn!(%e,"来源复核未完成")
-                }
-                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
-            }
-        }
     });
     let maintenance = tokio::spawn({
         let services = services.clone();
@@ -387,7 +390,6 @@ async fn serve_locked(dirs: Dirs, lock: &mut std::fs::File) -> Result<()> {
         _=interrupt.recv()=>Ok(()),
         _=terminate.recv()=>Ok(()),
     };
-    reviews.abort();
     services.router.begin_shutdown();
     if services.drain.load(std::sync::atomic::Ordering::Acquire) {
         loop {
@@ -420,6 +422,7 @@ async fn serve_locked(dirs: Dirs, lock: &mut std::fs::File) -> Result<()> {
     {
         tracing::error!("退出时事件落盘超时");
     }
+    services.orchestrator.retire_curators_on_start().await?;
     services.orchestrator.flush_archives()?;
     services
         .store

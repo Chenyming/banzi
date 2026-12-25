@@ -102,6 +102,16 @@ pub async fn dispatch(
     method: &str,
     params: Value,
 ) -> Result<Value> {
+    // 分发器覆盖所有 RPC，异步状态按最大的处理分支分配，避免把大对象层层嵌入连接栈。
+    Box::pin(dispatch_request(services, conn, method, params)).await
+}
+
+async fn dispatch_request(
+    services: &Services,
+    conn: &mut Conn,
+    method: &str,
+    params: Value,
+) -> Result<Value> {
     if method == m::HELLO {
         return hello(services, conn, parse(params)?);
     }
@@ -131,6 +141,13 @@ pub async fn dispatch(
     let orch = &services.orchestrator;
     let router = &services.router;
 
+    // 管理员专用订阅只针对活动实例，通用查看、重开、设置和 ACP 入口均不可用。
+    if method.starts_with("sessions/")
+        && let Some(s) = params["session"].as_str()
+        && router.get_session(&s.into())?.role == SessionRole::MemoryCurator
+    {
+        return Err(Error::unavailable());
+    }
     if router.is_stopping()
         && matches!(
             method,
@@ -138,14 +155,20 @@ pub async fn dispatch(
                 | m::SESSIONS_REOPEN
                 | m::SESSIONS_PROMPT
                 | m::TASKS_CREATE
-                | m::MEMORY_WRITE
-                | m::MEMORY_DELETE
-                | m::MEMORY_SYNC
+                | m::MEMORY_INBOX_SAVE
+                | m::INBOX_ARCHIVE
+                | m::INBOX_DISCARD
+                | m::MEMORY_REFRESH_BASELINE
+                | m::MEMORY_FETCH
+                | m::MEMORY_INITIALIZE
+                | m::MEMORY_MERGE
+                | m::MEMORY_CURATOR_SEND
+                | m::MEMORY_CURATOR_NEW
+                | m::MEMORY_DREAMING
                 | m::MEMORY_PUSH
                 | m::MEMORY_REGISTER
                 | m::MEMORY_CONFIGURE
                 | m::MEMORY_MOUNTS
-                | m::MEMORY_REVIEW
                 | m::TASKS_REOPEN
                 | m::TASKS_ADD_REQUIREMENT
                 | m::TASKS_PROMPT_MEMBER
@@ -169,7 +192,17 @@ pub async fn dispatch(
             let params: SubscribeParams = parse(params)?;
             let resource = Resource::parse(&params.resource)?;
             let cursor = match &resource {
-                Resource::Session(id) => router.get_session(id)?.last_seq,
+                Resource::Session(id) => {
+                    let info = router.get_session(id)?;
+                    if info.role == SessionRole::MemoryCurator {
+                        return Err(Error::unavailable());
+                    }
+                    info.last_seq
+                }
+                Resource::Curator(team, id) => {
+                    orch.live_curator(team, id)?;
+                    router.get_session(id)?.last_seq
+                }
                 Resource::Attention => router.attention.cursor()?,
                 _ => services.store.last_event_seq()? as u64,
             };
@@ -184,8 +217,9 @@ pub async fn dispatch(
         }
         m::UNSUBSCRIBE => {
             let params: SubscribeParams = parse(params)?;
-            conn.subscriptions
-                .remove(&Resource::parse(&params.resource)?);
+            let resource = Resource::parse(&params.resource)?;
+            conn.subscriptions.remove(&resource);
+            conn.cursors.remove(&resource);
             json(Value::Null)
         }
 
@@ -481,58 +515,38 @@ pub async fn dispatch(
         m::MEMORY_SEARCH | m::MEMORY_BROWSE => json(orch.memory_search(parse(params)?).await?),
         m::MEMORY_READ => orch.memory_read(parse(params)?).await,
         m::MEMORY_HISTORY => orch.memory_history(parse(params)?).await,
-        m::MEMORY_WRITE | m::MEMORY_DELETE => json(
-            orch.memory_write(me(), parse(params)?, method == m::MEMORY_DELETE)
-                .await?,
-        ),
-        m::MEMORY_SYNC => json(orch.memory_sync(me(), parse(params)?).await?),
-        m::MEMORY_PUSH => json(orch.memory_push(me(), parse(params)?).await?),
+        m::MEMORY_FETCH => orch.memory_fetch(me(), parse(params)?).await,
+        m::MEMORY_INITIALIZE_PREVIEW => orch.memory_initialize_preview(me(), parse(params)?).await,
+        m::MEMORY_INITIALIZE => orch.memory_initialize(me(), parse(params)?).await,
+        m::MEMORY_MERGE_PREVIEW => orch.memory_merge_preview(me(), parse(params)?).await,
+        m::MEMORY_MERGE => orch.memory_merge(me(), parse(params)?).await,
+        m::MEMORY_PUSH_PREVIEW => orch.memory_push_preview(me(), parse(params)?).await,
+        m::MEMORY_PUSH => orch.memory_push(me(), parse(params)?).await,
         m::MEMORY_MOUNTS => json(orch.memory_mounts(me(), parse(params)?).await?),
         m::MEMORY_BRANCHES => json(orch.memory_branches(me(), parse(params)?).await?),
         m::MEMORY_REGISTER => json(orch.memory_register(me(), parse(params)?).await?),
-        m::MEMORY_REVIEW => json(orch.run_memory_review(me(), parse(params)?).await?),
         m::MEMORY_REVIEWS => json(orch.memory_reviews(parse(params)?)?),
-        m::MEMORY_CONFIGURE => json(orch.memory_configure(me(), parse(params)?).await?),
-        m::INBOX_LIST => {
-            let p: TeamRef = parse(params)?;
-            json(services.memory.inbox(&p.team).await?)
+        m::MEMORY_CONFIGURE => orch.memory_configure(me(), parse(params)?).await,
+        m::INBOX_LIST => orch.memory_list_drafts(parse(params)?),
+        m::INBOX_READ => orch.memory_draft(parse(params)?).await,
+        m::MEMORY_INBOX_SAVE => orch.memory_save(me(), parse(params)?).await,
+        m::MEMORY_INBOX_DIFF => orch.memory_diff(parse(params)?).await,
+        m::MEMORY_REFRESH_BASELINE => orch.memory_refresh(me(), parse(params)?).await,
+        m::MEMORY_INBOX_PREVIEW => orch.memory_preview(me(), parse(params)?).await,
+        m::INBOX_ARCHIVE => orch.memory_archive(me(), parse(params)?).await,
+        m::INBOX_DISCARD => orch.memory_discard(me(), parse(params)?),
+        m::MEMORY_RECONCILE => orch.reconcile_memory(&parse::<TeamRef>(params)?.team).await,
+        m::MEMORY_CURATOR_GET => orch.curator_get(&parse::<TeamRef>(params)?.team).await,
+        m::MEMORY_CURATOR_PREVIEW => orch.curator_preview(me(), parse(params)?).await,
+        m::MEMORY_CURATOR_SEND | m::MEMORY_DREAMING => {
+            orch.curator_send(me(), parse(params)?, method == m::MEMORY_DREAMING)
+                .await
         }
-        m::INBOX_READ => {
-            let p: DraftRef = parse(params)?;
-            let (proposal, content, tags, sync_error) =
-                orch.memory_draft(me(), &p.proposal).await?;
-            json(
-                serde_json::json!({"proposal":proposal,"content":content,"tags":tags,"sync_error":sync_error}),
-            )
+        m::MEMORY_CURATOR_NEW | m::MEMORY_CURATOR_CLOSE => {
+            orch.curator_change(me(), parse(params)?, method == m::MEMORY_CURATOR_NEW)
+                .await
         }
-        m::INBOX_ARCHIVE => {
-            let p: ArchiveDraftParams = parse(params)?;
-            json(
-                orch.review_memory(me(), &p.proposal, true, Some(&p.edits))
-                    .await?,
-            )
-        }
-        m::INBOX_DISCARD => {
-            let p: DraftRef = parse(params)?;
-            json(orch.decide_memory(me(), &p.proposal, false).await?)
-        }
-        m::MEMORY_EXTRACT => {
-            #[derive(serde::Deserialize)]
-            struct Extract {
-                task: crate::ids::TaskId,
-                block: Option<String>,
-            }
-            let params: Extract = parse(params)?;
-            json(orch.extract_memory_for(me(), &params.task, params.block.as_deref())?)
-        }
-        m::MEMORY_PROPOSALS => json(services.memory.proposals(None).await?),
-        m::MEMORY_DECIDE => {
-            let params: MemoryDecideParams = parse(params)?;
-            json(
-                orch.decide_memory(me(), &params.proposal, params.accept)
-                    .await?,
-            )
-        }
+        m::MEMORY_CURATOR_STOP => orch.curator_stop(me(), parse(params)?).await,
 
         // ---- 熔断 ----
         m::BREAKERS_LIST => json(orch.breakers().await?),
@@ -770,6 +784,8 @@ fn hello(services: &Services, conn: &mut Conn, params: HelloParams) -> Result<Va
             "board",
             "memory",
             "memory_blocks",
+            "memory_curator",
+            "memory_reference",
             "files",
             "breakers",
             "skills",
@@ -810,9 +826,8 @@ fn team_summaries(services: &Services) -> Vec<TeamSummary> {
                             .map(|agent| agent.engine.clone())
                             .unwrap_or_default(),
                         add_dirs: member.external_access(team),
-                        role: member.role,
                         tools: member.tools.clone(),
-                        allow_delegate: member.role.is_none() && member.allow_delegate,
+                        allow_delegate: member.allow_delegate,
                     })
                     .collect(),
                 repo: Some(RepoSummary {
@@ -855,7 +870,12 @@ pub fn notification_for(conn: &mut Conn, push: &Push) -> Option<Outgoing> {
         return None;
     }
     if let Push::SessionEvent(event) = push {
-        let resource = Resource::Session(event.session.clone());
+        let resource = conn
+            .subscriptions
+            .iter()
+            .find(|r| matches!(r,Resource::Curator(_,s) if s==&event.session))
+            .cloned()
+            .unwrap_or_else(|| Resource::Session(event.session.clone()));
         if !conn.subscriptions.contains(&resource) {
             return None;
         }
@@ -865,7 +885,10 @@ pub fn notification_for(conn: &mut Conn, push: &Push) -> Option<Outgoing> {
         }
         *cursor = event.seq;
     }
-    let subscribed = |resource: Resource| conn.subscriptions.contains(&resource);
+    let subscribed = |resource: Resource| {
+        conn.subscriptions.contains(&resource)
+            || matches!(&resource,Resource::Session(id) if conn.subscriptions.iter().any(|r|matches!(r,Resource::Curator(_,s) if s==id)))
+    };
     match push {
         Push::SessionEvent(event) if subscribed(Resource::Session(event.session.clone())) => Some(
             Outgoing::notification(m::N_SESSIONS_EVENT, to_json(event.as_ref())),
@@ -879,10 +902,9 @@ pub fn notification_for(conn: &mut Conn, push: &Push) -> Option<Outgoing> {
             m::N_SESSIONS_TURN_STATE,
             serde_json::json!({ "session": session, "state": state, "stop_reason": stop_reason, "error":error }),
         )),
-        Push::SessionsChanged(info) => Some(Outgoing::notification(
-            m::N_SESSIONS_CHANGED,
-            to_json(info.as_ref()),
-        )),
+        Push::SessionsChanged(info) if info.role != SessionRole::MemoryCurator => Some(
+            Outgoing::notification(m::N_SESSIONS_CHANGED, to_json(info.as_ref())),
+        ),
         Push::AttentionAdded(item) if subscribed(Resource::Attention) => Some(
             Outgoing::notification(m::N_ATTENTION_ADDED, to_json(item.as_ref())),
         ),
@@ -916,7 +938,14 @@ fn to_json<T: Serialize>(value: &T) -> Value {
 pub fn replay_resource(services: &Services, conn: &mut Conn, resource: &Resource) -> Result<()> {
     let cursor = *conn.cursors.get(resource).unwrap_or(&0);
     match resource {
-        Resource::Session(session) => {
+        Resource::Session(session) | Resource::Curator(_, session) => {
+            if let Resource::Curator(team, _) = resource
+                && services.orchestrator.live_curator(team, session).is_err()
+            {
+                conn.subscriptions.remove(resource);
+                conn.cursors.remove(resource);
+                return Ok(());
+            }
             for event in services.router.events_after(session, cursor)? {
                 if let Some(outgoing) = notification_for(conn, &Push::SessionEvent(Arc::new(event)))
                 {

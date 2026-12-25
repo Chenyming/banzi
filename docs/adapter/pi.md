@@ -165,7 +165,7 @@ options = { openai_compatible_base_url = "http://127.0.0.1:8001/v1" }
 - **实例目录隔离与跨实例续接**：`spec.home` 映射为每实例独占 `agentDir`（存放 `sessions/*.jsonl`）；`auth.json` 与 `models.json` 按实例目录 → `auth_home` → 环境变量解析并借助 Pi 文件锁安全共享。`resume` 支持在同成员兄弟实例目录间查找源会话并通过 `SessionManager.forkFrom` 安全落盘到当前实例目录，找不到时返回 `-32003`。
 - **`max_turns` 重置**：每次 `session/prompt` 开始时重置边车内部的第二道轮次计数器；无论取消发生在首包前后，均优先返回 `stop_reason = "cancelled"`。
 
-**Memory 目标设计（尚未上线）。** [项目组记忆管理员](protocol.md#memory-target)每次从空上下文启动。banzi 不向该位置提供 `resume`，不从兄弟实例查找或分叉旧会话。实施时须核对管理员专用实例内的 `sessions/*.jsonl` 与原生诊断流的留存，避免在关闭后长期保留脱敏档案之外的对话副本。普通会话沿用上面的恢复能力。提示词里的 `@memory:` 由 banzi 在投递前解析，与 Pi 文件工具参数的前导 `@` 处理相互独立。
+**记忆管理员。** [项目组记忆管理员](protocol.md#memory-target)每次从空上下文启动。banzi 不向该位置提供 `resume`，不从兄弟实例查找或分叉旧会话。运维时须核对管理员专用实例内的 `sessions/*.jsonl` 与原生诊断流的留存，避免在关闭后长期保留脱敏档案之外的对话副本。普通会话沿用上面的恢复能力。提示词里的 `@memory:` 由 banzi 在投递前解析，与 Pi 文件工具参数的前导 `@` 处理相互独立。
 
 ---
 
@@ -181,7 +181,9 @@ cargo build --locked --release
 
 首次启动探测或二进制摘要变更时，`banzi serve`（或直接运行 `banzi pi`）会将运行包原子解压至 `<数据目录>/runtime/pi/<SHA-256>/`（单次安装上限 15 分钟）。多实例共用同一解压目录，升级后清理旧摘要目录即可。若缓存损坏，停止相关进程并移除对应摘要目录后重启即可重新解压。
 
-开发与集成测试命令：
+`test:daemon` 使用本机模拟模型端点和真实的内置 Pi。测试先经用户预览及确认归档一条组内记忆，再核对文字引用注入和 `memory_read` 返回的全文属于同一版本。用户要求的 `memory_propose` 只进入本组收件箱。测试同时检查权限、任务重开与档案核对。
+
+开发与集成测试命令如下。
 
 ```sh
 npm --prefix adapters/banzi-pi test               # 单元测试与 mock-agent 协议矩阵

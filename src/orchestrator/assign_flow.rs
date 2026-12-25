@@ -173,13 +173,9 @@ impl Orchestrator {
         }
         let config = self.config.current();
         let team = config.team(&task.team)?;
-        let member = team
-            .member(p.member.as_str())
+        team.member(p.member.as_str())
             .ok_or_else(|| Error::NotFound(format!("成员 {}", p.member)))?;
         config.global.agent_for(team, p.member.as_str())?;
-        if member.role.is_some() {
-            return Err(Error::Denied("记忆管理员由任务结束流程启动".into()));
-        }
         if let Some(request) = &request
             && p.done_criteria.is_none()
         {
@@ -368,7 +364,7 @@ impl Orchestrator {
             self.deliver_deferred_answers(&task).await?;
         }
         waits.finish();
-        self.run_curators().await
+        Ok(())
     }
     pub(super) fn assignment_start_failed(
         &self,
@@ -421,9 +417,6 @@ impl Orchestrator {
         let member = team
             .member(a.member.as_str())
             .ok_or_else(|| Error::Config("成员已从配置删除".into()))?;
-        if member.role.is_some() {
-            return Err(Error::Denied("整理岗位不能执行普通任务卡".into()));
-        }
         check_template(
             &self.store.conn(),
             id(task.id.as_str(), "t_")?,
@@ -553,12 +546,6 @@ impl Orchestrator {
                 &a.member,
                 skill_names,
             )
-            .await?;
-        let memory = self
-            .memory
-            .scoped(&task.team, Some(&a.member), Some(&task.id))?
-            .with_refs(&task.team, &p.memory_refs)?
-            .injection(&task.team)
             .await?;
         let dirs = loaded_skills
             .iter()
@@ -721,7 +708,6 @@ impl Orchestrator {
             task_dir: &self.dirs.task(&task.team, &task.id).to_string_lossy(),
             params: &p,
             skills: &loaded_skills,
-            memory: &memory,
             previous_result: previous_result.as_deref(),
         });
         text.push_str("\n交付文件放在 ../../shared/。上报 artifacts 和交接 refs 一律填写相对任务根的 shared/文件名，展示该路径的当前内容。");
@@ -929,7 +915,6 @@ impl Orchestrator {
         let team = config.team(&task.team)?;
         let member = team
             .member(info.member.as_str())
-            .filter(|m| m.role.is_none())
             .ok_or_else(|| Error::Denied("当前成员未获授权".into()))?;
         let p = if let Some(assignment) = &info.assignment {
             let a = self.assignment_info(assignment)?;

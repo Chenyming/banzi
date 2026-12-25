@@ -10,16 +10,31 @@ use std::path::Path;
 
 /// 用参数渲染模板的提示词。`{名字}` 占位必须都有对应参数,否则报错并列出缺少的。
 pub fn render_prompt(template: &TemplateConfig, args: &BTreeMap<String, String>) -> Result<String> {
-    let mut text = template.prompt.clone();
-    for (name, value) in args {
-        text = text.replace(&format!("{{{name}}}"), value);
+    let mut rest = template.prompt.as_str();
+    let mut text = String::new();
+    let mut missing = Vec::new();
+    while let Some(i) = rest.find('{') {
+        if let Some(prefix) = rest[..i].strip_suffix(crate::memory::reference::PREFIX)
+            && let Some((n, _)) = crate::memory::reference::braced(&rest[prefix.len()..])
+        {
+            text.push_str(&rest[..prefix.len() + n]);
+            rest = &rest[prefix.len() + n..];
+            continue;
+        }
+        text.push_str(&rest[..i]);
+        rest = &rest[i..];
+        let Some(end) = rest.find('}') else { break };
+        let name = &rest[1..end];
+        if let Some(value) = args.get(name) {
+            text.push_str(value);
+        } else if name.is_empty() || name.contains(char::is_whitespace) {
+            text.push_str(&rest[..=end]);
+        } else {
+            missing.push(name);
+        }
+        rest = &rest[end + 1..];
     }
-    let missing: Vec<&str> = text
-        .split('{')
-        .skip(1)
-        .filter_map(|rest| rest.split_once('}').map(|(name, _)| name))
-        .filter(|name| !name.is_empty() && !name.contains(char::is_whitespace))
-        .collect();
+    text.push_str(rest);
     if missing.is_empty() {
         Ok(text)
     } else {
@@ -143,5 +158,13 @@ mod tests {
             "检查 v0.2 相对上一个 tag 的改动"
         );
         assert!(render_prompt(&template, &BTreeMap::new()).is_err());
+        let template = TemplateConfig {
+            prompt: "{版本} @memory:{版本} @memory:{x/文 档}".into(),
+            ..template
+        };
+        assert_eq!(
+            render_prompt(&template, &args).unwrap(),
+            "v0.2 @memory:{版本} @memory:{x/文 档}"
+        );
     }
 }

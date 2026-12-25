@@ -11,7 +11,6 @@ export const attentionKinds: Record<string, [string, typeof ShieldAlert, string]
   permission: ['权限审批', ShieldAlert, 'danger'],
   question: ['提问', CircleHelp, 'warning'],
   merge_confirm: ['合并确认', GitMerge, 'danger'],
-  memory_proposal: ['记忆提议', FileDiff, 'warning'],
   task_waiting: ['任务等待', AlertTriangle, 'danger'],
   delegation: ['委派请求', ListTodo, 'warning'],
   access_request: ['目录访问', FileText, 'muted'],
@@ -139,11 +138,7 @@ export function AttentionCard({ item, actions, inline = false }: { item: Attenti
       {payload.processing === true && <p role="status">处理中…</p>}
       {!resolved && typeof payload.last_error === 'string' && <p role="alert">{payload.last_error}</p>}
       {!resolved && item.kind === 'task_waiting' && item.task && <Button onClick={() => actions.openPlan(item.task!)}>查看任务看板</Button>}
-      {path && (['access_request', 'memory_proposal'].includes(item.kind) ? <code>{path}</code> : <PathChip path={path} resolve={resolveFile} open={value => actions.openFile(value, item.task ?? undefined, item.team ?? undefined, item.session ?? undefined)} />)}
-      {item.kind === 'memory_proposal' && <>
-        {typeof payload.diff === 'string' && <pre className="payload diff-preview">{payload.diff}</pre>}
-        {typeof payload.evidence === 'string' && <div className="stack"><strong>证据来源</strong><RichText text={payload.evidence} /></div>}
-      </>}
+      {path && (item.kind === 'access_request' ? <code>{path}</code> : <PathChip path={path} resolve={resolveFile} open={value => actions.openFile(value, item.task ?? undefined, item.team ?? undefined, item.session ?? undefined)} />)}
       {item.kind === 'merge_confirm' && mergeOrder.length > 0 && <ol className="merge-order">
         {mergeOrder.map((assignment, index) => <li key={index}><code>{display(assignment)}</code></li>)}
       </ol>}

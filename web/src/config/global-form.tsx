@@ -34,8 +34,7 @@ import {
 } from './model'
 import type { BatchChangeFn, ChangeFn, ModelCacheEntry, PathPart } from './model'
 
-import type { GlobalTab, CuratorGroup } from './model'
-import { CuratorPicker } from '../components/curator'
+import type { GlobalTab } from './model'
 
 const INJECT_OPTIONS = [
   { value: 'index', label: '注入索引正文' },
@@ -308,7 +307,7 @@ export function GlobalForm({
   onChange,
   onBatchChange,
 }: {
-  mounts?: Record<string, CuratorGroup[]>
+  mounts?: Record<string, string[]>
   configure: (team: string) => void
   tab: GlobalTab
   data: Record<string, unknown>
@@ -960,7 +959,7 @@ export function GlobalForm({
           {blockNames.map((name) => {
             const block = asRecord(memoryBlocks[name])
             const key = 'block:' + name
-              const isCollapsed = collapsed[key] ?? true
+            const isCollapsed = collapsed[key] ?? true
             return (
               <div key={name} className={`config-item-card ${isCollapsed ? 'collapsed' : ''}`}>
                 <div className="row spread config-item-head">
@@ -988,25 +987,27 @@ export function GlobalForm({
                   />
                   <SelectField label="存储来源" value={asString(block.source) || undefined} unsetLabel="默认目录"
                     options={[{ value: 'directory', label: '只读目录' }, { value: 'git', label: '独立 Git 分支' }]}
-                    onChange={v => onChange(['memory', 'blocks', name, 'source'], v, v ? tomlLiteral(v) : null)} />
+                    onChange={v => {
+                      const path = ['memory', 'blocks', name]
+                      const remove = v === 'git' ? ['path'] : ['url', 'branch', 'access']
+                      onBatchChange([
+                        { path: [...path, 'source'], value: v, literal: v ? tomlLiteral(v) : null },
+                        ...remove.filter(k => block[k] !== undefined).map(k => ({ path: [...path, k], value: undefined, literal: null })),
+                      ])
+                    }} />
                   {block.source === 'git' && <>
-                    {['url', 'branch', 'authority'].map((key, i) =>
-                      <TextField key={key} label={['仓库地址', '分支', '权威快照目录'][i]}
+                    {['url', 'branch'].map((key, i) =>
+                      <TextField key={key} label={['仓库地址', '分支'][i]}
                         value={asString(block[key]) || undefined}
                         onChange={v => onChange(['memory', 'blocks', name, key], v, v ? tomlLiteral(v) : null)} />)}
-                    <CuratorPicker groups={mounts && (mounts[name] ?? [])} configure={configure}
-                      value={asString(block.curator)} change={v => onChange(['memory','blocks',name,'curator'], v || undefined, v ? tomlLiteral(v) : null)}/>
                     <SelectField label="记忆访问" value={asString(block.access) || undefined} unsetLabel="默认只读"
                       options={[{ value: 'read_only', label: '只读' }, { value: 'propose', label: '允许提议' }]}
                       onChange={v => onChange(['memory', 'blocks', name, 'access'], v, v ? tomlLiteral(v) : null)} />
-                    <NumberField label="复核间隔（小时）" min={1}
-                      value={typeof block.review_hours === 'number' ? block.review_hours : undefined}
-                      onChange={v => onChange(['memory', 'blocks', name, 'review_hours'], v, v ? tomlLiteral(v) : null)} />
-                    <StringListField label="授权同步字段" values={asStringArray(block.sync_fields)}
-                      suggestions={['status', 'fix_version']} allowCustom={false}
-                      onChange={(v, remove) => onChange(['memory', 'blocks', name, 'sync_fields'], remove ? undefined : v, remove ? null : tomlLiteral(v))} />
                   </>}
-                  <TextField
+                  <TextField label="权威快照目录" value={asString(block.authority) || undefined} monospace
+                    help="仅供手动核对来源。不会自动更新条目。"
+                    onChange={v => onChange(['memory', 'blocks', name, 'authority'], v, v ? tomlLiteral(v) : null)} />
+                  {block.source !== 'git' && <TextField
                     label="目录路径"
                     value={typeof block.path === 'string' ? block.path : undefined}
                     monospace
@@ -1018,7 +1019,10 @@ export function GlobalForm({
                         v === undefined ? null : tomlLiteral(v),
                       )
                     }
-                  />
+                  />}
+                  {mounts && <div className="stack"><small>挂载组 · 在项目组设置里选择各自的记忆管理员</small>
+                    <div className="row wrap">{mounts[name]?.map(team => <Button key={team} onClick={() => configure(team)}>{team}</Button>) ?? '未挂载'}</div>
+                  </div>}
                   <SelectField
                     label="注入方式"
                     value={typeof block.inject === 'string' ? block.inject : undefined}

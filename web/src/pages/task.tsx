@@ -1,3 +1,4 @@
+import { TaskMaterials } from '../memory/handoff'
 import { drivers } from '../components/drivers'
 import * as Tabs from '@radix-ui/react-tabs'
 import { ArrowLeft, Bot, Radio, Waypoints } from 'lucide-react'
@@ -12,7 +13,7 @@ import { deliveryReviews, teamRoots } from '../protocol/workspace'
 import { Workspace } from './workspace'
 import { CycleForm, CycleHistory, useWorktreeStatus, type CycleDialog } from './task-cycles'
 
-import { Blank, Button, Modal, PageHeader, Picker, namedOptions, clock, dollars, explain, Problem, Status, terminalTask } from '../components/ui'
+import { Blank, Button, Modal, PageHeader, clock, dollars, explain, Problem, Status, terminalTask } from '../components/ui'
 import type { TaskTree, Trace } from '../protocol/types'
 import { pendingPermission, openResource, reloadResource, rpc, useData } from '../store'
 import { TaskKanban } from './task-kanban'
@@ -117,15 +118,6 @@ export function TaskPage({ id, tab, session, pendingRequest, clearRequest, navig
   const changes = useWorktreeStatus(tree, tab)
   function start(member?: string) { setCycleDialog({ kind: 'chat', member }) }
   function chat(id: string) { navigate('agents', id) }
-  const [targetBlock, setTargetBlock] = useState('')
-  const [blocks, setBlocks] = useState<string[]>([])
-  useEffect(() => {
-    if (!ready || !task || !terminalTask(task.state)) return
-    let stale = false
-    void rpc<{ blocks: { block: string; writable: boolean }[] }>('memory/blocks', { team: task.team, task: id })
-      .then(result => { if (!stale) setBlocks(result.blocks.filter(b => b.writable).map(b => b.block)) }).catch(() => {})
-    return () => { stale = true }
-  }, [ready, id, task?.state])
   const [approvalFor, setApprovalFor] = useState<string>()
   const [allowFresh, setAllowFresh] = useState(false)
   function show(value: TaskDialog) { setMenuOpen(false); setExpected(task?.cycle ?? 0); setAllowFresh(false); setNote(''); setDialog(value) }
@@ -137,7 +129,6 @@ export function TaskPage({ id, tab, session, pendingRequest, clearRequest, navig
     setBusy(true)
     try {
       const result = await rpc<{path?: string}>(method, { task: id, ...params })
-      if (method === 'memory/extract') toast.success('记忆提炼已排队')
       if (method === 'tasks/check_archive') toast.success('任务档案已核对')
       if (method === 'tasks/archive') toast.success('已归档到 ' + result.path)
     } catch (error) { toast.error(explain(error)) } finally {
@@ -179,10 +170,8 @@ export function TaskPage({ id, tab, session, pendingRequest, clearRequest, navig
   }
   const awaiting=tree.delegations.filter(r=>r.cycle===task.cycle && r.state==='pending').length
   const worktreeActions = <>
+    <TaskMaterials tree={tree} />
     {task.state === 'done' && <Button variant="primary" disabled={!ready || busy} onClick={() => setCycleDialog({ kind: 'reopen' })}>重开任务</Button>}
-    {end && !!blocks.length && <Picker label="指定整理记忆块" value={targetBlock} change={setTargetBlock}
-      options={[{ value: '', label: '默认整理范围' }, ...namedOptions(blocks)]} />}
-    {end && independent && <Button disabled={!ready || busy || tree.board?.published.some(c => ['queued', 'starting', 'running'].includes(c.curation_state ?? ''))} onClick={() => void mutate("memory/extract", { block: targetBlock || undefined })}>提炼记忆草稿</Button>}
     {!end && <div className="task-operations" ref={operations}>
       <button type="button" ref={trigger} className="button button-outline" aria-expanded={menuOpen}
         aria-controls="task-operations" onClick={() => setMenuOpen(open => !open)}>任务操作</button>

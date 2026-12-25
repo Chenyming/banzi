@@ -652,7 +652,11 @@ fn project_event_to_acp_v1(envelope: &SessionEvent) -> Vec<Value> {
             );
             out.push(message_chunk("agent_message_chunk", &text));
         }
-        AttentionRef { .. } | TurnStarted(_) | TurnCompleted { .. } | Unknown => {}
+        MemoryReference(_)
+        | AttentionRef { .. }
+        | TurnStarted(_)
+        | TurnCompleted { .. }
+        | Unknown => {}
     }
     for update in &mut out {
         if !update["_meta"].is_object() {

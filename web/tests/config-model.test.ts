@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
-  loadMemoryMounts, sharedCurators,
+  loadMemoryMounts,
   worktreePolicy, setPolicyChecked, POLICY_CATEGORIES,
   applyDraftBatch,
   copiedMemoryChanges, teamRoles, skillChoices,
@@ -91,16 +91,7 @@ test('带队人逐级继承，预加载候选仅使用岗位技能', () => {
   assert.deepEqual(skillChoices({ skills: ['b', 'c', 'b'] }), ['b', 'c'])
 })
 
-test('共享记忆块只允许所有挂载组共同的记忆管理员', () => {
-  const curator = (id: string) => ({ id, role: 'memory_curator' })
-  const first = { name: 'first', members: [curator('a'), curator('b')] }
-  const second = { name: 'second', members: [curator('b'), curator('c'), { id: 'a' }] }
-  assert.deepEqual(sharedCurators([first, second]), ['b'])
-  assert.deepEqual(sharedCurators([first, second, { name: 'third', members: [curator('a')] }]), [])
-  assert.deepEqual(sharedCurators([]), [])
-})
-
-test('未索引、读取失败和损坏的项目组不影响其他组的挂载交集', async () => {
+test('未索引、读取失败和损坏的项目组不影响其他组的挂载和独立管理员', async () => {
   const names = ['one', 'two', 'offline', 'invalid', 'changed']
   const team_files = Object.fromEntries(names.map(name => [name, `teams/${name}.toml`]))
   const files = [...Object.values(team_files), 'teams/broken.toml', 'teams/one.templates.d/demo.toml']
@@ -108,10 +99,9 @@ test('未索引、读取失败和损坏的项目组不影响其他组的挂载�
     const name = fileLabel(file)
     if (name === 'offline') throw new Error('连接已断开')
     if (name === 'changed') return { text: '', error: 'TOML 无效' }
-    const members = name === 'invalid' ? [null] : ['common', name].map(id => ({ id, role: 'memory_curator' }))
-    return { text: '', data: { name, members, memory: { blocks: ['work'] } } }
+    return { text: '', data: { name, memory_curator: { agent: name }, memory: { blocks: name === 'invalid' ? 'bad' : ['work'] } } }
   })
-  assert.deepEqual(sharedCurators(blocks.work), ['common'])
+  assert.deepEqual(blocks.work, ['one', 'two'])
   assert.deepEqual(errors.map(error => fileLabel(error.file)), ['broken', 'offline', 'invalid', 'changed'])
 })
 

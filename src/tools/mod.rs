@@ -102,8 +102,14 @@ impl ToolService {
                 Err(Error::Denied("会话代次已失效".into()))
             }
             _ => {
-                self.call_observed(session, &request.name, request.arguments, generation, turn)
-                    .await
+                Box::pin(self.call_observed(
+                    session,
+                    &request.name,
+                    request.arguments,
+                    generation,
+                    turn,
+                ))
+                .await
             }
         };
         let result = match outcome {
@@ -234,13 +240,13 @@ impl ToolService {
 
     /// 工具名 → 编排操作。返回值序列化后作为工具结果的文本。两条投递路径都到这里。
     pub async fn call(&self, session: &SessionId, name: &str, arguments: Value) -> Result<Value> {
-        self.call_observed(
+        Box::pin(self.call_observed(
             session,
             name,
             arguments,
             self.router.generation(session)?,
             self.router.active_turn(session)?,
-        )
+        ))
         .await
     }
 
@@ -319,7 +325,7 @@ impl ToolService {
                 return Ok(Value::Array(result));
             }
             let member = member.ok_or_else(|| Error::Denied("当前会话不是普通成员".into()))?;
-            if !member.allow_skill_propose || member.role.is_some() {
+            if !member.allow_skill_propose {
                 return Err(Error::Denied("当前成员未开启 Skill 提议".into()));
             }
             let kind = arguments["kind"]
@@ -428,76 +434,28 @@ impl ToolService {
                 .map_err(|error| error.error)?;
             return Ok(record);
         }
-        if matches!(
-            name,
-            c::MEMORY_LIST
-                | c::MEMORY_DESCRIBE
-                | c::MEMORY_SEARCH
-                | c::MEMORY_READ
-                | c::MEMORY_PROPOSE
-        ) {
-            let info = self.router.get_session(session)?;
-            let memory = self.orchestrator.session_memory(session)?;
-            return match name {
-                c::MEMORY_LIST => json_of(memory.list_blocks(&info.team, None, false).await?),
-                c::MEMORY_DESCRIBE => {
-                    let block = arguments["block"]
-                        .as_str()
-                        .ok_or_else(|| Error::InvalidParams("缺少 block".into()))?;
-                    json_of(
-                        memory
-                            .list_blocks(&info.team, Some(block), false)
-                            .await?
-                            .pop(),
-                    )
-                }
-                c::MEMORY_SEARCH => json_of(
-                    memory
-                        .search_blocks(
-                            &info.team,
-                            arguments["query"]
-                                .as_str()
-                                .ok_or_else(|| Error::InvalidParams("缺少 query".into()))?,
-                            arguments["block"].as_str(),
-                            &parse::<Option<Vec<String>>>(arguments["tags"].clone())?
-                                .unwrap_or_default(),
-                        )
-                        .await?,
-                ),
-                c::MEMORY_READ => {
-                    if !arguments["items"].is_null() {
-                        if ["block", "key", "path", "layer"]
-                            .iter()
-                            .any(|key| !arguments[*key].is_null())
-                        {
-                            return Err(Error::InvalidParams(
-                                "items 与单条参数不能同时使用".into(),
-                            ));
-                        }
-                        let items: Vec<crate::memory::ReadItem> =
-                            parse(arguments["items"].clone())?;
-                        return memory.agent_entries(&info.team, &items).await;
-                    }
-                    let path = arguments["path"]
-                        .as_str()
-                        .or_else(|| arguments["key"].as_str())
-                        .ok_or_else(|| Error::InvalidParams("缺少 path".into()))?;
-                    if let Some(block) = arguments["block"].as_str() {
-                        memory.agent_entry(&info.team, block, path).await
-                    } else {
-                        json_of(
-                            memory
-                                .read(&info.team, parse(arguments["layer"].clone())?, path)
-                                .await?,
-                        )
-                    }
-                }
-                _ => json_of(
-                    self.orchestrator
-                        .propose_to_block(session, parse(arguments.clone())?, parse(arguments)?)
-                        .await?,
-                ),
-            };
+        use crate::orchestrator::ops::MemoryTool as M;
+        let memory_tool = match name {
+            c::MEMORY_LIST => Some(M::List),
+            c::MEMORY_DESCRIBE => Some(M::Describe(parse(arguments["block"].clone())?)),
+            c::MEMORY_SEARCH => Some(M::Search(parse(arguments.clone())?)),
+            c::MEMORY_READ => Some(M::Read(parse(arguments.clone())?)),
+            c::MEMORY_PROPOSE => Some(M::Propose(Box::new(parse(arguments.clone())?))),
+            c::MEMORY_DRAFT_LIST => Some(M::Drafts(parse(arguments.clone())?)),
+            c::MEMORY_DRAFT_READ | c::MEMORY_DRAFT_DIFF => Some(M::Draft(
+                parse(arguments.clone())?,
+                name == c::MEMORY_DRAFT_DIFF,
+            )),
+            c::MEMORY_DREAMING_LIST => Some(M::Dreaming(parse(arguments.clone())?)),
+            c::MEMORY_DREAMING_CHECK => Some(M::Check(parse(arguments.clone())?)),
+            c::MEMORY_SUGGEST_TASK => Some(M::Suggest(parse(arguments.clone())?)),
+            _ => None,
+        };
+        if let Some(tool) = memory_tool {
+            return self
+                .orchestrator
+                .memory_tool(session, generation, turn, tool)
+                .await;
         }
         let orch = &self.orchestrator;
         if name == c::TEAM_INFO {

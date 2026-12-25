@@ -54,7 +54,6 @@ function memberDirectories(member: Record<string, unknown>, roots: Record<string
   return access
 }
 
-const MEMBER_ROLE_OPTIONS = [{ value: 'memory_curator', label: '记忆管理员' }]
 
 export function TeamForm({
   tab,
@@ -75,6 +74,7 @@ export function TeamForm({
 
   const teamName = asString(data.name)
   const memory = asRecord(data.memory)
+  const curator = asRecord(data.memory_curator)
   const repo = asRecord(data.repo)
   const workspace = asRecord(data.workspace)
   const superagent = asRecord(data.superagent)
@@ -122,7 +122,6 @@ export function TeamForm({
     const blocks = customMemoryBlocks ? asStringArray(memory.blocks) : defaults
     const branch = asString(repo.branch) || 'main'
 
-    const ordinary = members.filter(member => !asRecord(member).role).length
     const setBlocks = (next: string[]) => onChange(['memory', 'blocks'], next, tomlLiteral(next))
     function moveBlock(index: number, offset: number) {
       const next = [...blocks]
@@ -144,7 +143,7 @@ export function TeamForm({
           <button type="button" onClick={() => navigate('members')}>
             <Users size={17} />
             <span><strong>项目组成员</strong>
-              <span>{members.length ? `${ordinary} 名执行成员 · ${members.length - ordinary} 名记忆管理员` : '添加执行成员'}</span>
+              <span>{members.length ? `${members.length} 名执行成员` : '添加执行成员'}</span>
             </span>
             <ChevronRight size={16} />
           </button>
@@ -217,6 +216,16 @@ export function TeamForm({
             }
           />
           <PositionSkills position={superagent} prefix={['superagent']} sources={sourceNames} onChange={onChange} />
+        </SectionCard>
+        <SectionCard title="记忆管理员" subtitle="按需在记忆工作台查阅资料、协助整理草稿。管理员不占用执行成员名额，归档由你确认。">
+          <SelectField label="管理员 Agent" value={asString(curator.agent) || undefined}
+            unsetLabel="不启用" options={globalAgents.map(name => ({ value: name, label: name }))}
+            help={curator.agent ? roleHelp(asString(curator.agent)) : '留空仍可查阅、投稿和审阅草稿。'}
+            onChange={value => value ? onChange(['memory_curator', 'agent'], value, tomlLiteral(value))
+              : onChange(['memory_curator'], undefined, null)} />
+          {!!curator.agent && <StringListField label="管理员记忆范围" values={asStringArray(curator.memory_blocks)}
+            suggestions={blocks} help="未设置时沿用本组挂载。指定范围只能收窄管理员可见的块。"
+            onChange={(next, remove) => onChange(['memory_curator', 'memory_blocks'], remove ? undefined : next, remove ? null : tomlLiteral(next))} />}
         </SectionCard>
         <SectionCard
           title="记忆挂载"
@@ -394,19 +403,15 @@ export function TeamForm({
           {members.map((rawMember, idx) => {
             const member = asRecord(rawMember)
             const id = asString(member.id)
-            const role = typeof member.role === 'string' ? member.role : undefined
-            const isCurator = role === 'memory_curator'
             const addDirs = memberDirectories(member, roots)
             const agent = asRecord(agents[asString(member.agent)])
-            const description = isCurator ? '只读记忆管理员' : asString(member.description) || asString(agent.description)
+            const description = asString(member.description) || asString(agent.description)
             const issues: string[] = []
             if (!id || !/^[\p{L}\p{N}_-]+$/u.test(id)) issues.push('请填写有效成员 ID')
             else if (id === 'superagent') issues.push('成员 ID 为系统保留名')
             else if (memberIds.filter(name => name === id).length > 1) issues.push('成员 ID 重复')
             if (!globalAgents.includes(asString(member.agent))) issues.push('找不到 Agent 定义')
             if (!description) issues.push('请补充职责说明')
-            const incompatible = isCurator && (Object.keys(addDirs).length > 0 || asStringArray(member.tools).length > 0 || member.allow_skill_propose === true)
-            if (incompatible) issues.push('记忆管理员不能附加外部目录、命令工具或提议技能')
             const choices = skillChoices(member)
             const missing = asStringArray(member.preload).filter(name => !choices.includes(name))
             if (missing.length) issues.push(`预加载技能未选配：${missing.join('、')}`)
@@ -454,7 +459,6 @@ export function TeamForm({
                         {typeof member.agent === 'string' && member.agent && (
                           <span className="badge brand mono">{member.agent}</span>
                         )}
-                        {isCurator && <span className="badge muted">记忆管理员</span>}
                         <small className="mono muted">{[asString(agent.engine), asString(agent.model)].filter(Boolean).join(' · ')}</small>
                       </span>
                       {isCollapsed && description && <span className="muted ellipsis">{description}</span>}
@@ -508,20 +512,11 @@ export function TeamForm({
                           }
                         />
                       )}
-                      <SelectField
-                        label="特殊岗位"
-                        value={role}
-                        unsetLabel="普通成员"
-                        options={MEMBER_ROLE_OPTIONS}
-                        onChange={(v) =>
-                          onChange(['members', idx, 'role'], v, v === undefined ? null : tomlLiteral(v))
-                        }
-                      />
                     </div>
                     <StringListField label="成员记忆范围" values={asStringArray(member.memory_blocks)}
                       suggestions={asStringArray(memory.blocks).concat(globalMemoryBlocks)} help="未设置时沿用项目组挂载"
                       onChange={(next, remove) => onChange(['members', idx, 'memory_blocks'], remove ? undefined : next, remove ? null : tomlLiteral(next))} />
-                    {!isCurator && <TextareaField
+                    <TextareaField
                       label="职责说明"
                       value={typeof member.description === 'string' ? member.description : undefined}
                       rows={2}
@@ -534,16 +529,7 @@ export function TeamForm({
                           v === undefined ? null : tomlLiteral(v),
                         )
                       }
-                    />}
-                    {isCurator && <div className="sub-card stack">
-                      <span>任务结束后，由你发布整理卡。记忆管理员只读资料并提交草稿，归档需你审核。</span>
-                      {incompatible && <Button onClick={() => {
-                        const keys = ['add_dirs', ...legacyDirectoryFields, 'tools', 'allow_skill_propose'].filter(key => Object.hasOwn(member, key))
-                        onBatchChange(keys.map(key => ({ path: ['members', idx, key], value: undefined, literal: null })))
-                      }}>清理不兼容授权</Button>}
-                    </div>}
-                    {!isCurator && (
-                      <>
+                    />
                         <fieldset className="member-dirs">
                           <legend>外部目录</legend>
                           {rootNames.length === 0 && <p className="muted small">请先在「仓库与外部目录」登记路径。</p>}
@@ -601,14 +587,12 @@ export function TeamForm({
                           </label>
                           <small className="muted">关闭后，成员仍可接单、使用工具和上报结果。</small>
                         </div>
-                      </>
-                    )}
                     <details className="detail" open={hasAdvanced}>
                       <summary>技能与高级授权</summary>
                       <div className="stack">
                         <PositionSkills position={member} prefix={['members', idx]} sources={sourceNames} onChange={onChange} />
-                        {!isCurator && <ToggleField label="允许提议技能" checked={member.allow_skill_propose === true}
-                          onChange={value => onChange(['members', idx, 'allow_skill_propose'], value, tomlLiteral(value))} />}
+                        <ToggleField label="允许提议技能" checked={member.allow_skill_propose === true}
+                          onChange={value => onChange(['members', idx, 'allow_skill_propose'], value, tomlLiteral(value))} />
                         <KeyValueField
                           label="成员环境变量"
                           entries={cacheEnv}

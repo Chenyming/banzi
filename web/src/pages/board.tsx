@@ -51,16 +51,17 @@ export function TaskRow({ task, tree, open, openAgent }: {
 function useDraftCounts() {
   const ready = useData(s => s.connection.phase === 'ready')
   const cursor = useData(s => s.board?.cursor)
-  const [counts, setCounts] = useState<Record<string, number> | null>({})
+  const teams = useData(s => s.teams)
+  const [counts, setCounts] = useState<Record<string, number> | null>()
   useEffect(() => {
     let stale = false
-    if (ready) void rpc<{ team: string }[]>('memory/proposals', {}).then(rows => {
-      const next: Record<string, number> = Object.create(null)
-      for (const { team } of rows) next[team] = (next[team] || 0) + 1
-      if (!stale) setCounts(next)
-    }).catch(() => { if (!stale) setCounts(null) })
+    if (ready) void Promise.all(teams.filter(t => t.ok).map(async ({ name }) => {
+      const page = await rpc<{ total: number }>('memory/inbox_list', { team: name, limit: 1 })
+      return [name, page.total] as const
+    })).then(rows => { if (!stale) setCounts(Object.fromEntries(rows)) })
+      .catch(() => { if (!stale) setCounts(null) })
     return () => { stale = true }
-  }, [ready, cursor])
+  }, [ready, cursor, teams])
   return counts
 }
 
@@ -97,7 +98,7 @@ export function BoardPage({ memory, actions, teamPage, taskPage, create, nav }: 
       <section className="stack">
         <h2 className="section-title"><LayoutGrid size={17} /> 项目组状态</h2>
         <Problem message={errors.board || errors.teams} retry={() => { reloadResource('board'); void refreshTeams() }} />
-        {!drafts && <p role="alert">草稿数读取失败</p>}
+        {drafts === null && <p role="alert">草稿数读取失败</p>}
         <div className="team-grid">
           {teams.map(team => {
             const active = running.filter(value => value.task.team === team.name)
@@ -265,10 +266,9 @@ export function TeamPage({ memory, team, nav, back, actions, taskPage, create, f
           {team.members.map(member => {
             const active = sessions.get(member.id)
             return <li key={member.id}>
-              {member.role === 'memory_curator' ? <BookOpen size={17} /> : <Bot size={17} />}
+              <Bot size={17} />
               <div className="row wrap">
                 <strong className="mono">{member.id}</strong>
-                {member.role === 'memory_curator' && <span className="badge">记忆管理员</span>}
                 <span className="row wrap muted small">
                   <span>Agent · {member.agent}</span>
                   <span>引擎 · {member.engine}</span>
