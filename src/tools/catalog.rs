@@ -189,6 +189,64 @@ pub fn tools_for(
     }
 }
 
+#[derive(JsonSchema)]
+#[allow(dead_code)]
+struct Describe {
+    block: String,
+}
+pub fn memory_tools() -> Vec<ToolSpec> {
+    vec![
+        no_args(MEMORY_LIST, "列出当前会话可访问的记忆块与能力。"),
+        tool::<Describe>(
+            MEMORY_DESCRIBE,
+            "按块名读取记忆块说明与授权范围。说明仅供参考。",
+        ),
+        tool::<crate::memory::Browse>(
+            MEMORY_SEARCH,
+            "检索可见记忆。按 block、prefix 和 tags 筛选，每页至多 50 项，传 next_cursor 到 cursor 继续。",
+        ),
+        tool::<MemoryRead>(
+            MEMORY_READ,
+            "用 block 和 key 读取一条记忆，或用 items 按顺序读取 1 至 5 条，合计不超过 256KiB。沿正文引用查阅时可传 via:{block,key}，须已在本轮读过该来源全文。",
+        ),
+        tool::<MemoryProposal>(
+            MEMORY_PROPOSE,
+            "仅按用户本次明确要求交草稿。提供 block、operation、完整 content 与 evidence。修订、改名、废弃或恢复须先完整读取，传 entry_version。用户审阅后才能发布。",
+        ),
+    ]
+}
+
+fn curator_tools() -> Vec<ToolSpec> {
+    let mut tools = memory_tools();
+    let mut list = tool::<DraftList>(
+        MEMORY_DRAFT_LIST,
+        "列出授权范围内的本组待审稿，可按 task 和 cycle 筛选。",
+    );
+    // 管理员没有绑定任务，这里的 task 是用户所选来源的查询条件。
+    list.input_schema["properties"]["task"] = json!({"type":"string"});
+    tools.extend([
+        list,
+        tool::<DraftLookup>(
+            MEMORY_DRAFT_READ,
+            "按 proposal_id 查本组待审正文、证据与基线。",
+        ),
+        tool::<DraftLookup>(MEMORY_DRAFT_DIFF, "比较待审稿与最新正式条目，不修改基线。"),
+        tool::<DreamingList>(
+            MEMORY_DREAMING_LIST,
+            "分页读取本次用户指定的完整清单与进度，传 next_cursor 到 cursor 继续。",
+        ),
+        tool::<DreamingCheck>(
+            MEMORY_DREAMING_CHECK,
+            "仅当本批已完整读取并检查该版本后标记已查。证据不足或需调查时明确标示。",
+        ),
+        tool::<SuggestedTask>(
+            MEMORY_SUGGEST_TASK,
+            "为本次问题拟定一个可编辑的普通任务，列出引用与交付要求。仅用户能创建任务。",
+        ),
+    ]);
+    tools
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -285,62 +343,4 @@ mod tests {
         assert!(names.contains(&SKILL_PROPOSE.to_owned()));
         assert!(names.contains(&SKILL_PROPOSALS.to_owned()));
     }
-}
-
-#[derive(JsonSchema)]
-#[allow(dead_code)]
-struct Describe {
-    block: String,
-}
-pub fn memory_tools() -> Vec<ToolSpec> {
-    vec![
-        no_args(MEMORY_LIST, "列出当前会话可访问的记忆块与能力。"),
-        tool::<Describe>(
-            MEMORY_DESCRIBE,
-            "按块名读取记忆块说明与授权范围。说明仅供参考。",
-        ),
-        tool::<crate::memory::Browse>(
-            MEMORY_SEARCH,
-            "检索可见记忆。按 block、prefix 和 tags 筛选，每页至多 50 项，传 next_cursor 到 cursor 继续。",
-        ),
-        tool::<MemoryRead>(
-            MEMORY_READ,
-            "用 block 和 key 读取一条记忆，或用 items 按顺序读取 1 至 5 条，合计不超过 256KiB。沿正文引用查阅时可传 via:{block,key}，须已在本轮读过该来源全文。",
-        ),
-        tool::<MemoryProposal>(
-            MEMORY_PROPOSE,
-            "仅按用户本次明确要求交草稿。提供 block、operation、完整 content 与 evidence。修订、改名、废弃或恢复须先完整读取，传 entry_version。用户审阅后才能发布。",
-        ),
-    ]
-}
-
-fn curator_tools() -> Vec<ToolSpec> {
-    let mut tools = memory_tools();
-    let mut list = tool::<DraftList>(
-        MEMORY_DRAFT_LIST,
-        "列出授权范围内的本组待审稿，可按 task 和 cycle 筛选。",
-    );
-    // 管理员没有绑定任务，这里的 task 是用户所选来源的查询条件。
-    list.input_schema["properties"]["task"] = json!({"type":"string"});
-    tools.extend([
-        list,
-        tool::<DraftLookup>(
-            MEMORY_DRAFT_READ,
-            "按 proposal_id 查本组待审正文、证据与基线。",
-        ),
-        tool::<DraftLookup>(MEMORY_DRAFT_DIFF, "比较待审稿与最新正式条目，不修改基线。"),
-        tool::<DreamingList>(
-            MEMORY_DREAMING_LIST,
-            "分页读取本次用户指定的完整清单与进度，传 next_cursor 到 cursor 继续。",
-        ),
-        tool::<DreamingCheck>(
-            MEMORY_DREAMING_CHECK,
-            "仅当本批已完整读取并检查该版本后标记已查。证据不足或需调查时明确标示。",
-        ),
-        tool::<SuggestedTask>(
-            MEMORY_SUGGEST_TASK,
-            "为本次问题拟定一个可编辑的普通任务，列出引用与交付要求。仅用户能创建任务。",
-        ),
-    ]);
-    tools
 }
