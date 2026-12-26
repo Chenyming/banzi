@@ -8,7 +8,7 @@ use crate::event::{
     ToolStatus, UsageStats,
 };
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Default)]
 pub(super) struct Translator {
@@ -17,6 +17,38 @@ pub(super) struct Translator {
     streamed_text_in_turn: bool,
     /// 记录已经发送过 `tool_call` 启动事件的 `step_index`。
     started_tools: HashSet<u64>,
+    // 恢复时可能重放旧消息和回复，按最后一条用户消息划分本轮。
+    user_step: Option<u64>,
+    responses: HashMap<u64, UsageStats>,
+}
+
+fn usage(value: &Value) -> Option<UsageStats> {
+    let stats = UsageStats {
+        context_window: None,
+        context_used: None,
+        input_tokens: value["input_tokens"].as_u64()?,
+        output_tokens: value["output_tokens"].as_u64()?,
+        cache_read_tokens: value["cache_read_tokens"].as_u64(),
+        reasoning_tokens: value["thinking_tokens"].as_u64(),
+        ..Default::default()
+    };
+    // 中断时 result 可能只给出全零占位。
+    (stats.input_tokens > 0
+        || stats.output_tokens > 0
+        || stats.cache_read_tokens.unwrap_or(0) > 0
+        || stats.reasoning_tokens.unwrap_or(0) > 0)
+        .then_some(stats)
+}
+
+fn add_usage(a: UsageStats, b: UsageStats) -> UsageStats {
+    let add = |x: Option<u64>, y: Option<u64>| x?.checked_add(y?);
+    UsageStats {
+        input_tokens: a.input_tokens.saturating_add(b.input_tokens),
+        output_tokens: a.output_tokens.saturating_add(b.output_tokens),
+        cache_read_tokens: add(a.cache_read_tokens, b.cache_read_tokens),
+        reasoning_tokens: add(a.reasoning_tokens, b.reasoning_tokens),
+        ..a
+    }
 }
 
 impl Translator {
@@ -64,7 +96,18 @@ impl Translator {
         let step_index = step["step_index"].as_u64().unwrap_or(0);
 
         match step_type {
+            "user_input" => {
+                if let Some(index) = step["step_index"].as_u64() {
+                    self.user_step = self.user_step.max(Some(index));
+                }
+            }
             "agent_response" => {
+                if state == "DONE"
+                    && let Some(index) = step["step_index"].as_u64()
+                    && let Some(stats) = usage(&step["usage"])
+                {
+                    self.responses.insert(index, stats);
+                }
                 if let Some(delta) = step["text_delta"].as_str()
                     && !delta.is_empty()
                 {
@@ -188,30 +231,18 @@ impl Translator {
             None
         };
 
-        let usage = &result["usage"];
-        if let (Some(input_tokens), Some(output_tokens)) = (
-            usage["input_tokens"].as_u64(),
-            usage["output_tokens"].as_u64(),
-        ) {
-            let total = UsageStats {
-                context_window: None,
-                context_used: None,
-                input_tokens,
-                output_tokens,
-                cache_read_tokens: usage["cache_read_tokens"].as_u64(),
-                reasoning_tokens: usage["thinking_tokens"].as_u64(),
-                cost_usd: None,
-            };
-            if input_tokens > 0
-                || output_tokens > 0
-                || total.cache_read_tokens.unwrap_or(0) > 0
-                || total.reasoning_tokens.unwrap_or(0) > 0
-            {
-                events.push(EngineEvent::Event(EventPayload::UsageUpdated {
-                    turn: None,
-                    total: Some(total),
-                }));
-            }
+        let user_step = self.user_step.take();
+        let turn = self
+            .responses
+            .drain()
+            .filter_map(|(index, stats)| (index > user_step?).then_some(stats))
+            .reduce(add_usage);
+        let total = usage(&result["usage"]);
+        if turn.is_some() || total.is_some() {
+            events.push(EngineEvent::Event(EventPayload::UsageUpdated {
+                turn,
+                total,
+            }));
         }
         self.streamed_text_in_turn = false;
         self.started_tools.clear();
@@ -337,7 +368,18 @@ mod tests {
                 EngineEvent::Event(EventPayload::AssistantDelta { text }) => {
                     chunks.push_str(&text);
                 }
-                EngineEvent::Event(EventPayload::UsageUpdated { total, .. }) => usage = total,
+                EngineEvent::Event(EventPayload::UsageUpdated { turn, total }) => {
+                    let turn = turn.unwrap();
+                    assert_eq!(
+                        (
+                            turn.input_tokens,
+                            turn.output_tokens,
+                            turn.cache_read_tokens
+                        ),
+                        (9577, 10, Some(0))
+                    );
+                    usage = total;
+                }
                 EngineEvent::TurnEnded {
                     stop_reason, error, ..
                 } => {
@@ -359,7 +401,48 @@ mod tests {
             (11808, 20, Some(7251))
         );
         assert!(total.cost_usd.is_none());
+        assert_eq!(total.tokens().reference_cost_usd, 0.0126331);
         assert_eq!(chunks, "BANZI_RECALL_9081\nBANZI_RECALL_9081\n");
+    }
+
+    #[test]
+    fn counts_each_completed_response_once_and_ignores_repeated_results() {
+        let mut translator = Translator::default();
+        for line in include_str!("../../../tests/fixtures/agy/1.5.20/mcp-relay.ndjson").lines() {
+            let row: Value = serde_json::from_str(line).unwrap();
+            let frame = &row["msg"];
+            if frame["event"] == "step_update" {
+                translator.frame(frame).unwrap();
+                translator.frame(frame).unwrap();
+            }
+        }
+        let result = serde_json::json!({"event":"result","result":{"status":"SUCCESS",
+            "usage":{"input_tokens":11868,"output_tokens":79,"cache_read_tokens":7613}}});
+        for first in [true, false] {
+            let events = translator.frame(&result).unwrap();
+            let [
+                EngineEvent::Event(EventPayload::UsageUpdated {
+                    turn,
+                    total: Some(total),
+                }),
+                EngineEvent::TurnEnded { .. },
+            ] = events.as_slice()
+            else {
+                panic!()
+            };
+            assert_eq!(total.input_tokens, 11868);
+            assert_eq!(turn.is_some(), first);
+            if let Some(turn) = turn {
+                assert_eq!(
+                    (
+                        turn.input_tokens,
+                        turn.output_tokens,
+                        turn.cache_read_tokens
+                    ),
+                    (11868, 79, Some(7613))
+                );
+            }
+        }
     }
 
     #[test]

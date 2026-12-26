@@ -6,6 +6,14 @@ Codex 使用官方 app-server JSON-RPC over stdio，由 `src/engine/codex.rs` �
 
 适配器通过 `initialize` 声明取消、换模型、换 reasoning、恢复和工具投递能力。权限请求与 dynamic tools 走 Codex 官方 app-server 通道。Codex 不支持的能力必须填 `false`，banzi 不在上游补做。
 
+## Token 与费用
+
+2026-12-26 在隔离的 `CODEX_HOME` 用 Codex CLI 0.179.0 的 app-server 和本地固定 Responses 响应实测。一次动态工具调用产生两次 `thread/tokenUsage/updated`。两次 `last` 的输入和输出分别为 100 / 10 和 200 / 20，第二次 `total` 为 300 / 30。下一轮 `last` 为 300 / 30，`total` 为 600 / 60。未收到美元费用，`reports_cost=false`。
+
+`last` 表示最近一次模型请求。以本轮第一份 `total - last` 为基线，后续从 `total` 扣除基线，分别计算输入、输出、缓存读取和推理计数。重复快照不会多算。`context_used` 取 `last.totalTokens`，`context_window` 取 `modelContextWindow`。本例第一轮最后的窗口占用为 220 / 7782。恢复线程时，在 `turn/started` 前收到的旧轮统计只更新累计值。
+
+输入已包含缓存读取，适配器设置 `input_includes_cache_read=true`。上述实测每轮输入 300（含 75 缓存读取）、输出 30（含 9 推理）。按[统一参考价](../api/event-model.md#33-计划设置与用量)计算，每轮折算 $0.0003825，第二轮结束时会话累计折算 $0.000765。
+
 ## 会话权限模式
 
 普通实例提供 `read-only`、`workspace-write`、`danger-full-access` 三个候选。设置时接受 `full-access` 作为最后一项的别名，生效值使用规范名称。禁止编辑的岗位强制只读，返回空列表并拒绝切换到写入模式。仅包含只读附加目录不会自动收紧已有权限。

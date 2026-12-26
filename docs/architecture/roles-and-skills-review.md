@@ -1,6 +1,6 @@
 # 项目角色、技能库与重载验收
 
-本文记录项目角色与技能库的设计决策和验收条件，适用客户端协议 v40。各轮实际运行结果见[工作区验收记录](../ops/workspace-acceptance.md)。
+本文记录项目角色与技能库的设计决策和验收条件，适用客户端协议 v42。各轮实际运行结果见[工作区验收记录](../ops/workspace-acceptance.md)。
 
 **评审状态**　当前范围内没有待裁决的产品决策。项目各视图的 URL 及日志事件名见[文件深链与返回行为](../ui/web-guide.md#project-navigation)和[诊断所需信息](../ops/diagnostics.md#role-diagnostics)。
 

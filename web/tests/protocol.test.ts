@@ -4,6 +4,7 @@ import { Connection, PROTOCOL, parseDeviceLink, socketUrl } from '../src/protoco
 import type { ConnectionStatus } from '../src/protocol/connection'
 import { diffGroups, parseDiff } from '../src/protocol/diff'
 import { applyFrames, emptyTranscript, prependHistory } from '../src/protocol/transcript'
+import { contextUsage, dollars, referenceLabel, referenceSum } from '../src/protocol/usage'
 import type { EventData, SessionEvent } from '../src/protocol/types'
 
 const frame = (seq: number, event: EventData, turn_id = 'turn') => ({
@@ -188,4 +189,65 @@ test('统一 Diff 保留删除行旧坐标、新增行新坐标与非 ASCII 路�
   const changed = diffGroups(files[0].lines)[1]
   assert.equal(changed[0].before, 11)
   assert.equal(changed[1].after, 15)
+})
+
+test('同轮用量可拆分上报，终态金额与累计值按快照覆盖，重放不会重复计算', () => {
+  const usage = { uncached_input_tokens: 225, output_tokens: 30, cache_read_tokens: 75, reference_cost_usd: 0.0003825 }
+  const turn = { input_tokens: 300, output_tokens: 30, cache_read_tokens: 75, reasoning_tokens: 9,
+    input_includes_cache_read: true, cost_usd: 0.00012, reference_cost_usd: 0.0003825 }
+  const total = { input_tokens: 600, output_tokens: 60, cost_usd: 0.002 }
+  const frames = [
+    frame(1, { type: 'turn_started' }),
+    frame(2, { type: 'usage_updated', turn }),
+    frame(3, { type: 'usage_updated', total }),
+    frame(4, { type: 'turn_completed', reason: 'completed', usage, session_usage: usage, cost_usd: 0.00025, session_cost_usd: 0.0005 }),
+  ]
+  const live = applyFrames(emptyTranscript, frames)
+  assert.deepEqual(live.turnUsage, turn)
+  assert.deepEqual(live.totalUsage, total)
+  assert.equal(live.turnCost, 0.00025)
+  assert.equal(live.turnReference, 0.0003825)
+  assert.deepEqual(live.sessionUsage, usage)
+  assert.equal(live.sessionCost, 0.0005)
+  assert.deepEqual(applyFrames(live, frames), live)
+  const snapshot = applyFrames(emptyTranscript, [frames[0], frame(3, { type: 'usage_updated', turn, total }), frames[3]], true)
+  assert.deepEqual(snapshot, live)
+  const paged = prependHistory(applyFrames(emptyTranscript, frames.slice(3), true), frames.slice(0, 3))
+  assert.equal(paged.turnCost, 0.00025)
+  assert.deepEqual(paged.turnUsage, turn)
+  const tail = applyFrames(emptyTranscript, [frame(5, { type: 'assistant_delta', text: '末尾' })], true)
+  assert.equal(prependHistory(tail, frames).turnCost, 0.00025)
+  assert.equal(prependHistory({ ...tail, latest: { ...tail.latest!, turn_id: 'new' } }, frames).turnUsage, undefined)
+
+  const next = applyFrames(live, [frame(5, { type: 'turn_started' }, 'new')])
+  assert.equal(next.turnCost, undefined)
+  assert.equal(next.turnReference, undefined)
+  assert.deepEqual(next.sessionUsage, usage)
+  assert.equal(next.turnUsage, undefined)
+  assert.equal(next.sessionCost, 0.0005)
+  assert.equal(next.totalUsage, total)
+  const ended = applyFrames(next, [frame(6, { type: 'turn_completed', reason: 'completed', cost_usd: 0, session_cost_usd: 0.0005 }, 'new')])
+  assert.equal(ended.turnCost, 0)
+  assert.equal(ended.turnUsage, undefined)
+  assert.equal(prependHistory(ended, frames).turnUsage, undefined)
+})
+
+test('只上报累计值也能查看 token，窗口占用不从不同范围拼接', () => {
+  const total = { input_tokens: 11808, output_tokens: 20, cache_read_tokens: 7251 }
+  const state = applyFrames(emptyTranscript, [frame(1, { type: 'usage_updated', total })], true)
+  assert.equal(state.turnUsage, undefined)
+  assert.deepEqual(state.totalUsage, total)
+  assert.equal(contextUsage(state.turnUsage, state.totalUsage), undefined)
+  assert.equal(contextUsage({ ...total, context_used: 15 }, { ...total, context_window: 100 }), undefined)
+  assert.deepEqual(contextUsage(undefined, { ...total, context_used: 15, context_window: 100 }), { used: 15, size: 100, percent: 15 })
+})
+
+test('任务只汇总统一折算金额，费用上报和无数据不影响用量', () => {
+  const task = (amount: number) => ({ usage: { uncached_input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, reference_cost_usd: amount }, cost_usd: 3 })
+  const missing = { usage: null, cost_usd: 0.01 }
+  assert.equal(referenceLabel(referenceSum([missing])), '暂无用量')
+  assert.equal(referenceLabel(referenceSum([missing, task(0)])), '折算 $0.00')
+  assert.equal(referenceLabel(referenceSum([task(0.0001), missing, task(0.0002675)])), '折算 $0.0003675')
+  assert.equal(dollars(0.0000001), '$0.0000001')
+  assert.equal(dollars(1e-10), '<$0.00000001')
 })

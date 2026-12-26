@@ -4,7 +4,7 @@
 
 本文规定 Memory 的产品行为、实现边界与验收标准。目录归属遵循[工作区定义](../architecture/workspace-and-records.md#1-一个项目组的目录)，Block、草稿和管理员会话按本文组织。本期不涉及已有项目迁移。
 
-> **版本**　记忆功能的实现基线为[客户端协议 v40](../api/README.md#memory-target)、[适配器协议 v4](../adapter/protocol.md#memory-target)和 SQLite v26。管理员使用本组[项目角色](../architecture/config-and-skills.md#roles)、完整提示词预览和[主动重载](../architecture/sessions-and-prompts.md#instance-reload)。参照 [Web 操作手册](../ui/web-guide.md#memory-workbench)与[配置手册](../ops/configuration.md#记忆-memory)开始使用。
+> **版本**　记忆功能的实现基线为[客户端协议 v42](../api/README.md#memory-target)、[适配器协议 v4](../adapter/protocol.md#memory-target)和 SQLite v27。管理员使用本组[项目角色](../architecture/config-and-skills.md#roles)、完整提示词预览和[主动重载](../architecture/sessions-and-prompts.md#instance-reload)。参照 [Web 操作手册](../ui/web-guide.md#memory-workbench)与[配置手册](../ops/configuration.md#记忆-memory)开始使用。
 
 [工作台原型与预览](../ui/gui-spec.md#7-记忆与任务记录) · [需求与验收对照](../architecture/requirements.md#memory-requirements)
 

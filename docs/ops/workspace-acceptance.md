@@ -1,6 +1,6 @@
 # 独立任务工作区验收
 
-适用于 banzi 协议 v40、SQLite v26 和任务档案格式 v1。验收目标见[工作区核对清单](../architecture/workspace-and-records.md#6-实施核对清单)、[任务重开](../architecture/task-reopen.md#6-实施和验收)和[档案脱敏](../api/event-model.md#archive-redaction)。
+适用于 banzi 协议 v42、SQLite v27 和任务档案格式 v1。验收目标见[工作区核对清单](../architecture/workspace-and-records.md#6-实施核对清单)、[任务重开](../architecture/task-reopen.md#6-实施和验收)和[档案脱敏](../api/event-model.md#archive-redaction)。
 
 <a id="memory-target"></a>
 
@@ -87,6 +87,15 @@ npm --prefix adapters/banzi-pi run test:daemon
 5. 在独立用例中确保 A、B 的技能均可用。选中 A 和 B 后仅让 A 进入新轮次，再用旧 `expected` 批量确认。A 返回 `rejected` 和 `stale_target`，不停止当前会话。B 仍可独立成功。重复请求不能再次中断 B。
 6. 让 fake 引擎通过预检、在旧实例停止后启动失败。该项返回 `start_failed`，无新活动会话。核对工作树、未提交内容、旧档案和 `cycle`，确认没有自动重试、恢复或重放。
 7. 管理员停止后让旧档案核对失败。该项返回 `start_failed` 和 `archive_error`，不启动新实例，不清理唯一数据和待核对目录。修复并核对完成后，用户才可在新目录启动。
+
+## 2026-12-26 用量统计 v42 本地验收
+
+使用隔离数据目录与本机固定响应验证，未连接线上模型。客户端协议 v42，外置适配器 v4，SQLite v27。
+
+- Codex CLI 0.179.0 经 app-server 和 daemon 跑两轮。第一轮包含一次工具往返。每轮 300 输入（含 75 缓存读取）与 30 输出（含 9 推理），会话历史的本轮折算均为 $0.0003825，两轮累计 $0.000765。
+- `npm --prefix adapters/banzi-pi run test:daemon` 检查两次请求合计 300 普通输入、30 输出、15 缓存读取，折算 $0.0004515，SDK 上报金额 $0.0003675 单列。agy 的恢复和工具往返用录制帧回放检查。
+- `tests/task_flow/kanban.rs` 覆盖重复通知、只上报引擎累计、只有应答费用和按轮累计。外置 `banzi fake-agent /usage` 对照 100 万普通输入、20 万输出、50 万缓存读取，折算 $2.05。
+- `test:e2e` 检查 Web 普通会话和 320 像素窄屏。分派内折算 $0.00024，上报完成后的追问折算 $2.05。实时推送、任务重开、时间线和看板均显示累计 $2.05024。`test:memory` 检查管理员会话仅有引擎累计值时的展示。
 
 ## 2026-12-26 项目角色与工作区 v40 本地验收
 

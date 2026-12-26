@@ -29,6 +29,7 @@ event_kinds! {
     RequirementAdded => "requirement_added",
     OutcomePublished => "outcome_published",
     TaskStateChanged => "task_state_changed",
+    TaskUsageRecorded => "task_usage_recorded",
     PlanSubmitted => "plan_submitted",
     PlanDecided => "plan_decided",
     PlanFileTampered => "plan_file_tampered",

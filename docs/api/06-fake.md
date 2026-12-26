@@ -78,6 +78,8 @@ TMPDIR="$PWD/tmp" TEMP="$PWD/tmp" TMP="$PWD/tmp" \
 {"type":"update","event":{"type":"usage_updated","turn":{"input_tokens":100,"output_tokens":28,"cost_usd":0.01}}}
 ```
 
+最后一行的 100 输入与 28 输出折算为 $0.00024。模拟上报金额 $0.01 单独保存在 `cost_usd`。缓存口径与多轮汇总见[用量事件](event-model.md#33-计划设置与用量)。
+
 以上每行是一个独立步骤示例,放入 `steps` 数组时需用逗号分隔。工具会话流的 update 与实际工具请求分开:想同时展示工具卡片和发起调用,显式安排 update + tool + update;fake 不自动生成展示事件。
 
 ## 权限、提问与工具

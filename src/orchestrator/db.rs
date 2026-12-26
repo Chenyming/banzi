@@ -89,7 +89,8 @@ pub(super) fn task_on(
              OR EXISTS(SELECT 1 FROM current_interruptions i WHERE i.task_id=t.id)
              OR EXISTS(SELECT 1 FROM task_boards b WHERE b.task_id=t.id AND b.hold='interrupted')
          ) AS recovery_available, coalesce(ar.saved<>ar.revision OR ar.writing OR ar.pending OR ar.error IS NOT NULL,0) AS archive_pending,
-           ar.error AS archive_error,ar.warning AS archive_warning
+           ar.error AS archive_error,ar.warning AS archive_warning,
+           CASE WHEN t.cost_reported THEN t.cost_usd END AS reported_cost
            FROM tasks t LEFT JOIN task_archives ar ON ar.task_id=t.id WHERE t.id=?",
         [seq],
         |row| {
@@ -112,7 +113,8 @@ pub(super) fn task_on(
                 state: decode_name(row.get("state")?)?,
                 wait_reason: row.get("wait_reason")?,
                 superagent_session: row.get::<_, Option<i64>>("lead")?.map(SessionId::from_seq),
-                cost_usd: row.get("cost_usd")?,
+                cost_usd: row.get("reported_cost")?,
+                usage: row.get::<_, Option<String>>("token_usage")?.map(decode).transpose()?,
                 wakeups: row.get("wakeups")?,
                 created_at: row.get("created_at")?,
                 updated_at: row.get("updated_at")?,

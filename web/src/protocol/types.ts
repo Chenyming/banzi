@@ -64,7 +64,8 @@ export interface Task {
   recovery_available?: boolean
   superagent_session: string | null
   task_dir: string
-  cost_usd: number
+  cost_usd: number | null
+  usage: TokenUsage | null
   created_at: string
   updated_at: string
   ended_at: string | null
@@ -246,11 +247,23 @@ export interface Session {
 export type TurnState = 'idle' | 'running' | 'waiting_for_input'
 export interface TurnNotice { session: string; state: TurnState; stop_reason?: string; error?: string }
 
+export interface TokenUsage {
+  uncached_input_tokens: number
+  output_tokens: number
+  cache_read_tokens: number
+  reference_cost_usd: number
+}
+
 export interface Usage {
   context_window?: number
   context_used?: number
   input_tokens: number
   output_tokens: number
+  cache_read_tokens?: number
+  input_includes_cache_read?: boolean
+  cache_write_tokens?: number
+  reference_cost_usd?: number
+  reasoning_tokens?: number
   cost_usd?: number
 }
 export interface FileDiff { path: string; old_path?: string; patch?: string }
@@ -267,7 +280,7 @@ export type EventData =
   | { type: 'user_message'; text: string; attachments?: { name: string; path?: string }[] }
   | { type: 'assistant_delta' | 'thought_delta'; text: string }
   | ({ type: 'turn_started' | 'settings_changed' } & Settings)
-  | { type: 'turn_completed'; reason: string; error?: string }
+  | { type: 'turn_completed'; reason: string; error?: string; cost_usd?: number; session_cost_usd?: number; usage?: TokenUsage; session_usage?: TokenUsage }
   | ({ type: 'tool_call_started'; call_id: string; title: string } & ToolOrigin)
   | {
     type: 'tool_call_updated'; call_id: string; status: string; origin?: ToolOrigin
@@ -305,4 +318,5 @@ export interface Trace {
   turns: number
   tool_calls: number
   cost_usd: number | null
+  usage: TokenUsage | null
 }

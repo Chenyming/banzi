@@ -630,7 +630,8 @@ async fn desk_member_chat_has_no_old_assignment_and_gates_new_cards() {
     wait(&h, &task, |t| t.assignments[1].session.is_some()).await;
     let after = tree(&h, &task).await;
     assert_eq!(after.assignments[0].turns, before.assignments[0].turns);
-    assert_eq!(after.task.cost_usd, before.task.cost_usd + 1.25);
+    assert_eq!(before.task.cost_usd, None);
+    assert_eq!(after.task.cost_usd, Some(1.25));
     assert!(
         after
             .deliveries
@@ -640,6 +641,78 @@ async fn desk_member_chat_has_no_old_assignment_and_gates_new_cards() {
     assert!(h.s.router.events_after(&session,0).unwrap().iter().any(|e|e.assignment.is_none() && matches!(&e.event,banzi::event::EventPayload::UserMessage{text,..} if text=="继续检查")));
     o.cancel_task(me(), task, 1).await.unwrap();
     assert!(o.user_prompt(me(), session, chat_message()).await.is_err());
+}
+
+#[tokio::test]
+async fn reported_cost_is_settled_once_per_turn_and_never_copied_from_totals() {
+    use banzi::event::EventPayload;
+    let usage = |cost: f64| {
+        json!({"type":"update","event":{"type":"usage_updated",
+        "turn":{"input_tokens":5,"output_tokens":3,"cost_usd":cost}}})
+    };
+    let total = json!({"type":"update","event":{"type":"usage_updated",
+        "total":{"input_tokens":150,"output_tokens":30,"cost_usd":12.0}}});
+    let h = setup(json!([
+        {"steps":[usage(0.0), {"type":"tool","name":"report_task","arguments":{"status":"done","summary":"完成"}}]},
+        {"steps":[usage(0.0625), usage(0.125), total.clone()]},
+        {"steps":[usage(0.125), {"type":"end","cost_usd":0.25}]},
+        {"steps":[total]},
+        {"steps":[{"type":"end","cost_usd":0.5}]},
+        {"steps":[{"type":"update","event":{"type":"usage_updated","turn":{
+            "input_tokens":1500000,"input_includes_cache_read":true,"cache_read_tokens":500000,
+            "output_tokens":200000,"reasoning_tokens":10000,"reference_cost_usd":999
+        }}}]}
+    ]),"worktree").await;
+    let task = create(&h, Driver::Me).await;
+    let o = &h.s.orchestrator;
+    assert_eq!(tree(&h, &task).await.task.cost_usd, None);
+    o.assign(me(), assign(&task)).await.unwrap();
+    wait(&h, &task, |t| {
+        t.assignments[0].state == AssignmentState::Done
+            && t.sessions
+                .iter()
+                .all(|s| s.turn == banzi::router::TurnState::Idle)
+    })
+    .await;
+    let before = tree(&h, &task).await;
+    assert_eq!(before.task.cost_usd, Some(0.0));
+    assert_eq!(before.task.usage.unwrap().reference_cost_usd, 0.00002);
+    let session = before.assignments[0].session.clone().unwrap();
+    for (cost, sum, expected) in [
+        (Some(0.125), 0.125, 0.00004),
+        (Some(0.25), 0.375, 0.00006),
+        (None, 0.375, 0.00006),
+        (Some(0.5), 0.875, 0.00006),
+        (None, 0.875, 2.05006),
+    ] {
+        o.user_prompt(me(), session.clone(), chat_message())
+            .await
+            .unwrap();
+        wait(&h, &task, |t| {
+            t.sessions
+                .iter()
+                .all(|s| s.turn == banzi::router::TurnState::Idle)
+        })
+        .await;
+        let info = tree(&h, &task).await.task;
+        assert_eq!(info.cost_usd, Some(sum));
+        assert_eq!(info.usage.unwrap().reference_cost_usd, expected);
+        let trace = banzi::records::trace::task_trace(&h.s.store, &task).unwrap();
+        assert_eq!(trace.cost_usd, Some(sum));
+        assert_eq!(trace.usage, info.usage);
+        let history = h.s.router.history(&session, None, 10).unwrap();
+        let completed = history.entries.iter().rev().find_map(|e| match &e.event {
+            EventPayload::TurnCompleted {
+                cost_usd,
+                session_cost_usd,
+                session_usage,
+                ..
+            } => Some((*cost_usd, *session_cost_usd, *session_usage)),
+            _ => None,
+        });
+        assert_eq!(completed, Some((cost, Some(sum), info.usage)));
+    }
+    o.cancel_task(me(), task, 1).await.unwrap();
 }
 
 #[tokio::test]

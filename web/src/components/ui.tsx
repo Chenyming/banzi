@@ -169,7 +169,5 @@ export function elapsed(start: string, end?: string | null, now = Date.now()) {
   return `${Math.floor(seconds / 3600)}h ${Math.floor(seconds / 60) % 60}m`
 }
 
-export function dollars(value: number) { return `$${value.toFixed(2)}` }
-
 export const terminalTask = (state: string) => ['done', 'failed', 'cancelled'].includes(state)
 export const terminalAssignment = (state: string) => ['done', 'failed', 'cancelled', 'interrupted'].includes(state)

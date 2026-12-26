@@ -3,6 +3,7 @@ import { ArrowUpRight, CircleCheck, FilePlus, ListChecks, Sparkles } from 'lucid
 import type { Task } from '../protocol/types'
 import { applyFrames, emptyTranscript, foldReferences } from '../protocol/transcript'
 import { rpc, watchCurator } from '../store'
+import { UsageIndicator } from '../components/usage'
 import { RichText } from '../components/content'
 import { Button, explain, Problem } from '../components/ui'
 import { useAction, useDesk, useQuery } from './hooks'
@@ -50,6 +51,8 @@ export function ChatStream({ session, update, retry }: { session: string; update
       if (event.type === 'turn_completed') return <small key={row.key} className="warning">{event.error || '本轮已中断'}</small>
       return null
     })}
+    {(stream.turnUsage || stream.totalUsage || stream.sessionUsage || stream.turnCost != null || stream.sessionCost != null) &&
+      <UsageIndicator stream={stream} />}
   </>
 }
 

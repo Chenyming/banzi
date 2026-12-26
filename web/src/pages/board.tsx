@@ -8,7 +8,8 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AttentionList } from '../components/attention'
 import type { AttentionActions } from '../components/attention'
-import { Blank, Button, dollars, elapsed, explain, Modal, PageHeader, Problem, Status } from '../components/ui'
+import { Blank, Button, elapsed, explain, Modal, PageHeader, Problem, Status } from '../components/ui'
+import { referenceLabel, referenceRates, referenceSum } from '../protocol/usage'
 import type { Task, TaskTree, Team } from '../protocol/types'
 import { pendingPermission, refreshTeams, reloadResource, rpc, useData } from '../store'
 import { projectTasks } from '../protocol/task-desk'
@@ -41,7 +42,7 @@ export function TaskRow({ task, tree, open, openAgent }: {
     <button type="button" className="task-list-button" onClick={open}>
       <div className="min-zero"><strong>{task.title}</strong></div>
       <div className="row wrap right"><Status state={task.state === 'new' && task.wait_reason === 'queued' ? 'queued' : task.state} />
-        <code className="muted small">{elapsed(task.created_at, task.ended_at)} · {dollars(task.cost_usd)}</code><ChevronRight size={15} /></div>
+        <code className="muted small">{elapsed(task.created_at, task.ended_at)} · {referenceLabel(task.usage?.reference_cost_usd)}</code><ChevronRight size={15} /></div>
     </button>
     {tree && openAgent && <Pulse tree={tree} open={openAgent} />}
   </div>
@@ -135,7 +136,7 @@ export function BoardPage({ memory, actions, teamPage, taskPage, create, nav }: 
                 <span><b>{active.length}</b> 运行任务</span>
                 <span><b>{new Set(active.flatMap(t => t.assignments.filter(a => a.session && !a.ended_at).map(a => a.member))).size}</b> 名成员执行中</span>
                 <span><b>{team.members.length}</b> 名成员</span>
-                {tasks.length > 0 && <span className="mono" title="当前任务列表的费用小计">{dollars(tasks.reduce((sum, task) => sum + task.cost_usd, 0))}</span>}
+                {tasks.length > 0 && <span className="mono" title={referenceRates}>{referenceLabel(referenceSum(tasks))}</span>}
               </div>
               <div className="team-tasks">
                 {tasks.slice(0, 5).map(task => <TaskRow key={task.id} task={task} tree={active.find(tree => tree.task.id === task.id)}
@@ -265,7 +266,7 @@ export function TeamPage({ memory, team, nav, back, actions, taskPage, create, l
           <h2 id="project-tasks" className="section-title"><ListTodo size={17} />任务</h2>
           <div className="row wrap team-stats small muted">
             <span>运行任务 {running.length}</span><span>排队 {queued.length}</span>
-            <span>已加载任务费用 {dollars(list.reduce((sum, task) => sum + task.cost_usd, 0))}</span>
+            <span>已加载任务 · {referenceLabel(referenceSum(list))}</span>
           </div>
         </div>
         <Problem message={error} />

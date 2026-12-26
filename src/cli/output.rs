@@ -35,6 +35,10 @@ fn cycle_label(value: &Value) -> String {
         .map(|n| format!("第 {n} 次工作 · "))
         .unwrap_or_default()
 }
+fn reference_cost(value: &Value) -> Option<String> {
+    let amount = value["usage"]["reference_cost_usd"].as_f64()?;
+    Some(format!("折算 ${amount}"))
+}
 fn task_line(task: &Value) -> String {
     let archive = &task["archive"];
     let mut title = format!(
@@ -46,6 +50,9 @@ fn task_line(task: &Value) -> String {
         field(task, "driver"),
         field(task, "title")
     );
+    if let Some(amount) = reference_cost(task) {
+        title.push_str(&format!("  {amount}"));
+    }
     if task["workspace_mode"] == "legacy" {
         title.push_str("  旧版工作树待迁移");
     } else if archive["error"].is_string() {
@@ -305,10 +312,10 @@ pub(super) fn render(method: &str, value: &Value, json: bool) -> Result<String> 
             .collect(),
         m::TASKS_TRACE => {
             let mut lines = vec![format!(
-                "轮次:{} 工具调用:{} 费用(USD):{}",
+                "轮次 {} · 工具调用 {} · {}",
                 field(value, "turns"),
                 field(value, "tool_calls"),
-                field(value, "cost_usd")
+                reference_cost(value).unwrap_or_else(|| "暂无用量".into())
             )];
             lines.extend(rows(&value["entries"]).map(|e| {
                 format!(
@@ -383,6 +390,15 @@ pub(super) fn render(method: &str, value: &Value, json: bool) -> Result<String> 
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn task_reference_cost_is_distinct_from_reported_cost() {
+        let task = json!({"cost_usd":39.0,"usage":{"reference_cost_usd":2.05}});
+        assert!(task_line(&task).contains("折算 $2.05"));
+        let trace = render(m::TASKS_TRACE, &task, false).unwrap();
+        assert!(trace.contains("折算 $2.05") && !trace.contains("39"));
+        assert_eq!(reference_cost(&json!({"cost_usd":39.0})), None);
+    }
+
     #[test]
     fn memory_warnings_leave_machine_output_intact() {
         for (method, value, expected) in [

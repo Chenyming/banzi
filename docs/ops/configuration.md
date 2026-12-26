@@ -2,7 +2,7 @@
 
 在全局 `config.toml` 登记引擎、MCP 服务、Git 技能源和记忆块。在 `teams/<项目组>.toml` 为每个角色直接选择引擎、模型、提示词及资源。一个普通角色对应一个成员，多个角色可以选择同一引擎并独立配置。
 
-> **版本范围**　客户端协议 v40 使用[项目角色](../architecture/config-and-skills.md#roles)、只读技能库和按实例重载。请按下列示例编写新配置，旧项目的全局 Agent 引用不会自动转换。项目设置和资料提交入口见[项目工作区](../ui/web-guide.md#project-workspace)。
+> **版本范围**　客户端协议 v42 使用[项目角色](../architecture/config-and-skills.md#roles)、只读技能库和按实例重载。请按下列示例编写新配置，旧项目的全局 Agent 引用不会自动转换。项目设置和资料提交入口见[项目工作区](../ui/web-guide.md#project-workspace)。
 
 [独立配置编辑器](#独立配置编辑器) · [最小示例](#最小示例) · [目录与启动参数](#目录与启动参数) · [全局配置](#全局配置) · [技能库](#skills-library) · [项目组配置](#项目组配置) · [角色管理](#role-settings) · [任务模板](#任务模板) · [检查与重载](#检查与重载) · [部署前检查](#部署前检查)
 
@@ -468,7 +468,7 @@ Web 全局「配置 → 检查配置」调用 `config/check` 校验磁盘文件�
 
 1. 使用独立的配置目录、数据目录、端口和 socket。受管数据仓库主分支须有提交，Git 须支持 `worktree add --orphan -b`。源码经 `roots` 授权，核对 `main/public/` 中可公开的内容及命令执行目录。
 2. 核对引擎、带队人、各角色的运行参数及资源选择。使用带技能的角色前，确认来源已导入、所选技能可用。检查[管理员](#memory-target)及本组记忆挂载。
-3. 运行 `banzi config check`。启动 daemon 后运行 `banzi teams check`，确认客户端与服务端协议版本一致。现行实现基线为客户端协议 v40、外置适配器协议 v4、SQLite v26。
+3. 运行 `banzi config check`。启动 daemon 后运行 `banzi teams check`，确认客户端与服务端协议版本一致。现行实现基线为客户端协议 v42、外置适配器协议 v4、SQLite v27。
 
 ## 命令工具示例
 

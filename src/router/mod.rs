@@ -37,6 +37,13 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use tokio::sync::broadcast;
 
+/// 一次投递的最终用量。费用来自适配器，Token 用量独立折算。
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct TurnUsage {
+    pub tokens: Option<crate::event::TokenUsage>,
+    pub cost_usd: Option<f64>,
+}
+
 /// 会话信息(R-API-6)。`sessions/list`、`sessions/get`、`sessions/changed` 都用它。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionInfo {
@@ -395,8 +402,13 @@ impl Router {
         session: &SessionId,
         source: Source,
         assignment: Option<&AssignmentId>,
-        payload: EventPayload,
+        mut payload: EventPayload,
     ) -> Result<SessionEvent> {
+        if let EventPayload::UsageUpdated { turn, total } = &mut payload {
+            for stats in turn.iter_mut().chain(total) {
+                stats.reference_cost_usd = Some(stats.tokens().reference_cost_usd);
+            }
+        }
         // 真实提议可用本轮已交付的全文作基线，参考事件只能来自 daemon。
         if matches!(payload, EventPayload::MemoryReference(_)) && source != Source::System {
             return Err(Error::Denied("记忆参考只能由系统记录".into()));
@@ -653,7 +665,13 @@ impl Router {
                     dynamic = recall.text;
                 }
                 Err(error) if info.role == SessionRole::MemoryCurator => {
-                    self.finish_turn(session, None, StopReason::Error, Some(error.to_string()))?;
+                    self.finish_turn(
+                        session,
+                        None,
+                        StopReason::Error,
+                        Some(error.to_string()),
+                        TurnUsage::default(),
+                    )?;
                     return Err(error);
                 }
                 Err(_) => tracing::warn!(event="memory.omitted",session_id=%session),
@@ -669,7 +687,13 @@ impl Router {
         tracing::info!(event="prompt.submitted", session_id=%session, generation, turn_id=%format_args!("t_{id}"),delivery_id=%format_args!("dl_{id}"),ok=result.is_ok(),elapsed_ms=started.elapsed().as_millis() as u64);
         if let Err(error) = result {
             if self.is_current_generation(session, generation) {
-                self.finish_turn(session, None, StopReason::Error, Some(error.to_string()))?;
+                self.finish_turn(
+                    session,
+                    None,
+                    StopReason::Error,
+                    Some(error.to_string()),
+                    TurnUsage::default(),
+                )?;
             }
             return Err(error);
         }
@@ -820,21 +844,40 @@ impl Router {
         error: Option<String>,
     ) -> Result<()> {
         if let Some(turn) = self.active_turn(session)? {
-            self.end_observed_turn(session, &turn, reason, error)
+            let usage = self.turn_usage(session, &turn, None)?;
+            self.end_observed_turn(session, &turn, reason, error, usage)
                 .await?;
         }
         Ok(())
     }
+    /// 仅结算相同轮次的最后一份快照，不能把整个引擎会话的累计量记入单轮。
+    pub(crate) fn turn_usage(
+        &self,
+        session: &SessionId,
+        turn: &str,
+        final_cost: Option<f64>,
+    ) -> Result<TurnUsage> {
+        let stats = snapshot::turn_usage(&self.store.conn(), session, turn)?;
+        let valid = |cost: &f64| cost.is_finite() && *cost >= 0.0;
+        Ok(TurnUsage {
+            tokens: stats.as_ref().map(crate::event::UsageStats::tokens),
+            cost_usd: final_cost
+                .filter(valid)
+                .or_else(|| stats.and_then(|s| s.cost_usd).filter(valid)),
+        })
+    }
+
     pub(crate) async fn end_observed_turn(
         &self,
         session: &SessionId,
         turn: &str,
         reason: StopReason,
         error: Option<String>,
+        usage: TurnUsage,
     ) -> Result<()> {
         let op = self.operation(session);
         let _guard = op.lock().await;
-        if self.finish_turn(session, Some(turn), reason, error)? {
+        if self.finish_turn(session, Some(turn), reason, error, usage)? {
             self.deliver_next(session).await?;
         }
         Ok(())
@@ -845,6 +888,7 @@ impl Router {
         expected: Option<&str>,
         reason: StopReason,
         error: Option<String>,
+        usage: TurnUsage,
     ) -> Result<bool> {
         let completion = match reason {
             StopReason::EndTurn if error.is_some() => CompletionReason::Error,
@@ -871,10 +915,7 @@ impl Router {
             session,
             Source::System,
             None,
-            EventPayload::TurnCompleted {
-                reason: completion,
-                error: error.clone(),
-            },
+            snapshot::completion(&tx, session, completion, error.clone(), usage)?,
         )?;
         let confirmed = reason == StopReason::EndTurn && error.is_none();
         tx.execute(
@@ -915,6 +956,7 @@ impl Router {
                 None,
                 StopReason::Error,
                 Some("引擎进程已退出".into()),
+                TurnUsage::default(),
             )?;
         }
         let conn = self.store.conn();
@@ -964,10 +1006,13 @@ impl Router {
                 session,
                 Source::System,
                 None,
-                EventPayload::TurnCompleted {
-                    reason: CompletionReason::Interrupted,
-                    error: None,
-                },
+                snapshot::completion(
+                    &tx,
+                    session,
+                    CompletionReason::Interrupted,
+                    None,
+                    TurnUsage::default(),
+                )?,
             )?;
             pushes.push(Push::SessionEvent(Arc::new(event)));
         }

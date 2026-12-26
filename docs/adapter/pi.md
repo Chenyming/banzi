@@ -173,6 +173,12 @@ options = { openai_compatible_base_url = "http://127.0.0.1:8001/v1" }
 
 ### 3.3 事件翻译、模型切换与会话恢复
 
+**Token 与费用。** 一次 `session/prompt` 可产生多条 `turn_end`。适配器累加各条助手回复的输入、输出、缓存读取、缓存写入和已知费用。`usage_updated.turn` 与最终应答的费用使用同一份统计。`total` 取 `getSessionStats()`，窗口占用仅取最新快照。SDK 的全零占位不会生成用量事件。动态目录没有声明窗口时，内部兜底的容量不对外上报。
+
+Pi SDK 按模型的 `cost` 计算费用，`input`、`output`、`cacheRead`、`cacheWrite` 单位为每百万 Token 的美元单价。自动发现模型时，只有 provider、模型 ID 和服务端点都匹配才沿用已有单价。模型无已知价格且没有上报正金额时省略费用。`test:daemon` 用本机流式响应核对两次请求、缓存命中和小额费用从 SDK 到会话历史的一致性。
+
+SDK 将普通输入、缓存读取与缓存写入分列。daemon 按[统一参考价](../api/event-model.md#33-计划设置与用量)把缓存写入并入普通输入，单算缓存读取。联调样例的 300 输入、30 输出和 15 缓存读取折算为 $0.0004515，SDK 上报的 $0.0003675 单独保存。即使模型没有配置单价，也能按 Token 折算。
+
 - **纯函数翻译（`translate.ts`）**：将 `message_update`、`tool_execution_*`（基于累积快照计算 `bash` 输出增量差分、提取 `edit` 的补丁 diff）、`turn_end` 等事件映射为自研会话事件；被 `session/permission` 拒绝的工具状态映射为 `declined`，取消映射为 `cancelled`。
 - **模型切换一致性**：`session/set_model` 必须同步校验当前思考强度，失效时回退新模型的 `default_thinking` 或 `null`，并在应答中返回最终 `{ model, thinking }`，确保 daemon 与客户端界面一致。
 - **实例目录隔离与跨实例续接**：`spec.home` 映射为每实例独占 `agentDir`（存放 `sessions/*.jsonl`）；`auth.json` 与 `models.json` 按实例目录 → `auth_home` → 环境变量解析并借助 Pi 文件锁安全共享。`resume` 支持在同成员兄弟实例目录间查找源会话并通过 `SessionManager.forkFrom` 安全落盘到当前实例目录，找不到时返回 `-32003`。

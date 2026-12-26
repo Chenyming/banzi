@@ -219,7 +219,7 @@ impl Orchestrator {
     pub(super) async fn account_turn(
         &self,
         session: &SessionId,
-        cost: Option<f64>,
+        usage: crate::router::TurnUsage,
         error: Option<String>,
     ) -> Result<()> {
         let info = self.router.get_session(session)?;
@@ -230,23 +230,35 @@ impl Orchestrator {
         if info.cycle != Some(task.cycle) || task.state.is_terminal() {
             return Ok(());
         }
-        if let Some(cost) = cost.filter(|n| n.is_finite() && *n >= 0.0) {
-            self.mutate(
-                self.event(
-                    &Caller::System,
-                    &task,
-                    info.assignment.clone(),
-                    EK::TaskStateChanged,
-                    json!({"turn_cost_usd":cost}),
-                ),
-                |tx| {
-                    tx.execute(
-                        "UPDATE tasks SET cost_usd=cost_usd+? WHERE id=?",
-                        params![cost, id(task.id.as_str(), "t_")?],
+        if usage.cost_usd.is_some() || usage.tokens.is_some() {
+            let mut event = self.event(
+                &Caller::System,
+                &task,
+                info.assignment.clone(),
+                EK::TaskUsageRecorded,
+                json!({"member":info.member, "turn_cost_usd":usage.cost_usd,"turn_usage":usage.tokens}),
+            );
+            event.session = Some(session.clone());
+            self.mutate(event, |tx| {
+                // 多个成员可能并发结束，须在写入事务内读取当前累计量。
+                let task_id = id(task.id.as_str(), "t_")?;
+                let tokens = if let Some(turn) = usage.tokens {
+                    let raw: Option<String> = tx.query_row(
+                        "SELECT token_usage FROM tasks WHERE id=?", [task_id], |row| row.get(0),
                     )?;
-                    Ok(())
-                },
-            )?;
+                    let prior: crate::event::TokenUsage = raw
+                        .map(|s| serde_json::from_str(&s)).transpose()?.unwrap_or_default();
+                    Some(serde_json::to_string(&prior.combined(turn))?)
+                } else {
+                    None
+                };
+                tx.execute(
+                    "UPDATE tasks SET cost_usd=cost_usd+coalesce(?1,0), cost_reported=cost_reported OR ?1 IS NOT NULL,
+                     token_usage=coalesce(?2,token_usage) WHERE id=?3",
+                    params![usage.cost_usd, tokens, task_id],
+                )?;
+                Ok(())
+            })?;
         }
         if let Some(aid) = info.assignment {
             self.store.conn().execute(

@@ -28,19 +28,64 @@ use std::collections::HashSet;
 #[derive(Default)]
 pub(super) struct Translator {
     streamed: HashSet<String>,
+    active_turn: Option<String>,
+    usage_base: Option<UsageStats>,
 }
-fn usage(v: &Value, context_window: Option<u64>) -> Option<UsageStats> {
+fn usage(v: &Value) -> Option<UsageStats> {
     Some(UsageStats {
-        context_window,
-        context_used: v["totalTokens"].as_u64(),
+        context_window: None,
+        context_used: None,
         input_tokens: v["inputTokens"].as_u64()?,
         output_tokens: v["outputTokens"].as_u64()?,
         cache_read_tokens: v["cachedInputTokens"].as_u64(),
         reasoning_tokens: v["reasoningOutputTokens"].as_u64(),
-        cost_usd: None,
+        input_includes_cache_read: true,
+        ..Default::default()
     })
 }
+
+// Codex 的 last 只包含一次模型请求。以首份 total - last 为轮前基线，
+// 后续快照即使重复到达，也不会重复计算工具往返的用量。
+fn difference(current: &UsageStats, base: &UsageStats) -> Option<UsageStats> {
+    let delta = |now: Option<u64>, before: Option<u64>| now?.checked_sub(before?);
+    Some(UsageStats {
+        input_tokens: current.input_tokens.checked_sub(base.input_tokens)?,
+        output_tokens: current.output_tokens.checked_sub(base.output_tokens)?,
+        cache_read_tokens: delta(current.cache_read_tokens, base.cache_read_tokens),
+        reasoning_tokens: delta(current.reasoning_tokens, base.reasoning_tokens),
+        ..current.clone()
+    })
+}
+
 impl Translator {
+    fn token_usage(&mut self, p: &Value) -> Option<EventPayload> {
+        let active = match (p["turnId"].as_str(), &self.active_turn) {
+            (Some(id), Some(active)) if id != active => return None,
+            // 恢复线程时可能先重放上一轮的统计，只保留累计值。
+            (Some(_), None) => false,
+            _ => true,
+        };
+        let info = &p["tokenUsage"];
+        let mut total = usage(&info["total"]);
+        let mut turn = active.then(|| usage(&info["last"])).flatten();
+        if let (Some(total), Some(last)) = (&total, &mut turn) {
+            if let Some(delta) = self
+                .usage_base
+                .as_ref()
+                .and_then(|base| difference(total, base))
+            {
+                *last = delta;
+            } else {
+                self.usage_base = difference(total, last);
+            }
+        }
+        for stats in turn.iter_mut().chain(&mut total) {
+            stats.context_used = info["last"]["totalTokens"].as_u64();
+            stats.context_window = info["modelContextWindow"].as_u64();
+        }
+        (turn.is_some() || total.is_some()).then_some(EventPayload::UsageUpdated { turn, total })
+    }
+
     pub(super) fn notification(&mut self, method: &str, p: &Value) -> Result<Vec<EngineEvent>> {
         let mut events = Vec::new();
         match method {
@@ -146,20 +191,18 @@ impl Translator {
                     .collect();
                 events.push(EngineEvent::Event(EventPayload::PlanUpdated { entries }));
             }
+            "turn/started" => {
+                self.active_turn = p["turn"]["id"].as_str().map(str::to_owned);
+                self.usage_base = None;
+            }
             "thread/tokenUsage/updated" => {
-                let turn = usage(
-                    &p["tokenUsage"]["last"],
-                    p["tokenUsage"]["modelContextWindow"].as_u64(),
-                );
-                let total = usage(&p["tokenUsage"]["total"], None);
-                if turn.is_some() || total.is_some() {
-                    events.push(EngineEvent::Event(EventPayload::UsageUpdated {
-                        turn,
-                        total,
-                    }));
+                if let Some(update) = self.token_usage(p) {
+                    events.push(EngineEvent::Event(update));
                 }
             }
             "turn/completed" => {
+                self.active_turn = None;
+                self.usage_base = None;
                 self.streamed.clear();
                 let turn = &p["turn"];
                 let error = if turn["error"].is_null() {
@@ -331,6 +374,70 @@ mod tests {
             (9, 3, Some(4), Some(1))
         );
         assert!(usage.context_window.is_none() && usage.cost_usd.is_none());
+    }
+    #[test]
+    fn token_usage_counts_tool_round_trips_once_and_keeps_last_context() {
+        let mut translator = Translator::default();
+        let snapshot = |id: &str, last: u64, total: u64| {
+            let counts = |n: u64| {
+                json!({
+                    "inputTokens":100*n, "outputTokens":10*n, "cachedInputTokens":25*n,
+                    "reasoningOutputTokens":3*n, "totalTokens":110*n
+                })
+            };
+            json!({"turnId":id,"tokenUsage":{
+                "last": counts(last), "total": counts(total), "modelContextWindow":7782
+            }})
+        };
+        assert!(matches!(
+            translator.token_usage(&snapshot("old", 1, 2)),
+            Some(EventPayload::UsageUpdated {
+                turn: None,
+                total: Some(_)
+            })
+        ));
+        translator
+            .notification("turn/started", &json!({"turn":{"id":"a"}}))
+            .unwrap();
+        assert!(translator.token_usage(&snapshot("old", 1, 2)).is_none());
+        for (last, total, n) in [(1, 3, 1), (2, 5, 3), (2, 5, 3)] {
+            let Some(EventPayload::UsageUpdated {
+                turn: Some(turn),
+                total: Some(sum),
+            }) = translator.token_usage(&snapshot("a", last, total))
+            else {
+                panic!()
+            };
+            assert_eq!((turn.input_tokens, turn.output_tokens), (n * 100, n * 10));
+            assert_eq!(
+                (turn.cache_read_tokens, turn.reasoning_tokens),
+                (Some(n * 25), Some(n * 3))
+            );
+            assert_eq!(sum.input_tokens, total * 100);
+            assert_eq!(turn.tokens().uncached_input_tokens, n * 75);
+            assert_eq!(
+                turn.tokens().reference_cost_usd,
+                (n * 1275) as f64 / 10_000_000.0
+            );
+            assert_eq!(
+                (turn.context_used, turn.context_window),
+                (Some(last * 110), Some(7782))
+            );
+            assert_eq!(sum.context_used, turn.context_used);
+        }
+        translator
+            .notification("turn/completed", &json!({"turn":{"id":"a"}}))
+            .unwrap();
+        translator
+            .notification("turn/started", &json!({"turn":{"id":"b"}}))
+            .unwrap();
+        let Some(EventPayload::UsageUpdated {
+            turn: Some(turn), ..
+        }) = translator.token_usage(&snapshot("b", 3, 8))
+        else {
+            panic!()
+        };
+        assert_eq!((turn.input_tokens, turn.output_tokens), (300, 30));
     }
     #[test]
     fn approval_uses_original_command_and_file_paths() {

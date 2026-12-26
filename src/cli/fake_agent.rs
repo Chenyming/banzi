@@ -13,6 +13,7 @@
 //! | `/permission <命令>` | 发权限请求(动作为执行该命令),把决定说出来 |
 //! | `/tool <工具名> <JSON 参数>` | 调 banzi 工具,把结果说出来 |
 //! | `/question <问题>` | 提问,把回答说出来 |
+//! | `/usage` | 发送一次带缓存读取和推理明细的本轮统计 |
 //! | `/config` | 说出当前的模型、权限模式、思考深度、options |
 //! | `/tools` | 说出当前的 banzi 工具表 |
 //! | `/slow` | 一直不结束,直到被取消 |
@@ -389,6 +390,14 @@ impl Agent {
                     Some(answer) => self.say(format!("回答:{answer}")),
                     None => self.say("提问作废"),
                 }
+            }
+            "/usage" => {
+                self.send(json!({"jsonrpc":"2.0","method":"session/update","params":{
+                    "event":{"type":"usage_updated","turn":{
+                        "input_tokens":1_500_000,"output_tokens":200_000,"cache_read_tokens":500_000,
+                        "input_includes_cache_read":true,"reasoning_tokens":80_000
+                    }}
+                }}));
             }
             "/config" => {
                 let config = Value::Object(self.state().config.clone());

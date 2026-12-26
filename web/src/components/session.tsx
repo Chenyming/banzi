@@ -11,6 +11,8 @@ import { memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState
 import { toast } from 'sonner'
 import type { Row } from '../protocol/transcript'
 import type { Assignment, Attention, ModelInfo, Session, Settings, Task } from '../protocol/types'
+import { UsageIndicator } from './usage'
+import { dollars, referenceRates } from '../protocol/usage'
 import { SessionReload } from './role-instances'
 import { openResource, olderHistory, refreshSession, reloadResource, rpc, useData } from '../store'
 import { AttentionCard } from './attention'
@@ -18,12 +20,11 @@ import type { AttentionActions } from './attention'
 import { DiffView } from './changes'
 import { display, pathFrom, PathChip, RichText } from './content'
 import { parseDiff } from '../protocol/diff'
-import { Blank, Button, clock, dollars, explain, IconButton, Modal, Picker, Problem, Status, terminalAssignment } from './ui'
+import { Blank, Button, clock, explain, IconButton, Modal, Picker, Problem, Status, terminalAssignment } from './ui'
 
 const actorLabel = { me: '我', superagent: 'superagent', system: '系统', agent: 'Agent' }
 const noRows: Row[] = []
 const scrollPositions = new Map<string, number>()
-const usageFormat = Intl.NumberFormat('zh-CN', { notation: 'compact', maximumFractionDigits: 1 })
 
 function getDraft(key: string) {
   try { return localStorage.getItem(key) ?? '' } catch { return '' }
@@ -430,11 +431,8 @@ export const SessionPanel = memo(function SessionPanel({ id, title, assignment, 
   const waiting = pendingInput && (pendingInput.kind === 'permission' ? '等待审批' : '等待回答')
   const activity = useMemo(() => view?.stream && info?.status !== 'closed' ? turnActivity(view.stream, turn, waiting) : undefined,
     [view?.stream, turn, waiting, info?.status])
-  const used = view?.stream.turnUsage?.context_used ?? view?.stream.totalUsage?.context_used
-  const windowSize = view?.stream.turnUsage?.context_window ?? view?.stream.totalUsage?.context_window
-  const percent = used != null && windowSize ? Math.round(100 * used / windowSize) : undefined
-  const total = view?.stream.totalUsage?.cost_usd
-  const cost = view?.stream.turnUsage?.cost_usd
+  const sessionReference = view?.stream.sessionUsage?.reference_cost_usd
+  const total = sessionReference ?? view?.stream.totalUsage?.reference_cost_usd
   const driven = task?.driver ?? info?.driver
   const name = title ?? info?.title ?? id
   const superagent = info?.role === 'superagent' || title === 'superagent'
@@ -450,10 +448,7 @@ export const SessionPanel = memo(function SessionPanel({ id, title, assignment, 
           {info && <Status state={info.status !== 'active' ? info.status : superagent && turn === 'idle' && info.capabilities ? 'online' : turn} />}
         </div>
         <div className="session-actions row wrap right">
-          <span tabIndex={0} className="usage-ring" style={{ '--usage-share': `${Math.min(percent ?? 0, 100)}%` } as React.CSSProperties}
-            aria-label={percent === undefined ? '暂无上下文统计' : `上下文窗口占用 ${percent}%`}>
-            <span role="tooltip">{percent === undefined ? '暂无上下文统计' : `上下文 ${usageFormat.format(used!)} / ${usageFormat.format(windowSize!)} · ${percent}%`}</span>
-          </span>
+          <UsageIndicator key={id} stream={view?.stream} />
           {info && !collapsed && <SessionMaterials session={info} rows={rows} older={view?.before != null && !paging ? () => void historyPage() : undefined} />}
           {info && onReopen && !readOnly && info.status === 'active' && <SessionReload key={info.id} team={info.team}
             member={info.member} session={info.id} turn={turn} replaced={onReopen} />}
@@ -524,7 +519,9 @@ export const SessionPanel = memo(function SessionPanel({ id, title, assignment, 
       <div className="composer-footer row spread wrap">
         <div className="row wrap settings">{info?.mode_reason && <small className="muted" title={info.mode_reason}>{info.mode_reason}</small>}{!readOnly && (['model', 'thinking', 'mode'] as const).map(setting)}</div>
         <div className="row wrap composer-actions">
-          {(cost != null || total != null) && <span className="mono small muted" title="本轮 / 累计费用">{cost != null && dollars(cost)}{cost != null && total != null && ' / '}{total != null && dollars(total)}</span>}
+          {total != null && view?.stream.turnReference != null && <span className="mono small muted" title={referenceRates}>
+            {sessionReference != null ? '会话折算' : '引擎累计折算'} {dollars(total)}
+          </span>}
           {!readOnly && turn !== 'idle' && (info?.capabilities?.cancel || info?.capabilities?.resume) &&
             <IconButton label="停止当前轮次" variant="outline" disabled={!connected} onClick={() => void control('sessions/cancel', {}, false)}><Square size={14} /></IconButton>}
           <Button variant="primary" type="submit" disabled={!connected || !available || !draft.trim() || busy || invalidLevel} title="Enter 发送，Shift + Enter 换行">

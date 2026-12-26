@@ -469,7 +469,9 @@ fn tokens_are_unique_hashed_revocable_and_server_identity_persists() {
 async fn acp_stdio_permission_question_and_cancel() {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     let h=harness(json!([
-        {"steps":[{"type":"permission","tool_name":"fake","input":{},"action":{"kind":"other"},"on_allow":[{"type":"message","text":"ACP_ALLOWED"}]}]},
+        {"steps":[{"type":"permission","tool_name":"fake","input":{},"action":{"kind":"other"},"on_allow":[{"type":"message","text":"ACP_ALLOWED"}]},
+            {"type":"update","event":{"type":"usage_updated","turn":{"input_tokens":30,"output_tokens":5}}},
+            {"type":"end","cost_usd":0.00025}]},
         {"steps":[{"type":"question","question":"选颜色","answers":{"Blue":[{"type":"message","text":"ACP_BLUE"}]}}]},
         {"steps":[{"type":"delay","ms":30000}]}
     ])).await;
@@ -541,6 +543,17 @@ async fn acp_stdio_permission_question_and_cancel() {
     send(&mut input,json!({"id":permission["id"],"result":{"outcome":{"outcome":"selected","optionId":"allow"}}})).await;
     let end = until(&mut output, |v| v["id"] == 3).await;
     assert_eq!(end["result"]["stopReason"], "end_turn", "{end}");
+    assert_eq!(end["result"]["_meta"]["turn"]["input_tokens"], 30);
+    assert_eq!(end["result"]["_meta"]["cost_usd"], 0.00025);
+    assert_eq!(end["result"]["_meta"]["session_cost_usd"], 0.00025);
+    assert_eq!(
+        end["result"]["_meta"]["usage"]["reference_cost_usd"],
+        0.000055
+    );
+    assert_eq!(
+        end["result"]["_meta"]["session_usage"]["reference_cost_usd"],
+        0.000055
+    );
     send(&mut input,json!({"id":4,"method":"session/prompt","params":{"sessionId":session,"prompt":[{"type":"text","text":"提问测试"}]}})).await;
     let end = until(&mut output, |v| v["id"] == 4).await;
     assert!(end.get("error").is_none(), "{end}");

@@ -164,7 +164,9 @@ ${curator}
   await writeFile(join(config, 'curator.json'), JSON.stringify({ version:2, turns:[
     { steps:[{ type:'message', text:'已核对回连说明。请查看 @memory:research/bluetooth/reconnect 与 `' + '@memory:global/sample' + '`。' },
       {type:'tool',name:'memory_propose',arguments:candidate('curated', '# 整理结果\n\n核对请求时间。')},
-      {type:'tool',name:'memory_suggest_task',arguments:{ title:'核对回连说明',prompt:'核实请求发出的时间',refs:[{block:'research',key:'bluetooth/reconnect.md'}],deliverables:'提供样例与依据' }}] },
+      {type:'tool',name:'memory_suggest_task',arguments:{ title:'核对回连说明',prompt:'核实请求发出的时间',refs:[{block:'research',key:'bluetooth/reconnect.md'}],deliverables:'提供样例与依据' }},
+      { type:'update', event:{ type:'usage_updated', total:{input_tokens:1024, output_tokens:20, cache_read_tokens:512} } },
+      { type:'end', cost_usd:0.00025 }] },
     { steps:[{type:'message',text:'开始逐条核对。'}, {type:'wait'}] },
   ] }))
   run(binary, [...args,'serve'], { cwd:temp })
@@ -384,6 +386,12 @@ ${curator}
   await chat.getByText(/已核对回连说明/).waitFor()
   assert.equal(cursors.at(-1),0)
   assert.equal(await chat.locator('.mem-answer').count(),1)
+  await chat.getByRole('button', { name: /查看 Token 与折算费用，累计折算/ }).click()
+  await dialog().getByText('引擎累计折算', { exact: true }).waitFor()
+  assert.equal(await dialog().getByText('$0.0011752', { exact: true }).count(), 2)
+  await dialog().getByRole('row', { name: '缓存读取 未上报 512' }).waitFor()
+  await dialog().getByRole('row', { name: '折算费用 未上报 $0.0011752' }).waitFor()
+  await dialog().getByRole('button', { name:'关闭' }).click()
   assert.equal(await active().locator('.mem-answer .mem-link').count(),1)
   assert.doesNotMatch(JSON.stringify(calls.filter(c => c.method === 'memory/curator_send')), /team:alpha/)
   await active().getByText(/记忆参考 ·/).first().click()

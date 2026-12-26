@@ -2,7 +2,7 @@
 
 本文定义 banzi 自研的统一会话事件模型，供 `banzi` 客户端协议、引擎适配器（内置与外置）、SQLite 会话快照共用。
 
-> 客户端使用 v40，适配器使用 v4。第 7 节说明 [Memory 参考事件和草稿工具的写档规则](#memory-reference)。
+> 客户端使用 v42，适配器使用 v4。第 7 节说明 [Memory 参考事件和草稿工具的写档规则](#memory-reference)。
 
 ---
 
@@ -57,7 +57,7 @@
 
 在[独立任务工作区](../architecture/workspace-and-records.md)中，banzi 将任务会话的统一事件经检查和脱敏后，按写入顺序追加到 `.banzi/conversations/<member>.ndjson`。普通成员各一份，带队人使用 `superagent.ndjson`。普通直接对话和管理员对话单独写档。
 
-每行保存一个事件。档案顶层的 `session_id` 取自线上信封的 `session`，其余字段沿用上表，保留 `event.type` 和脱敏后的载荷。线上协议 v40、适配器输出与 SQLite 快照的字段名不变。下例展示同一成员的两个 banzi 会话如何共用一份文件。
+每行保存一个事件。档案顶层的 `session_id` 取自线上信封的 `session`，其余字段沿用上表，保留 `event.type` 和脱敏后的载荷。线上协议 v42、适配器输出与 SQLite 快照的字段名不变。下例展示同一成员的两个 banzi 会话如何共用一份文件。
 
 ```jsonl
 {"session_id":"s_2","seq":38,"ts":"2026-12-24T02:30:00.000Z","source":"agent","assignment":"a_7","turn_id":"t_19","event":{"type":"turn_completed","reason":"completed"}}
@@ -66,7 +66,7 @@
 
 - 读取时按 `(session_id, seq)` 识别事件。切换模型、分派或原生上下文不自行分配新的 banzi 会话 ID。出现新 ID 时仍向同一个文件追加，不能按 `seq` 对整份文件重新排序。
 - 逐条事件以 SQLite `session_events` 为准。`snapshot_entries` 和 `sessions/history` 已经合并文本与工具更新，不能据此反推增量。引擎原生帧用于诊断，任务业务事件另写入 `.banzi/events.ndjson`。
-- 文件由系统维护，写入档案不触发 Git 提交。客户端在线读取会话仍遵循 [v40 订阅与断线续传](README.md#订阅与断线续传)，不能将档案行号当成订阅游标。
+- 文件由系统维护，写入档案不触发 Git 提交。客户端在线读取会话仍遵循 [v42 订阅与断线续传](README.md#订阅与断线续传)，不能将档案行号当成订阅游标。
 
 <a id="archive-redaction"></a>
 
@@ -121,7 +121,7 @@
 | `assistant_delta` | 适配器 | `text`: string | agent 流式输出文本增量 |
 | `thought_delta` | 适配器 | `text`: string | agent 流式思考/推理摘要增量；引擎不提供时不发 |
 | `turn_started` | 适配器 / daemon | `model?`: string、`mode?`: string、`thinking?`: string | 轮次开始时的生效配置快照 |
-| `turn_completed` | 适配器 / daemon | `reason`: `completed` \| `interrupted` \| `max_turns` \| `timeout` \| `error`、`error?`: string | 轮次终态；正常结束或被取消/超限/异常中止 |
+| `turn_completed` | daemon | `reason`: `completed` \| `interrupted` \| `max_turns` \| `timeout` \| `error`、`error?`: string、`usage?` 和 `session_usage?`: TokenUsage、`cost_usd?` 和 `session_cost_usd?`: number | 轮次终态，分别保留本轮和会话的 Token 用量、折算费用与引擎上报金额 |
 
 `Attachment` 结构：`{ "kind": "file" | "image" | "text", "name": string, "path"?: string, "mime_type"?: string }`。
 
@@ -142,9 +142,26 @@
 |---|---|---|---|
 | `plan_updated` | 适配器 / daemon | `entries`: PlanEntry[] | 全量覆盖当前计划列表；`PlanEntry` 含 `id`、`title`、`status`（`pending` \| `in_progress` \| `completed` \| `blocked`） |
 | `settings_changed` | 适配器 / daemon | `model?`: string、`mode?`: string、`thinking?`: string | 会话中途切换模型、权限模式或思考深度后的实际生效值 |
-| `usage_updated` | 适配器 | `turn?`: UsageStats、`total?`: UsageStats | Token 与费用上报；未报告美元费用或窗口上限时省略对应字段，不作推算 |
+| `usage_updated` | 适配器 | `turn?`: UsageStats、`total?`: UsageStats | 原始计数和 daemon 折算的费用。未上报的引擎费用或窗口上限省略 |
 
-`UsageStats`：`{ "input_tokens": uint64, "output_tokens": uint64, "cache_read_tokens"?: uint64, "reasoning_tokens"?: uint64, "cost_usd"?: number, "context_used"?: uint64, "context_window"?: uint64 }`。
+`UsageStats` 保留适配器原始口径，字段为 `{ input_tokens: uint64, output_tokens: uint64, cache_read_tokens?: uint64, input_includes_cache_read?: bool, cache_write_tokens?: uint64, reasoning_tokens?: uint64, reference_cost_usd?: number, cost_usd?: number, context_used?: uint64, context_window?: uint64 }`。
+
+`turn` 是当前一次 `session/prompt` 内全部模型请求的用量快照，包含工具调用后的继续生成。`total` 是引擎提供的累计快照，可能包含恢复前的记录。更新时按范围覆盖，不累加各次通知。同一轮只更新 `total` 时保留已有 `turn`，新轮开始清除上一轮的 `turn`。缺失的统计项不补零。
+
+`context_used` 和 `context_window` 在同一份统计中成对使用，窗口占用取最新值。
+
+**统一参考价。** 所有模型每百万 Token 按非缓存输入 $1、输出 $5、缓存读取 $0.10 折算。daemon 根据计数重算 `reference_cost_usd`，只用于比较用量。`TokenUsage` 含三个互斥的 `uint64` 计数和一个美元折算值。
+
+| 字段 | 计算口径 |
+| --- | --- |
+| `uncached_input_tokens` | `input_includes_cache_read=true` 时从输入扣除缓存读取，最低为零。未指定该标志时按 `false` 处理。再加上输入之外单列的 `cache_write_tokens` |
+| `output_tokens` | 引擎输出，推理计数属于明细，不重复加入 |
+| `cache_read_tokens` | 引擎报告的缓存读取。缺少缓存明细时，所有输入按普通输入折算 |
+| `reference_cost_usd` | `(uncached_input_tokens + 5 × output_tokens + 0.10 × cache_read_tokens) / 1_000_000` |
+
+`turn_completed.usage` 取相同 `turn_id` 最后一份 `turn` 的计数。`session_usage` 在当前 banzi 会话内先累计整数计数再折算。缺少本轮明细时省略 `usage` 并保留已有会话小计。仅报告 `total` 时仍可查看引擎累计折算值，禁止把它当作单轮用量加到会话或任务中。
+
+`turn_completed.cost_usd` 优先取 `session/prompt` 应答的非负有限金额，其次取相同 `turn_id` 的 `turn.cost_usd`。`session_cost_usd` 在 banzi 会话内按已结束轮次累计各笔已知金额。两者均以美元计，未知时省略，明确为零时保留。任务费用只记一次本轮金额，`total.cost_usd` 不参与累加。历史快照、原始事件和在线推送使用相同字段。
 
 ### 3.4 待处理项引用
 
@@ -174,7 +191,7 @@
 
 | 类别 | 适配器产出 | daemon（`orchestrator` / `router`）补充 |
 |---|---|---|
-| 流式输出与轮次 | `assistant_delta`、`thought_delta`、`turn_started`、`turn_completed` | `user_message`、分配 `seq` 与 `ts`、填充 `source` / `assignment` |
+| 流式输出与轮次 | `assistant_delta`、`thought_delta` | `turn_started`、`turn_completed`、`user_message`、分配 `seq` 与 `ts`、填充 `source` / `assignment` |
 | 工具与设置 | `tool_call_started`、`tool_call_updated`、`plan_updated`、`settings_changed`、`usage_updated` | 编排工具进度更新（`tool_call_updated`） |
 | 交互控制 | 通过独立控制通道提交原始权限请求 / 提问（带一次性回答通道） | 判定策略，必要时生成待处理项并写入 `attention_ref` |
 | 编排语义 | 不产出 | `assignment_brief`、`member_report`、`delegate_envelope_updated`、`delivery_state_changed` |
@@ -195,7 +212,8 @@
 | `tool_call_started` | `tool_call` | 映射 `call_id`、`title`、`kind`、`input` |
 | `tool_call_updated` | `tool_call_update` | 映射状态、输出增量、diff 和结果摘要 |
 | `plan_updated` | `plan` | 映射计划条目与状态 |
-| `usage_updated` | `usage` | 映射 token 与可选费用 |
+| `usage_updated` | `usage_update` 或 `agent_message_chunk` | 窗口占用和上限齐全时携带 `used`、`size`，`cost` 仅放引擎上报的累计金额。缺窗口时发送含折算费用的用量文本。两者的 `_meta` 均保留 `turn` 和 `total` |
+| `turn_completed` | `session/prompt` 结果的 `_meta` | 可选 `turn`、`usage`、`session_usage`、`cost_usd`、`session_cost_usd`。本轮和会话折算值分别取 `usage` 与 `session_usage` 中的 `reference_cost_usd` |
 | `settings_changed` | `current_mode_update`（仅 `mode` 变化时） | 其余字段按编辑器能力忽略 |
 | `attention_ref`（`permission`） | `session/request_permission` | 仅当 `status = pending` 时触发请求 |
 | `attention_ref`（`question`） | 降级为文本消息（接受下一条 prompt 回答） | — |

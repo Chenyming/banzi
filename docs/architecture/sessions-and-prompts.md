@@ -2,7 +2,7 @@
 
 本文规定各类会话的启动、恢复和授权，以及 banzi 如何组装每轮输入。目录与档案位置见[工作区](workspace-and-records.md)，记忆功能的实现范围见[Memory 设计与实现边界](../memory/design.md#implementation)。
 
-> [项目角色](config-and-skills.md#roles)、[按实例重载](#instance-reload)与[提示词预览](#prompt-preview)共用[客户端协议 v40](../api/README.md#role-api)。
+> [项目角色](config-and-skills.md#roles)、[按实例重载](#instance-reload)与[提示词预览](#prompt-preview)共用[客户端协议 v42](../api/README.md#role-api)。
 
 ---
 
@@ -54,7 +54,7 @@
 1. **进程休眠回收**：当实例没有活动分派、无运行中轮次、无未决待处理项及待投递消息，且空闲超过 `[limits].idle_timeout_minutes`（默认 30 分钟）时，宿主释放其子进程以节约资源。会话状态变为 `dormant`，但保留 banzi 会话 ID、引擎原生线程标识、历史快照、模型/思考强度覆盖、工作树与未提交改动。
 2. 用户发送新消息**唤醒成员**时，编排器复核任务、分派、成员、模板范围和会话状态，核对 `cwd` 与原私有工作目录 `tasks/<任务>/homes/<成员>/` 一致。需要启动进程时，若引擎支持 `resume` 且签名与工具表匹配，恢复原生上下文后投递。
 3. **恢复失败确认**：若引擎不支持 `resume`、签名不兼容或恢复报错，消息**不会投递**，服务端返回 `-32004`（`data.fresh_required = true`）。用户可选择取消（保留草稿），或显式确认以 `allow_fresh = true` 在原 banzi 会话和原工作树中开启新引擎上下文继续（在事件流中保留完整历史）。
-4. 若用户在**没有活动分派**时与任务成员对话，该轮次归属总任务与会话本身（事件信封省略 `assignment`）。费用计入总任务。系统不自动创建任务卡、不生成报告、不触发「未上报」提醒。岗位工具表仍可能列出命令工具，但这时没有分派调用身份，服务端拒绝 `report_task`、`request_delegate` 和项目组 `[[tools]]` 命令工具。
+4. 若用户在**没有活动分派**时与任务成员对话，该轮次归属总任务与会话本身（事件信封省略 `assignment`）。本轮 Token、折算费用和引擎上报的金额均计入总任务。系统不自动创建任务卡、不生成报告、不触发「未上报」提醒。岗位工具表仍可能列出命令工具，但这时没有分派调用身份，服务端拒绝 `report_task`、`request_delegate` 和项目组 `[[tools]]` 命令工具。
 
 实现见[成员唤醒](../../src/orchestrator/member_chat.rs)、[会话与投递归属](../../src/store/workspace-v24.sql)、[调用方识别](../../src/tools/mod.rs)和[命令入队校验](../../src/orchestrator/commands.rs)。
 

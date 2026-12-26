@@ -1,4 +1,4 @@
-import type { Delivery, MemoryReference, SessionEvent, TurnState, Usage } from './types'
+import type { Delivery, MemoryReference, SessionEvent, TokenUsage, TurnState, Usage } from './types'
 
 export interface Row { key: string; frame: SessionEvent; references?: MemoryReference[] }
 
@@ -41,6 +41,11 @@ export interface Transcript {
   textTailAt?: number
   turnUsage?: Usage
   totalUsage?: Usage
+  usageTurnId?: string
+  turnReference?: number
+  sessionUsage?: TokenUsage
+  turnCost?: number
+  sessionCost?: number
   latestUsageSeq: number
   started?: SessionEvent
   latest?: SessionEvent
@@ -94,7 +99,10 @@ export function applyFrames(base: Transcript, frames: SessionEvent[], snapshot =
     if (event.type === 'usage_updated') {
       if (frame.seq >= next.latestUsageSeq) {
         next.latestUsageSeq = frame.seq
-        next.turnUsage = event.turn
+        next.turnUsage = event.turn ?? (next.usageTurnId === frame.turn_id ? next.turnUsage : undefined)
+        next.usageTurnId = frame.turn_id
+        next.turnReference = next.turnUsage?.reference_cost_usd
+        next.turnCost = next.turnUsage?.cost_usd
         next.totalUsage = event.total ?? next.totalUsage
       }
       if (canExtendText) next.textTailAt = frame.seq
@@ -103,6 +111,9 @@ export function applyFrames(base: Transcript, frames: SessionEvent[], snapshot =
     if (event.type === 'turn_started') {
       if (frame.seq > next.latestUsageSeq) {
         next.turnUsage = undefined
+        next.turnReference = undefined
+        next.turnCost = undefined
+        next.usageTurnId = frame.turn_id
         next.latestUsageSeq = frame.seq
       }
       continue
@@ -117,7 +128,18 @@ export function applyFrames(base: Transcript, frames: SessionEvent[], snapshot =
       if (canExtendText) next.textTailAt = frame.seq
       continue
     }
-    if (event.type === 'turn_completed' && event.reason === 'completed' && !event.error) continue
+    if (event.type === 'turn_completed') {
+      if (frame.seq > next.latestUsageSeq) {
+        if (frame.turn_id !== next.usageTurnId) next.turnUsage = undefined
+        next.usageTurnId = frame.turn_id
+        next.turnReference = event.usage?.reference_cost_usd ?? next.turnUsage?.reference_cost_usd
+        next.sessionUsage = event.session_usage ?? next.sessionUsage
+        next.turnCost = event.cost_usd ?? next.turnUsage?.cost_usd
+        next.sessionCost = event.session_cost_usd ?? next.sessionCost
+        next.latestUsageSeq = frame.seq
+      }
+      if (event.reason === 'completed' && !event.error) continue
+    }
 
     const last = next.rows.at(-1)
     if (event.type === 'assistant_delta' || event.type === 'thought_delta') {
@@ -147,11 +169,20 @@ export function applyFrames(base: Transcript, frames: SessionEvent[], snapshot =
 export function prependHistory(current: Transcript, entries: SessionEvent[]): Transcript {
   const older = applyFrames(emptyTranscript, entries, true)
   const rows = [...older.rows.filter(row => !current.indexes.has(row.key)), ...current.rows]
+  const usageTurnId = current.latestUsageSeq ? current.usageTurnId : current.latest?.turn_id ?? older.usageTurnId
+  const sameTurn = usageTurnId === older.usageTurnId
   return {
     ...current,
     started: current.started ?? older.started,
     deliveryStates: older.deliveryStates ? new Map([...older.deliveryStates, ...(current.deliveryStates ?? [])]) : current.deliveryStates,
     totalUsage: current.totalUsage ?? older.totalUsage,
+    sessionCost: current.sessionCost ?? older.sessionCost,
+    sessionUsage: current.sessionUsage ?? older.sessionUsage,
+    turnReference: current.turnReference ?? (sameTurn ? older.turnReference : undefined),
+    usageTurnId,
+    latestUsageSeq: current.latestUsageSeq || older.latestUsageSeq,
+    turnUsage: current.turnUsage ?? (sameTurn ? older.turnUsage : undefined),
+    turnCost: current.turnCost ?? (sameTurn ? older.turnCost : undefined),
     rows,
     indexes: new Map(rows.map((row, index) => [row.key, index])),
   }

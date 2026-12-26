@@ -14,6 +14,12 @@ agy 通过官方 headless stream-json 接口接入，Rust 实现在 `src/engine/
 
 agy 没有明确返回的上下文长度不得猜测。`thinking_levels` 使用通用协议的三态语义，未知和明确不支持必须区分。
 
+## Token 与费用
+
+`result.usage` 提供引擎累计值。agy 1.5.20 的恢复录制中，一次响应流包含多条 `user_input`。适配器只合计最后一条用户输入之后已完成的 `agent_response.usage`，按 `step_index` 去重。工具往返中的多次回复属于同一轮。缺少本轮明细时只上报累计值，重复的 `result` 不会再次累加。中断返回的全零占位不作统计。
+
+`cache_read_tokens` 和 `thinking_tokens` 分别映射为缓存读取和推理计数。输入和缓存读取分列。例如 `mcp-relay.ndjson` 中第二次模型请求的输入为 2,216，缓存读取为 7,613。推理计数不重复加到输出中。录制样本没有明确的窗口上限和美元费用，相应字段省略。daemon 仍能根据 Token 计算[折算费用](../api/event-model.md#33-计划设置与用量)。
+
 ## 状态同步
 
 `session/set_model` 必须校验当前 effort。切换后旧 effort 无效时，适配器返回新模型默认 effort，或返回 `thinking: null`。前端只展示 daemon 返回的 `settings_changed`，不能单独清空下拉框。

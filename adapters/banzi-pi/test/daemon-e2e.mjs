@@ -43,6 +43,11 @@ const provider = createServer(async (request, response) => {
       choices: [{ index: 0, delta, finish_reason: reason }] }
     response.write(`data: ${q(chunk)}\n\n`)
   }
+  // 常见的流式用量帧没有 choices。该轮两次请求共计非缓存输入 300、输出 30、缓存读取 15。
+  const n = results.length ? 2 : 1
+  const usage = { prompt_tokens: 105 * n, completion_tokens: 10 * n, total_tokens: 115 * n,
+    prompt_tokens_details: { cached_tokens: 5 * n } }
+  response.write('data: ' + q({ id: 'offline', object: 'chat.completion.chunk', created: 1, model, choices: [], usage }) + '\n\n')
   response.end('data: [DONE]\n\n')
 })
 async function until(label, callback, timeoutMs = 8_400) {
@@ -59,7 +64,8 @@ try {
   await new Promise(resolve => provider.listen(0, '127.0.0.1', resolve))
   await writeFile(join(auth, 'models.json'), q({ providers: { localtest: {
     baseUrl: `http://127.0.0.1:${provider.address().port}/v1`, api: 'openai-completions',
-    apiKey: 'localtest', models: [{ id: 'packaged' }],
+    apiKey: 'localtest', models: [{ id: 'packaged', contextWindow: 131072,
+      cost: { input: 1, output: 2, cacheRead: 0.5, cacheWrite: 1 } }],
   } } }))
   const git = (...args) => execFileSync('git', args, { cwd: root, stdio: 'ignore' })
   git('init', '-b', 'main')
@@ -151,7 +157,7 @@ add_dirs = { src = "read" }
   }
   const prompt = (session, text) => rpc('sessions/prompt', { session, content: [{ type: 'text', text }] })
   const history = async session => (await rpc('sessions/history', { session })).entries.map(item => item.event)
-  await rpc('hello', { protocol: 40, client: { name: 'pi-daemon-test', version: '1' } })
+  await rpc('hello', { protocol: 42, client: { name: 'pi-daemon-test', version: '1' } })
   const health = await rpc('teams/check')
   assert.equal(health.engines.pi.version, '0.76.0')
   assert.equal(health.engines.pi.ok, true)
@@ -165,6 +171,19 @@ add_dirs = { src = "read" }
   await prompt(packaged.id, '验证随 banzi 发布的 Pi，读取 @memory:team:demo/pi/guide ，将结果记入 pi/result 草稿。')
   await until('内置 Pi SDK 本地模型回显', async () => (await history(packaged.id))
     .some(event => event.type === 'assistant_delta' && event.text.includes('bundled-pi-ok')))
+  const completion = await until('内置 Pi 本轮费用', async () => (await history(packaged.id))
+    .find(event => event.type === 'turn_completed'))
+  const usage = (await history(packaged.id)).find(event => event.type === 'usage_updated')
+  for (const stats of [usage?.turn, usage?.total]) {
+    assert.deepEqual([stats?.input_tokens, stats?.output_tokens, stats?.cache_read_tokens], [300, 30, 15])
+    assert.equal(stats.context_window, 131072)
+    assert(Math.abs(stats.cost_usd - 0.0003675) < 1e-12, q(stats))
+    assert.equal(stats.reference_cost_usd, 0.0004515)
+  }
+  assert.equal(completion.cost_usd, usage.turn.cost_usd)
+  assert.equal(completion.session_cost_usd, completion.cost_usd)
+  assert.equal(completion.usage.reference_cost_usd, 0.0004515)
+  assert.deepEqual(completion.session_usage, completion.usage)
   assert.equal(servedModel, 'packaged')
   assert.match(q(searchResults[0]), /AGENTS\.md/)
   assert.match(q(searchResults[1]), /保留规则/)

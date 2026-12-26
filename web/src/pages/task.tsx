@@ -16,7 +16,8 @@ import { deliveryReviews, teamRoots } from '../protocol/workspace'
 import { Workspace } from './workspace'
 import { CycleForm, CycleHistory, useWorktreeStatus, type CycleDialog } from './task-cycles'
 
-import { Blank, Button, Modal, PageHeader, clock, dollars, explain, Problem, Status, terminalTask } from '../components/ui'
+import { Blank, Button, Modal, PageHeader, clock, explain, Problem, Status, terminalTask } from '../components/ui'
+import { referenceLabel, referenceRates } from '../protocol/usage'
 import type { TaskTree, Trace } from '../protocol/types'
 import { pendingPermission, openResource, reloadResource, rpc, useData } from '../store'
 import { TaskKanban } from './task-kanban'
@@ -53,13 +54,14 @@ function Timeline({ tree, actions }: { tree: TaskTree; actions: AttentionActions
     <Problem message={error} />
     {trace && <div className="row wrap">
       <h2 className="section-title"><History size={17} aria-hidden />任务事件</h2>
-      <small className="muted">{trace.turns} 轮次 · {trace.tool_calls} 工具请求{trace.cost_usd != null && ' · ' + dollars(trace.cost_usd)}</small>
+      <small className="muted" title={referenceRates}>{trace.turns} 轮次 · {trace.tool_calls} 工具请求 · {referenceLabel(trace.usage?.reference_cost_usd)}</small>
+      {trace.usage && <small className="muted">非缓存输入 {trace.usage.uncached_input_tokens.toLocaleString()} · 输出 {trace.usage.output_tokens.toLocaleString()} · 缓存读取 {trace.usage.cache_read_tokens.toLocaleString()}</small>}
     </div>}
     {trace?.entries.length ? <ol className="card timeline">
       {trace.entries.slice(-limit).reverse().map(entry => {
         const card = entry.assignment && cards.get(entry.assignment)
         const actor = entry.actor.replace(/\b[ast]_\d+\b/g, '').trim() || '系统'
-        const data = entry.data as { log_path?: string; by?: string; answer?: { option?: string }; path?: string; member?: string } | undefined
+        const data = entry.data as { log_path?: string; by?: string; answer?: { option?: string }; path?: string; member?: string; turn_usage?: { reference_cost_usd: number } } | undefined
         const log = data?.log_path
         const decision = entry.kind === 'attention_resolved' && data?.answer?.option
         const permission = decision === 'allow' || decision === 'deny'
@@ -72,6 +74,7 @@ function Timeline({ tree, actions }: { tree: TaskTree; actions: AttentionActions
             <div className="row wrap"><strong>{permission ? '权限审批' : entry.title}</strong><span className="badge">{actor}</span></div>
             {card && <span>{card.member && card.member + ' · '}{card.summary}</span>}
             {permission && <span className={decision === 'allow' ? 'text-success' : 'text-danger'}>{data?.by} · {decision === 'allow' ? '允许执行' : '拒绝执行'}</span>}
+            {entry.kind === 'task_usage_recorded' && <span>{data?.member} · {referenceLabel(data?.turn_usage?.reference_cost_usd)}</span>}
             {entry.kind === 'access_requested' && <code>{data?.member} 请求登记 {data?.path}</code>}
             {entry.kind === 'access_requested' && <Button onClick={() => actions.editConfig(tree.task.team)}>前往配置登记目录</Button>}
             {log && <PathChip path={log} open={actions.openFile} />}
@@ -202,7 +205,7 @@ export function TaskPage({ id, tab, session, pendingRequest, clearRequest, navig
         {nav}<Button variant="ghost" title={task.team} onClick={()=>teamPage(task.team)}><ArrowLeft size={15} aria-hidden /><span className="ellipsis">{task.team}</span></Button>
         <h1 className="ellipsis" title={task.title}>{task.title}</h1>
         <Status state={task.state==='new' && task.wait_reason==='queued'?'queued':task.state}/>
-        <code className="muted small">第 {task.cycle} 次工作 · {dollars(task.cost_usd)}</code>
+        <code className="muted small">第 {task.cycle} 次工作 · {referenceLabel(task.usage?.reference_cost_usd)}</code>
       </div>
       <div className="row task-controls">
         <Button variant="ghost" onClick={()=>setApprovalFor('')}>

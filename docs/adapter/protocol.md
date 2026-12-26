@@ -3,7 +3,7 @@
 > 协议版本号 `4`（对应 `src/engine/external.rs`），参考实现为 `banzi fake-agent`。
 > 相关设计：[适配器总览](README.md) · [会话事件模型](../api/event-model.md) · [会话与提示词注入](../architecture/sessions-and-prompts.md)
 >
-> [记忆参考与管理员会话边界](#memory-target)见第 5.2 节。客户端协议 v40。[项目角色与重载](../api/README.md#role-api)沿用适配器 v4 的字段。
+> [记忆参考与管理员会话边界](#memory-target)见第 5.2 节。客户端协议 v42。[项目角色与重载](../api/README.md#role-api)沿用适配器 v4 的字段。
 
 ## 1. 定位
 
@@ -252,6 +252,14 @@ banzi 主动读取任务入口，将路径和岗位约束写入 `system_prompt`�
 
 `event` 采用[会话事件模型](../api/event-model.md)中的适配器事件。由 daemon 补齐信封序号、保存快照并推给客户端。常见类型有 `assistant_delta`、`thought_delta`、`tool_call_started`、`tool_call_updated`、`plan_updated`、`usage_updated`、`settings_changed`。用户消息、轮次边界和编排卡片由 daemon 生成。每轮以 `session/prompt` 的应答结束，通知与应答按 stdout 上的顺序投递。
 
+`usage_updated` 可带 `turn`、`total` 或两者。`turn` 覆盖一次 `session/prompt` 中的所有模型请求，`total` 是原生会话累计值。每次发送当前快照，接收方按范围覆盖。只提供累计值的引擎省略 `turn`。窗口取最近一次有效占用和明确的上限。引擎没有提供的计数和金额请省略。
+
+`UsageStats` 保留原始的 `input_tokens` 和 `output_tokens`。适配器 v4 可选报 `cache_read_tokens`、`cache_write_tokens`、`reasoning_tokens` 以及 `input_includes_cache_read`。输入已包含缓存读取时必须设置 `input_includes_cache_read=true`，默认值为 `false`。`cache_write_tokens` 只填写输入以外另计的缓存写入。推理已包含在输出中。
+
+daemon 根据 Token 计算 [`reference_cost_usd`](../api/event-model.md#33-计划设置与用量)，不采用适配器传入的折算值。所有模型每百万 Token 的参考价为输入 $1、输出 $5、缓存读取 $0.10。`reports_cost=false` 的引擎只需上报 Token 就能参与这项统计。
+
+`session/prompt` 最终应答与 `turn.cost_usd` 都有金额时，daemon 只计最终应答。没有最终金额时取相同轮次最后上报的 `turn.cost_usd`。`total.cost_usd` 不作为单轮费用。
+
 适配器按实际工具调用报告事件，不上报 `memory_reference`。daemon 根据实际投递和访问生成参考事件，并在写档前执行脱敏。
 
 ### 5.5 `session/permission`
@@ -408,7 +416,7 @@ agent 程序把它们登记给模型(怎么命名、怎么呈现由 agent 决定
 | `native_skills` | bool，可省略，默认 `false` | 能从 `skill_dirs` 加载技能 | `skill_dirs = []`，按位置及工具能力使用 `skill_read` 或预加载 |
 | `banzi_tools` | `"in_band"` / `"relay"` / `"none"` | 见 5.9 | 见 5.9 |
 | `live_tool_update` | bool | 支持 `session/set_tools` | 工具表变化时重启实例 |
-| `reports_cost` | bool | `session/prompt` 的应答带 `cost_usd` | 跳过费用统计 |
+| `reports_cost` | bool | 已知时在 `session/prompt` 应答或 `usage_updated.turn` 报告 `cost_usd` | 无金额时仍可报告 Token |
 
 ## 7. 错误
 
@@ -476,7 +484,7 @@ JSON-RPC 错误对象:`{"code":…,"message":"…","data":…}`。`message` 会�
 ## 11. 参考实现与一致性检查
 
 - **banzi 外置适配器主机**：`src/engine/external.rs`
-- **最小参考实现 `banzi fake-agent`**：`src/cli/fake_agent.rs`。不调用模型，按 prompt 前缀指令响应（`/permission <命令>`、`/tool <工具名> <JSON>`、`/question <问题>`、`/config`、`/tools`、`/slow`、`/fail <原因>`、`/crash`，其余原样回声）。可用于联调测试：
+- **最小参考实现 `banzi fake-agent`**：`src/cli/fake_agent.rs`。不调用模型，按 prompt 前缀指令响应（`/permission <命令>`、`/tool <工具名> <JSON>`、`/question <问题>`、`/usage`、`/config`、`/tools`、`/slow`、`/fail <原因>`、`/crash`，其余原样回声）。可用于联调测试：
 
 ```toml
 [engines.fake-agent]

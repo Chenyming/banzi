@@ -56,11 +56,26 @@ pub struct AcpArgs {
     pub task: Option<String>,
 }
 
+struct PendingPrompt {
+    id: Value,
+    meta: serde_json::Map<String, Value>,
+}
+
+impl PendingPrompt {
+    fn finish(self, stop: &str) -> Value {
+        let mut result = json!({"stopReason":stop});
+        if !self.meta.is_empty() {
+            result["_meta"] = Value::Object(self.meta);
+        }
+        response(self.id, result)
+    }
+}
+
 struct Bridge {
     client: Client,
     args: AcpArgs,
     attached: HashSet<String>,
-    prompts: HashMap<String, Value>,
+    prompts: HashMap<String, PendingPrompt>,
     permissions: HashMap<String, String>,
     questions: HashMap<String, String>,
     cursors: HashMap<String, u64>,
@@ -308,7 +323,13 @@ impl Bridge {
                     .await?;
                 }
                 if let Some(id) = id {
-                    self.prompts.insert(session, id);
+                    self.prompts.insert(
+                        session,
+                        PendingPrompt {
+                            id,
+                            meta: Default::default(),
+                        },
+                    );
                 }
                 Ok(None)
             }
@@ -341,6 +362,37 @@ impl Bridge {
             return Ok(());
         }
         let envelope: SessionEvent = serde_json::from_value(event.clone())?;
+        if let Some(prompt) = self.prompts.get_mut(session) {
+            match &envelope.event {
+                EventPayload::TurnStarted(_) => prompt.meta.clear(),
+                EventPayload::UsageUpdated {
+                    turn: Some(usage), ..
+                } => {
+                    prompt.meta.insert("turn".into(), json!(usage));
+                }
+                EventPayload::TurnCompleted {
+                    usage,
+                    session_usage,
+                    cost_usd,
+                    session_cost_usd,
+                    ..
+                } => {
+                    if let Some(usage) = usage {
+                        prompt.meta.insert("usage".into(), json!(usage));
+                    }
+                    if let Some(total) = session_usage {
+                        prompt.meta.insert("session_usage".into(), json!(total));
+                    }
+                    if let Some(cost) = cost_usd {
+                        prompt.meta.insert("cost_usd".into(), json!(cost));
+                    }
+                    if let Some(sum) = session_cost_usd {
+                        prompt.meta.insert("session_cost_usd".into(), json!(sum));
+                    }
+                }
+                _ => {}
+            }
+        }
         for update in project_event_to_acp_v1(&envelope) {
             emit(json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":session,"update":update}})).await?;
         }
@@ -378,22 +430,20 @@ impl Bridge {
                 if p["state"] != "idle" {
                     return Ok(());
                 }
-                if let Some(id) = p["session"].as_str().and_then(|s| self.prompts.remove(s)) {
+                if let Some(prompt) = p["session"].as_str().and_then(|s| self.prompts.remove(s)) {
                     let reply = match (p["stop_reason"].as_str(), p["error"].as_str()) {
-                        (Some("cancelled"), _) => response(id, json!({"stopReason":"cancelled"})),
+                        (Some("cancelled"), _) => prompt.finish("cancelled"),
                         (_, Some(error)) if !error.is_empty() => {
-                            failure(id, &Error::InvalidState(error.into()))
+                            failure(prompt.id, &Error::InvalidState(error.into()))
                         }
                         (Some("error"), _) => {
-                            failure(id, &Error::InvalidState("引擎报告轮次失败".into()))
+                            failure(prompt.id, &Error::InvalidState("引擎报告轮次失败".into()))
                         }
                         (Some("timeout"), _) => {
-                            failure(id, &Error::InvalidState("引擎报告轮次超时".into()))
+                            failure(prompt.id, &Error::InvalidState("引擎报告轮次超时".into()))
                         }
-                        (Some("max_turns"), _) => {
-                            response(id, json!({"stopReason":"max_turn_requests"}))
-                        }
-                        _ => response(id, json!({"stopReason":"end_turn"})),
+                        (Some("max_turns"), _) => prompt.finish("max_turn_requests"),
+                        _ => prompt.finish("end_turn"),
                     };
                     emit(reply).await?;
                 }
@@ -432,8 +482,8 @@ impl Bridge {
                     emit(json!({"jsonrpc":"2.0","id":id,"method":"elicitation/create","params":{"mode":"form","sessionId":session,"message":p["title"],"requestedSchema":{"type":"object","properties":{"answer":field},"required":["answer"]}}})).await?;
                 } else if p["kind"] == "question" {
                     self.questions.insert(session.into(), attention);
-                    if let Some(id) = self.prompts.remove(session) {
-                        emit(response(id, json!({"stopReason":"end_turn"}))).await?;
+                    if let Some(prompt) = self.prompts.remove(session) {
+                        emit(prompt.finish("end_turn")).await?;
                     }
                     emit(json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":session,"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":format!("{}\n请直接回复你的答案。",p["payload"]["question"].as_str().unwrap_or(p["title"].as_str().unwrap_or("请回答问题")))}}}})).await?;
                 }
@@ -594,25 +644,28 @@ fn project_event_to_acp_v1(envelope: &SessionEvent) -> Vec<Value> {
             }
         }
         UsageUpdated { turn, total } => {
-            if let Some((used, size)) = turn
-                .as_ref()
-                .and_then(|u| u.context_used.zip(u.context_window))
-            {
+            if let Some((used, size)) = turn.iter().chain(total).find_map(|u| {
+                u.context_used
+                    .zip(u.context_window.filter(|size| *size > 0))
+            }) {
                 let mut update = json!({"sessionUpdate":"usage_update","used":used,"size":size,"_meta":{"turn":turn,"total":total}});
                 if let Some(cost) = total.as_ref().and_then(|u| u.cost_usd) {
                     update["cost"] = json!({"amount":cost,"currency":"USD"});
                 }
                 out.push(update);
-            } else if let Some(stats) = total.as_ref().or(turn.as_ref()) {
-                let label = if total.is_some() {
-                    "会话累计"
-                } else {
-                    "本轮"
-                };
-                let text = format!(
-                    "{label}用量：输入 {}，输出 {} tokens",
-                    stats.input_tokens, stats.output_tokens
-                );
+            } else if turn.is_some() || total.is_some() {
+                let text = [("本轮", turn), ("引擎累计", total)]
+                    .into_iter()
+                    .filter_map(|(label, stats)| {
+                        let stats = stats.as_ref()?;
+                        let fee = format!("，折算 ${}", stats.tokens().reference_cost_usd);
+                        Some(format!(
+                            "{label}输入 {}、输出 {} Token{fee}",
+                            stats.input_tokens, stats.output_tokens
+                        ))
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
                 let mut update = message_chunk("agent_message_chunk", &text);
                 update["_meta"] = json!({"turn":turn,"total":total});
                 out.push(update);
@@ -730,7 +783,7 @@ pub async fn run(dirs: &Dirs, args: AcpArgs) -> Result<()> {
                         if let Some(item)=items.as_array().into_iter().flatten().find(|i|i["id"]==id)
                             && let Some(session)=item["session"].as_str(){
                             bridge.questions.insert(session.into(),id);
-                            if let Some(prompt)=bridge.prompts.remove(session){emit(response(prompt,json!({"stopReason":"end_turn"}))).await?;}
+                            if let Some(prompt)=bridge.prompts.remove(session){emit(prompt.finish("end_turn")).await?;}
                             emit(json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":session,"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":item["title"]}}}})).await?;
                         }
                     }
@@ -742,7 +795,7 @@ pub async fn run(dirs: &Dirs, args: AcpArgs) -> Result<()> {
             frame=bridge.client.next_frame()=>{
                 match frame {Ok(frame)=>bridge.notification(frame).await?,Err(_error)=>{
                     // 不能等重连成功才结束请求:daemon 也可能一直离线。
-                    for (_,id) in bridge.prompts.drain(){emit(failure(id,&Error::InvalidState("daemon 连接中断,消息送达状态未知;重连后请核对记录再继续".into()))).await?;}
+                    for (_,prompt) in bridge.prompts.drain(){emit(failure(prompt.id,&Error::InvalidState("daemon 连接中断,消息送达状态未知;重连后请核对记录再继续".into()))).await?;}
                     let deadline=tokio::time::Instant::now()+std::time::Duration::from_secs(60);
                     bridge.client=reconnect(&socket,deadline).await?;
                     tokio::time::timeout_at(deadline, async {
@@ -775,6 +828,37 @@ mod tests {
             assert_eq!(update["_meta"]["banzi_source"], "agent");
             serde_json::from_value::<acp::SessionUpdate>(update).unwrap();
         }
+    }
+
+    #[test]
+    fn usage_projection_preserves_totals_without_fabricating_a_window() {
+        let project = |usage: Value| {
+            let envelope = serde_json::from_value(json!({"session":"s_1","seq":3,
+                "source":"agent","ts":"2026-11-30T00:00:00Z","event":usage}))
+            .unwrap();
+            let mut updates = project_event_to_acp_v1(&envelope);
+            assert_eq!(updates.len(), 1);
+            let update = updates.pop().unwrap();
+            serde_json::from_value::<acp::SessionUpdate>(update.clone()).unwrap();
+            update
+        };
+        let mut total =
+            json!({"input_tokens":60,"output_tokens":4,"context_window":512,"cost_usd":0.0002});
+        let message = project(json!({"type":"usage_updated","total":total,
+            "turn":{"input_tokens":12,"output_tokens":2,"context_used":14}}));
+        assert_eq!(message["sessionUpdate"], "agent_message_chunk");
+        let text = message["content"]["text"].as_str().unwrap();
+        assert!(
+            text.contains("本轮输入 12")
+                && text.contains("引擎累计输入 60")
+                && text.contains("折算 $0.00008")
+        );
+        total["context_used"] = json!(45);
+        let update = project(json!({"type":"usage_updated","total":total}));
+        assert_eq!(update["sessionUpdate"], "usage_update");
+        assert_eq!(update["used"], 45);
+        assert_eq!(update["size"], 512);
+        assert_eq!(update["cost"], json!({"amount":0.0002,"currency":"USD"}));
     }
 
     #[tokio::test]

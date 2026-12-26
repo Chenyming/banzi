@@ -230,8 +230,13 @@ public_url = ${JSON.stringify(endpoint)}
   await writeFile(join(config, 'builder.json'), JSON.stringify({ version: 2, turns: [
     { steps: [{ type: 'message', text: '成员分派已接收。' },
       {type:'permission',action:{kind:'execute',command:'echo demo'},tool_name:'检查构建命令',input:{command:'echo demo'}}] },
-    { steps: [{ type: 'tool', name: 'report_task', arguments: { status: 'done', summary: '测试改动完成', artifacts:['shared/检查 #100%.md'] } }] },
-    { contains: '上报后追问', steps: [{ type: 'message', text: '已在原工作树核对。' }] },
+    { steps: [usage, { type: 'tool', name: 'report_task', arguments: { status: 'done', summary: '测试改动完成', artifacts:['shared/检查 #100%.md'] } }] },
+    { contains: '上报后追问', steps: [
+      { type: 'message', text: '已在原工作树核对。' },
+      { type: 'update', event: { type: 'usage_updated', turn: {
+        input_tokens: 1_500_000, cache_read_tokens: 500_000, input_includes_cache_read: true, output_tokens: 200_000,
+      } } },
+    ] },
   ] }))
   await writeFile(join(config, 'teams', 'banzi.toml'), `
 name = "banzi"
@@ -841,7 +846,13 @@ engine = "curator"
   await ask.fill('上报后追问')
   await ask.press('Enter')
   await page.getByText('已在原工作树核对。', { exact: true }).waitFor()
+  // 无分派的追问计入总任务。标题应由推送刷新，不能依赖重进页面。
+  await page.locator('.desk-heading').getByText('第 1 次工作 · 折算 $2.05024').waitFor()
   const afterChat = cli('tasks', 'status', 't_1')
+  assert.deepEqual(afterChat.task.usage, {
+    uncached_input_tokens: 1_000_100, output_tokens: 200_028, cache_read_tokens: 500_000, reference_cost_usd: 2.05024,
+  })
+  assert.equal(afterChat.task.cost_usd, 0.01)
   assert.equal(afterChat.task.card_count, beforeChat.task.card_count)
   const previous = (tree) => tree.assignments.find((a) => a.id === member.id)
   assert.equal(previous(afterChat).state, 'done')
@@ -964,6 +975,8 @@ engine = "curator"
   await requirements.waitFor({state:'hidden'})
   const reopened = cli('tasks','status','t_1')
   assert.equal(reopened.task.cycle, 2)
+  assert.deepEqual(reopened.task.usage, afterChat.task.usage)
+  await page.locator('.desk-heading').getByText('第 2 次工作 · 折算 $2.05024').waitFor()
   assert.equal(reopened.task.state, 'running')
   assert.equal(reopened.task.card_count, completedTree.task.card_count)
   assert.equal(reopened.sessions.length, completedTree.sessions.length)
@@ -988,6 +1001,9 @@ engine = "curator"
   await finishing.getByRole('button',{name:'结束任务'}).click()
   await finishing.waitFor({state:'hidden'})
   assert.equal(cli('tasks','status','t_1').completion_history.length,2)
+  await page.getByRole('tab', { name: '时间线' }).click()
+  await page.locator('.task-trace').getByText('builder · 折算 $2.05', { exact: true }).waitFor()
+  await page.locator('.task-trace').getByText(/工具请求 · 折算 \$2\.05024/).waitFor()
 
   // 用真实看板承接成员的委派，验证选人、回传和单卡展示。
   await writeFile(join(config, 'worker.json'), JSON.stringify({ version: 2, turns: [
@@ -1006,6 +1022,7 @@ engine = "curator"
     ...['c_2', 'c_3'].map(request_id => ({ steps: [{ type:'tool', name:'report_task', arguments: { status:'done', request_id, summary:'已移交' } }] })),
   ] }))
   await page.goto(origin)
+  await page.locator('.task-list-button').filter({ hasText: '任务看板与工作台联调' }).getByText(/折算 \$2\.05024/).waitFor()
   await page.locator('.page-header').getByRole('button', { name: '新建任务' }).click()
   await page.getByLabel('任务标题').fill('配方修改与构建验证')
   await page.getByLabel('任务目标').fill('调整配方并确认构建结果')
@@ -1105,6 +1122,25 @@ engine = "curator"
   await page.reload()
   await page.getByText('检查完成。', { exact: true }).waitFor()
   assert.equal(await page.getByLabel(/上下文窗口占用/).count(), 1)
+  const usageButton = page.getByRole('button', { name: /查看 Token 与折算费用/ })
+  await usageButton.filter({ hasText: '本轮折算 $0.00024' }).click()
+  const usageDialog = page.getByRole('dialog', { name: 'Token 与折算费用' })
+  await usageDialog.getByText('128 / 8,192 · 2%').waitFor()
+  await usageDialog.getByRole('row', { name: '输入 100 未上报' }).waitFor()
+  await usageDialog.getByRole('row', { name: '输出 28 未上报' }).waitFor()
+  await usageDialog.getByRole('row', { name: '折算费用 $0.00024 未上报' }).waitFor()
+  assert.equal(await usageDialog.getByText('$0.00024', { exact: true }).count(), 2)
+  await usageDialog.getByText('本会话累计折算', { exact: true }).waitFor()
+  await usageDialog.getByText('引擎上报费用', { exact: true }).click()
+  await usageDialog.getByText(/本轮 \$0\.01 .* 会话小计 \$0\.01/).waitFor()
+  await usageDialog.getByText('引擎上报费用', { exact: true }).click()
+  await shot(page, 'usage.png', usageDialog)
+  const usageViewport = page.viewportSize()
+  await page.setViewportSize({ width: 320, height: 680 })
+  assert(await usageDialog.evaluate(el => el.scrollWidth <= el.clientWidth))
+  await shot(page, 'usage-phone.png')
+  await usageDialog.getByRole('button', { name: '关闭' }).click()
+  await page.setViewportSize(usageViewport)
   assert.equal(await activity.getByText('正在等待 Agent 响应').count(), 0)
   await page.getByText('读取示例文件', { exact: true }).click()
   await page.getByRole('button', { name: /README\.md/ }).click()

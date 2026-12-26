@@ -45,6 +45,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("workspace-v24.sql"),
     include_str!("memory-v25.sql"),
     include_str!("roles-v26.sql"),
+    include_str!("usage-v27.sql"),
 ];
 
 #[derive(Clone)]
@@ -322,6 +323,40 @@ mod tests {
             1
         );
         assert_eq!(count("SELECT count(*) FROM task_archives"), 0);
+    }
+
+    #[test]
+    fn v27_preserves_reported_cost_without_fabricating_tokens() {
+        let conn = Connection::open_in_memory().unwrap();
+        for sql in &MIGRATIONS[..26] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 26).unwrap();
+        conn.execute_batch(
+            r#"
+            INSERT INTO tasks(id,team,title,prompt,driver,state,created_at,updated_at,cost_usd)
+            VALUES(1,'demo','未知','需求','me','running','start','start',0),
+                  (2,'demo','明确为零','需求','me','running','start','start',0),
+                  (3,'demo','已上报','需求','me','running','start','start',1.25);
+            INSERT INTO events(ts,kind,actor,team,task_id,data)
+            VALUES('start','task_state_changed','system','demo',2,'{"turn_cost_usd":0}');
+        "#,
+        )
+        .unwrap();
+        let store = Store::init(conn).unwrap();
+        let conn = store.conn();
+        let mut stmt = conn
+            .prepare("SELECT cost_reported, cost_usd, token_usage FROM tasks ORDER BY id")
+            .unwrap();
+        let rows: Vec<(bool, f64, Option<String>)> = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(
+            rows,
+            [(false, 0.0, None), (true, 0.0, None), (true, 1.25, None)]
+        );
     }
 
     #[test]

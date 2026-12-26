@@ -1,7 +1,9 @@
 # banzi 协议接口文档
 
-协议版本 **40**（`src/api/mod.rs::PROTOCOL_VERSION`）。客户端与服务端使用相同版本。相关设计：[会话事件模型](event-model.md) · [任务看板与编排](../architecture/orchestration.md) · [适配器文档](../adapter/README.md) · [fake 测试环境](06-fake.md)。
+协议版本 **42**（`src/api/mod.rs::PROTOCOL_VERSION`）。客户端与服务端使用相同版本。相关设计：[会话事件模型](event-model.md) · [任务看板与编排](../architecture/orchestration.md) · [适配器文档](../adapter/README.md) · [fake 测试环境](06-fake.md)。
 
+> v42 支持按[统一参考价](event-model.md#33-计划设置与用量)统计本轮、会话与任务的 Token 用量。`reference_cost_usd` 用于跨模型比较用量，`cost_usd` 单独记录引擎上报的金额。客户端与 daemon 需同时升级，外置适配器仍用 v4。
+>
 > v40 加入[项目角色、只读技能库和主动重载](#role-api)及[项目工作树总览](#project-worktrees)。[记忆工作台](#memory-target)继续使用专用管理员订阅和[逐轮记忆参考](event-model.md#memory-reference)。
 
 ## 连接、身份和错误
@@ -13,13 +15,13 @@
 连接后先调用 `hello`。以下两行分别是请求和响应。
 
 ```jsonl
-{"jsonrpc":"2.0","id":1,"method":"hello","params":{"protocol":40,"client":{"name":"banzi-android","version":"0.1.0"},"token":"设备令牌"}}
-{"jsonrpc":"2.0","id":1,"result":{"server_id":"服务端持久ID","version":"0.1.0","protocol":40,"device":"phone","capabilities":["teams","sessions","attention","tasks","board","memory","memory_blocks","memory_curator","memory_reference","files","breakers","roles","skills","prompts"]}}
+{"jsonrpc":"2.0","id":1,"method":"hello","params":{"protocol":42,"client":{"name":"banzi-android","version":"0.1.0"},"token":"设备令牌"}}
+{"jsonrpc":"2.0","id":1,"result":{"server_id":"服务端持久ID","version":"0.1.0","protocol":42,"device":"phone","capabilities":["teams","sessions","attention","tasks","board","memory","memory_blocks","memory_curator","memory_reference","files","breakers","roles","skills","prompts"]}}
 ```
 
 本机不需要 `token`,身份为 `local`;WebSocket 必填设备令牌。设备令牌只在创建时返回一次,服务端保存哈希。`server_id` 变更时客户端不能沿用旧游标。服务能力表示接口已接线,运行中会话的引擎能力见 `SessionInfo.capabilities`。转接程序在本机通过 `mcp:{session,token}` 握手,随后只能调用 `mcp/message`。
 
-[角色接口](#role-api)在 `hello.capabilities` 中声明 `roles`，技能和提示词分别使用 `skills`、`prompts`。[工作树总览](#project-worktrees)归入 `teams`。客户端须使用 v40 的方法与字段。
+[角色接口](#role-api)在 `hello.capabilities` 中声明 `roles`，技能和提示词分别使用 `skills`、`prompts`。[工作树总览](#project-worktrees)归入 `teams`。客户端须使用 v42 的方法与字段。
 
 错误统一为 `{"jsonrpc":"2.0","id":1,"error":{"code":-32004,"message":"当前状态不允许:…"}}`。下表适用于所有方法;引擎不支持的控制也明确返回错误。
 
@@ -79,7 +81,7 @@
 
 SessionInfo 字段 `id,team,member,task,cycle,assignment,role,status,input_blocked,reopen_blocked,mode_reason,driver,taken_over,title,cwd,created_at,updated_at,activity,turn,last_seq,settings,capabilities?`（按任务隔离，`status` 为 `active/dormant/closed`）。`reopen_blocked` 表示此会话的轮次、角色或活动状态阻止重开。其他任务的同名成员不影响直接对话。`settings.mode` 为引擎实际启用的模式，`mode_reason` 提供已知的收紧原因。无关联对象的字段可为 null。`role` 为 `superagent/member/direct`;`driver` 为 `me/superagent/collab` 或 null。
 
-`input_blocked` 非空时说明只读或需要恢复的原因。`dormant` 表示任务成员进程已回收。用户仍可向原会话发送消息。`expected_assignment` 可传当前分派 ID 或空串（无活动分派），若归属变化则拒绝。没有活动分派时，`assignment` 为空，费用记入总任务。需要用户决定是否丢弃原生上下文时，返回 `-32004` 和 `data.fresh_required=true`，此时尚未投递消息。仅在用户确认后重新提交原文并设置 `allow_fresh=true`。工作树和 banzi 会话 ID 不变。送达结果未知时仍须人工核查。
+`input_blocked` 非空时说明只读或需要恢复的原因。`dormant` 表示任务成员进程已回收。用户仍可向原会话发送消息。`expected_assignment` 可传当前分派 ID 或空串（无活动分派），若归属变化则拒绝。没有活动分派时，`assignment` 为空，用量仍计入总任务。需要用户决定是否丢弃原生上下文时，返回 `-32004` 和 `data.fresh_required=true`，此时尚未投递消息。仅在用户确认后重新提交原文并设置 `allow_fresh=true`。工作树和 banzi 会话 ID 不变。送达结果未知时仍须人工核查。
 
 `settings` 包含已知的 `model`、`mode`、`thinking`。引擎启动时初始化，设置变化按字段合并，历史会话也可读取。`sessions/set_model` 和 `sessions/set_thinking` 仅在实例运行且会话空闲时接受非空值，成功后对该会话的下一轮生效。请求成功时，快照与会话覆盖一同记录引擎确认的实际值。切换模型引起的思考强度变化会反映在快照中。恢复同一会话时，用户已单独设置的字段采用确认值，其余字段取启动默认配置。运行中的实例返回 `capabilities`（例如 `set_model`、`set_mode`、`set_thinking`、`cancel`），没有运行实例时省略。创建成功的响应和启动通知都包含启动后的快照。
 
@@ -166,7 +168,11 @@ daemon 重启后所有未结束任务进入 `waiting_for_me` 并置 `recovery_pe
 
 `TaskTree` 返回 `task,board,eligible_members,approvals,assignments,sessions,deliveries,delegations,attention,cursor,requirements,completion_history,reopen_preview`。分派、委派、已发布卡、任务会话和 `tasks/trace` 里的任务事件都标注 `cycle`。任务外会话的 `cycle` 为空。`AssignmentInfo` 保留实际 `cwd` 和任务 `branch`，移除原有成员工作树的 `mode,workdir,merged,commit_sha`。
 
-`TaskInfo` 返回 `id,team,task_dir,title,driver,state,wait_reason,recovery_pending,recovery_available,superagent_session,max_turns,max_cards,hint_dispatch,memory,card_count,cost_usd,wakeups,created_at,updated_at,ended_at,summary,workspace_mode,cycle,cycle_started_at,archive`。`archive` 含 `pending,error,warning`。待写入、正在等待流终态或写入出错时 `pending=true`。`error` 非空需人工核对。`warning` 用于提示不完整或已遮盖的输出。查看详情不会修复文件。
+`TaskInfo.usage` 和 `TaskTrace.usage` 均为 [`TokenUsage`](event-model.md#33-计划设置与用量) 或 `null`。任务跨工作次序累计已结束轮次的用量，`usage.reference_cost_usd` 是折算费用。没有按轮 Token 时返回 `null`，升级前的旧任务不根据金额或引擎累计值补算。看板、列表和状态推送使用相同口径。
+
+`TaskInfo.cost_usd` 和 `TaskTrace.cost_usd` 分别保留同一任务已上报的美元金额小计。未知时返回 `null`，明确上报零费用时返回 `0`。`task_usage_recorded` 事件记录 `member`、`turn_usage` 和 `turn_cost_usd`，后两项可分别为空。事件只更新统计，不改变任务状态。
+
+`TaskInfo` 返回 `id,team,task_dir,title,driver,state,wait_reason,recovery_pending,recovery_available,superagent_session,max_turns,max_cards,hint_dispatch,memory,card_count,usage,cost_usd,wakeups,created_at,updated_at,ended_at,summary,workspace_mode,cycle,cycle_started_at,archive`。`archive` 含 `pending,error,warning`。待写入、正在等待流终态或写入出错时 `pending=true`。`error` 非空需人工核对。`warning` 用于提示不完整或已遮盖的输出。查看详情不会修复文件。
 
 `AssignmentInfo.unreported` 标识空闲且没有上报终态或登记等待事项的分派。`AssignmentInfo.cwd` 是该分派会话的实际工作目录，未创建会话时为 null。成员通过 `report_task` 上报 `done` 后分派完成。每次分派（含续接）产生独立 ID，例如 `a_1`。
 
@@ -275,7 +281,7 @@ daemon 重启后所有未结束任务进入 `waiting_for_me` 并置 `recovery_pe
 
 ## 项目角色、技能库和实例重载
 
-客户端使用 v40 的[握手](#连接身份和错误)。角色配置与技能副本由宿主解析，适配器仍接收 [v4 `session/start`](../adapter/protocol.md) 的字段。
+客户端使用 v42 的[握手](#连接身份和错误)。角色配置与技能副本由宿主解析，适配器仍接收 [v4 `session/start`](../adapter/protocol.md) 的字段。
 
 [项目角色](../architecture/config-and-skills.md#roles) · [提示词预览](../architecture/sessions-and-prompts.md#prompt-preview) · [技能版本](../architecture/config-and-skills.md#skills) · [界面入口](../ui/gui-spec.md#role-reload)
 
@@ -417,6 +423,8 @@ restart 令 daemon 退出,由服务管理器重启;drain 会拒绝新轮次,等�
 - **带队人**　专用只读工具 `workspace_list` 和 `workspace_read` 接收 `{scope,path?,offset?,limit?}`。`scope` 为 `task` 或 `public`，`path` 相对于对应目录。`workspace_list` 省略 `path` 或传入 `""`、`"."` 都表示列举该范围的根目录。目录项的 `symlink` 标记链接本身，越界链接不出现在列表中。工具按会话所属项目组和任务单独校验，只允许公共资料、当前任务的 `AGENTS.md`、`homes/` 和 `shared/`。同样排除 Git 管理数据和私有区域，并禁止读取 `.banzi/` 或其他任务。工具不能直接沿用用户客户端白名单。
 
 ## ACP 投影
+
+[用量投影](event-model.md#33-计划设置与用量)保留引擎报告的 Token 统计。有完整窗口数据时发送 `usage_update`，否则用文本显示。`session/prompt` 成功应答的 `_meta` 可包含本轮原始统计 `turn`、本轮 `usage` 与会话 `session_usage`。读取 `reference_cost_usd` 可获得折算费用。引擎上报的 `cost_usd` 和 `session_cost_usd` 单独保留。
 
 `banzi acp --team <team> [--member <member>] [--task <task>]` 提供 ACP v1 stdio。使用 `--task` 时必须指定 `--member`，创建分派先读取当前 `cycle`，编辑器的历史会话不会跨次复用。支持 initialize、session/new/load/list/prompt/cancel/set_mode。编辑器 cwd 不覆盖登记目录。权限投影为 request_permission;问题以文本展示并接受下一条 prompt 回答。断线最多重连60秒,恢复日志但不重发未知送达的 prompt。尚不声明 elicitation、subagents 或客户端 fs/terminal 能力。关闭的直接会话可加载记录;再次 prompt 时核对目录和名额后恢复原线程,无法 resume 时带历史摘要启动。任务会话需先 tasks/recover。普通成员直接对话沿用[角色配置的 `mode`](../ops/configuration.md)，未指定时为 `full-access`。具体执行与审批能力由适配器和生效策略决定。
 

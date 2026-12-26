@@ -1,6 +1,8 @@
 //! 合并快照用于历史浏览,原始事件表用于精确游标续传。写入由 router 的发布事务提交。
 use crate::error::Result;
-use crate::event::{EventPayload, SessionEvent, ToolOrigin};
+use crate::event::{
+    CompletionReason, EventPayload, SessionEvent, TokenUsage, ToolOrigin, UsageStats,
+};
 use crate::ids::SessionId;
 use crate::store::{Store, seq_of};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -138,9 +140,18 @@ pub(crate) fn persist(conn: &Connection, event: &SessionEvent, boundary: bool) -
                 }
                 true
             }
-            (UsageUpdated { total: a, .. }, UsageUpdated { total: b, .. }) => {
+            (
+                UsageUpdated {
+                    turn: prior,
+                    total: a,
+                },
+                UsageUpdated { turn, total: b },
+            ) => {
                 if b.is_none() {
                     *b = a.clone();
+                }
+                if turn.is_none() && old.turn_id == event.turn_id {
+                    *turn = prior.clone();
                 }
                 true
             }
@@ -179,6 +190,55 @@ pub fn write_entries(store: &Store, session: &SessionId, entries: &[SessionEvent
     tx.commit()?;
     Ok(())
 }
+pub(super) fn turn_usage(
+    conn: &Connection,
+    session: &SessionId,
+    turn: &str,
+) -> Result<Option<UsageStats>> {
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT json_extract(event,'$.event.turn') FROM snapshot_entries
+         WHERE session_id=? AND event_type='usage_updated' AND card_id IS NULL AND turn_id=?
+         ORDER BY seq DESC LIMIT 1",
+            params![seq_of(session.as_str()), turn],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten();
+    Ok(raw.map(|s| serde_json::from_str(&s)).transpose()?)
+}
+
+/// 以本会话上一次结束快照为基准，只累加单轮计数。原生累计可能包含恢复前的记录。
+pub(super) fn completion(
+    conn: &Connection,
+    session: &SessionId,
+    reason: CompletionReason,
+    error: Option<String>,
+    turn: super::TurnUsage,
+) -> Result<EventPayload> {
+    let (prior_cost, raw): (Option<f64>, Option<String>) = conn.query_row(
+        "SELECT json_extract(event,'$.event.session_cost_usd'), json_extract(event,'$.event.session_usage')
+         FROM snapshot_entries WHERE session_id=? AND event_type='turn_completed' AND card_id IS NULL
+         ORDER BY seq DESC LIMIT 1",
+        [seq_of(session.as_str())], |row| Ok((row.get(0)?, row.get(1)?)),
+    ).optional()?.unwrap_or_default();
+    let prior: Option<TokenUsage> = raw.map(|s| serde_json::from_str(&s)).transpose()?;
+    Ok(EventPayload::TurnCompleted {
+        reason,
+        error,
+        usage: turn.tokens,
+        session_usage: turn
+            .tokens
+            .map(|u| prior.unwrap_or_default().combined(u))
+            .or(prior),
+        cost_usd: turn.cost_usd,
+        session_cost_usd: turn
+            .cost_usd
+            .map(|c| prior_cost.unwrap_or_default() + c)
+            .or(prior_cost),
+    })
+}
+
 pub fn read_entries(
     store: &Store,
     session: &SessionId,

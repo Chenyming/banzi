@@ -98,9 +98,13 @@
 .workspace-chats.focused .workspace-chat > .select-trigger { margin: 6px 10px; max-width: calc(100% - 20px); }
 .usage-ring { display: grid; place-items: center; width: 20px; height: 20px; flex: none; border-radius: 50%; position: relative; background: conic-gradient(var(--brand) var(--usage-share), var(--strong-border) 0); }
 .usage-ring::before { content: ''; background: var(--surface); width: 15px; height: 15px; border-radius: 50%; }
-.usage-ring [role='tooltip'] { display: none; position: absolute; z-index: 9; left: 0; top: 23px; width: max-content; max-width: 136px; padding: 5px 7px; background: var(--surface); border: 1px solid var(--strong-border); border-radius: 5px; font-size: 12px; }
-.workspace-chat .usage-ring [role='tooltip'] { left: auto; right: -48px; }
-.usage-ring:hover [role='tooltip'],.usage-ring:focus [role='tooltip'] { display: block; }
+.button.usage-button { padding-inline: 5px; gap: 6px; color: var(--secondary); font-size: 12px; font-variant-numeric: tabular-nums; }
+.usage-summary { gap: 4px; }
+.usage-summary strong.mono { color: var(--brand); font-size: 18px; }
+.usage-table { width: 100%; table-layout: fixed; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.usage-table :is(th, td) { padding: 8px 0; border-bottom: 1px solid var(--border); text-align: right; overflow-wrap: anywhere; }
+.usage-table th:first-child { width: 26%; text-align: left; }
+.usage-table thead { color: var(--muted); font-size: 12px; }
 @media (max-width: 599px) {
   .agent-sidebar { min-width: 90px; max-width: 32vw; padding: 4px; }
   .agent-sidebar .button { padding: 4px; }

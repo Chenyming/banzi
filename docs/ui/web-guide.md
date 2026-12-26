@@ -2,7 +2,7 @@
 
 Web 前端位于同仓 `web/`（React 19 + TypeScript + Zustand），构建产物由 Cargo 嵌入 `banzi` 二进制中，由 daemon 直接提供静态页面与同源 `/ws` WebSocket 接口。
 
-[GUI 设计规范](gui-spec.md) · [客户端协议 v40](../api/README.md) · [会话事件模型](../api/event-model.md)
+[GUI 设计规范](gui-spec.md) · [客户端协议 v42](../api/README.md) · [会话事件模型](../api/event-model.md)
 
 > **项目入口**　[项目工作区](#project-workspace)、[项目角色](#role-management)、[只读技能库](#skill-library)和[重载角色](#role-reload)都可从项目页进入。参见[工作树查询](../api/README.md#project-worktrees)与[角色接口](../api/README.md#role-api)。
 
@@ -109,6 +109,8 @@ banzi.example.com {
 | 要做的事 | 操作路径 |
 |---|---|
 | 进入任务与会话 | 在项目组「任务与成员」中选任务。用「概览」查看进度，在[任务看板](gui-spec.md#task-board-review)派发与暂停。待核查投递从任务提示进入「工作台」处理。 |
+| 查看 Token 与折算费用 | 点击会话顶部的折算金额或用量圆环，查看本轮、会话和引擎累计统计、缓存与推理明细、上下文占用。所有模型每百万 Token 按输入 $1、输出 $5、缓存读取 $0.10 折算，仅用于比较用量。引擎报告的金额可展开「引擎上报费用」查看。 |
+| 比较任务用量 | 任务与看板按[统一参考价](../api/event-model.md#33-计划设置与用量)汇总已结束轮次的折算费用。仅有引擎累计值时，仍可在会话查看，任务不计入该值。旧任务缺少按轮统计时显示「暂无用量」。 |
 | 查项目分支与文件 | 打开[项目工作区](#project-workspace)，查看工作树或切到「文件浏览」。[任务工作区](gui-spec.md#independent-workspace)也可直接查文件。 |
 | 提交任务文件与发布成果 | 在对应任务的「改动」里选择文件提交到任务分支。发布成果需单独预览 `shared/` 到 `main/public/` 的目标。 |
 | 继续已完成的任务 | 从原任务页[重开任务](gui-spec.md#reopen-task)。核对上轮结果和待核查投递，补充需求后发起对话或派卡。 |

@@ -73,18 +73,24 @@ export function translate(
 }
 
 export function usage(
-  current: { input: number; output: number; cacheRead: number; cost: { total: number } },
-  stats: SessionStats, costKnown: boolean,
-): SessionEvent {
+  current: { input: number; output: number; cacheRead: number; cacheWrite?: number; cost: { total: number } },
+  stats: SessionStats, costKnown: boolean, previous?: Usage,
+): Extract<SessionEvent, { type: 'usage_updated' }> {
   const totals: Usage = {
-    input_tokens: stats.tokens.input, output_tokens: stats.tokens.output, cache_read_tokens: stats.tokens.cacheRead,
+    input_tokens: stats.tokens.input, output_tokens: stats.tokens.output, cache_read_tokens: stats.tokens.cacheRead, cache_write_tokens: stats.tokens.cacheWrite,
     context_used: stats.contextUsage?.tokens ?? undefined, context_window: stats.contextUsage?.contextWindow,
     cost_usd: costKnown || stats.cost > 0 ? stats.cost : undefined,
   }
   return { type: 'usage_updated',
-    turn: { input_tokens: current.input, output_tokens: current.output, cache_read_tokens: current.cacheRead,
+    // 一个 prompt 可含多次工具往返。用量累加，窗口占用仅取最近一次快照。
+    turn: {
+      input_tokens: (previous?.input_tokens ?? 0) + current.input,
+      output_tokens: (previous?.output_tokens ?? 0) + current.output,
+      cache_read_tokens: (previous?.cache_read_tokens ?? 0) + current.cacheRead,
+      cache_write_tokens: (previous?.cache_write_tokens ?? 0) + (current.cacheWrite ?? 0),
       context_used: totals.context_used, context_window: totals.context_window,
-      cost_usd: costKnown ? current.cost.total : undefined },
+      cost_usd: costKnown ? (previous?.cost_usd ?? 0) + current.cost.total : previous?.cost_usd,
+    },
     total: totals,
   }
 }

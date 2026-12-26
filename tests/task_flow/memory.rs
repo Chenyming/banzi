@@ -1,4 +1,4 @@
-//! v40 工作台、会话与工具的真实接线。只运行脚本引擎，不调用模型。
+//! 工作台、会话与工具的真实接线。只运行脚本引擎，不调用模型。
 use super::*;
 use banzi::api::{
     dispatch::{Conn, Identity, Origin, dispatch},

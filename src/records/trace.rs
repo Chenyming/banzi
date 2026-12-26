@@ -16,6 +16,7 @@ pub struct TaskTrace {
     pub turns: u64,
     pub tool_calls: u64,
     pub cost_usd: Option<f64>,
+    pub usage: Option<crate::event::TokenUsage>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -58,7 +59,11 @@ pub fn task_trace(_store: &Store, _task: &TaskId) -> Result<TaskTrace> {
             .get("summary")
             .or_else(|| data.get("reason"))
             .and_then(serde_json::Value::as_str)
-            .unwrap_or(&kind)
+            .unwrap_or(if kind == "task_usage_recorded" {
+                "本轮用量"
+            } else {
+                &kind
+            })
             .to_owned();
         trace.entries.push(TraceEntry {
             cycle,
@@ -81,7 +86,13 @@ pub fn task_trace(_store: &Store, _task: &TaskId) -> Result<TaskTrace> {
         [seq],
         |r| r.get::<_, i64>(0),
     )? as u64;
-    trace.cost_usd=conn.query_row("SELECT CASE WHEN EXISTS(SELECT 1 FROM events WHERE task_id=?1 AND json_extract(data,'$.turn_cost_usd') IS NOT NULL) THEN cost_usd ELSE NULL END FROM tasks WHERE id=?1",[seq],|r|r.get(0))?;
+    let (cost, usage): (Option<f64>, Option<String>) = conn.query_row(
+        "SELECT CASE WHEN cost_reported THEN cost_usd END, token_usage FROM tasks WHERE id=?",
+        [seq],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    trace.cost_usd = cost;
+    trace.usage = usage.map(|raw| serde_json::from_str(&raw)).transpose()?;
     Ok(trace)
 }
 

@@ -10,14 +10,14 @@ import { parseTools, mode, resolvePiPath, stringField, thinking } from './normal
 import { Peer } from './protocol.js'
 import { translate, usage } from './translate.js'
 import { codes, requireRecord, RpcError } from './types.js'
-import type { Options, PromptBlock, PromptResult, StartSpec, Thinking } from './types.js'
+import type { Options, PromptBlock, PromptResult, StartSpec, Thinking, Usage } from './types.js'
 
 type Sdk = typeof import('@earendil-works/pi-coding-agent')
 export type ConfigureRegistry = (registry: ModelRegistry) => void
 type SettingResult = { model?: string; thinking?: Thinking | null }
 interface Turn extends ToolTurn {
   count: number
-  cost?: number
+  usage?: Usage
   limited: boolean
   assistant?: AssistantMessage
 }
@@ -76,6 +76,9 @@ async function registerOpenAICompatibleModels(registry: ModelRegistry, options: 
         ? item as Record<string, unknown>
         : undefined
     if (!record || typeof record.id !== 'string' || !record.id.trim()) return []
+    // 注册动态目录会整体替换该 provider。仅同一端点、同一个模型可沿用已有单价。
+    const configured = registry.find(provider, record.id)
+    const cost = configured?.baseUrl.replace(/\/+$/, '') === apiBaseUrl ? configured.cost : undefined
     const contextWindow = typeof record.context_window === 'number'
       ? record.context_window
       : typeof record.context_length === 'number' ? record.context_length : undefined
@@ -100,7 +103,7 @@ async function registerOpenAICompatibleModels(registry: ModelRegistry, options: 
       reasoning,
       ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
       input: ['text' as const],
-      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      cost: cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       contextWindow: contextWindow ?? 32768,
       maxTokens: maxTokens ?? 4096,
     }]
@@ -247,6 +250,7 @@ export class PiSession {
   private constructor(
     private readonly spec: StartSpec, private readonly peer: Peer, private readonly session: AgentSession,
     private readonly settings: SettingsManager, private readonly tools: ToolBridge,
+    private readonly discovered: DiscoveryResult['metadata'],
   ) {}
 
   private applySettings() {
@@ -306,7 +310,7 @@ export class PiSession {
       sessionManager, resourceLoader, noTools: 'builtin', model, thinkingLevel: spec.thinking,
     })
     try {
-      controller = new PiSession(spec, peer, session, settings, tools)
+      controller = new PiSession(spec, peer, session, settings, tools, discovered.metadata)
       await session.bindExtensions({ onError: fault => console.error('Pi 内联扩展出错：', fault.error) })
       tools.bind(session)
       controller.applySettings()
@@ -369,16 +373,16 @@ export class PiSession {
           preflightResult: () => turn.controller.signal.throwIfAborted(),
         })
       }
-      if (turn.cancelled) return { stop_reason: 'cancelled', cost_usd: turn.cost }
-      if (turn.limited) return { stop_reason: 'max_turns', cost_usd: turn.cost }
-      if (turn.assistant?.stopReason === 'aborted') return { stop_reason: 'cancelled', cost_usd: turn.cost }
+      if (turn.cancelled) return { stop_reason: 'cancelled', cost_usd: turn.usage?.cost_usd }
+      if (turn.limited) return { stop_reason: 'max_turns', cost_usd: turn.usage?.cost_usd }
+      if (turn.assistant?.stopReason === 'aborted') return { stop_reason: 'cancelled', cost_usd: turn.usage?.cost_usd }
       if (turn.assistant?.stopReason === 'error') {
         throw new RpcError(codes.internal, turn.assistant.errorMessage || 'Pi 模型未能完成本轮')
       }
-      return { stop_reason: 'end_turn', cost_usd: turn.cost }
+      return { stop_reason: 'end_turn', cost_usd: turn.usage?.cost_usd }
     } catch (error) {
-      if (turn.cancelled) return { stop_reason: 'cancelled', cost_usd: turn.cost }
-      if (turn.limited) return { stop_reason: 'max_turns', cost_usd: turn.cost }
+      if (turn.cancelled) return { stop_reason: 'cancelled', cost_usd: turn.usage?.cost_usd }
+      if (turn.limited) return { stop_reason: 'max_turns', cost_usd: turn.usage?.cost_usd }
       throw error
     } finally {
       turn.controller.abort()
@@ -412,10 +416,18 @@ export class PiSession {
     if (event.type === 'turn_end' && event.message.role === 'assistant') {
       const message = event.message
       turn.assistant = message
-      const model = this.session.modelRegistry.find(message.provider, message.model)
-      const knownCost = message.usage.cost.total > 0 || !!model && Object.values(model.cost).some(price => price > 0)
-      if (knownCost) turn.cost = (turn.cost ?? 0) + message.usage.cost.total
-      this.peer.update(usage(message.usage, this.session.getSessionStats(), knownCost))
+      // 没有 usage 帧时 SDK 也会填充全零结构，不能据此认定模型免费。
+      const current = message.usage
+      if (current.input || current.output || current.cacheRead || current.cacheWrite || current.cost.total) {
+        const model = this.session.modelRegistry.find(message.provider, message.model)
+        const knownCost = current.cost.total > 0 || !!model && Object.values(model.cost).some(price => price > 0)
+        const stats = this.session.getSessionStats()
+        const metadata = this.discovered.get(message.provider + '/' + message.model)
+        if (metadata && !metadata.context_window) stats.contextUsage = undefined
+        const update = usage(current, stats, knownCost, turn.usage)
+        turn.usage = update.turn
+        this.peer.update(update)
+      }
       if (++turn.count >= (this.spec.max_turns ?? Infinity) && !turn.cancelled
         && message.stopReason !== 'error' && message.stopReason !== 'aborted') {
         turn.limited = true

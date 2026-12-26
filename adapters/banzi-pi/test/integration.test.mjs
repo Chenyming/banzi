@@ -109,6 +109,51 @@ test('模型目录区分未知、不支持和可选思考强度', options, async
   await client.call('shutdown')
 })
 
+test('动态模型沿用同一服务的已配置单价，未声明的窗口和费用不报零', options, async t => {
+  const { spec } = await fixture(t)
+  const server = createServer(async (req, res) => {
+    if (req.url === '/v1/models') {
+      res.end(JSON.stringify({ data: ['priced', { id: 'unknown', context_window: 65536 }, 'empty'] }))
+      return
+    }
+    if (req.url !== '/v1/chat/completions') { res.writeHead(404).end(); return }
+    let body = ''
+    for await (const chunk of req) body += chunk
+    const { model } = JSON.parse(body)
+    const usage = { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 }
+    const frame = { id: 'test', object: 'chat.completion.chunk', created: 1, model,
+      choices: [{ index: 0, delta: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+      usage: model === 'empty' ? undefined : usage }
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    res.end('data: ' + JSON.stringify(frame) + '\n\ndata: [DONE]\n\n')
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => server.close())
+  const baseUrl = 'http://127.0.0.1:' + server.address().port + '/v1'
+  const cost = { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 }
+  await writeFile(join(spec.options.auth_home, 'models.json'), JSON.stringify({ providers: { omlx: {
+    baseUrl, api: 'openai-completions', apiKey: 'local', models: [{ id: 'priced', cost }, { id: 'empty', cost }],
+  } } }))
+  const client = peer(t)
+  await client.init()
+  await client.start({ ...spec, model: 'omlx/priced', options: { ...spec.options, openai_compatible_base_url: baseUrl } })
+  const result = await client.prompt('price')
+  const priced = events(client, 'usage_updated').at(-1)
+  assert(Math.abs(result.cost_usd - 0.00002) < 1e-12, JSON.stringify({ result, priced }))
+  assert.equal(priced.turn.cost_usd, result.cost_usd)
+  assert.equal(priced.turn.context_window, undefined)
+  assert.equal(priced.total.context_window, undefined)
+  await client.call('session/set_model', { model: 'omlx/unknown' })
+  assert.equal((await client.prompt('unknown price')).cost_usd, undefined)
+  const unknown = events(client, 'usage_updated').at(-1)
+  assert.equal(unknown.turn.context_window, 65536)
+  assert.equal(unknown.turn.cost_usd, undefined)
+  await client.call('session/set_model', { model: 'omlx/empty' })
+  const count = events(client, 'usage_updated').length
+  assert.equal((await client.prompt('no usage')).cost_usd, undefined)
+  assert.equal(events(client, 'usage_updated').length, count)
+})
+
 test('真实 SDK 的协议校验、模型设置、用量、技能和图片', options, async t => {
   const { spec, dir, cwd } = await fixture(t)
   const client = peer(t)
@@ -206,11 +251,15 @@ test('授权、批准改参、工作区写入、补丁与工具表热更新', op
   assert.doesNotMatch(lastText(client), /unexpected-prefix/)
   await client.prompt('probe')
   assert.match(lastText(client), /结果:42/)
+  const steps = events(client, 'usage_updated').slice(-2)
+  assert.deepEqual(steps.map(({ turn }) => [turn.input_tokens, turn.output_tokens]), [[5, 3], [10, 6]])
+  assert.equal(steps[1].turn.context_used, steps[1].total.context_used)
   await client.call('session/set_tools', { tools: [tool('report', {
     type: 'object', properties: { status: { $ref: '#/$defs/Status' } }, required: ['status'],
     $defs: { Status: { enum: ['done', 'blocked'] } },
   })] })
   await client.prompt('tools')
+  assert.equal(events(client, 'usage_updated').at(-1).turn.input_tokens, 5)
   assert(lastText(client).split(',').includes('report'))
   assert(!lastText(client).split(',').includes('probe'))
   toolResult = { text: '写入失败', is_error: true }

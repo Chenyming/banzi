@@ -179,6 +179,10 @@ mod tests {
                 Source::System,
                 EventPayload::TurnCompleted {
                     reason: CompletionReason::Completed,
+                    usage: None,
+                    session_usage: None,
+                    cost_usd: None,
+                    session_cost_usd: None,
                     error: None,
                 },
             );

@@ -114,7 +114,39 @@ pub struct PlanEntry {
     pub title: String,
     pub status: PlanStatus,
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// 统一计量的三个互斥类别。汇总时先加整数计数，最后按同一套参考价折算。
+#[derive(Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct TokenUsage {
+    pub uncached_input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub reference_cost_usd: f64,
+}
+
+impl TokenUsage {
+    pub fn new(input: u64, output: u64, cached: u64) -> Self {
+        // 每百万 Token 的美元参考价分别为 1、5、0.10。用十分之一个输入 Token 作整数单位。
+        let units = u128::from(input) * 10 + u128::from(output) * 50 + u128::from(cached);
+        Self {
+            uncached_input_tokens: input,
+            output_tokens: output,
+            cache_read_tokens: cached,
+            reference_cost_usd: units as f64 / 10_000_000.0,
+        }
+    }
+
+    pub fn combined(self, other: Self) -> Self {
+        Self::new(
+            self.uncached_input_tokens
+                .saturating_add(other.uncached_input_tokens),
+            self.output_tokens.saturating_add(other.output_tokens),
+            self.cache_read_tokens
+                .saturating_add(other.cache_read_tokens),
+        )
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct UsageStats {
     /// 可选上下文窗口及占用量，供支持窗口展示的客户端使用。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -125,11 +157,36 @@ pub struct UsageStats {
     pub output_tokens: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_read_tokens: Option<u64>,
+    /// 引擎输入是否已包含缓存读取。单列的缓存写入按普通输入计。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub input_includes_cache_read: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_tokens: Option<u64>,
+    /// 由 daemon 按统一参考价填写，独立于引擎上报的 cost_usd。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_cost_usd: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost_usd: Option<f64>,
 }
+impl UsageStats {
+    pub fn tokens(&self) -> TokenUsage {
+        let cached = self.cache_read_tokens.unwrap_or_default();
+        let input = if self.input_includes_cache_read {
+            self.input_tokens.saturating_sub(cached)
+        } else {
+            self.input_tokens
+        };
+        // 推理是输出明细，不能再加到输出中。
+        TokenUsage::new(
+            input.saturating_add(self.cache_write_tokens.unwrap_or_default()),
+            self.output_tokens,
+            cached,
+        )
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CardResolution {
     pub by: String,
@@ -328,6 +385,15 @@ pub enum EventPayload {
     TurnStarted(Settings),
     TurnCompleted {
         reason: CompletionReason,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        usage: Option<TokenUsage>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_usage: Option<TokenUsage>,
+        /// 最终本轮费用与本会话已结束轮次的已知费用小计，均以美元计。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cost_usd: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_cost_usd: Option<f64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
@@ -660,6 +726,37 @@ pub struct QuestionRequest {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reference_prices_are_independent_of_model_cost_and_native_cache_accounting() {
+        let included = UsageStats {
+            input_tokens: 1_500_000,
+            output_tokens: 200_000,
+            cache_read_tokens: Some(500_000),
+            input_includes_cache_read: true,
+            reasoning_tokens: Some(80_000),
+            cost_usd: Some(300.0),
+            ..Default::default()
+        };
+        let separate = UsageStats {
+            input_tokens: 900_000,
+            output_tokens: 200_000,
+            cache_read_tokens: Some(500_000),
+            cache_write_tokens: Some(100_000),
+            ..Default::default()
+        };
+        assert_eq!(included.tokens(), separate.tokens());
+        assert_eq!(included.tokens().reference_cost_usd, 2.05);
+        assert_eq!(
+            included
+                .tokens()
+                .combined(separate.tokens())
+                .reference_cost_usd,
+            4.1
+        );
+        assert_eq!(TokenUsage::new(0, 0, 1).reference_cost_usd, 0.0000001);
+        assert_eq!(UsageStats::default().tokens().reference_cost_usd, 0.0);
+    }
 
     /// 线上格式与方案 11.2 的示例一致:序列化与回读保留原始内容。
     #[test]

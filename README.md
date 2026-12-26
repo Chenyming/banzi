@@ -193,6 +193,8 @@ banzi devices add web --url ws://127.0.0.1:8765/ws
 
 从自己的电脑访问服务器时，可用 `ssh -L 8765:127.0.0.1:8765 ops@server` 转发端口，再打开上面的本机地址。若通过 HTTPS 域名访问，将整个站点转发到 daemon，并为 `/ws` 启用 WebSocket 转发。设备链接要使用浏览器实际访问的域名和端口，例如 `banzi devices add web --url wss://banzi.example.com/ws`。部署机提供内置页面无需安装 Node.js。[Web 接入与反向代理配置](docs/ui/web-guide.md) · [GUI 设计规范](docs/ui/gui-spec.md)
 
+点击会话顶部的「本轮折算」或用量圆环，可查看原始 Token 与折算明细。各模型每百万 Token 统一按输入 $1、输出 $5、缓存读取 $0.10 折算，方便在任务和看板中比较用量。实际账单以服务商为准。详见[统计口径](docs/api/event-model.md#33-计划设置与用量)。
+
 ## 命令行参数和环境变量
 
 `banzi [全局选项] <子命令>`。目录选择的优先级为**命令行参数 → 环境变量 → 默认目录**。
@@ -216,7 +218,7 @@ banzi devices add web --url ws://127.0.0.1:8765/ws
 
 例如，`banzi --config-dir /srv/banzi/config --data-dir /srv/banzi/data --json status` 会连接使用这套目录的本机 daemon。同时运行多个 daemon 时，为每个实例分别指定数据目录、`gateway.socket` 和 `gateway.listen`。
 
-| 常用命令（现行 v40） | 用途 |
+| 常用命令（现行 v42） | 用途 |
 | --- | --- |
 | `banzi status --watch` | 持续查看运行中的任务和待处理项 |
 | `banzi tasks create --team demo --driver collab "任务说明"` | 选择驱动方，可用 `me`、`collab`、`superagent` |
@@ -264,6 +266,6 @@ python3 script/check-layers.py
 
 运行 `cargo build --locked` 后，可用 `python3 -B script/workspace-acceptance.py -v` 在隔离目录中验收上述示例、跨重启的任务重开和导出。详见[工作区验收](docs/ops/workspace-acceptance.md)。
 
-远程客户端使用 banzi 协议 v40。外置适配器可用 `banzi adapter-check -- <程序> [参数…]` 自检。[系统总览](docs/README.md) · [客户端协议](docs/api/README.md) · [适配器协议](docs/adapter/protocol.md) · [源码说明](docs/ops/source-guide.md)
+远程客户端使用 banzi 协议 v42。外置适配器可用 `banzi adapter-check -- <程序> [参数…]` 自检。[系统总览](docs/README.md) · [客户端协议](docs/api/README.md) · [适配器协议](docs/adapter/protocol.md) · [源码说明](docs/ops/source-guide.md)
 
 许可证为 [GPL-3.0-or-later](LICENSE)。

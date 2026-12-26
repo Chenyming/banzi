@@ -94,6 +94,23 @@ async fn missing_program_is_a_readable_error() {
 }
 
 #[tokio::test]
+async fn usage_preserves_native_counts_and_is_independent_of_prompt_cost() {
+    let (mut session, mut events) = start(SessionSpec::default()).await;
+    next(&mut events).await;
+    prompt(&mut session, "/usage").await;
+    let EngineEvent::Event(EventPayload::UsageUpdated {
+        turn: Some(stats), ..
+    }) = next(&mut events).await
+    else {
+        panic!("缺少外置适配器的本轮用量")
+    };
+    assert_eq!(stats.input_tokens, 1_500_000);
+    assert_eq!(stats.tokens().reference_cost_usd, 2.05);
+    turn_ends(&mut events, StopReason::EndTurn).await;
+    session.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn a_plain_turn_streams_and_ends() {
     let (mut session, mut events) = start(SessionSpec::default()).await;
     assert!(

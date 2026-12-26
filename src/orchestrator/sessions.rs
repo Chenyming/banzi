@@ -322,9 +322,10 @@ impl Orchestrator {
                     return Ok(());
                 }
                 self.clear_pending(session)?;
-                self.account_turn(session, cost_usd, error.clone()).await?;
+                let usage = self.router.turn_usage(session, &turn, cost_usd)?;
+                self.account_turn(session, usage, error.clone()).await?;
                 self.router
-                    .end_observed_turn(session, &turn, stop_reason, error.clone())
+                    .end_observed_turn(session, &turn, stop_reason, error.clone(), usage)
                     .await?;
                 let info = self.router.get_session(session)?;
                 if info.role == SessionRole::MemoryCurator {
