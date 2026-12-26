@@ -18,6 +18,7 @@
 //!    ├─ memory/{inbox,archived,decisions,conversations}/   本组私有资料
 //!    ├─ meta/memory/                     项目组记忆
 //!    ├─ main/public/                      项目公共资料
+//!    ├─ main/tools/                       由用户管理的项目程序
 //!    ├─ direct-workspaces/session-*/       直接对话
 //!    ├─ runtime/<成员>/<任务>/              成员引擎运行环境
 //!    ├─ runtime/<成员>/curation/<会话>/work/ 记忆整理与复核
@@ -114,6 +115,9 @@ impl Dirs {
     }
     pub fn public(&self, team: &TeamId) -> PathBuf {
         self.team_repo(team).join("public")
+    }
+    pub fn tools(&self, team: &TeamId) -> PathBuf {
+        self.team_repo(team).join("tools")
     }
     pub fn direct_workspaces(&self, team: &TeamId) -> PathBuf {
         self.team(team).join("direct-workspaces")
@@ -271,6 +275,56 @@ pub(crate) fn isolated_git(dir: &Path, args: &[&str]) -> std::process::Command {
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_EDITOR", "true");
     cmd
+}
+
+/// 在已核对的目录中发布文件。创建时禁止覆盖，替换前必须再次核对原件。
+pub(crate) fn publish_at(
+    dir: &std::fs::File,
+    name: &std::ffi::OsStr,
+    data: &[u8],
+    permissions: Option<std::fs::Permissions>,
+    replace: bool,
+    check: impl FnOnce() -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    use rustix::fs::{self, Mode, OFlags};
+    use std::{
+        fs::File,
+        io::{self, Write},
+    };
+    let suffix = getrandom::u64().map_err(|_| io::Error::other("无法创建临时文件"))?;
+    let temp = format!(".banzi-edit-{suffix:016x}");
+    let flags = OFlags::WRONLY | OFlags::CLOEXEC | OFlags::CREATE | OFlags::EXCL;
+    let mut file = File::from(fs::openat(
+        dir,
+        temp.as_str(),
+        flags,
+        Mode::RUSR | Mode::WUSR,
+    )?);
+    let result = (|| -> io::Result<()> {
+        file.write_all(data)?;
+        if let Some(mode) = permissions {
+            file.set_permissions(mode)?;
+        }
+        file.sync_all()?;
+        if replace {
+            check()?;
+            fs::renameat(dir, temp.as_str(), dir, name)?;
+        } else {
+            // 新建只允许发布到不存在的目录项。
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            fs::renameat_with(dir, temp.as_str(), dir, name, fs::RenameFlags::NOREPLACE)?;
+            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+            {
+                fs::linkat(dir, temp.as_str(), dir, name, fs::AtFlags::empty())?;
+                fs::unlinkat(dir, temp.as_str(), fs::AtFlags::empty())?;
+            }
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::unlinkat(dir, temp.as_str(), fs::AtFlags::empty());
+    }
+    result
 }
 
 #[cfg(test)]

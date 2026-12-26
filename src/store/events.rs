@@ -44,6 +44,7 @@ event_kinds! {
     AssignmentReported => "assignment_reported",
     MessageSent => "message_sent",
     MetaCommitted => "meta_committed",
+    ToolsCommitted => "tools_committed",
     WorktreeCommitted => "worktree_committed",
     AutoCommitted => "auto_committed",
     // 合并

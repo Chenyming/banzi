@@ -29,6 +29,12 @@ for line in sys.stdin:
     elif method == 'session/start':
         for key in ('cwd', 'system_prompt', 'add_dirs', 'skill_dirs', 'deny_actions', 'resume'):
             record[key] = params[key]
+        # 只记录专用测试变量和布尔校验结果，避免将进程环境或凭据写入测试记录。
+        if 'FIXTURE_ROLE' in os.environ:
+            record['role'] = os.environ['FIXTURE_ROLE']
+            record['env_sent_in_request'] = 'env' in params
+            record['home_matches'] = os.environ['BANZI_HOME'] == params['cwd']
+            record['project_tools_in_path'] = any(p.endswith('/main/tools') for p in os.environ['PATH'].split(os.pathsep))
         record['tools'] = [t['name'] for t in params['tools']]
         record['servers'] = list(params['mcp_servers'])
         if params.get('options', {}).get('fail_start'):

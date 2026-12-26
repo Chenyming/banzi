@@ -4,6 +4,7 @@ import { MemoryReferences } from '../memory/references'
 import { MemoryNavigation } from '../memory/hooks'
 import { SessionMaterials } from '../memory/handoff'
 import { turnActivity, foldReferences } from '../protocol/transcript'
+import { currentTaskSessions } from '../protocol/task-desk'
 import { Mailbox } from './delivery'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { Bot, ChevronDown, GitBranch, LayoutGrid, Maximize2, Minimize2, Pencil, Send, Square, Terminal } from 'lucide-react'
@@ -14,6 +15,7 @@ import type { Assignment, Attention, ModelInfo, Session, Settings, Task } from '
 import { UsageIndicator } from './usage'
 import { dollars, referenceRates } from '../protocol/usage'
 import { SessionReload } from './role-instances'
+import { SessionPolicyToggle } from './session-policy'
 import { openResource, olderHistory, refreshSession, reloadResource, rpc, useData } from '../store'
 import { AttentionCard } from './attention'
 import type { AttentionActions } from './attention'
@@ -201,9 +203,9 @@ export function MemberSessionActions({ session, onReopen }: {
   </>
 }
 
-export const SessionPanel = memo(function SessionPanel({ id, title, assignment, task, actions, expanded, focus, metadata, onReopen, collapsed, toggle }:  {
+export const SessionPanel = memo(function SessionPanel({ id, title, assignment, task, actions, expanded, focus, metadata, historical, onReopen, collapsed, toggle }:  {
   id: string; title?: string; assignment?: Assignment; task?: Task; actions: AttentionActions
-  collapsed?: boolean; toggle?: () => void
+  collapsed?: boolean; historical?: boolean; toggle?: () => void
   expanded?: boolean; focus?: () => void; metadata?: Session; onReopen?: (id: string) => void
 }) {
   const view = useData(state => state.sessions[id])
@@ -213,9 +215,9 @@ export const SessionPanel = memo(function SessionPanel({ id, title, assignment, 
   const initialSnapshot = useData(state => state.direct[id])
   const allAttention = useData(state => state.attention)
   const attention = useMemo(() => Object.values(allAttention).filter(item => item.session === id && ['permission','question'].includes(item.kind)), [allAttention, id])
-  const info = view?.info ?? initialSnapshot ?? metadata
+  const info = metadata?.status === 'closed' ? metadata : view?.info ?? initialSnapshot ?? metadata
   const direct = info?.role === 'direct' && !info.task
-  const readOnly = info?.status === 'closed' || (!!info?.task && (!task || info.cycle !== task.cycle || !!task.ended_at))
+  const readOnly = historical || info?.status === 'closed' || (!!info?.task && (!task || info.cycle !== task.cycle || !!task.ended_at))
   const rows = view?.stream.rows ?? noRows
   const draftKey = `banzi.draft:${serverId}:${id}`
   const [draft, setDraft] = useState(() => getDraft(draftKey))
@@ -469,6 +471,7 @@ export const SessionPanel = memo(function SessionPanel({ id, title, assignment, 
             : info.taken_over ? '会话已接管' : driven === 'me' ? '手动 (me) · 直连成员' : '自动派发 · 可直连或接管'}</span>
           {info.role === 'member' && !readOnly && (info.taken_over || driven !== 'me') && <Button disabled={!connected} onClick={() => void control(info.taken_over ? 'sessions/hand_back' : 'sessions/take_over')}>{info.taken_over ? '交回会话' : '接管会话'}</Button>}
         </div>}
+        {!readOnly && (info.role === 'member' || direct) && <SessionPolicyToggle team={info.team} member={info.member} />}
       </>}
     </div>
     <div className="session-body" hidden={collapsed}>
@@ -554,8 +557,7 @@ export function Agents({ tree, selected, select, start, actions, sidebar, divide
   const [fold, setFold] = useState<Record<string, boolean>>({})
   const { task, assignments } = tree
   const sessions = [...tree.sessions].sort((a, b) => Number(b.id.slice(2)) - Number(a.id.slice(2)))
-  const latest = new Map<string, Session>()
-  for (const session of sessions) if (session.cycle === task.cycle && !latest.has(session.member)) latest.set(session.member, session)
+  const latest = currentTaskSessions(tree, views)
   const chosen = sessions.find(session => session.id === selected)
   const names = [...new Set([
     'superagent',
@@ -568,8 +570,7 @@ export function Agents({ tree, selected, select, start, actions, sidebar, divide
       <div className="row spread"><strong>成员</strong><small>{names.length}</small></div>
       <Button variant="ghost" aria-current={!selected} onClick={() => select(undefined)}><LayoutGrid size={15} aria-hidden />总览</Button>
       {names.map(name => {
-        const base = latest.get(name)
-        const info = base && (views[base.id]?.info ?? base)
+        const info = latest.get(name)
         const attention = tree.attention.filter(item => !item.resolution && ['permission','question'].includes(item.kind) && item.session === info?.id).length
         return <div className="member-actions" key={name}>
           <Button variant="ghost" title={name} aria-current={chosen?.member === name || selected === name} onClick={() => select(info?.id ?? name)}>
@@ -594,20 +595,23 @@ export function Agents({ tree, selected, select, start, actions, sidebar, divide
           const show = !selected || selected === info?.id || selected === name
           const collapsed = !selected && (fold[name] ?? name === 'superagent')
           const history = sessions.filter(s => s.member === name)
+          const canStart = start && (name === 'superagent' || tree.eligible_members.includes(name))
           return <div hidden={!show} key={name} className="workspace-chat">
             {!!history.length && (!active || history.length > 1) && !!selected && <Picker label={`${name} 会话历史`} value={info?.id ?? ''}
-                placeholder="选择历史会话" options={history.map(s => ({ value: s.id, label: `第 ${s.cycle} 次工作 · ${s.id === active?.id ? '当前会话' : '历史 · ' + new Date(s.updated_at).toLocaleString()}` }))} change={select} />}
+                placeholder="选择历史会话" options={history.map(s => ({ value: s.id, label: `第 ${s.cycle} 次工作 · ${s.id === active?.id ? '当前会话' : '历史 · ' + s.id + ' · ' + new Date(s.updated_at).toLocaleString()}` }))} change={select} />}
             {info ? <>
-              {info.cycle !== task.cycle && <div className="notice row spread">第 {info.cycle} 次工作 · 历史只读
+              {info.id !== active?.id && <div className="notice row spread wrap">第 {info.cycle} 次工作 · 历史只读
                 <Button onClick={() => select(active?.id ?? name)}>返回当前工作</Button></div>}
               <SessionPanel key={info.id} id={info.id} title={name} assignment={assignments.find(a => a.id === info.assignment)}
-                task={task} metadata={info} actions={actions} expanded={!!selected} collapsed={collapsed}
+                task={task} metadata={info} historical={info.id !== active?.id} actions={actions} expanded={!!selected} collapsed={collapsed}
                 toggle={selected ? undefined : () => setFold(old => ({ ...old, [name]: !collapsed }))}
                 focus={() => select(selected ? undefined : info.id)}
                 onReopen={info.id === active?.id ? select : undefined} />
-            </> : <div className="card padded row spread"><strong>{name}</strong>{start && (name === 'superagent' || tree.eligible_members.includes(name))
+            </> : <div className="card padded row spread wrap"><strong>{name}</strong>{canStart
               ? <Button onClick={() => start(name)}>发起对话</Button> : <small>本次工作没有会话</small>}
-              {!!history.length && <Button onClick={() => select(history[0].id)}>查看历史会话</Button>}</div>}
+              {!!history.length && <Button onClick={() => select(history[0].id)}>查看历史会话</Button>}
+              {canStart && name !== 'superagent' && <SessionPolicyToggle team={task.team} member={name} />}
+            </div>}
           </div>
         })}
       </div>

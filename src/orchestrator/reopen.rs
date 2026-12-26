@@ -68,7 +68,7 @@ impl Orchestrator {
             Ok(team) => {
                 for tool in &team.tools {
                     let used = conn.query_row(
-                        "SELECT count(*) FROM tool_requests WHERE task_id=? AND tool=?",
+                        "SELECT count(*) FROM tool_requests WHERE trigger IS NULL AND task_id=? AND tool=?",
                         params![tid, tool.name],
                         |r| r.get(0),
                     )?;

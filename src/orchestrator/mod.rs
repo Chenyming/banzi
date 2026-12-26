@@ -49,9 +49,11 @@ mod db;
 mod decision;
 mod delegation;
 mod devices;
+mod hooks;
 mod inspection;
 pub mod limits;
 mod member_chat;
+mod member_sessions;
 pub mod memory_desk;
 mod memory_flow;
 mod memory_review;
@@ -59,6 +61,7 @@ mod memory_tools;
 pub mod ops;
 pub mod policy;
 pub mod preview;
+mod programs;
 pub mod prompts;
 mod publish;
 pub mod recovery;
@@ -110,7 +113,10 @@ pub struct Runtime {
         crate::ids::ToolRequestId,
         tokio::sync::oneshot::Sender<tokio::sync::oneshot::Sender<()>>,
     >,
-    // tool_queues:         HashMap<(TeamId, InstanceId), VecDeque<ToolRequestId>>,
+    hook_workers: std::collections::HashMap<
+        (AssignmentId, crate::config::HookTrigger),
+        tokio::sync::watch::Sender<bool>,
+    >,
 }
 
 pub struct Orchestrator {

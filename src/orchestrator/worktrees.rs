@@ -4,7 +4,7 @@ use crate::{
     config::TeamConfig,
     error::{Error, Result},
     paths::task_branch,
-    workspace::{access, git, managed, worktree},
+    workspace::{access, git, managed, programs, worktree},
 };
 use futures_util::{StreamExt, stream};
 use rusqlite::params;
@@ -17,6 +17,46 @@ enum Tree {
 }
 
 impl Orchestrator {
+    /// 阻塞文件读写与 Git 归属核对在工作线程执行。调用方按需持有工作区锁。
+    pub(super) async fn with_project_tools<T: Send + 'static>(
+        &self,
+        id: &TeamId,
+        operation: impl FnOnce(&crate::paths::Dirs, &TeamId) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let dirs = self.dirs.clone();
+        let team = self.config.current().team(id)?.clone();
+        let id = id.clone();
+        tokio::task::spawn_blocking(move || {
+            managed::verify_main(&dirs, &team)?;
+            operation(&dirs, &id)
+        })
+        .await
+        .map_err(anyhow::Error::from)?
+    }
+
+    pub async fn team_tools(&self, caller: Caller, team: TeamId) -> Result<Value> {
+        Self::require_me(&caller)?;
+        let _workspace = self.workspace_ops.lock().await;
+        self.with_project_tools(&team, programs::list).await
+    }
+    pub async fn team_tool_read(
+        &self,
+        caller: Caller,
+        team: TeamId,
+        path: String,
+    ) -> Result<Value> {
+        Self::require_me(&caller)?;
+        let _workspace = self.workspace_ops.lock().await;
+        self.with_project_tools(&team, move |dirs, id| programs::read(dirs, id, &path))
+            .await
+    }
+    pub async fn team_tool_write(&self, caller: Caller, req: programs::WriteTool) -> Result<Value> {
+        Self::require_me(&caller)?;
+        let _workspace = self.workspace_ops.lock().await;
+        self.with_project_tools(&req.team.clone(), move |dirs, _| programs::write(dirs, req))
+            .await
+    }
+
     pub async fn team_worktrees(
         &self,
         caller: Caller,
@@ -130,6 +170,19 @@ impl Orchestrator {
         }
         let files = match tree {
             Tree::Main => {
+                let tools = async {
+                    let root = programs::checked_root(dirs, team)?;
+                    let count = commit::main_changes(&path, "tools/").await?.len();
+                    Ok::<_, Error>((root, count))
+                }
+                .await;
+                match tools {
+                    Ok((root, count)) => {
+                        row["tools_path"] = json!(root);
+                        row["tools_changed"] = json!(count)
+                    }
+                    Err(e) => row["tools_error"] = json!(e.to_string()),
+                }
                 if access::check_public(dirs, team).is_err() {
                     row["error"] = error("public_missing", "公共资料目录缺失或不安全");
                     return row;

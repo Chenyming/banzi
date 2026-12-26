@@ -278,7 +278,8 @@ impl Router {
                         OR s.role='member'),s.mode_reason,
                     (s.role='member' AND s.cycle=t.cycle AND t.ended_at IS NULL AND s.user_closed=0 AND s.generation>0),
                     (s.role IN ('member','superagent') AND (t.ended_at IS NOT NULL OR s.cycle<>t.cycle)),
-                    EXISTS(SELECT 1 FROM assignments a JOIN current_interruptions i ON i.assignment_id=a.id WHERE a.session_id=s.id),s.cycle
+                    EXISTS(SELECT 1 FROM assignments a JOIN current_interruptions i ON i.assignment_id=a.id WHERE a.session_id=s.id),s.cycle,
+                    EXISTS(SELECT 1 FROM busy_hook_sessions h WHERE h.id=s.id)
              FROM sessions s LEFT JOIN tasks t ON t.id=s.task_id
              WHERE (?1 IS NULL OR s.team=?1) AND (?2 IS NULL OR s.task_id=?2)
                AND (?6 OR s.role<>'memory_curator') AND s.id BETWEEN ?3 AND ?4 ORDER BY s.id DESC LIMIT ?5",
@@ -311,6 +312,8 @@ impl Router {
                     Some("任务已结束，仅可查看历史".into())
                 } else if row.get::<_, bool>(21)? {
                     Some("执行已中断，请从任务操作恢复".into())
+                } else if row.get::<_, bool>(23)? {
+                    Some("分派正在准备、检查或收尾，请等待钩子执行结束".into())
                 } else if !dormant && row.get::<_, bool>(3)? {
                     Some("会话已关闭".into())
                 } else {
@@ -547,6 +550,9 @@ impl Router {
              SELECT s.id,?2,s.generation,(SELECT max(id) FROM assignments WHERE session_id=s.id AND state IN ('running','waiting','blocked')) FROM sessions s LEFT JOIN tasks t ON t.id=s.task_id
              WHERE s.id=?1 AND s.closed_at IS NULL AND NOT s.user_closed
              AND (s.task_id IS NULL OR s.cycle=t.cycle AND t.ended_at IS NULL)
+             AND (?3 OR NOT EXISTS(SELECT 1 FROM busy_hook_sessions h WHERE h.id=s.id))
+             AND (s.assignment_scoped=0 OR EXISTS (SELECT 1 FROM assignments a
+                  WHERE a.session_id=s.id AND a.state IN ('running','waiting','blocked')))
              AND NOT (s.role='superagent' AND t.driver='me' AND ?3)
              AND NOT (?3 AND EXISTS(SELECT 1 FROM roles_awaiting_input r WHERE r.task_id=s.task_id AND r.cycle=s.cycle AND r.member=s.member))",
             params![

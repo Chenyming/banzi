@@ -120,3 +120,26 @@ button.pulse-chip:hover { background: var(--active); color: var(--brand); }
   .stage:has(> .team-header:not([style*="display: none"])) { overflow-y: auto; }
   .project-workspace:not([hidden]) { min-height: 72dvh; }
 }
+
+/* 工具目录独立于公共区浏览器，窄屏时先选文件再编辑。 */
+.project-tools, .program-history { min-width: 0; overflow-wrap: anywhere; }
+.project-tools-grid { display: grid; grid-template-columns: minmax(180px, 30%) minmax(0, 1fr); align-items: start; gap: 18px; }
+.project-tools-list { max-height: 44dvh; gap: 3px; overflow-y: auto; }
+.project-tools-list > button {
+  flex: none; align-items: start; gap: 4px; padding: 10px; text-align: start;
+  background: transparent; border: 1px solid transparent; border-radius: 8px; color: var(--text);
+}
+.project-tools-list > button:hover { background: var(--hover); }
+.project-tools-list > button[aria-pressed=true] { background: var(--active); border-color: var(--brand); }
+.project-tools-list > button > .row { max-width: 100%; }
+.project-tools-list code { font-size: 13px; overflow-wrap: anywhere; min-width: 0; }
+.project-tools-list svg { flex-shrink: 0; color: var(--brand); }
+.project-tools-grid .tool-draft textarea { line-height: 1.55; font-size: 13px; tab-size: 2; resize: vertical; }
+.program-history .notice { white-space: pre-wrap; }
+.program-history summary { cursor: pointer; }
+@media (max-width: 640px) {
+  .project-tools-grid { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .project-tools-list { max-height: 19dvh; }
+  .project-tools-grid .tool-draft textarea { height: 26dvh; min-height: 8em; }
+  .project-tools .button { padding-inline: 9px; font-size: 13px; }
+}

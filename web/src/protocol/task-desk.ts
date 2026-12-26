@@ -1,4 +1,19 @@
-import type { Assignment, Delegation, Task, TaskTree } from './types'
+import type { Assignment, Delegation, Session, Task, TaskTree } from './types'
+
+// 任务树与会话快照到达顺序不固定。任一侧已封存的会话只供回看。
+export function currentTaskSessions({ task, sessions }: TaskTree, views: Record<string, { info?: Session }>) {
+  const latest = new Map<string, Session>()
+  for (const session of sessions) {
+    if (session.cycle !== task.cycle) continue
+    const previous = latest.get(session.member)
+    if (previous && Number(previous.id.slice(2)) > Number(session.id.slice(2))) continue
+    latest.set(session.member, session.status === 'closed' ? session : views[session.id]?.info ?? session)
+  }
+  if (!task.ended_at) {
+    for (const [name, session] of latest) if (session.status === 'closed') latest.delete(name)
+  }
+  return latest
+}
 
 // 实时数据优先于分页快照。折叠时保留所有运行和排队任务，空位用最近的历史补足。
 export function projectTasks(current: Task[], history: Task[]) {

@@ -690,3 +690,65 @@ async fn lists_models_via_adapter_protocol() {
         ])
     );
 }
+
+#[tokio::test]
+async fn role_env_is_delivered_to_the_process_and_omitted_from_protocol_frames() {
+    use banzi::{host::instance_context, ids::InstanceId, paths::Dirs};
+    let tmp = tempfile::tempdir().unwrap();
+    let dirs = Dirs {
+        config: tmp.path().join("config"),
+        data: tmp.path().join("data"),
+    };
+    let cwd = tmp.path().to_path_buf();
+    let log = cwd.join("fixture.jsonl");
+    let script =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake/roles.py");
+    let config: EngineConfig = serde_json::from_value(
+        json!({"adapter":"external","command":"python3","args":[script,log,"in_band","off"]}),
+    )
+    .unwrap();
+    let adapter = engine::build_adapter(&config);
+    for id in ["s_1", "s_2"] {
+        let instance = InstanceId {
+            member: "dev".into(),
+            index: 1,
+        };
+        let ctx = instance_context(&dirs, &"demo".into(), None, &instance, &id.into(), &cwd);
+        let env = ctx
+            .env(
+                &std::collections::BTreeMap::from([(
+                    "FIXTURE_ROLE".into(),
+                    "{ctx.team}/{ctx.member}/{ctx.session_id}".into(),
+                )]),
+                None,
+                &json!({}),
+            )
+            .unwrap();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let mut session = adapter
+            .start(
+                SessionSpec {
+                    cwd: cwd.clone(),
+                    env,
+                    ..Default::default()
+                },
+                tx,
+            )
+            .await
+            .unwrap();
+        session.shutdown().await.unwrap();
+    }
+    let input = std::fs::read_to_string(&log).unwrap();
+    let starts = input
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .filter(|entry| entry["method"] == "session/start")
+        .collect::<Vec<_>>();
+    assert_eq!(starts.len(), 2);
+    for (entry, id) in starts.iter().zip(["s_1", "s_2"]) {
+        assert_eq!(entry["role"], format!("demo/dev/{id}"));
+        assert_eq!(entry["env_sent_in_request"], false);
+        assert_eq!(entry["home_matches"], true);
+        assert_eq!(entry["project_tools_in_path"], false);
+    }
+}

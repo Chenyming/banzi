@@ -1,3 +1,4 @@
+import { hookLabels } from '../protocol/programs'
 import { rowsFor, type Row } from '../protocol/task-desk'
 import { toast } from 'sonner'
 import { CardOverview, CardTitle, Times } from './task-overview'
@@ -60,6 +61,31 @@ function CardDetail({ row, tree, close, chat, assign, cancel, openFile, edit }: 
       {!!row.request?.envelope.refs.length && <section className="stack">
         <h3>交接材料</h3><small className="muted">文件链接打开当前内容</small>
         {row.request?.envelope.refs.map(path => <PathChip key={path} path={`${tree.task.task_dir}/${path}`} open={openFile} />)}
+      </section>}
+      {!!row.assignment?.tool_requests.length && <section className="stack program-history">
+        <h3>工具与钩子</h3>
+        {row.assignment.tool_requests.map(r => <div className="stack sub-card" key={r.id}>
+          <div className="row spread wrap">
+            <div className="row wrap"><span className="badge muted">{r.trigger ? hookLabels[r.trigger] : '成员调用'}</span>
+              <strong className="mono">{r.tool}</strong><small className="muted">{r.id}</small>
+            </div>
+            <Status state={r.state}/>
+          </div>
+          {r.error && <p className="notice warning">{r.error}</p>}
+          {r.result?.message && <p>{r.result.message}</p>}
+          {r.result?.artifacts?.map((path, i) => <PathChip key={i} path={tree.task.task_dir + '/' + path} open={openFile}/>)}
+          <details className="detail"><summary>执行详情</summary>
+            <div className="stack">
+              {r.program && <small>程序 <code>{r.program}</code></small>}
+              {r.program_sha256 && <small>SHA-256 <code>{r.program_sha256}</code></small>}
+              {r.exit_code !== null && <small>退出码 {r.exit_code}</small>}
+              {r.log_path && <small>日志 <code>{r.log_path}</code></small>}
+              {r.result?.data !== undefined && <pre className="payload">{display(r.result.data)}</pre>}
+            </div>
+          </details>
+          {active && !r.trigger && ['queued','running'].includes(r.state) &&
+            <Button disabled={!ready} variant="danger" onClick={() => {close();cancel('cancel-request',r.id)}}>取消命令</Button>}
+        </div>)}
       </section>}
       {report && <section className="stack"><h3>执行报告</h3><RichText text={report.summary} />
         {report.result != null && <pre className="payload">{display(report.result)}</pre>}

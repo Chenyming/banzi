@@ -1,4 +1,4 @@
-import { changeSkills, conflictingSkill, replaceSkill, modelQuery, listModels, newMember, projectRoles } from '../src/config/roles'
+import { changeSkills, conflictingSkill, replaceSkill, modelQuery, listModels, newMember, projectRoles, sessionPolicyChange } from '../src/config/roles'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
@@ -94,16 +94,37 @@ test('项目按位置定义角色，只有已保存且匹配的角色可传模�
   assert.deepEqual(modelQuery('p', {}, 'dev', {}).params, { engine_name: 'p' })
 })
 
-test('跨项目复制显式清除授权，副本不共享原定义', () => {
+test('会话开关按最新文件中的成员 ID 仅改一处，省略策略默认为复用', () => {
+  const doc = { text: '', exists: true, data: { name: 'demo', members: [{ id: 'qa' }, { id: 'dev' }] } }
+  assert.deepEqual(sessionPolicyChange(doc, 'demo', 'dev', 'persistent', 'per_assignment'),
+    { path: ['members', 1, 'session_policy'], literal: '"per_assignment"' })
+  const enabled = { ...doc, data: { name: 'demo', members: [{ id: 'dev', session_policy: 'per_assignment' }] } }
+  assert.deepEqual(sessionPolicyChange(enabled, 'demo', 'dev', 'per_assignment', 'persistent'),
+    { path: ['members', 0, 'session_policy'], literal: '"persistent"' })
+})
+
+test('会话开关拒绝已变更的项目、角色和未重读的策略', () => {
+  const doc = { text: '', exists: true, data: { name: 'demo', members: [{ id: 'dev' }] } }
+  for (const invalid of [
+    { ...doc, exists: false }, { ...doc, error: '配置错误' },
+    { ...doc, data: { ...doc.data, name: 'other' } },
+    { ...doc, data: { name: 'demo', members: [{ id: 'qa' }] } },
+    { ...doc, data: { name: 'demo', members: [{ id: 'dev' }, { id: 'dev' }] } },
+    { ...doc, data: { name: 'demo', members: [{ id: 'dev', session_policy: 'per_assignment' }] } },
+  ]) assert.throws(() => sessionPolicyChange(invalid, 'demo', 'dev', 'persistent', 'per_assignment'))
+  assert.throws(() => sessionPolicyChange(doc, 'demo', 'superagent', 'persistent', 'per_assignment'))
+})
+
+test('跨项目复制保留会话策略，显式清除授权，副本不共享原定义', () => {
   const source = { id: 'dev', engine: 'p', description: '开发', system_prompt: 'hello', tools: ['build'],
-    allow_delegate: true, skills: ['main/review'], add_dirs: { src: 'write' }, mcp: ['remote'],
-    memory_blocks: ['team:other'], options: { auth_home: '/local' }, cache_env: { HOME: 'tmp' } }
+    session_policy: 'per_assignment', allow_delegate: true, skills: ['main/review'], add_dirs: { src: 'write' }, mcp: ['remote'],
+    memory_blocks: ['team:other'], options: { auth_home: '/local' }, env: { DEBUG: 'tmp' }, hooks: ['verify'] }
   const role = projectRoles({ members: [source] })[1]
   const same = newMember('test', 'x', role)
   assert.deepEqual(same.add_dirs, { src: 'write' })
   assert.notEqual(same.add_dirs, source.add_dirs)
   assert.deepEqual(newMember('test', 'x', role, true), { id: 'test', display_name: 'test', engine: 'p',
-    description: '开发', system_prompt: 'hello', memory_blocks: [], allow_delegate: false })
+    description: '开发', system_prompt: 'hello', session_policy: 'per_assignment', memory_blocks: [], allow_delegate: false })
 })
 
 test('撤销启用同时移除预加载，不能为未启用技能启用预加载', () => {

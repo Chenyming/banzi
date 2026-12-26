@@ -14,7 +14,7 @@ pub(crate) mod snapshot;
 pub(crate) mod spec;
 use snapshot::{Startup, definition, signature};
 
-pub use spec::{PromptSection, instance_env, port_base};
+pub use spec::{PromptSection, instance_context, port_base};
 
 use crate::config::watch::ConfigHandle;
 use crate::engine::{
@@ -362,11 +362,11 @@ impl Host {
             return Err(Error::Config("此引擎不支持恢复会话".into()));
         }
         engine::prepare_runtime_home(adapter.as_ref(), &config.global, &spec)?;
-        if request.role != SessionRole::MemoryCurator {
+        {
             let cache =
                 self.dirs
                     .instance_cache(&request.team, &request.instance, request.task.as_ref());
-            std::fs::create_dir_all(&cache)?;
+            crate::workspace::access::owned_dir(&self.dirs, &cache, true)?;
             std::fs::File::open(&cache)?
                 .set_times(std::fs::FileTimes::new().set_modified(std::time::SystemTime::now()))?;
         }

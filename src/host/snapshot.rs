@@ -77,7 +77,6 @@ pub(crate) fn definition(
                 .map(|(name, access)| (name, (access, team.roots.get(name))))
                 .collect::<BTreeMap<_, _>>()
         );
-        fields["cache_env"] = json!(m.cache_env);
         fields["allow_tools"] = json!(m.allow_tools);
         fields["deny_tools"] = json!(m.deny_tools);
         fields["mcp"] = json!(
@@ -94,14 +93,7 @@ pub(crate) fn definition(
             fields["tools"] = json!(
                 m.tools
                     .iter()
-                    .map(|key| {
-                        let tool = team.tool(key);
-                        (
-                            key,
-                            tool,
-                            tool.and_then(|t| team.repo.commands.get(&t.command)),
-                        )
-                    })
+                    .map(|key| (key, team.tool(key)))
                     .collect::<Vec<_>>()
             );
         }

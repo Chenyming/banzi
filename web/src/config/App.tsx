@@ -444,6 +444,7 @@ export default function ConfigApp({ nav, memory, embedded = false, route, transp
     requestAnimationFrame(() => {
       const cards = [...formRef.current?.querySelectorAll<HTMLElement>('.config-item-card') ?? []]
       const card = cards.find(c => {
+        if (team?.program && c.dataset.programKind !== team.program) return false
         if (index !== undefined) return c.dataset.configIndex === String(index)
         const id = c.dataset.configName ?? c.querySelector('.config-item-summary strong')?.textContent
         return name !== undefined && id === name
@@ -752,8 +753,8 @@ export default function ConfigApp({ nav, memory, embedded = false, route, transp
     { id: 'members', label: '角色管理', count: projectRoles(doc.data).length },
     {
       id: 'tools',
-      label: '命令工具',
-      count: Array.isArray(doc.data.tools) ? doc.data.tools.length : 0,
+      label: '命令工具与钩子',
+      count: (Array.isArray(doc.data.tools) ? doc.data.tools.length : 0) + (Array.isArray(doc.data.hooks) ? doc.data.hooks.length : 0),
     },
     {
       id: 'templates',

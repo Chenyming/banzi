@@ -239,7 +239,7 @@ pub struct DelegationInfo {
 #[serde(untagged)]
 pub enum RequestResult {
     Delegation(Box<DelegationInfo>),
-    Command(ToolRequestInfo),
+    Command(Box<ToolRequestInfo>),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -485,6 +485,11 @@ pub struct AssignmentInfo {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolRequestInfo {
+    pub trigger: Option<crate::config::HookTrigger>,
+    pub program: Option<String>,
+    pub program_sha256: Option<String>,
+    pub error: Option<String>,
+    pub result: Option<serde_json::Value>,
     pub id: ToolRequestId,
     pub tool: String,
     pub args: serde_json::Value,

@@ -7,5 +7,6 @@ pub mod files;
 pub mod git;
 mod index;
 pub mod managed;
+pub mod programs;
 pub mod shared;
 pub mod worktree;

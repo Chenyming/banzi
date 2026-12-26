@@ -27,7 +27,6 @@ const TEAM: &str = r#"
 name = "demo"
 repo.url = "./fixture"
 superagent.engine = "fake"
-repo.commands.check = "true"
 
 [roots.src]
 path = "ROOT_PATH"
@@ -45,7 +44,7 @@ tools = ["check"]
 [[tools]]
 name = "check"
 description = "静态检查"
-command = "check"
+program = "true"
 "#;
 
 struct Harness {

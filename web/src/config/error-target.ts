@@ -5,6 +5,7 @@ interface ErrorTarget<T> {
   page: T
   name?: string
   index?: number
+  program?: string
   label?: string
 }
 
@@ -42,7 +43,8 @@ export function globalErrorTarget(message: string): ErrorTarget<GlobalTab> {
 
 const itemFields = new Map([
   ['members.id', '成员 ID'], ['members.engine', '引擎'],
-  ['members.description', '职责说明'], ['tools.name', '工具名'], ['tools.command', '引用命令键'],
+  ['members.description', '职责说明'], ['tools.name', '工具名'], ['tools.program', '执行程序'], ['hooks.program', '执行程序'], ['hooks.name', '钩子名'],
+  ['hooks.trigger', '触发时机'], ['hooks.workdir', '命令工作目录'],
   ['tools.workdir', '命令工作目录'], ['tools.description', '用途说明'], ['tools.input_schema', '参数 Schema（JSON）'],
   ['templates.id', '模板标识'], ['templates.title', '模板标题'], ['templates.prompt', '任务提示词'],
 ])
@@ -53,22 +55,22 @@ export function teamErrorTarget(message: string): ErrorTarget<TeamTab> | undefin
   if (invalid) return { page: 'members', name: invalid[1], label: '成员 ID' }
   if (/memory_curator|记忆管理员/.test(message)) return { page: 'members', name: 'memory_curator' }
   if (/superagent|带队人/.test(message)) return { page: 'members', name: 'superagent' }
-  const directory = message.match(/工具\s+(\S+)\s+的 workdir/)
+  const directory = message.match(/(?:工具|钩子)\s+(\S+)\s+的 workdir/)
   if (directory) return { page: 'tools', name: directory[1], label: '命令工作目录' }
-  const path = /(?:^|[^\w./-])(members|tools|roots|templates)(?![\w-])/.exec(message)
+  const path = /(?:^|[^\w./-])(members|tools|hooks|roots|templates)(?![\w-])/.exec(message)
   if (path) {
-    const page = path[1] as TeamTab
+    const page = (path[1] === 'hooks' ? 'tools' : path[1]) as TeamTab
     const rest = message.slice(path.index + path[0].length)
     // roots 是按名称索引的表。其余三组的 [0] 是数组下标，["0"] 仍是名称。
     const indexed = page !== 'roots' && rest.match(/^\[(\d+)\](?:\.(\w+))?/)
     if (indexed) {
       const index = Number(indexed[1])
       if (!Number.isSafeInteger(index)) return { page }
-      return { page, index, label: itemFields.get(page + '.' + indexed[2]) }
+      return { page, index, ...(path[1] === 'hooks' ? { program: 'hooks' } : {}), label: itemFields.get(path[1] + '.' + indexed[2]) }
     }
     return { page, name: pathKey(rest) }
   }
-  const labels = { 角色: 'members', 成员: 'members', 工具: 'tools', 外部目录: 'roots', 模板: 'templates' } as const
-  const subject = message.match(/(角色|成员|工具|外部目录|模板)\s+([^\s:：]+)/)
+  const labels = { 角色: 'members', 成员: 'members', 工具: 'tools', 钩子: 'tools', 外部目录: 'roots', 模板: 'templates' } as const
+  const subject = message.match(/(角色|成员|工具|钩子|外部目录|模板)\s+([^\s:：]+)/)
   if (subject) return { page: labels[subject[1] as keyof typeof labels], name: subject[2] }
 }

@@ -39,7 +39,8 @@ test('后端中文错误归属到发出引用的条目', () => {
 
 test('项目组数组用从零开始的下标定位，带引号的数字和目录键仍按名称匹配', () => {
   assert.deepEqual(teamErrorTarget('members[0].engine'), { page: 'members', index: 0, label: '引擎' })
-  assert.deepEqual(teamErrorTarget('tools[2].command'), { page: 'tools', index: 2, label: '引用命令键' })
+  assert.deepEqual(teamErrorTarget('tools[2].program'), { page: 'tools', index: 2, label: '执行程序' })
+  assert.deepEqual(teamErrorTarget('hooks[1].trigger'), { page: 'tools', index: 1, program: 'hooks', label: '触发时机' })
   assert.deepEqual(teamErrorTarget('templates[1].title'), { page: 'templates', index: 1, label: '模板标题' })
   assert.deepEqual(teamErrorTarget('members["0"].engine'), { page: 'members', name: '0' })
   assert.deepEqual(teamErrorTarget('roots[0].path'), { page: 'roots', name: '0' })

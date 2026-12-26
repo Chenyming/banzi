@@ -480,3 +480,10 @@ pre.role-text, .role-summary dd { white-space: pre-wrap; font-size: 13px; }
   .project-roles .config-item-summary { gap: 4px; }
   .project-roles .config-item-summary .row { gap: 2px 6px; }
 }
+
+.config-workspace .program-arguments { gap: 6px; }
+.config-workspace .program-arguments .row { gap: 4px; }
+.config-workspace .program-arguments textarea { flex: 1 1 0; min-width: 0; min-height: 36px; line-height: 1.5; }
+.config-workspace .member-dir-row:has(.icon-button) { grid-template-columns: minmax(0, 1fr) auto; gap: 6px; }
+.config-workspace .program-arguments .icon-button { flex-shrink: 0; }
+.config-workspace [data-program-kind] .config-item-summary .badge { overflow-wrap: anywhere; white-space: normal; }

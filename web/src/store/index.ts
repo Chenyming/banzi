@@ -132,7 +132,7 @@ function drainReads() {
   while (activeReads < 3 && readQueue.length) readQueue.shift()!()
 }
 
-export function readRemote<T>(method: 'workspace/browse' | 'files/read' | 'tasks/worktree_changes' | 'tasks/worktree_status' | 'teams/worktrees', params: object, signal?: AbortSignal) {
+export function readRemote<T>(method: 'workspace/browse' | 'files/read' | 'tasks/worktree_changes' | 'tasks/worktree_status' | 'teams/worktrees' | 'teams/tools', params: object, signal?: AbortSignal) {
   const current = epoch
   return new Promise<T>((resolve, reject) => {
     readQueue.push(() => {

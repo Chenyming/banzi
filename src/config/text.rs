@@ -2,7 +2,7 @@
 use rustix::fs::{self, Mode, OFlags};
 use std::ffi::OsStr;
 use std::fs::{File, Metadata};
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
@@ -40,50 +40,29 @@ pub(crate) fn publish(
     original: Option<&Original>,
     text: &str,
 ) -> io::Result<()> {
-    let suffix = getrandom::u64().map_err(|_| io::Error::other("无法创建配置临时文件"))?;
-    let temp = format!(".banzi-edit-{suffix:016x}");
-    let flags = OFlags::WRONLY | OFlags::CLOEXEC | OFlags::CREATE | OFlags::EXCL;
-    let mut file = File::from(fs::openat(
+    crate::paths::publish_at(
         dir,
-        temp.as_str(),
-        flags,
-        Mode::RUSR | Mode::WUSR,
-    )?);
-    let result = (|| -> io::Result<()> {
-        file.write_all(text.as_bytes())?;
-        if let Some(old) = original {
-            file.set_permissions(old.meta.permissions())?;
-        }
-        file.sync_all()?;
-        if let Some(old) = original {
-            let current = read(dir, name)?;
-            if (old.meta.dev(), old.meta.ino(), old.meta.mode(), &old.text)
-                != (
-                    current.meta.dev(),
-                    current.meta.ino(),
-                    current.meta.mode(),
-                    &current.text,
-                )
-            {
-                return Err(io::ErrorKind::AlreadyExists.into());
+        name,
+        text.as_bytes(),
+        original.map(|old| old.meta.permissions()),
+        original.is_some(),
+        || {
+            if let Some(old) = original {
+                let current = read(dir, name)?;
+                if (old.meta.dev(), old.meta.ino(), old.meta.mode(), &old.text)
+                    != (
+                        current.meta.dev(),
+                        current.meta.ino(),
+                        current.meta.mode(),
+                        &current.text,
+                    )
+                {
+                    return Err(io::ErrorKind::AlreadyExists.into());
+                }
             }
-            fs::renameat(dir, temp.as_str(), dir, name)?;
-        } else {
-            // 新建只允许发布到不存在的目录项。
-            #[cfg(any(target_os = "macos", target_os = "linux"))]
-            fs::renameat_with(dir, temp.as_str(), dir, name, fs::RenameFlags::NOREPLACE)?;
-            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-            {
-                fs::linkat(dir, temp.as_str(), dir, name, fs::AtFlags::empty())?;
-                fs::unlinkat(dir, temp.as_str(), fs::AtFlags::empty())?;
-            }
-        }
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = fs::unlinkat(dir, temp.as_str(), fs::AtFlags::empty());
-    }
-    result
+            Ok(())
+        },
+    )
 }
 
 #[cfg(test)]

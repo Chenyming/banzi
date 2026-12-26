@@ -46,6 +46,8 @@ const MIGRATIONS: &[&str] = &[
     include_str!("memory-v25.sql"),
     include_str!("roles-v26.sql"),
     include_str!("usage-v27.sql"),
+    include_str!("session-policy-v28.sql"),
+    include_str!("programs-v29.sql"),
 ];
 
 #[derive(Clone)]
@@ -357,6 +359,32 @@ mod tests {
             rows,
             [(false, 0.0, None), (true, 0.0, None), (true, 1.25, None)]
         );
+    }
+
+    #[test]
+    fn v28_keeps_existing_member_sessions_reusable() {
+        let conn = Connection::open_in_memory().unwrap();
+        for sql in &MIGRATIONS[..27] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 27).unwrap();
+        conn.execute_batch(
+            "INSERT INTO tasks(id,team,title,prompt,driver,state,created_at,updated_at)
+             VALUES(1,'demo','下载','需求','me','running','start','start');
+             INSERT INTO sessions(task_id,team,member,role,engine,cwd,created_at,updated_at,generation)
+             VALUES(1,'demo','downloader','member','fake','.','start','start',1);",
+        )
+        .unwrap();
+        let store = Store::init(conn).unwrap();
+        let scoped: bool = store
+            .conn()
+            .query_row(
+                "SELECT assignment_scoped FROM releasable_member_sessions WHERE id=1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(!scoped);
     }
 
     #[test]

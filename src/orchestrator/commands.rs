@@ -5,14 +5,47 @@ use super::*;
 use crate::error::Error;
 use crate::ids::ToolRequestId;
 use crate::store::events::EventKind as EK;
-use crate::workspace::{
-    access,
-    command::{self, CommandSpec},
-    worktree,
-};
+use crate::workspace::command::{self, CommandSpec};
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
-use std::time::Duration;
+
+pub(super) struct ExecutionResult {
+    pub state: RS,
+    pub code: Option<i32>,
+    pub error: Option<String>,
+    pub data: Option<Value>,
+    pub output: String,
+    pub tail: String,
+}
+
+impl ExecutionResult {
+    pub fn from_run(result: Result<command::CommandResult>) -> Self {
+        match result {
+            Ok(r) => Self {
+                state: if r.timed_out {
+                    RS::TimedOut
+                } else if r.error.is_none() {
+                    RS::Done
+                } else {
+                    RS::Failed
+                },
+                code: r.exit_code,
+                error: programs::failure_text(&r),
+                tail: r.tail,
+                data: r.result,
+                output: r.checked_output,
+            },
+            Err(e) => Self {
+                state: RS::Failed,
+                code: None,
+                error: Some(e.to_string()),
+                tail: String::new(),
+                data: None,
+                output: command::INCOMPLETE.to_owned(),
+            },
+        }
+    }
+}
 
 impl Orchestrator {
     /// 退出阶段停止新命令并回收现有工作者;保持分派记录供下次明确恢复。
@@ -23,6 +56,7 @@ impl Orchestrator {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .commands_stopping = true;
         }
+        self.stop_hooks(None).await?;
         for session in self.router.list_sessions(None, None)? {
             self.cancel_commands(&session.id).await?;
         }
@@ -60,6 +94,9 @@ impl Orchestrator {
                 .find(|r| r.id == params.request)
                 .cloned()
                 .ok_or_else(|| Error::NotFound(format!("工具请求 {}", params.request)))?;
+            if info.trigger.is_some() {
+                return Err(Error::Denied("自动钩子不能单独取消，请取消对应分派".into()));
+            }
             if info.state.is_terminal() {
                 return Err(Error::InvalidState("工具请求已经结束,不能取消".into()));
             }
@@ -127,17 +164,19 @@ impl Orchestrator {
         tool: &str,
         from: RS,
         state: RS,
-        result: Option<(Option<i32>, &str)>,
+        result: Option<&ExecutionResult>,
     ) -> Result<bool> {
-        let code = result.and_then(|(code, _)| code);
-        let output = result.map(|(_, s)| s).or_else(|| {
+        let code = result.and_then(|r| r.code);
+        let error = result.and_then(|r| r.error.as_deref());
+        let data = result.and_then(|r| r.data.as_ref());
+        let output = result.map(|r| r.output.as_str()).or_else(|| {
             (state.is_terminal() && from == RS::Running).then_some(command::INCOMPLETE)
         });
         let log_path = output.map(|_| self.dirs.tool_log(&task.team, &task.id, request));
         let changed = self.mutate(self.event(caller, task, Some(assignment.clone()),
-            EK::ToolStateChanged, json!({"request":request,"tool":tool,"state":state,"exit_code":code,"log_path":log_path})), |tx| {
-            let count = tx.execute("UPDATE tool_requests SET state=?,exit_code=?,checked_output=?,started_at=CASE WHEN ?='running' THEN ? ELSE started_at END,ended_at=CASE WHEN ? THEN ? ELSE ended_at END WHERE id=? AND state=?",
-                params![name(&state)?,code,output,name(&state)?,chrono::Utc::now().to_rfc3339(),state.is_terminal(),chrono::Utc::now().to_rfc3339(),id(request.as_str(),"r_")?,name(&from)?])?;
+            EK::ToolStateChanged, json!({"request":request,"tool":tool,"state":state,"exit_code":code,"log_path":log_path,"error":error,"result":data})), |tx| {
+            let count = tx.execute("UPDATE tool_requests SET state=?,exit_code=?,checked_output=?,error=?,result=?,started_at=CASE WHEN ?='running' THEN ? ELSE started_at END,ended_at=CASE WHEN ? THEN ? ELSE ended_at END WHERE id=? AND state=?",
+                params![name(&state)?,code,output,error,data.map(Value::to_string),name(&state)?,chrono::Utc::now().to_rfc3339(),state.is_terminal(),chrono::Utc::now().to_rfc3339(),id(request.as_str(),"r_")?,name(&from)?])?;
             if count != 1 { return Err(Error::InvalidState("工具请求状态已变化".into())); }
             Ok(())
         });
@@ -165,112 +204,6 @@ impl Orchestrator {
         Ok(())
     }
 
-    fn command_spec(
-        &self,
-        task: &TaskInfo,
-        a: &AssignmentInfo,
-        session: &SessionId,
-        tool: &str,
-        args: &Value,
-    ) -> Result<(CommandSpec, u32)> {
-        if task.state.is_terminal()
-            || a.task != task.id
-            || a.cycle != task.cycle
-            || a.session.as_ref() != Some(session)
-            || !matches!(a.state, AS::Running | AS::Waiting)
-            || !self.host.is_running(session)
-        {
-            return Err(Error::InvalidState("命令原执行或会话已失效".into()));
-        }
-        worktree::task_root(&self.dirs, &task.team, &task.id)?;
-        let config = self.config.current();
-        let team = config.team(&task.team)?;
-        let member = team
-            .member(a.member.as_str())
-            .ok_or_else(|| Error::Config("成员已被删除".into()))?;
-        if !member.tools.iter().any(|n| n == tool) {
-            return Err(Error::Denied("该成员未配置此命令工具".into()));
-        }
-        let tool_config = team
-            .tool(tool)
-            .ok_or_else(|| Error::NotFound(format!("命令工具 {tool}")))?;
-        let validator = jsonschema::validator_for(&tool_config.input_schema)
-            .map_err(|e| Error::Config(format!("工具参数 schema 无效:{e}")))?;
-        validator
-            .validate(args)
-            .map_err(|e| Error::InvalidParams(format!("工具参数不符合 schema:{e}")))?;
-        let values = args
-            .as_object()
-            .ok_or_else(|| Error::InvalidParams("工具参数必须是对象".into()))?;
-        let registered = team
-            .repo
-            .commands
-            .get(&tool_config.command)
-            .ok_or_else(|| Error::Config("目录未登记此命令".into()))?;
-        let line =
-            command::render_command(registered, tool_config.args_template.as_deref(), values)?;
-        let instance = crate::ids::InstanceId {
-            member: a.member.clone(),
-            index: 1,
-        };
-        let env = crate::host::instance_env(
-            &self.dirs,
-            &task.team,
-            Some(&task.id),
-            Some(member),
-            &instance,
-            self.host.port_slot(session)?,
-        );
-        let home = access::owned_dir(
-            &self.dirs,
-            &self.dirs.task_home(&task.team, &task.id, &a.member),
-            false,
-        )?;
-        if a.cwd.as_deref().map(std::path::Path::new) != Some(home.as_path())
-            || self.router.get_session(session)?.cwd != home
-        {
-            return Err(Error::Denied("分派的实际成员目录不一致".into()));
-        }
-        let cwd = match tool_config.workdir.as_str() {
-            "home" => home,
-            "shared" => access::check_shared(&self.dirs, &task.team, &task.id)?,
-            reference => {
-                let name = reference
-                    .strip_prefix("root:")
-                    .ok_or_else(|| Error::Config("工具工作目录无效".into()))?;
-                let root = team
-                    .roots
-                    .get(name)
-                    .ok_or_else(|| Error::Config("外部目录未登记".into()))?;
-                let path = crate::paths::expand_tilde(&root.path).canonicalize()?;
-                if member.add_dirs.get(name) != Some(&crate::config::Access::Write)
-                    || !access::external_dirs(&self.dirs, team, member)?
-                        .iter()
-                        .any(|d| d.path == path && d.writable)
-                {
-                    return Err(Error::Denied(format!(
-                        "成员 {} 无权在外部目录 {name} 执行命令",
-                        a.member
-                    )));
-                }
-                path
-            }
-        };
-        Ok((
-            CommandSpec {
-                command_line: line,
-                cwd,
-                env,
-                log_path: Default::default(),
-                tail_lines: tool_config.tail_lines,
-                timeout: tool_config
-                    .timeout_minutes
-                    .map(|n| Duration::from_secs(n as u64 * 60)),
-            },
-            tool_config.max_calls_per_task,
-        ))
-    }
-
     pub(crate) async fn enqueue_command(
         &self,
         caller: Caller,
@@ -293,26 +226,33 @@ impl Orchestrator {
         if a.state != AS::Running {
             return Err(Error::InvalidState("分派已不在运行中".into()));
         }
-        let (mut spec, limit) = self.command_spec(&task, &a, session, tool, &args)?;
+        let prepared = self
+            .prepare_program(&task, &a, tool, &args, None, None)
+            .await?;
+        let execution = prepared.fingerprint()?;
+        let spec = &prepared.spec;
+        let limit = prepared.limit;
         let target = format!("tool:{}/{}", task.team, tool);
-        let request=self.mutate(self.event(&caller,&task,Some(a.id.clone()),EK::ToolRequested,json!({"tool":tool,"args":args,"cwd":spec.cwd,"turn_id":turn,"generation":generation})),|tx|{
+        let request=self.mutate(self.event(&caller,&task,Some(a.id.clone()),EK::ToolRequested,json!({"tool":tool,"args":args,"cwd":spec.cwd,"program":spec.program,"program_sha256":prepared.sha256,"turn_id":turn,"generation":generation})),|tx|{
             let bound:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM sessions s JOIN tasks t ON t.id=s.task_id
                 JOIN assignments a ON a.session_id=s.id AND a.task_id=t.id AND a.member=s.member
                 JOIN session_prompts p ON p.session_id=s.id AND p.assignment_id=a.id
                 WHERE s.id=? AND a.id=? AND t.id=? AND s.role='member' AND s.cycle=t.cycle AND a.cycle=t.cycle
+                  AND NOT a.checking_done
+                  AND NOT EXISTS(SELECT 1 FROM tool_requests h WHERE h.assignment_id=a.id AND h.trigger='before_assignment_done' AND h.state IN ('queued','running'))
                   AND t.ended_at IS NULL AND a.state='running' AND s.closed_at IS NULL AND NOT s.user_closed
                   AND s.generation=? AND p.generation=s.generation AND s.turn_id=? AND p.turn_id=s.turn_id AND p.state='in_flight')",
                 params![id(session.as_str(),"s_")?,id(a.id.as_str(),"a_")?,id(task.id.as_str(),"t_")?,generation,turn],|r|r.get(0))?;
             if !bound {return Err(Error::Denied("请求轮次未绑定当前运行中的分派".into()));}
             let broken:Option<String>=tx.query_row("SELECT reason FROM breakers WHERE target=?",[&target],|r|r.get(0)).optional()?;
             if let Some(reason)=broken{return Err(Error::BreakerOpen(reason));}
-            let count:u32=tx.query_row("SELECT count(*) FROM tool_requests WHERE task_id=? AND tool=?",params![id(task.id.as_str(),"t_")?,tool],|r|r.get(0))?;
+            let count:u32=tx.query_row("SELECT count(*) FROM tool_requests WHERE trigger IS NULL AND task_id=? AND tool=?",params![id(task.id.as_str(),"t_")?,tool],|r|r.get(0))?;
             if count>=limit{return Err(Error::LimitExceeded(format!("工具 {tool} 已达到任务调用上限")));}
             tx.execute("INSERT INTO tool_requests(task_id,assignment_id,tool,args,command,state,created_at,origin_turn,origin_generation)
-               VALUES(?,?,?,?,?,'queued',?,?,?)",params![id(task.id.as_str(),"t_")?,id(a.id.as_str(),"a_")?,tool,args.to_string(),spec.command_line,chrono::Utc::now().to_rfc3339(),turn,generation])?;
+               VALUES(?,?,?,?,?,'queued',?,?,?)",params![id(task.id.as_str(),"t_")?,id(a.id.as_str(),"a_")?,tool,args.to_string(),tool,chrono::Utc::now().to_rfc3339(),turn,generation])?;
             let request=ToolRequestId::from_seq(tx.last_insert_rowid());
-            spec.log_path=self.dirs.tool_log(&task.team,&task.id,&request);
-            tx.execute("UPDATE tool_requests SET execution=?,log_path=? WHERE id=?",params![serde_json::to_string(&spec)?,spec.log_path.to_string_lossy(),id(request.as_str(),"r_")?])?;
+            let log_path=self.dirs.tool_log(&task.team,&task.id,&request);
+            tx.execute("UPDATE tool_requests SET execution=?,log_path=?,program=?,program_sha256=? WHERE id=?",params![execution,log_path.to_string_lossy(),spec.program.to_string_lossy(),prepared.sha256,id(request.as_str(),"r_")?])?;
             Ok(request)
         })?;
         self.start_command_worker(session)?;
@@ -355,7 +295,7 @@ impl Orchestrator {
         Ok(())
     }
     /// 排队期间允许原轮次正常结束，禁止改用后来绑定的分派、会话、命令或目录。
-    fn recheck_command(
+    async fn recheck_command(
         &self,
         task: &TaskInfo,
         a: &AssignmentInfo,
@@ -364,8 +304,8 @@ impl Orchestrator {
         tool: &str,
         execution: &str,
     ) -> Result<CommandSpec> {
-        let old: CommandSpec = serde_json::from_str(execution)?;
-        let args:Value=self.store.conn().query_row("SELECT r.args FROM tool_requests r
+        let read_args = || -> Result<Value> {
+            self.store.conn().query_row("SELECT r.args FROM tool_requests r
             JOIN assignments a ON a.id=r.assignment_id AND r.task_id=a.task_id
             JOIN sessions s ON s.id=a.session_id AND s.task_id=a.task_id AND s.member=a.member AND a.cycle=s.cycle
             JOIN tasks t ON t.id=a.task_id AND t.cycle=s.cycle
@@ -374,23 +314,19 @@ impl Orchestrator {
               AND s.generation=r.origin_generation AND p.generation=r.origin_generation AND p.turn_id=r.origin_turn
               AND p.state IN ('in_flight','acknowledged') AND a.state IN ('running','waiting') AND s.role='member' LIMIT 1",
             params![id(request.as_str(),"r_")?,id(session.as_str(),"s_")?],|r|db::decode(r.get(0)?))
-            .optional()?.ok_or_else(||Error::Denied("原分派、轮次或会话已失效".into()))?;
-        let (mut spec, _) = self.command_spec(task, a, session, tool, &args)?;
-        spec.log_path = self.dirs.tool_log(&task.team, &task.id, request);
-        let parent = spec
-            .log_path
-            .parent()
-            .ok_or_else(|| Error::InvalidState("工具日志目录无效".into()))?;
-        access::owned_dir(&self.dirs, parent, false)?;
-        if spec.command_line != old.command_line
-            || spec.cwd != old.cwd
-            || spec.log_path != old.log_path
-        {
+            .optional()?.ok_or_else(||Error::Denied("原分派、轮次或会话已失效".into()))
+        };
+        let args = read_args()?;
+        let prepared = self
+            .prepare_program(task, a, tool, &args, None, Some(request))
+            .await?;
+        // Git 和入口文件校验可以让出执行权。启动之前再核对原调用是否仍然有效。
+        if read_args()? != args || prepared.fingerprint()? != execution {
             return Err(Error::Denied(
                 "排队期间命令或执行目录已变化，已停止执行".into(),
             ));
         }
-        Ok(spec)
+        Ok(prepared.spec)
     }
 
     async fn run_commands(&self, session: &SessionId) -> Result<()> {
@@ -401,7 +337,7 @@ impl Orchestrator {
                     .runtime
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let value:Option<(i64,i64,String,String)>=self.store.conn().query_row("SELECT r.id,r.assignment_id,r.tool,r.execution FROM tool_requests r JOIN assignments a ON a.id=r.assignment_id WHERE a.session_id=? AND r.state='queued' ORDER BY r.id LIMIT 1",[id(session.as_str(),"s_")?],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional()?;
+                let value:Option<(i64,i64,String,String)>=self.store.conn().query_row("SELECT r.id,r.assignment_id,r.tool,r.execution FROM tool_requests r JOIN assignments a ON a.id=r.assignment_id WHERE a.session_id=? AND r.trigger IS NULL AND r.state='queued' ORDER BY r.id LIMIT 1",[id(session.as_str(),"s_")?],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional()?;
                 if value.is_none() {
                     runtime.tool_workers.remove(session);
                 }
@@ -457,35 +393,18 @@ impl Orchestrator {
                     continue;
                 }
                 result = async {
-                    let spec=self.recheck_command(&task,&a,session,&request,&tool,&execution)?;
-                    command::run(spec).await
+                    let spec=self.recheck_command(&task,&a,session,&request,&tool,&execution).await?;
+                    self.execute_program(&task,spec).await
                 } => result,
             };
-            let (state, code, tail, log, output) = match result {
-                Ok(r) => (
-                    if r.timed_out {
-                        RS::TimedOut
-                    } else if r.exit_code == Some(0) {
-                        RS::Done
-                    } else {
-                        RS::Failed
-                    },
-                    r.exit_code,
-                    r.tail,
-                    r.log_path.to_string_lossy().into_owned(),
-                    r.checked_output,
-                ),
-                Err(e) => (
-                    RS::Failed,
-                    None,
-                    e.to_string(),
-                    self.dirs
-                        .tool_log(&task.team, &task.id, &request)
-                        .to_string_lossy()
-                        .into_owned(),
-                    command::INCOMPLETE.to_owned(),
-                ),
-            };
+            let outcome = ExecutionResult::from_run(result);
+            let state = outcome.state;
+            let code = outcome.code;
+            let log = self
+                .dirs
+                .tool_log(&task.team, &task.id, &request)
+                .to_string_lossy()
+                .into_owned();
             let changed = {
                 let mut runtime = self
                     .runtime
@@ -500,7 +419,7 @@ impl Orchestrator {
                     &tool,
                     RS::Running,
                     state,
-                    Some((code, &output)),
+                    Some(&outcome),
                 )?
             };
             if !changed {
@@ -528,7 +447,7 @@ impl Orchestrator {
                     tool,
                     exit_code: code,
                     state,
-                    tail,
+                    tail: outcome.error.unwrap_or(outcome.tail),
                     log_path: log,
                 },
             )
@@ -559,7 +478,7 @@ impl Orchestrator {
     fn cancel_session_requests(&self, session: &SessionId) -> Result<()> {
         let assignments = {
             let conn = self.store.conn();
-            conn.prepare("SELECT DISTINCT assignment_id FROM tool_requests WHERE assignment_id IN (SELECT id FROM assignments WHERE session_id=?) AND state IN ('queued','running')")?
+            conn.prepare("SELECT DISTINCT assignment_id FROM tool_requests WHERE trigger IS NULL AND assignment_id IN (SELECT id FROM assignments WHERE session_id=?) AND state IN ('queued','running')")?
                 .query_map([id(session.as_str(), "s_")?], |r| r.get::<_, i64>(0))?
                 .collect::<rusqlite::Result<Vec<_>>>()?
         };
@@ -567,7 +486,7 @@ impl Orchestrator {
             let a = self.assignment_info(&AssignmentId::from_seq(seq))?;
             let task = self.task_info(&a.task)?;
             for request in &a.tool_requests {
-                if !request.state.is_terminal() {
+                if request.trigger.is_none() && !request.state.is_terminal() {
                     self.change_command(
                         &Caller::System,
                         &task,
@@ -595,7 +514,13 @@ impl Orchestrator {
         let (count, reason, seq) = {
             let conn = self.store.conn();
             let tx = conn.unchecked_transaction()?;
-            let count:u32=tx.query_row("SELECT count(*) FROM events WHERE team=? AND kind='tool_state_changed' AND ts>=? AND json_extract(data,'$.tool')=? AND json_extract(data,'$.state') IN ('failed','timed_out') AND seq>coalesce((SELECT max(seq) FROM events WHERE kind='breaker_reset' AND json_extract(data,'$.target')=?),0)",params![task.team.as_str(),since,tool,target],|r|r.get(0))?;
+            // 配置重读后，工具可能与过去的钩子同名。钩子失败不计入成员工具的熔断窗口。
+            let count:u32=tx.query_row(
+                "SELECT count(*) FROM events WHERE team=? AND kind='tool_state_changed' AND ts>=?
+                  AND json_extract(data,'$.tool')=? AND json_extract(data,'$.trigger') IS NULL
+                  AND json_extract(data,'$.state') IN ('failed','timed_out')
+                  AND seq>coalesce((SELECT max(seq) FROM events WHERE kind='breaker_reset' AND json_extract(data,'$.target')=?),0)",
+                params![task.team.as_str(),since,tool,target], |r|r.get(0))?;
             if !breaker::should_open(&window, count) {
                 return Ok(None);
             }

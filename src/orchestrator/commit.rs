@@ -1,4 +1,4 @@
-//! 用户明确预览、确认的任务与资料提交。任务分支提交不写业务事件。
+//! 用户明确预览、确认的任务、资料和项目工具提交。任务分支提交不写业务事件。
 use super::{db::id, *};
 use crate::{
     Error,
@@ -10,6 +10,13 @@ use crate::{
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
+
+#[derive(Copy, Clone)]
+enum Scope<'a> {
+    Task(&'a TaskInfo),
+    Meta,
+    Tools,
+}
 
 fn worktree_files(raw: &str) -> Result<Vec<Value>> {
     let mut files = Vec::<Value>::new();
@@ -83,20 +90,25 @@ pub(super) async fn changed_files(cwd: &Path, task: bool) -> Result<Vec<Value>> 
 }
 
 pub(super) async fn public_changes(repo: &Path) -> Result<Vec<Value>> {
-    let raw = git::run_ok(
-        repo,
-        &[
-            "--no-optional-locks",
-            "status",
-            "--porcelain=v1",
-            "--no-renames",
-            "-z",
-            "--untracked-files=all",
-            "--",
-            "public/",
-        ],
-    )
-    .await?;
+    main_changes(repo, "public/").await
+}
+
+pub(super) async fn main_changes(repo: &Path, prefix: &str) -> Result<Vec<Value>> {
+    let mut args = vec!["--no-optional-locks"];
+    if prefix == "tools/" {
+        // 工具执行权限也是预览的一部分，不能依赖用户全局的 core.fileMode 设置。
+        args.extend(["-c", "core.fileMode=true"]);
+    }
+    args.extend([
+        "status",
+        "--porcelain=v1",
+        "--no-renames",
+        "-z",
+        "--untracked-files=all",
+        "--",
+        prefix,
+    ]);
+    let raw = git::run_ok(repo, &args).await?;
     worktree_files(&raw)
 }
 
@@ -136,11 +148,14 @@ impl Orchestrator {
         cwd: &Path,
         branch: &str,
         paths: &[String],
-        task: Option<&TaskInfo>,
+        scope: Scope<'_>,
         confirm: Option<(&str, &mut worktree::PendingIndex)>,
     ) -> Result<Value> {
         use crate::workspace::archive::digest;
-        let meta = task.is_none();
+        let task = match scope {
+            Scope::Task(t) => Some(t),
+            _ => None,
+        };
         if branch != git::current_branch(cwd).await? {
             return Err(Error::InvalidState("工作树分支已变化".into()));
         }
@@ -148,7 +163,7 @@ impl Orchestrator {
         let head = if head.success {
             head.stdout.trim().to_owned()
         } else {
-            if meta
+            if task.is_none()
                 || git::run(
                     cwd,
                     &[
@@ -165,8 +180,11 @@ impl Orchestrator {
             }
             String::new()
         };
-        let mut files = changed_files(cwd, task.is_some()).await?;
-        if meta {
+        let mut files = match scope {
+            Scope::Tools => main_changes(cwd, "tools/").await?,
+            _ => changed_files(cwd, task.is_some()).await?,
+        };
+        if matches!(scope, Scope::Meta) {
             exclude_memory(&mut files);
         }
         let ignored = files
@@ -229,6 +247,7 @@ impl Orchestrator {
         };
         let preview = digest(&serde_json::to_vec(&(
             task.map(|t| (&t.id, t.cycle)),
+            matches!(scope, Scope::Tools),
             branch,
             &head,
             &captured.tree,
@@ -252,7 +271,13 @@ impl Orchestrator {
     async fn task_view(&self, task: &TaskInfo, paths: &[String]) -> Result<Value> {
         let root = worktree::verify_task(&self.dirs, &task.team, &task.id).await?;
         let mut view = self
-            .preview_tree(&root, &task_branch(&task.id), paths, Some(task), None)
+            .preview_tree(
+                &root,
+                &task_branch(&task.id),
+                paths,
+                Scope::Task(task),
+                None,
+            )
             .await?;
         view["cycle"] = json!(task.cycle);
         view["task"] = json!(task.id);
@@ -328,7 +353,7 @@ impl Orchestrator {
                 &cwd,
                 &task_branch(&task.id),
                 &p.paths,
-                Some(&task),
+                Scope::Task(&task),
                 Some((&p.preview, &mut index)),
             )
             .await?;
@@ -368,7 +393,13 @@ impl Orchestrator {
             .clone();
         crate::workspace::managed::verify_meta(&self.dirs, &p.team, &branch)?;
         let mut view = self
-            .preview_tree(&self.dirs.team_meta(&p.team), &branch, &p.paths, None, None)
+            .preview_tree(
+                &self.dirs.team_meta(&p.team),
+                &branch,
+                &p.paths,
+                Scope::Meta,
+                None,
+            )
             .await?;
         let groups = view["paths"]
             .as_array()
@@ -389,41 +420,85 @@ impl Orchestrator {
         Ok(view)
     }
 
+    pub async fn tool_changes(&self, caller: Caller, p: MetaSelection) -> Result<Value> {
+        Self::require_me(&caller)?;
+        let _workspace = self.workspace_ops.lock().await;
+        let (cwd, branch) = self.project_tree(&p.team, Scope::Tools).await?;
+        let mut view = self
+            .preview_tree(&cwd, &branch, &p.paths, Scope::Tools, None)
+            .await?;
+        view["message"] = json!("Update project tools");
+        Ok(view)
+    }
+
+    pub async fn commit_tools(&self, caller: Caller, p: CommitMeta) -> Result<Value> {
+        Self::require_me(&caller)?;
+        let _workspace = self.workspace_ops.lock().await;
+        self.commit_project(caller, p, Scope::Tools).await
+    }
+
     pub async fn commit_meta(&self, caller: Caller, p: CommitMeta) -> Result<Value> {
         Self::require_me(&caller)?;
+        let _guard = self.memory_decisions.lock().await;
+        self.commit_project(caller, p, Scope::Meta).await
+    }
+
+    async fn project_tree(&self, team: &TeamId, scope: Scope<'_>) -> Result<(PathBuf, String)> {
+        let cfg = self.config.current();
+        let project = cfg.team(team)?;
+        if matches!(scope, Scope::Tools) {
+            self.with_project_tools(team, |dirs, id| {
+                crate::workspace::programs::checked_root(dirs, id)
+            })
+            .await?;
+            Ok((self.dirs.team_repo(team), project.repo.branch.clone()))
+        } else {
+            crate::workspace::managed::verify_meta(&self.dirs, team, &project.repo.meta_branch)?;
+            Ok((self.dirs.team_meta(team), project.repo.meta_branch.clone()))
+        }
+    }
+
+    async fn commit_project(
+        &self,
+        caller: Caller,
+        p: CommitMeta,
+        scope: Scope<'_>,
+    ) -> Result<Value> {
+        let kind = if matches!(scope, Scope::Tools) {
+            EK::ToolsCommitted
+        } else {
+            EK::MetaCommitted
+        };
         if redact::sensitive(&p.message)
             || p.paths.is_empty()
             || p.message.trim().is_empty()
             || p.preview.is_empty()
         {
-            return Err(Error::InvalidParams("请选择资料文件并填写提交信息".into()));
+            return Err(Error::InvalidParams("请选择项目文件并填写提交信息".into()));
         }
-        let _guard = self.memory_decisions.lock().await;
-        let existing:Option<String>=self.store.conn().query_row("SELECT json_extract(data,'$.commit') FROM events WHERE kind='meta_committed' AND team=? AND json_extract(data,'$.preview')=? LIMIT 1",params![p.team.as_str(),p.preview],|r|r.get(0)).optional()?;
-        if let Some(commit) = existing {
-            return Ok(json!({"commit":commit}));
+        let saved:Option<String>=self.store.conn().query_row("SELECT data FROM events WHERE kind=? AND team=? AND json_extract(data,'$.preview')=? LIMIT 1",params![kind.as_str(),p.team.as_str(),p.preview],|r|r.get(0)).optional()?;
+        if let Some(saved) = saved {
+            let event: Value = serde_json::from_str(&saved)?;
+            if event["paths"] != json!(p.paths) {
+                return Err(Error::InvalidParams("预览与所选路径不一致".into()));
+            }
+            return Ok(json!({"commit":event["commit"]}));
         }
-        let branch = self
-            .config
-            .current()
-            .team(&p.team)?
-            .repo
-            .meta_branch
-            .clone();
-        crate::workspace::managed::verify_meta(&self.dirs, &p.team, &branch)?;
-        let cwd = self.dirs.team_meta(&p.team);
+        let (cwd, branch) = self.project_tree(&p.team, scope).await?;
         let mut index = worktree::PendingIndex::lock(&self.dirs, &p.team, &cwd).await?;
         let view = self
             .preview_tree(
                 &cwd,
                 &branch,
                 &p.paths,
-                None,
+                scope,
                 Some((&p.preview, &mut index)),
             )
             .await?;
         if view["preview"] != p.preview || view["diff"] == "" {
-            return Err(Error::InvalidState("资料已变化或为空，请重新预览".into()));
+            return Err(Error::InvalidState(
+                "所选文件已变化或为空，请重新预览".into(),
+            ));
         }
         let field = |key: &str| {
             view[key]
@@ -438,8 +513,7 @@ impl Orchestrator {
             p.message.trim(),
         )
         .await?;
-        let mut event =
-            crate::store::events::BusinessEvent::new(EK::MetaCommitted, db::actor(&caller));
+        let mut event = crate::store::events::BusinessEvent::new(kind, db::actor(&caller));
         event.team = Some(p.team);
         event.data =
             json!({"commit":commit,"paths":p.paths,"preview":p.preview,"branch":view["branch"]});

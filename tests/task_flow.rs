@@ -70,19 +70,17 @@ async fn setup_in(turns: Value, mode: &str, dir: tempfile::TempDir) -> Harness {
         let mut text = std::fs::read_to_string(&path).unwrap();
         text.push_str("tools=['print','slow']\n");
         text.push_str(r#"
-[repo.commands]
-print = "printf '%s\n'"
-slow = "sleep 30"
 [[tools]]
 name = "print"
 description = "输出参数"
-command = "print"
-args_template = "{value}"
+program = "printf"
+args = ["%s\n","{args.value}"]
 input_schema = { type = "object", required = ["value"], properties = { value = { type = "string" } }, additionalProperties = false }
 [[tools]]
 name = "slow"
 description = "等待"
-command = "slow"
+program = "sleep"
+args = ["30"]
 "#);
         std::fs::write(path, text).unwrap();
     }
@@ -336,7 +334,7 @@ async fn queued_assignment_is_visible_and_cancel_releases_slot() {
 }
 
 #[tokio::test]
-async fn command_schema_shell_quoting_queue_and_cancellation() {
+async fn command_schema_argv_boundaries_queue_and_cancellation() {
     let h = setup(json!([{"steps":[{"type":"wait"}]}]), "worktree").await;
     let task = create(&h, Driver::Me).await;
     let a = h.s.orchestrator.assign(me(), assign(&task)).await.unwrap();
@@ -412,8 +410,9 @@ async fn command_cancel_one_preserves_queue_authorization_and_terminal_events() 
     .await;
     let path = h.s.orchestrator.dirs.teams_config_dir().join("demo.toml");
     let mut config: toml::Value = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    config["repo"]["commands"]["slow"] =
-        toml::Value::String("printf '%s\\n' \"$$\" > worker.pid; sleep 30".into());
+    config["tools"][1]["program"] = toml::Value::String("/bin/sh".into());
+    config["tools"][1]["args"] =
+        toml::Value::try_from(["-c", "echo $$ > worker.pid; sleep 30"]).unwrap();
     std::fs::write(path, toml::to_string(&config).unwrap()).unwrap();
     h.s.config.reload().unwrap();
     let task = h
@@ -625,7 +624,7 @@ async fn command_failures_wake_superagent_only_at_breaker_threshold() {
     ]), "worktree").await;
     let path = h.s.orchestrator.dirs.teams_config_dir().join("demo.toml");
     let mut config: toml::Value = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    config["repo"]["commands"]["print"] = toml::Value::String("false".into());
+    config["tools"][0]["program"] = toml::Value::String("false".into());
     std::fs::write(path, toml::to_string(&config).unwrap()).unwrap();
     h.s.config.reload().unwrap();
     let task =
@@ -719,8 +718,9 @@ async fn shutdown_cancels_command_processes_and_rejects_new_workers() {
     let config_path = h.s.orchestrator.dirs.teams_config_dir().join("demo.toml");
     let mut config: toml::Value =
         toml::from_str(&std::fs::read_to_string(&config_path).unwrap()).unwrap();
-    config["repo"]["commands"]["slow"] =
-        toml::Value::String("printf '%s\\n' \"$$\" > worker.pid; sleep 30".into());
+    config["tools"][1]["program"] = toml::Value::String("/bin/sh".into());
+    config["tools"][1]["args"] =
+        toml::Value::try_from(["-c", "echo $$ > worker.pid; sleep 30"]).unwrap();
     std::fs::write(config_path, toml::to_string(&config).unwrap()).unwrap();
     h.s.config.reload().unwrap();
     let task = create(&h, Driver::Me).await;
@@ -1226,11 +1226,7 @@ async fn luna_parallel_harness() -> Harness {
     let mut second = config["members"].as_array().unwrap()[0].clone();
     second["id"] = toml::Value::String("dev-b".into());
     config["members"].as_array_mut().unwrap().push(second);
-    config["repo"]["commands"].as_table_mut().unwrap().insert(
-        "check".into(),
-        toml::Value::String("PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -v".into()),
-    );
-    config["tools"].as_array_mut().unwrap().push(toml::Value::try_from(json!({"name":"check","description":"运行 Python unittest,异步返回,请结束当前轮次等待系统唤醒给出结果","command":"check"})).unwrap());
+    config["tools"].as_array_mut().unwrap().push(toml::Value::try_from(json!({"name":"check","description":"运行 Python unittest,异步返回,请结束当前轮次等待系统唤醒给出结果","program":"python3","args":["-B","-m","unittest","discover","-v"]})).unwrap());
     config["members"].as_array_mut().unwrap().push(
         toml::Value::try_from(json!({"id":"reader","engine":"codex","description":"只读检查","mode":"read-only","add_dirs":{"src":"read"}}))
             .unwrap(),
@@ -1397,7 +1393,7 @@ async fn luna_command_failure_opens_breaker_and_notifies_superagent() {
     .unwrap();
     let team = dirs.teams_config_dir().join("demo.toml");
     let mut config: toml::Value = toml::from_str(&std::fs::read_to_string(&team).unwrap()).unwrap();
-    config["repo"]["commands"]["check"] = toml::Value::String("false".into());
+    config["tools"][2]["program"] = toml::Value::String("false".into());
     std::fs::write(team, toml::to_string(&config).unwrap()).unwrap();
     h.s.config.reload().unwrap();
     let orch = &h.s.orchestrator;
@@ -3360,10 +3356,7 @@ async fn revision_merge_notice_survives_failed_check() {
     .unwrap();
     let path = o.dirs.teams_config_dir().join("demo.toml");
     let mut config: toml::Value = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    config["repo"]["commands"]
-        .as_table_mut()
-        .unwrap()
-        .insert("check".into(), toml::Value::String("false".into()));
+    config["tools"][0]["program"] = toml::Value::String("false".into());
     std::fs::write(&path, toml::to_string(&config).unwrap()).unwrap();
     assert!(h.s.config.reload().unwrap().broken_teams.is_empty());
     h.s.router
@@ -3411,7 +3404,11 @@ mod board_review;
 mod kanban;
 #[path = "task_flow/memory.rs"]
 mod memory;
+#[path = "task_flow/programs.rs"]
+mod programs;
 #[path = "task_flow/roles.rs"]
 mod roles;
+#[path = "task_flow/session_policy.rs"]
+mod session_policy;
 #[path = "task_flow/workspace.rs"]
 mod workspace;

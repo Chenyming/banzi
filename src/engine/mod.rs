@@ -105,7 +105,7 @@ pub struct SessionSpec {
     pub max_turns: Option<u32>,
     /// 成员运行目录,作为 `CLAUDE_CONFIG_DIR` / `CODEX_HOME`。
     pub home: PathBuf,
-    /// 进程级环境变量:`BANZI_*`、`cache_env`(方案第 2 节)。
+    /// 进程级环境变量，包括 `BANZI_*` 和展开后的角色 `env`。
     pub env: BTreeMap<String, String>,
     pub resume: Option<Resume>,
     /// agent 进程的标准错误输出写到这里(R-REC-5)。

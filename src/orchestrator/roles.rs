@@ -87,7 +87,7 @@ fn display(field: &str, value: Option<&Value>) -> Value {
         ("skills" | "preload", Value::Array(values)) => {
             labels(values.iter().filter_map(Value::as_str).collect())
         }
-        ("mcp" | "add_dirs" | "roots", Value::Object(values)) => {
+        ("env" | "mcp" | "add_dirs" | "roots", Value::Object(values)) => {
             labels(values.keys().map(String::as_str).collect())
         }
         ("tools" | "members" | "memory_blocks", Value::Array(values)) => {
@@ -313,13 +313,14 @@ impl Orchestrator {
             });
         };
         preview::skill_details(team, member, &selected, caps, &mut issues);
+        issues.extend(preview::environment_issues(role));
         let current = definition(config, &info.team, member, info.role, &selected)?;
         let changes = differences(&startup.fields, &current);
         let token = self.role_token(info, &position, &current)?;
         let mut ready = !issues.iter().any(|i| {
             matches!(
                 i["code"].as_str(),
-                Some("skill_missing" | "capability_conflict")
+                Some("skill_missing" | "capability_conflict" | "precheck_failed")
             )
         });
         if let Err(error) = self.check_position(info, team) {
@@ -470,6 +471,9 @@ impl Orchestrator {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.router.seal_session_with(&info.id,|tx,pushes| {
+            if tx.query_row("SELECT EXISTS(SELECT 1 FROM busy_hook_sessions WHERE id=?)",[sid],|r|r.get::<_,bool>(0))? {
+                return Err(Error::InvalidState("请等待成员的准备、检查和收尾钩子结束".into()));
+            }
             if Position::read(tx,info)? != *confirmed || !self.host.is_running(&info.id) {
                 return Err(Error::InvalidState("确认后会话状态已变化".into()));
             }

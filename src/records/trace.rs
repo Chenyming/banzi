@@ -82,7 +82,7 @@ pub fn task_trace(_store: &Store, _task: &TaskId) -> Result<TaskTrace> {
         |r| r.get::<_, i64>(0),
     )? as u64;
     trace.tool_calls = conn.query_row(
-        "SELECT count(*) FROM tool_requests WHERE task_id=?",
+        "SELECT count(*) FROM tool_requests WHERE trigger IS NULL AND task_id=?",
         [seq],
         |r| r.get::<_, i64>(0),
     )? as u64;

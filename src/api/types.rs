@@ -157,10 +157,12 @@ pub struct MemberSummary {
     pub id: MemberId,
     pub description: String,
     pub display_name: Option<String>,
+    pub session_policy: crate::config::SessionPolicy,
     pub model: Option<String>,
     pub engine: String,
     pub add_dirs: std::collections::BTreeMap<String, crate::config::Access>,
     pub tools: Vec<String>,
+    pub hooks: Vec<String>,
     pub allow_delegate: bool,
 }
 
@@ -200,6 +202,13 @@ pub struct SkillRefreshParams {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TeamRef {
     pub team: TeamId,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TeamToolRead {
+    pub team: TeamId,
+    pub path: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

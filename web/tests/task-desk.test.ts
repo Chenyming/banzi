@@ -1,7 +1,28 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { Task, TaskTree } from '../src/protocol/types'
-import { rowsFor, columnOf, formatCardTime, projectTasks, shortTitle } from '../src/protocol/task-desk'
+import { rowsFor, columnOf, currentTaskSessions, formatCardTime, projectTasks, shortTitle } from '../src/protocol/task-desk'
+
+test('同次工作选择最新会话，封存后不会因快照延迟退回旧会话', () => {
+  const tree = {
+    task: { cycle: 2, ended_at: null },
+    sessions: [
+      { id: 's_12', member: 'dev', cycle: 2, status: 'active' },
+      { id: 's_9', member: 'dev', cycle: 2, status: 'dormant' },
+      { id: 's_8', member: 'qa', cycle: 2, status: 'dormant' },
+      { id: 's_7', member: 'other', cycle: 1, status: 'active' },
+    ],
+  } as TaskTree
+  const active = currentTaskSessions(tree, {})
+  assert.deepEqual([...active.values()].map(s => s.id), ['s_12', 's_8'])
+  const info = tree.sessions[0]
+  const closed = { ...info, status: 'closed' as const }
+  assert.equal(currentTaskSessions(tree, { s_12: { info: closed } }).has('dev'), false)
+  tree.sessions[0] = closed
+  assert.equal(currentTaskSessions(tree, { s_12: { info } }).has('dev'), false)
+  tree.task.ended_at = new Date().toISOString()
+  assert.equal(currentTaskSessions(tree, {}).get('dev')?.id, 's_12')
+})
 
 test('任务卡始终显示本地年月日和时分，缺失时间不补值', () => {
   const local = new Date(2026, 0, 2, 0, 5, 30)

@@ -246,7 +246,7 @@ Banzi 按实例准备已启用技能的[只读副本](../architecture/workspace-
 | `mode` | 普通成员的任务会话和直接对话均为 `"full-access"`。带队人和管理员使用引擎默认模式（`permission_mode = null`） | Codex 另支持 `"danger-full-access"`（同义）、`"workspace-write"`、`"read-only"`。agy 可显式选 `"accept-edits"`、`"auto"`、`"plan"`。Pi 可显式选 `"default"`、`"strict"`、`"read-only"`。任何模式均不能解除带队人和管理员的原生读、写、执行及委派禁令 |
 | `thinking` | 引擎默认值 | 新会话的思考强度。Codex 接受当前模型支持的推理强度。agy 接受 `low / medium / high / xhigh / max`。Pi 接受 `off / minimal / low / medium / high / xhigh`，实际等级取决于所选模型 |
 | `options` | `{}` | 适配器专属设置，可用内联表，例如 `options = { auto_retry = false }` |
-| `env` | `{}` | 角色环境，支持 `{ctx.cache}` 等[会话变量](../architecture/tools-and-hooks.md#31-变量来源)和宿主变量引用 `{env.NAME}`。例如 `env = { LANG = "zh_CN.UTF-8" }` |
+| `env` | `{}` | 角色环境，缺失宿主变量时阻止重载并保留原实例。支持 `{ctx.cache}` 等[会话变量](../architecture/tools-and-hooks.md#31-变量来源)和宿主变量引用 `{env.NAME}`。例如 `env = { LANG = "zh_CN.UTF-8" }` |
 | `system_prompt` | 省略 | 本角色自定义系统提示词正文。可用 TOML 多行字符串。平台强制约束和项目统一规则由 Banzi 另行组装 |
 | `memory_blocks` | 继承本组挂载 | 只可收窄记忆范围。例如 `["team:demo", "global"]`，空数组禁用 |
 

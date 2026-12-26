@@ -77,7 +77,7 @@ const fieldLabels: Record<string, string> = {
   engine: '引擎', model: '模型', mode: '模式', thinking: '思考强度', engine_config: '引擎配置', auth: '认证配置',
   system_prompt: '角色提示词', rules: '项目规则', options: '引擎参数', description: '角色职责', add_dirs: '附加目录',
   allow_tools: '允许的原生工具', deny_tools: '禁止的原生工具', tools: '项目工具', mcp: 'MCP 服务', roots: '外部目录',
-  members: '成员清单', memory_blocks: '记忆范围', isolate_native: '原生记忆隔离', cache_env: '缓存环境',
+  members: '成员清单', memory_blocks: '记忆范围', isolate_native: '原生记忆隔离', env: '角色环境变量',
   allow_delegate: '允许投卡', auto_approve: '自动审批', auto_approve_commands: '命令审批', policy: '任务权限策略',
   skills: '启用的技能', skill_versions: '技能版本', preload: '预加载正文',
 }

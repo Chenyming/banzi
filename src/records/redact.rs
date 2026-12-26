@@ -10,7 +10,7 @@ pub fn sensitive(text: &str) -> bool {
     !super::trace::scan_secrets(text).is_empty()
 }
 
-fn protected_key(key: &str) -> bool {
+pub(crate) fn protected_key(key: &str) -> bool {
     let key = key.to_ascii_lowercase().replace('-', "_");
     matches!(
         key.as_str(),

@@ -1,5 +1,5 @@
-import type { ModelInfo } from '../protocol/types'
-import { ADAPTER_OPTIONS, asRecord, asString, asStringArray, tomlLiteral, type DraftEdit, type PathPart } from './model'
+import type { ModelInfo, SessionPolicy } from '../protocol/types'
+import { ADAPTER_OPTIONS, asRecord, asString, asStringArray, tomlLiteral, type ConfigChange, type DocResponse, type DraftEdit, type PathPart } from './model'
 
 export type EditorRequest = <T>(operation: string, params?: Record<string, unknown>) => Promise<T>
 export type Fields = Record<string, unknown>
@@ -26,6 +26,18 @@ export function projectRoles(data: Fields): RoleEntry[] {
     position: 'memory_curator', id: 'memory_curator', label: '记忆管理员', path: ['memory_curator'], data: asRecord(data.memory_curator),
   })
   return roles
+}
+
+// 以刚读取的项目文件定位成员，避免按运行时的数组下标误改其他角色。
+export function sessionPolicyChange(doc: DocResponse, team: string, member: string, current: SessionPolicy, next: SessionPolicy): ConfigChange {
+  if (!doc.exists || doc.error || doc.data?.name !== team) {
+    throw new Error(doc.error || '项目配置已变化，请重读配置后核对。')
+  }
+  const matches = projectRoles(doc.data).filter(role => role.position === 'member' && role.id === member)
+  if (matches.length !== 1 || (matches[0].data.session_policy ?? 'persistent') !== current) {
+    throw new Error('成员或会话策略已变化，请重读配置后核对。')
+  }
+  return { path: [...matches[0].path, 'session_policy'], literal: tomlLiteral(next) }
 }
 
 export function modelQuery(engine_name: string, saved: Fields, member: string, global: Fields, revision = 0) {
@@ -60,7 +72,7 @@ export function newMember(id: string, engine: string, from?: RoleEntry, otherPro
   // 跨项目只复制通用定义。空列表显式关闭记忆，避免在目标项目继承默认挂载。
   const role = otherProject ? {
     ...Object.fromEntries(Object.entries(from.data).filter(([key]) =>
-      ['engine', 'model', 'mode', 'thinking', 'system_prompt', 'description', 'deny_tools'].includes(key))),
+      ['engine', 'model', 'mode', 'thinking', 'system_prompt', 'description', 'deny_tools', 'session_policy'].includes(key))),
     memory_blocks: [], allow_delegate: false,
   } : structuredClone(from.data)
   return { ...role, id, display_name: id, description: asString(from.data.description) }
@@ -102,7 +114,7 @@ export interface RolePreview {
   first_message: { text: string } | null
   capabilities: {
     engine: string; model: string | null; mode: string | null; thinking: string | null
-    options: Fields; tools: string[]; deny_actions: string[]; mcp: string[]
+    options: Fields; env_keys: string[]; tools: string[]; hooks: string[]; deny_actions: string[]; mcp: string[]
     skills: { skill: string; digest: string | null; channels: string[] }[]
     add_dirs: { path: string; access: string }[]; memory_blocks: string[]
   }

@@ -5,7 +5,6 @@ aliases = ["编辑器"]
 url = "git@github.com:me/banzi-zed-data.git"  # 独立数据仓库，源码另由 roots 引入
 branch = "main"
 meta_branch = "banzi/meta"
-commands = { check = "./script/clippy", test = "cargo test --workspace", build = "cargo build -p acp_mux" }
 
 [roots.server]
 path = "/home/me/src/zed-editor"
@@ -50,7 +49,7 @@ thinking = "high"
 description = "acp-mux 服务端的 Rust 开发"
 add_dirs = { server = "write", acp-spec = "read" }
 skills = ["common/git-commit"]
-cache_env = { CARGO_TARGET_DIR = "{cache}/target" }
+env = { CARGO_TARGET_DIR = "{ctx.cache}/target" }
 
 [[members]]
 id = "server-build"
@@ -62,7 +61,7 @@ description = "按项目约定编译源码并上报结果"
 allow_delegate = false
 add_dirs = { server-build-src = "write" }
 tools = ["build"]
-cache_env = { CARGO_TARGET_DIR = "{cache}/target" }
+env = { CARGO_TARGET_DIR = "{ctx.cache}/target" }
 
 [[members]]
 id = "android-dev"
@@ -73,7 +72,7 @@ thinking = "high"
 description = "Android 客户端开发"
 add_dirs = { app = "write", server = "read", acp-spec = "read" }
 tools = ["test"]
-cache_env = { GRADLE_USER_HOME = "{cache}/gradle" }
+env = { GRADLE_USER_HOME = "{ctx.cache}/gradle" }
 
 [[members]]
 id = "hotfix"
@@ -109,7 +108,8 @@ model = "gpt-5.6-luna"
 [[tools]]
 name = "build"
 description = "编译已准备的外部源码，返回退出码和日志"
-command = "build"
+program = "cargo"
+args = ["build", "-p", "acp_mux"]
 workdir = "root:server-build-src"
 input_schema = { type = "object", properties = {}, additionalProperties = false }
 tail_lines = 200
@@ -119,21 +119,33 @@ max_calls_per_task = 20
 name = "check"
 description = "在服务端源码目录运行静态检查,返回退出码和错误摘要"
 workdir = "root:server"
-command = "check"                # 引用 repo.commands 中的键
+program = "cargo"
+args = ["clippy"]
 input_schema = { type = "object", properties = {} }
 tail_lines = 200                 # 交回给调用方的输出尾部行数
 max_calls_per_task = 20
-# timeout_minutes = 120          # 可选,默认不限时
+# timeout_seconds = 7200          # 可选,默认不限时
 
 [[tools]]
 name = "test"
 description = "在客户端源码目录运行测试，filter 为测试名过滤"
-command = "test"
+program = "cargo"
 workdir = "root:app"
 input_schema = { type = "object", properties = { filter = { type = "string" } } }
-args_template = "{filter}"       # 校验后的参数拼接到命令末尾
+args = ["test", "--workspace", "{args.filter}"]
 tail_lines = 300
 max_calls_per_task = 20
+
+# 可在普通成员上设置 hooks = ["verify_delivery"] 后启用。
+# 将可执行脚本放在本组主工作树的 tools/verify-delivery，成功时输出 JSON。
+[[hooks]]
+name = "verify_delivery"
+trigger = "before_assignment_done"
+program = "verify-delivery"
+workdir = "shared"
+env = { OUTPUT_DIR = "{ctx.shared}/{ctx.assignment_id}" }
+output_format = "json"
+timeout_seconds = 30
 
 # ---- 模板 ----
 [[templates]]

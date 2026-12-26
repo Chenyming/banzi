@@ -658,9 +658,6 @@ fn configure_tools(h: &Harness, grant: bool, limit: u32) {
 name="demo"
 repo.url={repo:?}
 superagent.engine="fake"
-repo.commands.whereami="pwd"
-repo.commands.slow="printf starting > ready; sleep 30"
-repo.commands.external="pwd; printf ran > ran"
 roots.src.path={repo:?}
 roots.src.max_access="write"
 [[members]]
@@ -677,22 +674,24 @@ tools=['inside']
 [[tools]]
 name="inside"
 description="成员目录"
-command="whereami"
+program="pwd"
 max_calls_per_task={limit}
 [[tools]]
 name="sharing"
 description="共享目录"
-command="whereami"
+program="pwd"
 workdir="shared"
 [[tools]]
 name="outside"
 description="外部代码目录"
-command="external"
+program="/bin/sh"
+args=["-c", "pwd; printf ran > ran"]
 workdir="root:src"
 [[tools]]
 name="slow"
 description="排队等待"
-command="slow"
+program="/bin/sh"
+args=["-c", "printf starting > ready; sleep 30"]
 "#
         ),
     )

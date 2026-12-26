@@ -231,12 +231,19 @@ fn task_tree(tree: &Value) -> String {
         }
         for r in rows(&a["tool_requests"]) {
             lines.push(format!(
-                "    {}  {}  [{}]  exit:{}",
+                "    {}  {}  {}  [{}]  exit:{}",
                 field(r, "id"),
+                r["trigger"].as_str().unwrap_or("tool"),
                 field(r, "tool"),
                 field(r, "state"),
                 field(r, "exit_code")
             ));
+            if let Some(reason) = r["error"].as_str() {
+                lines.push(format!("      {reason}"))
+            }
+            for file in rows(&r["result"]["artifacts"]) {
+                lines.push(format!("      交付 {}", text(file)))
+            }
         }
     }
     for item in rows(&tree["attention"]) {

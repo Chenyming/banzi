@@ -711,6 +711,86 @@ fn received(log: &Path, method: &str) -> Vec<Value> {
 }
 
 #[tokio::test]
+async fn missing_role_environment_blocks_reload_before_sealing_the_session() {
+    let h = setup(json!([{"steps":[{"type":"wait"}]}]), "worktree").await;
+    let o = &h.s.orchestrator;
+    let task = create(&h, Driver::Me).await;
+    o.assign(me(), assign(&task)).await.unwrap();
+    let old = instances(&h, "dev").await[0].clone();
+    assert!(old["expected"].is_string(), "{old}");
+    let sid = SessionId::from(old["session"].as_str().unwrap());
+    assert!(o.host.is_running(&sid));
+    let project = fs::read_to_string(file(&h)).unwrap().replace(
+        "id='dev'",
+        "id='dev'\nenv.ACCESS='{env.BANZI_MISSING_TEST_NAME_12832}'",
+    );
+    apply(&h, &project);
+    let row = instances(&h, "dev").await[0].clone();
+    assert_eq!(row["needs_reload"], true);
+    assert!(row["expected"].is_null());
+    let view = preview(
+        &h,
+        json!({"team":"demo","member":"dev","scenario":"member"}),
+    )
+    .unwrap();
+    for item in [&view, &row] {
+        assert!(!item.to_string().contains("BANZI_MISSING_TEST_NAME_12832"));
+        assert!(
+            item["issues"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["code"] == "precheck_failed" && e["field"] == "env.ACCESS")
+        );
+    }
+    assert_eq!(
+        reload(&h, "dev", json!([target(&old)])).await[0]["status"],
+        "rejected"
+    );
+    assert!(o.host.is_running(&sid));
+    o.cancel_task(me(), task, 1).await.unwrap();
+}
+
+#[tokio::test]
+async fn role_environment_changes_require_reload_but_only_keys_reach_previews() {
+    let h = setup(json!([]), "worktree").await;
+    let project = fs::read_to_string(file(&h)).unwrap().replace(
+        "id='dev'\nengine='fake'",
+        "id='dev'\nengine='fake'\nenv.FIXTURE_ROLE='version-a/{ctx.team}/{ctx.member}/{ctx.session_id}'\nhooks=['prepare']",
+    )+"\n[[hooks]]\nname='prepare'\ntrigger='before_assignment_start'\nprogram='true'\n";
+    apply(&h, &project);
+    for scenario in ["member", "direct"] {
+        let view = preview(
+            &h,
+            json!({"team":"demo","member":"dev","scenario":scenario}),
+        )
+        .unwrap();
+        assert_eq!(view["capabilities"]["env_keys"], json!(["FIXTURE_ROLE"]));
+        assert_eq!(
+            view["capabilities"]["hooks"],
+            if scenario == "member" {
+                json!(["prepare"])
+            } else {
+                json!([])
+            }
+        );
+        assert!(!view.to_string().contains("version-a"));
+        let tools = view["capabilities"]["tools"].as_array().unwrap();
+        assert_eq!(tools.contains(&json!("print")), scenario == "member");
+        assert!(!tools.contains(&json!("prepare")));
+    }
+    let old = direct(&h).await;
+    apply(&h, &project.replace("version-a", "version-b"));
+    let row = instances(&h, "dev").await[0].clone();
+    assert_eq!(row["needs_reload"], true);
+    assert!(row["changes"].to_string().contains("FIXTURE_ROLE"));
+    assert!(!row.to_string().contains("version-"));
+    let new = replacement(&reload(&h, "dev", json!([target(&row)])).await[0]);
+    assert_ne!(old.id, new);
+    assert_eq!(instances(&h, "dev").await[0]["needs_reload"], false);
+}
+
+#[tokio::test]
 async fn reload_failed_engine_start_leaves_files_and_no_resumable_or_retryable_work() {
     let h = setup(json!([{"steps":[{"type":"wait"}]}]), "read").await;
     let o = &h.s.orchestrator;

@@ -46,7 +46,6 @@ aliases = ["<optional-alias>"]
 url = "<git-url-or-local-path>"
 branch = "main"
 meta_branch = "banzi/meta"
-commands = { check = "<command>", test = "<command>", build = "<command>" }
 
 [roots.source]
 path = "<absolute-source-path>"
@@ -89,7 +88,8 @@ add_dirs = { source = "read", reference = "read" }
 [[tools]]
 name = "check"
 description = "执行项目静态检查"
-command = "check"
+program = "<program>"
+args = []
 workdir = "root:source"
 input_schema = { type = "object", properties = {}, additionalProperties = false }
 tail_lines = 200
@@ -107,7 +107,7 @@ prompt = "审查 {target}，修复确认的问题并报告验证结果"
 
 - 本组必填 `[superagent]`。各角色的 `engine` 须引用全局登记的引擎。使用 `system_prompt` 直接填写角色提示词。
 - 每个 `[[members]]` 须有唯一 `id` 和非空 `description`。只有普通成员可配置外部 MCP、附加目录、命令工具与委派等授权。
-- 成员 `tools` 必须引用本项目组的 `[[tools]].name`，工具的 `command` 必须引用 `repo.commands` 的键。
+- 成员 `tools` 必须引用本项目组的 `[[tools]].name`。自动钩子按 `hooks` 的顺序引用 `[[hooks]].name`，支持 `before_assignment_start`、`before_assignment_done`、`after_assignment_done`、`after_assignment_failed`、`after_assignment_cancelled`。
 - `add_dirs` 的键必须来自 `[roots.<name>]`，成员访问级别不能超过 `max_access`。
 - `preload` 中的 Skill 必须同时出现在同一位置的 `skills` 中，Skill 身份必须是 `source/name`。
 - 同一角色的 Skill 短名必须唯一。带队人和普通成员可使用技能。管理员只支持通用运行参数、提示词和记忆范围。
@@ -118,7 +118,7 @@ prompt = "审查 {target}，修复确认的问题并报告验证结果"
 
 - 工具名称不能使用系统保留名，例如 `report_task`、`request_delegate`、`team_info`、`assign_card`、`workspace_list`、`workspace_read`、`status`、`cancel`、`finish_task`、`get_result` 和 `memory_*`。
 - 成员 `id` 不能使用 `superagent` 或 `memory_curator`。外部目录名称 `@repo` 是受管仓库保留名，不能在 `[roots.<name>]` 中使用。`skill_sources` 名称只能包含小写 ASCII 字母、数字、`-` 和 `_`。
-- `repo.setup_hook` 与 `roots.<名>.commands` 已停用。工具的 `workdir` 默认 `home`，还可用 `shared` 或有写授权的 `root:<名>`。`check` 只随显式调用执行。成员的 `cache_env` 可使用 `{cache}`，例如 `CARGO_TARGET_DIR = "{cache}/target"`。
+- `repo.setup_hook` 与 `roots.<名>.commands` 已停用。工具的 `workdir` 默认 `home`，还可用 `shared` 或有写授权的 `root:<名>`。`check` 只随显式调用执行。角色 `env` 可使用 `{ctx.cache}`，例如 `env = { CARGO_TARGET_DIR = "{ctx.cache}/target" }`。工具和钩子可覆盖普通变量。保留 `PATH`、`HOME` 和 `BANZI_*`。凭据使用完整值 `"{env.NAME}"` 引用宿主环境。
 - 自定义记忆块用全局 `[memory.blocks.<名称>]` 登记，项目组用 `[memory].blocks` 挂载。岗位用 `memory_blocks` 收窄，模板用 `memory.blocks` 和 `memory.refs`。管理员可选，详见[记忆来源与挂载](memory.md)。
 - `[policies.worktree]` 处理引擎实际发来的权限请求。显式写这张表时，省略的数组取空值。`ask` 不覆盖已有放行。配置全权限模式前说明它对原生工具的影响。
 

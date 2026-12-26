@@ -6,6 +6,7 @@
 
 pub mod editor;
 mod global;
+mod programs;
 mod sources;
 mod team;
 pub(crate) mod text;
@@ -13,6 +14,7 @@ mod validate;
 pub mod watch;
 
 pub use global::*;
+pub use programs::*;
 pub use team::*;
 pub use validate::validate_team;
 pub(crate) use validate::{valid_name, valid_skill_name, valid_skill_source};

@@ -145,6 +145,17 @@ pub(super) fn assignment_on(
         .prepare("SELECT * FROM tool_requests WHERE assignment_id=? ORDER BY id")?
         .query_map([seq], |r| {
             Ok(ToolRequestInfo {
+                trigger: r
+                    .get::<_, Option<String>>("trigger")?
+                    .map(decode_name)
+                    .transpose()?,
+                program: r.get("program")?,
+                program_sha256: r.get("program_sha256")?,
+                error: r.get("error")?,
+                result: r
+                    .get::<_, Option<String>>("result")?
+                    .map(decode)
+                    .transpose()?,
                 id: crate::ids::ToolRequestId::from_seq(r.get("id")?),
                 tool: r.get("tool")?,
                 args: decode(r.get("args")?)?,
@@ -484,15 +495,29 @@ impl Orchestrator {
         change: assignment::AssignmentEvent,
         reason: Option<&str>,
     ) -> Result<AssignmentInfo> {
+        let (info, batch) = self.transition_assignment(caller, assignment, change, reason)?;
+        self.dispatch_hooks(batch)?;
+        Ok(info)
+    }
+
+    /// 取消或超限时由调用方先收回原进程，再启动已登记的收尾程序。
+    pub(super) fn transition_assignment(
+        &self,
+        caller: &Caller,
+        assignment: &AssignmentInfo,
+        change: assignment::AssignmentEvent,
+        reason: Option<&str>,
+    ) -> Result<(AssignmentInfo, Option<hooks::Batch>)> {
         let state = assignment::transition(assignment.state, change)?;
         let task = self.task_info(&assignment.task)?;
-        self.mutate(self.event(caller,&task,Some(assignment.id.clone()),EventKind::AssignmentStateChanged,json!({"from":assignment.state,"state":state,"reason":reason})),|tx|{
+        let batch=self.mutate_events(self.event(caller,&task,Some(assignment.id.clone()),EventKind::AssignmentStateChanged,json!({"from":assignment.state,"state":state,"reason":reason})),|tx,_,events|{
             if change==assignment::AssignmentEvent::Started && !board::may_start(tx,id(task.id.as_str(),"t_")?,id(assignment.id.as_str(),"a_")?)?{return Err(Error::InvalidState("任务板已暂停".into()));}
             let changed=tx.execute("UPDATE assignments SET state=?,wait_reason=?,ended_at=CASE WHEN ? THEN ? ELSE ended_at END WHERE id=? AND state=?",params![name(&state)?,reason,state.is_terminal(),chrono::Utc::now().to_rfc3339(),id(assignment.id.as_str(),"a_")?,name(&assignment.state)?])?;
-            if changed!=1{return Err(Error::InvalidState("分派状态已变化,请重新读取".into()));} Ok(())
+            if changed!=1{return Err(Error::InvalidState("分派状态已变化,请重新读取".into()));}
+            self.queue_after_on(tx,&task,&assignment.id,state,events)
         })?;
         tracing::info!(event="assignment.state",team=%task.team,task_id=%task.id,assignment_id=%assignment.id,member=%assignment.member,state=?state,operation=?change);
-        self.assignment_info(&assignment.id)
+        Ok((self.assignment_info(&assignment.id)?, batch))
     }
     pub(super) fn intent(&self, kind: &str, data: Value) -> Result<i64> {
         let conn = self.store.conn();

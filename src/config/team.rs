@@ -1,5 +1,6 @@
 //! 项目组配置 `~/.config/banzi/teams/<项目组>.toml`(方案 3.2)。
 
+use super::{CommandToolConfig, HookConfig};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -31,6 +32,8 @@ pub struct TeamConfig {
     #[serde(default)]
     pub tools: Vec<CommandToolConfig>,
     #[serde(default)]
+    pub hooks: Vec<HookConfig>,
+    #[serde(default)]
     pub templates: Vec<TemplateConfig>,
 }
 
@@ -47,8 +50,6 @@ pub struct RepoConfig {
     pub branch: String,
     #[serde(default = "default_meta_branch")]
     pub meta_branch: String,
-    #[serde(default)]
-    pub commands: BTreeMap<String, String>,
 }
 fn default_branch() -> String {
     "main".into()
@@ -66,6 +67,9 @@ impl TeamConfig {
     }
     pub fn tool(&self, name: &str) -> Option<&CommandToolConfig> {
         self.tools.iter().find(|tool| tool.name == name)
+    }
+    pub fn hook(&self, name: &str) -> Option<&HookConfig> {
+        self.hooks.iter().find(|hook| hook.name == name)
     }
     pub fn template(&self, id: &str) -> Option<&TemplateConfig> {
         self.templates.iter().find(|template| template.id == id)
@@ -103,6 +107,8 @@ pub struct RoleConfig {
     pub thinking: Option<String>,
     #[serde(default)]
     pub options: BTreeMap<String, serde_json::Value>,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
     pub system_prompt: Option<String>,
     pub memory_blocks: Option<Vec<String>>,
 }
@@ -121,6 +127,15 @@ pub struct TeamSuperagentConfig {
 /// 管理员没有技能、外部服务、目录及命令授权。
 pub type MemoryCuratorConfig = RoleConfig;
 
+/// 普通成员首次绑定分派时采用的会话策略，与引擎自身的会话设置分开。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionPolicy {
+    #[default]
+    Persistent,
+    PerAssignment,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MemberConfig {
@@ -129,6 +144,8 @@ pub struct MemberConfig {
     pub id: String,
     pub display_name: Option<String>,
     pub description: String,
+    #[serde(default)]
+    pub session_policy: SessionPolicy,
     #[serde(default)]
     pub mcp: Vec<String>,
     #[serde(default)]
@@ -140,6 +157,8 @@ pub struct MemberConfig {
     /// 可用的命令工具名。
     #[serde(default)]
     pub tools: Vec<String>,
+    #[serde(default)]
+    pub hooks: Vec<String>,
     /// 成员能否向看板投递协助或独立移交。
     #[serde(default = "default_allow_delegate")]
     pub allow_delegate: bool,
@@ -148,9 +167,6 @@ pub struct MemberConfig {
     pub skills: Vec<String>,
     #[serde(default)]
     pub preload: Vec<String>,
-    /// 进程级环境变量;`{cache}` 替换为该实例的缓存目录(方案第 2 节)。
-    #[serde(default)]
-    pub cache_env: BTreeMap<String, String>,
     /// 在模式默认策略之上额外放行的类别(方案 4.7)。
     #[serde(default)]
     pub auto_approve: Vec<String>,
@@ -186,44 +202,6 @@ impl TeamConfig {
             (&[], &[])
         }
     }
-}
-
-/// 命令工具按实际执行成员和授权解析工作目录，默认在成员私有目录执行。
-#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct CommandToolConfig {
-    pub name: String,
-    pub description: String,
-    /// 引用受管仓库 `repo.commands` 中的键。
-    pub command: String,
-    /// 命令子进程的起始目录。home、shared 或 root:<名>。
-    #[serde(default = "default_tool_workdir")]
-    pub workdir: String,
-    /// JSON Schema;作为 MCP 工具的 inputSchema,并用于校验参数(R-TOOL-1)。
-    #[serde(default = "empty_object_schema")]
-    pub input_schema: serde_json::Value,
-    /// 校验后的参数按模板拼到命令末尾,拼接时做 shell 转义。
-    pub args_template: Option<String>,
-    #[serde(default = "default_tail_lines")]
-    pub tail_lines: u32,
-    #[serde(default = "default_max_calls")]
-    pub max_calls_per_task: u32,
-    /// 默认不限时。
-    pub timeout_minutes: Option<u32>,
-}
-
-fn default_tool_workdir() -> String {
-    "home".into()
-}
-
-fn empty_object_schema() -> serde_json::Value {
-    serde_json::json!({ "type": "object", "properties": {} })
-}
-fn default_tail_lines() -> u32 {
-    200
-}
-fn default_max_calls() -> u32 {
-    20
 }
 
 fn default_allow_delegate() -> bool {

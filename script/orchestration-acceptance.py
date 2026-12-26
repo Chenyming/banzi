@@ -104,7 +104,6 @@ def initialize(engine, model, binary):
         common += f'model={json.dumps(model)}\n'
     team = ('name="acceptance"\n'
             f'[repo]\nurl={json.dumps(str(repo))}\nbranch="main"\n'
-            '[repo.commands]\ncheck="python3 -B -m unittest"\n'
             f'[roots.source]\npath={json.dumps(str(source))}\nmax_access="write"\n')
     team += '[superagent]\n' + common
     for member, description in ROLES.items():
@@ -118,7 +117,7 @@ def initialize(engine, model, binary):
             team += 'add_dirs={source="read"}\n'
         else:
             team += 'add_dirs={source="write"}\ntools=["check"]\n'
-    team += '[[tools]]\nname="check"\ndescription="运行源码目录的自动化回归"\ncommand="check"\nworkdir="root:source"\n'
+    team += '[[tools]]\nname="check"\ndescription="运行源码目录的自动化回归"\nprogram="python3"\nargs=["-B","-m","unittest"]\nworkdir="root:source"\n'
     (config / "teams/acceptance.toml").write_text(team)
     (base / "run.json").write_text(json.dumps(dict(engine=engine, model=model, goal=GOAL,
         binary=str(binary.resolve()), result="尚未执行模型验收"), ensure_ascii=False, indent=2))

@@ -41,7 +41,7 @@ description: 根据项目或工作流设计、调整 banzi TOML。适用于配�
 
 - 全局 `config.toml` 放可复用的 `[engines.<name>]`、`[mcp.<name>]`、`[skill_sources.<name>]`、`[memory.blocks.<name>]`、网关、策略、限额和记录设置。
 - `teams/<team>.toml` 放一个项目组的 `name`、`repo`、`roots`、`workspace`、`[superagent]` 位置、`[[members]]`、登记的 `[[tools]]`、岗位技能、`[memory]` 挂载、可选的 `[memory_curator]` 和任务模板。
-- 每个角色独立填写 `engine`，按需选用 `model`、`mode`、`thinking`、`options`、`system_prompt` 和 `memory_blocks`。位置决定工具与授权边界。
+- 每个角色独立填写 `engine`，按需选用 `model`、`mode`、`thinking`、`options`、`env`、`system_prompt` 和 `memory_blocks`。位置决定工具与授权边界。
 - 每组必填一位带队人。普通成员各有唯一 `id` 和必填的 `description`。跨项目复制时仅复用通用运行参数，重新核对目录、MCP、工具、技能和记忆范围。
 - 一次性任务中的临时参与者无需创建长期岗位。把一次性变化放在任务的卡片说明或任务模板中。
 
@@ -51,8 +51,9 @@ description: 根据项目或工作流设计、调整 banzi TOML。适用于配�
 
 - 修改外部源码的岗位须获对应 `add_dirs` 写授权。只在命令确需从该源码目录运行时指定 `workdir = "root:<名>"`。成员私有目录用 `home`，任务共享交付目录用 `shared`。
 - 审查、调查和资料读取岗位按引擎支持的模式选择只读或计划模式，并使用只读 `add_dirs`，不配置写入型命令工具。Codex 和 Pi 可使用 `mode = "read-only"`，agy 使用 `mode = "plan"`。
-- 构建、测试、格式化和部署等确定性步骤优先登记为 `[[tools]]`，由 `repo.commands` 中的键引用。不要把未提供的 shell 命令、脚本路径或参数凭空写入配置。
-- `tools` 只列成员实际需要的工具。有参数时用 `input_schema` 校验，通过 `args_template` 传入。按需调整 `tail_lines` 和 `max_calls_per_task`。
+- 构建、测试、格式化和部署等确定性步骤优先登记为 `[[tools]]`，直接填入 `program` 和 `args` 数组。不要把未提供的 shell 命令、脚本路径或参数凭空写入配置。
+- `tools` 只列成员实际需要的工具。有参数时用 `input_schema` 校验，通过 `args` 中的 `{args.<字段>}` 传入。按需调整 `tail_lines` 和 `max_calls_per_task`。
+- 自动准备或验收用 `[[hooks]]`，只为需要的成员按顺序选择 `hooks`。`before_assignment_done` 失败会拒绝本次完成，JSON 结果可返回 `shared/` 下的交付文件。需要每张卡独立会话时选择 `session_policy = "per_assignment"`。
 - 成员之间不直接通信。需要协作时由成员投递协助请求，由用户或 superagent 选人，结果沿原请求回送。
 - `allow_delegate` 默认开启。只有确实不应继续拆卡的岗位才设置为 `false`。带队人和管理员的工具范围由系统固定。
 

@@ -339,7 +339,7 @@ daemon 重启后所有未结束任务进入 `waiting_for_me` 并置 `recovery_pe
 | `first_message` | `{text:string}` 或 `null`，单列首次任务消息，不拼入系统提示词 |
 | `capabilities` | `{engine,model,mode,thinking,options,env_keys,tools,hooks,deny_actions,mcp,skills,add_dirs,memory_blocks}`。引擎名为字符串，模型、模式和思考强度为可空字符串，`options` 是脱敏参数对象。`env_keys` 仅列出角色环境变量名，`hooks` 仅在任务成员场景返回有序的钩子名，其他场景为空数组。技能为 `[{skill,digest,channels}]`，`digest` 缺失时为 `null`，`channels` 是实际可用的 `skill_dirs`、`skill_read`、`preload` 字符串数组。目录为 `[{path,access}]`，`access` 取 `read` 或 `write`，其余各清单为名称数组 |
 | `placeholders` | `[{name:string,token:string}]`，给出每个未确定的动态字段与对应的占位文本 |
-| `issues` | `[{code:string,message:string,field?:string}]`，`field` 为相关配置路径。能力冲突、缺失技能或未确认能力分别用 `capability_conflict`、`skill_missing`、`capability_unknown`。未知能力不列作已启用。没有按需读取通道的技能用 `skill_on_demand_unavailable` 标明限制，预加载仅可提供入口正文 |
+| `issues` | `[{code:string,message:string,field?:string}]`，`field` 为相关配置路径。能力冲突、缺失技能或未确认能力分别用 `capability_conflict`、`skill_missing`、`capability_unknown`。角色引用的宿主环境变量不可用时，`precheck_failed` 标注对应的 `env.<键>`，不返回引用名或值。未知能力不列作已启用。没有按需读取通道的技能用 `skill_on_demand_unavailable` 标明限制，预加载仅可提供入口正文 |
 
 <a id="skill-api"></a>
 

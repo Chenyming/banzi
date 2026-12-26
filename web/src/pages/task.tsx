@@ -312,7 +312,7 @@ export function TaskPage({ id, tab, session, pendingRequest, clearRequest, navig
       {['finish','fail','cancel'].includes(current.kind) && <p className="muted">保留原工作区和所有未提交内容，不自动提交、发布或清理。{changes.status && `当前有 ${changeCount} 项未提交改动。`}</p>}
       {['finish', 'fail'].includes(current.kind)
         ? <label>{current.kind === 'finish' ? '任务总结' : '失败原因'}<textarea rows={3} value={note} onChange={e => setNote(e.target.value)} required /></label>
-        : <p className="muted">确认{titles[current.kind]}「{current.kind === 'cancel-request' ? tree.delegations.find(r => r.id === current.id)?.envelope.summary : current.kind === 'cancel-assignment' ? tree.assignments.find(a => a.id === current.id)?.brief : task.title}」？</p>}
+        : <p className="muted">确认{titles[current.kind]}「{current.kind === 'cancel-request' ? tree.delegations.find(r => r.id === current.id)?.envelope.summary ?? tree.assignments.flatMap(a => a.tool_requests).find(r => r.id === current.id)?.tool ?? current.id : current.kind === 'cancel-assignment' ? tree.assignments.find(a => a.id === current.id)?.brief : task.title}」？</p>}
     </FormDialog>}
   </>
 }

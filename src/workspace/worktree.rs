@@ -264,13 +264,19 @@ impl PendingIndex {
     pub async fn lock(dirs: &Dirs, team: &TeamId, cwd: &Path) -> Result<Self> {
         let dir = git::run_ok(cwd, &["rev-parse", "--absolute-git-dir"]).await?;
         let dir = access::owned_dir(dirs, Path::new(dir.trim()), false)?;
-        let common = access::owned_dir(dirs, &dirs.team_repo(team).join(".git/worktrees"), false)?;
-        if dir.parent() != Some(common.as_path())
-            || dir
-                .join(std::fs::read_to_string(dir.join("gitdir"))?.trim())
-                .canonicalize()?
-                != cwd.canonicalize()?.join(".git")
-        {
+        let main = access::owned_dir(dirs, &dirs.team_repo(team), false)?;
+        let actual = cwd.canonicalize()?;
+        let valid = if actual == main {
+            dir == main.join(".git")
+        } else {
+            let common = access::owned_dir(dirs, &main.join(".git/worktrees"), false)?;
+            dir.parent() == Some(common.as_path())
+                && dir
+                    .join(std::fs::read_to_string(dir.join("gitdir"))?.trim())
+                    .canonicalize()?
+                    == actual.join(".git")
+        };
+        if !valid {
             return Err(Error::InvalidState("工作树索引与原仓库不符".into()));
         }
         let path = dir.join("index");

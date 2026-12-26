@@ -11,14 +11,18 @@ export interface Root {
   path: string
 }
 
+export type SessionPolicy = 'persistent' | 'per_assignment'
+
 export interface Member {
   id: string
+  session_policy: SessionPolicy
   description: string
   display_name: string | null
   model: string | null
   engine: string
   add_dirs: Record<string, 'read' | 'write'>
   tools: string[]
+  hooks: string[]
   allow_delegate: boolean
 }
 
@@ -35,7 +39,7 @@ export interface Team {
   superagent: { id: 'superagent'; engine: string; model: string | null } | null
   members: Member[]
   templates: string[]
-  repo?: { path: string; url: string; branch: string; meta_branch: string; commands: Record<string,string> } | null
+  repo?: { path: string; url: string; branch: string; meta_branch: string } | null
   roots: (Root & { max_access: 'read' | 'write' })[]
 }
 
@@ -73,6 +77,11 @@ export interface Task {
 }
 
 export interface ToolRequest {
+  trigger: import('./programs').HookTrigger | null
+  program: string | null
+  program_sha256: string | null
+  error: string | null
+  result: { message?: string; artifacts?: string[]; data?: unknown } | null
   id: string
   tool: string
   args: unknown

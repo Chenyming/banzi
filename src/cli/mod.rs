@@ -155,6 +155,24 @@ pub enum TeamsCommand {
         #[arg(long)]
         before: Option<String>,
     },
+    /// 查看主工作树中的项目工具和可执行位。
+    Tools { team: String },
+    /// 预览主工作树下的项目工具。
+    ToolChanges {
+        team: String,
+        #[arg(long = "path")]
+        paths: Vec<String>,
+    },
+    /// 根据预览提交选中的项目工具。
+    CommitTools {
+        team: String,
+        #[arg(long = "path", required = true)]
+        paths: Vec<String>,
+        #[arg(long)]
+        preview: String,
+        #[arg(long)]
+        message: String,
+    },
     /// 预览项目资料，排除记忆。
     MetaChanges {
         team: String,
@@ -919,6 +937,19 @@ fn request_for(command: Command) -> Result<(&'static str, Value)> {
             } => (
                 m::TEAMS_WORKTREES,
                 json!({"team":team,"limit":limit,"before":before}),
+            ),
+            TeamsCommand::Tools { team } => (m::TEAMS_TOOLS, json!({"team":team})),
+            TeamsCommand::ToolChanges { team, paths } => {
+                (m::TEAMS_TOOL_CHANGES, json!({ "team":team,"paths":paths }))
+            }
+            TeamsCommand::CommitTools {
+                team,
+                paths,
+                message,
+                preview,
+            } => (
+                m::TEAMS_COMMIT_TOOLS,
+                json!({"team":team,"paths":paths,"message":message,"preview":preview}),
             ),
             TeamsCommand::MetaChanges { team, paths } => {
                 (m::TEAMS_META_CHANGES, json!({ "team":team,"paths":paths }))

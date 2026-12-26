@@ -140,9 +140,9 @@ pub fn member_tools(team: &TeamConfig, member: &MemberConfig) -> Vec<ToolSpec> {
             tools.push(ToolSpec {
                 name: tool.name.clone(),
                 description: format!(
-                    "{}\n由系统在你的工作目录里执行,立即返回请求编号;结果(退出码、输出尾部、日志路径)\
+                    "{}\n由系统在项目配置的 {} 目录执行，立即返回请求编号，结果(退出码、输出尾部、日志路径)\
                      稍后以系统消息送回,反映的是命令开始时的文件状态。",
-                    tool.description
+                    tool.description,tool.run.workdir
                 ),
                 input_schema: tool.input_schema.clone(),
             });
@@ -264,11 +264,11 @@ mod tests {
             [[tools]]
             name = "check"
             description = "检查"
-            command = "check"
+            program = "true"
             [[tools]]
             name = "test"
             description = "测试"
-            command = "test"
+            program = "true"
             [[members]]
             id = "dev"
             engine = "fake"

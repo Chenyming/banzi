@@ -87,6 +87,8 @@
 .workspace-chat .session-panel { min-width: 0; height: clamp(340px, 41dvh, 520px); }
 .workspace-chat .session-head { padding: 7px 10px; gap: 4px; border-radius: var(--radius) var(--radius) 0 0; }
 .workspace-chat .session-head h2 { font-size: 14px; }
+.session-policy { min-width: 0; font-size: 12px; row-gap: 2px; overflow-wrap: anywhere; }
+.session-policy .toggle-label { min-width: 0; min-height: 28px; }
 .workspace-chat .collapsed-session { height: auto; min-height: 0; }
 .collapsed-session .session-head { border: none; }
 .collapsed-chevron { transform: rotate(-90deg); }

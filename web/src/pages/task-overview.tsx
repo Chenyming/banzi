@@ -6,7 +6,7 @@ import {
 import { Blank, Button, Status, statusLabel } from '../components/ui'
 import type { TaskTree, Team } from '../protocol/types'
 import { useData } from '../store'
-import { columns, columnOf, formatCardTime, type Row } from '../protocol/task-desk'
+import { columns, columnOf, currentTaskSessions, formatCardTime, type Row } from '../protocol/task-desk'
 
 export function Parties({ row }: { row: Row }) {
   return <span className="row wrap flow">
@@ -37,14 +37,14 @@ export function AgentOverview({ tree, team, open, start }: { tree: TaskTree; tea
   const [all, expand] = useState(false)
   const [filter, setFilter] = useState('')
   const views = useData((s) => s.sessions)
+  const sessions = currentTaskSessions(tree, views)
   const names = new Set([
     'superagent',
     ...tree.eligible_members,
     ...(team?.members.map((m) => m.id) ?? []),
   ])
   const agents = [...names].map((name) => {
-    const base = tree.sessions.findLast((s) => s.member === name && s.cycle === tree.task.cycle)
-    const session = base && (views[base.id]?.info ?? base)
+    const session = sessions.get(name)
     const active = tree.assignments.find(
       (a) => a.member === name && a.cycle === tree.task.cycle && ['waiting', 'running', 'blocked'].includes(a.state),
     )

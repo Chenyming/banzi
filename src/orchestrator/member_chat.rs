@@ -10,7 +10,7 @@ use crate::{
     store::events::EventKind,
     workspace::{access, worktree},
 };
-use rusqlite::{OptionalExtension, params};
+use rusqlite::params;
 use serde_json::json;
 
 impl Orchestrator {
@@ -89,6 +89,8 @@ impl Orchestrator {
         let tid = id(task_id.as_str(), "t_")?;
         let eligible:bool=self.store.conn().query_row("SELECT NOT EXISTS(SELECT 1 FROM assignments a JOIN board_cards c ON c.assignment_id=a.id
             WHERE c.current AND a.session_id=?1 AND a.state IN ('queued','running','waiting','blocked','interrupted'))
+          AND NOT EXISTS(SELECT 1 FROM busy_hook_sessions WHERE id=?1)
+          AND NOT EXISTS(SELECT 1 FROM sessions WHERE id=?1 AND assignment_scoped=1)
           AND NOT EXISTS(SELECT 1 FROM task_boards WHERE task_id=?2 AND merging)",[sid,tid],|r|r.get(0))?;
         if task.state.is_terminal()
             || info.cycle != Some(task.cycle)
@@ -245,11 +247,14 @@ impl Orchestrator {
         let session = if lead {
             self.start_lead(&config, &task, false).await?
         } else {
-            let current=self.store.conn().query_row("SELECT id FROM sessions WHERE task_id=? AND cycle=? AND member=?
-                AND role='member' AND NOT user_closed AND (generation>0 OR closed_at IS NULL) ORDER BY id DESC LIMIT 1",
-                params![tid,task.cycle,p.member.as_str()], |r|r.get::<_,i64>(0)).optional()?;
+            if self.member_hooks_busy(&task.id, &p.member, None)? {
+                return Err(Error::InvalidState(
+                    "请等待成员的准备、检查和收尾钩子结束".into(),
+                ));
+            }
+            let current = self.current_member_session(&task, &p.member)?;
             let info = match current {
-                Some(s) => self.router.get_session(&SessionId::from_seq(s))?,
+                Some((ref session, _)) => self.router.get_session(session)?,
                 None => {
                     let cwd = access::owned_dir(
                         &self.dirs,

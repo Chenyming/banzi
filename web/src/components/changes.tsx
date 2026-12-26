@@ -152,12 +152,13 @@ function PreviewNotices({ view }: { view: WorktreeView }) {
   </>
 }
 
-// 任务和资料各自仅有一个提交目标。重新勾选或刷新后，旧的确认指纹立即失效。
+// 任务、项目资料和项目工具各自仅有一个提交目标。重新勾选或刷新后，旧的确认指纹立即失效。
 export function CommitDialog({ scope, close, saved }: {
-  scope: { team: string } | { task: string; expected_cycle: number }; close: () => void; saved?: () => void
+  scope: { team: string; tools?: boolean } | { task: string; expected_cycle: number }; close: () => void; saved?: () => void
 }) {
-  const meta = 'team' in scope
-  const key = meta ? scope.team : scope.task
+  const project = 'team' in scope
+  const tools = project && scope.tools
+  const key = project ? scope.team : scope.task
   const [view, setView] = useState<WorktreeView>()
   const [preview, setPreview] = useState<WorktreeView>()
   const [paths, setPaths] = useState<string[]>([])
@@ -167,7 +168,7 @@ export function CommitDialog({ scope, close, saved }: {
   const [busy, setBusy] = useState(true)
   const ready = useData(s => s.connection.phase === 'ready')
   function load(paths?: string[]) {
-    return meta ? rpc<WorktreeView>('teams/meta_changes', { team: key, paths })
+    return project ? rpc<WorktreeView>(tools ? 'teams/tool_changes' : 'teams/meta_changes', { team: key, paths })
       : rpc<WorktreeView>('tasks/worktree_changes', { task: key, paths })
   }
   useEffect(() => {
@@ -175,14 +176,14 @@ export function CommitDialog({ scope, close, saved }: {
     load().then(data => {
       if (!active) return
       setView(data)
-      if (meta) {
+      if (project) {
         setPaths(data.paths)
         setPreview(data)
         setMessage(data.message ?? '')
       }
     }).catch(e => { if (active) setError(explain(e)) }).finally(() => { if (active) setBusy(false) })
     return () => { active = false }
-  }, [key, meta])
+  }, [key, project, tools])
 
   async function run(action: 'preview' | 'commit') {
     if (!paths.length || busy) return
@@ -193,8 +194,8 @@ export function CommitDialog({ scope, close, saved }: {
         setPreview(undefined)
         setPreview(await load(paths))
       } else if (preview?.preview) {
-        const result = await rpc<{ commit: string }>(meta ? 'teams/commit_meta' : 'tasks/commit_worktree',
-          { ...scope, paths, preview: preview.preview, message: message.trim() })
+        const result = await rpc<{ commit: string }>(tools ? 'teams/commit_tools' : project ? 'teams/commit_meta' : 'tasks/commit_worktree',
+          { ...(project ? { team:key } : scope), paths, preview: preview.preview, message: message.trim() })
         setCommit(result.commit)
         saved?.()
       }
@@ -204,8 +205,8 @@ export function CommitDialog({ scope, close, saved }: {
     } finally { setBusy(false) }
   }
 
-  return <Modal wide title={meta ? '提交项目资料' : '查看改动并提交'} close={() => { if (!busy) close() }}
-    description={meta ? '仅提交资料分支的所选文件。记忆使用独立审核流程。' : '所选文件会一起提交到本地任务分支。不会发布成果、推送或修改外部代码仓库。'}>
+  return <Modal wide title={tools ? '提交项目工具' : project ? '提交项目资料' : '查看改动并提交'} close={() => { if (!busy) close() }}
+    description={tools ? '只提交主工作树 tools/ 下选中的文件。保留其他暂存内容，不推送远端。' : project ? '仅提交资料分支的所选文件。记忆使用独立审核流程。' : '所选文件会一起提交到本地任务分支。不会发布成果、推送或修改外部代码仓库。'}>
     <div className="stack form commit-form">
       <Problem message={error} />
       {view && <div className="row wrap"><code>{view.branch}</code>
@@ -234,7 +235,7 @@ export function CommitDialog({ scope, close, saved }: {
         </>}
       <div className="row actions wrap"><Button disabled={busy} onClick={close}>{commit ? '完成' : '关闭'}</Button>
         {!commit && <Button variant="primary" disabled={!!preview?.archive?.error || !preview?.preview || !preview.diff || !message.trim() || busy || !ready}
-          onClick={() => void run('commit')}>{meta ? '确认提交资料' : '确认提交'}</Button>}
+          onClick={() => void run('commit')}>{tools ? '确认提交工具' : project ? '确认提交资料' : '确认提交'}</Button>}
       </div>
     </div>
   </Modal>

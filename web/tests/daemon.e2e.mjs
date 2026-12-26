@@ -16,6 +16,11 @@ const children = []
 let browser
 let logs = ''
 const screenshotDir = process.env.BANZI_WEB_SCREENSHOTS
+const policyLabel = '每次分派新建会话'
+const teamCard = (page, name) => page.locator('.team-card').filter({
+  has: page.getByRole('heading', { name, exact: true }),
+})
+const projectPanel = page => teamCard(page, 'banzi').getByRole('button', { name: '项目组面板' })
 
 async function freePort() {
   const server = createServer()
@@ -44,6 +49,78 @@ async function shot(page, filename, target = page) {
   if (!screenshotDir) return
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
   await target.screenshot({ path: join(screenshotDir, filename) })
+}
+
+async function exerciseProjectTools(page, area, data, cli) {
+  const root = join(data, 'teams', 'banzi', 'main')
+  const name = 'verify-downloads'
+  const path = join(root, 'tools', name)
+  const script = `#!/bin/sh
+set -eu
+test "$FORMAT" = "pdf"
+test "$BANZI_TRIGGER" = "before_assignment_done"
+test "$PWD" = "$BANZI_SHARED"
+printf '%s\\n' "$BANZI_ASSIGNMENT_ID" > "$BANZI_ASSIGNMENT_ID.txt"
+printf '{"message":"已核对交付","artifacts":["shared/%s.txt"]}\\n' "$BANZI_ASSIGNMENT_ID"
+`
+  await area.getByRole('button', { name: '管理工具' }).click()
+  const dialog = page.getByRole('dialog', { name: '管理工具' })
+  const button = name => dialog.getByRole('button', { name, exact: true })
+  const content = dialog.getByLabel('文件内容')
+  const entry = dialog.getByRole('button', { name: /verify-downloads/ })
+  const save = async () => {
+    await dialog.getByText('有未保存的改动').waitFor()
+    await button('保存文件').click()
+    await dialog.getByText('文件已保存').waitFor()
+    await dialog.getByRole('button', { name: '重读文件', disabled: false }).waitFor()
+    assert.ok(await button('保存文件').isDisabled())
+  }
+  await button('新建脚本').click()
+  await dialog.getByLabel('相对路径').fill('../bad')
+  assert.ok(await button('保存文件').isDisabled())
+  await dialog.getByLabel('相对路径').fill(name)
+  await content.fill('#!/bin/sh\nexit 1\n')
+  await save()
+  await entry.getByText(/可执行/).waitFor()
+  await dialog.getByLabel('可执行').uncheck()
+  await save()
+  await entry.getByText(/普通文件/).waitFor()
+  const changed = '#!/bin/sh\nexit 2\n'
+  await writeFile(path, changed)
+  await content.fill(script)
+  await button('保存文件').click()
+  await dialog.getByRole('alert').waitFor()
+  assert.equal(await content.inputValue(), script)
+  assert.equal(await readFile(path, 'utf8'), changed)
+  await button('重读文件').click()
+  await page.getByRole('button', { name: '放弃改动', exact: true }).click()
+  await until(async () => await content.inputValue() === changed, '重读外部修改')
+  await content.fill(script)
+  await dialog.getByLabel('可执行').check()
+  await save()
+  await entry.getByText(/可执行/).waitFor()
+  await shot(page, 'project-tools.png')
+  await page.setViewportSize({ width: 320, height: 740 })
+  await content.scrollIntoViewIfNeeded()
+  assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth), '管理工具窄屏溢出')
+  await shot(page, 'project-tools-phone.png')
+  await page.setViewportSize({ width: 1440, height: 812 })
+  const binary = Buffer.from([0, 255, 42])
+  await dialog.locator('input[type=file]').setInputFiles({ name: 'helper.bin', mimeType: 'application/octet-stream', buffer: binary })
+  await dialog.getByText(/导入 helper.bin/).waitFor()
+  await save()
+  assert.deepEqual(await readFile(join(root, 'tools/helper.bin')), binary)
+  await button('删除文件').click()
+  await button('确认删除').click()
+  await dialog.getByRole('button', { name: /helper.bin/ }).waitFor({ state: 'hidden' })
+  await button('提交工具').click()
+  const commit = page.getByRole('dialog', { name: '提交项目工具' })
+  await commit.getByRole('button', { name: '确认提交工具' }).click()
+  await commit.getByText(/已提交 [0-9a-f]+/).waitFor()
+  await commit.getByRole('button', { name: '完成' }).click()
+  await button('关闭').click()
+  assert.equal(execFileSync('git', ['show', 'HEAD:tools/' + name], {cwd:root, encoding:'utf8'}), script)
+  assert.deepEqual(cli('teams', 'tools', 'banzi').files.map(f => [f.path, f.executable]), [[name, true]])
 }
 
 async function checkRoleEditing(origin, link, errors) {
@@ -83,7 +160,8 @@ async function checkRoleEditing(origin, link, errors) {
   await refreshModels.waitFor()
   const initialCalls = modelCalls
   assert.ok(initialCalls > 0)
-  await developer.getByLabel('角色提示词').fill('只修改提示词')
+  await developer.getByLabel('角色提示词').fill('修改提示词和分派策略')
+  await developer.getByRole('checkbox', { name: policyLabel }).check()
   await editor.getByRole('button', { name: '保存角色', exact: true }).click()
   const appliedRoles = editor.getByText(/已写盘并重读/)
   await appliedRoles.waitFor()
@@ -113,6 +191,7 @@ async function checkRoleEditing(origin, link, errors) {
   }
   await rawButton.click()
   const previous = await rawText.inputValue()
+  assert.match(previous, /session_policy\s*=\s*"per_assignment"/)
   await saveRaw(previous + '\n[[members]]\nid="trial"\nengine="worker"\ndescription="测试"\n')
   assert.ok(queried.includes('trial'))
   holdListing = true
@@ -241,7 +320,6 @@ public_url = ${JSON.stringify(endpoint)}
   await writeFile(join(config, 'teams', 'banzi.toml'), `
 name = "banzi"
 repo.url = ${JSON.stringify(root)}
-repo.commands.check = "true"
 
 [superagent]
 engine = "manager"
@@ -320,10 +398,13 @@ engine = "curator"
   await writeFile(join(config, 'teams', 'broken.toml'), "name='broken'\nrules_file='missing.md'")
   await page.getByRole('button', { name: '重读配置' }).click()
   await page.getByRole('status').filter({ hasText: 'broken' }).waitFor()
+  // 重读结果先于项目组列表刷新到达，确认异常项目实际出现、移除后再进入目标项目。
+  await teamCard(page, 'broken').waitFor()
   await rm(join(config, 'teams', 'broken.toml'))
   await page.getByRole('button', { name: '重读配置' }).click()
   await page.getByRole('status').filter({ hasText: '第 2 版' }).waitFor()
-  await page.getByRole('button', { name: '项目组面板' }).click()
+  await teamCard(page, 'broken').waitFor({ state: 'detached' })
+  await projectPanel(page).click()
   for (const width of [1920, 1440, 1024, 375, 320, 1440]) {
     await page.setViewportSize({width, height:940})
     const layout = await page.locator('#members-panel').evaluate(panel => {
@@ -356,6 +437,7 @@ engine = "curator"
     assert.ok(await area.evaluate(el => el.scrollWidth <= el.clientWidth && [...el.querySelectorAll('.tree-row')].every(row => row.scrollWidth <= row.clientWidth)), '工作树溢出 ' + width)
     if (width === 375) await shot(page, 'project-worktrees-phone.png')
   }
+  await exerciseProjectTools(page, area, data, cli)
   await area.getByRole('button', { name: '编辑项目规则' }).click()
   const rules = page.getByRole('dialog', { name: /项目规则/ })
   assert.equal(new URL(page.url()).hash, '#/team/banzi/rules')
@@ -470,7 +552,7 @@ engine = "curator"
   await page.getByRole('button', { name: '总览', exact: true }).last().click()
   await shot(page, 'board.png')
   await navigate('收起侧边栏')
-  await page.getByRole('button', { name: '项目组面板' }).click()
+  await projectPanel(page).click()
   await tabs.getByRole('tab', { name: '工作区' }).click()
   await area.getByRole('button', { name: '查看文件', exact: true }).click()
   const rootPicker = page.getByRole('combobox', { name: '切换根目录' })
@@ -604,6 +686,7 @@ engine = "curator"
   await page.getByRole('heading', { name: '任务看板与工作台联调' }).waitFor()
   await page.getByRole('button', { name: '与 superagent 对话' }).click()
   await page.getByLabel('发消息给 superagent').fill('验证常驻会话')
+  assert.equal(await page.getByRole('checkbox', { name: policyLabel }).count(), 0)
   await page.getByRole('button', { name: '发送', exact: true }).click()
   await page.getByText('fake: 验证常驻会话').waitFor()
   await page.getByLabel('发消息给 superagent').fill('折叠屏草稿')
@@ -789,6 +872,7 @@ engine = "curator"
     .getByRole('navigation', { name: 'Agent 列表' })
     .getByTitle('builder', {exact:true})
     .click()
+  await page.getByRole('checkbox', { name: policyLabel, checked: false }).waitFor()
   assert.equal(await page.getByRole('button', { name: '新开会话', exact: true }).count(), 0)
   await page.getByRole('button', {name:'builder 成员菜单'}).click()
   const memberActions = page.getByRole('dialog', {name:'banzi / builder'})
@@ -1359,7 +1443,7 @@ engine = "curator"
     })
   })
   await pager.goto(origin + '/#' + new URLSearchParams({ link: secondDevice.link }))
-  await pager.getByRole('button', { name: '项目组面板' }).click()
+  await projectPanel(pager).click()
   const taskList = pager.getByRole('region', { name: '任务', exact: true })
   await taskList.getByRole('button', { name: '加载更早的任务' }).click()
   const historical = taskList.getByText(older.title, { exact: true })
@@ -1394,7 +1478,7 @@ engine = "curator"
     })
   })
   await reviews.goto(origin + '/#' + new URLSearchParams({ link: secondDevice.link }))
-  await reviews.getByRole('button', { name: '项目组面板' }).waitFor()
+  await projectPanel(reviews).waitFor()
   await reviews.goto(origin + '/#/task/t_1/agents')
   const pendingDeliveries = reviews.locator('.workspace-chats > details')
   await pendingDeliveries.getByText(/待处理投递/).waitFor()
@@ -1410,6 +1494,95 @@ engine = "curator"
   await reviews.close()
 
   await checkRoleEditing(origin, secondDevice.link, errors)
+
+  // 从直接对话修改任务分派策略。切换后不丢输入，也不替换直接会话。
+  const policy = member => cli('teams', 'list').find(t => t.name === 'banzi').members.find(m => m.id === member).session_policy
+  const policySwitch = checked => page.getByRole('checkbox', { name: policyLabel, checked, disabled: false })
+  assert.equal(policy('developer'), 'per_assignment')
+  await page.goto(origin + '/#/direct/' + replacement.session)
+  await composer.fill('保留我的输入')
+  await policySwitch(true).click()
+  await policySwitch(false).waitFor()
+  assert.equal(policy('developer'), 'persistent')
+  assert.equal(await composer.inputValue(), '保留我的输入')
+  assert.ok(page.url().endsWith('/direct/' + replacement.session))
+
+  // 在尚未启动的成员卡片开启独立会话，核对同一任务内两张卡的历史。
+  const downloadProject = (await readFile(projectFile, 'utf8'))
+    .replace(/id\s*=\s*"builder"/, '$&\nenv = { FORMAT = "pdf" }\nhooks = ["verify"]')
+  await writeFile(projectFile, downloadProject + `
+[[hooks]]
+name = "verify"
+program = "verify-downloads"
+workdir = "shared"
+trigger = "before_assignment_done"
+output_format = "json"
+`)
+  assert.deepEqual(cli('reload').broken_teams, [])
+  await writeFile(join(config, 'builder.json'), JSON.stringify({ version: 2, turns: [
+    { steps: [{ type: 'tool', name: 'report_task', arguments: { status: 'done', summary: '下载完成' } }] },
+  ] }))
+  const downloads = cli('tasks', 'create', '--team', 'banzi', '--driver', 'me', '按链接下载文件')
+  const downloadsStatus = () => cli('tasks', 'status', downloads.id)
+  await until(() => downloadsStatus().task.state === 'running', '创建下载任务')
+  await page.goto(origin + '/#/task/' + downloads.id + '/agents')
+  await page.getByRole('navigation', { name: 'Agent 列表' }).getByTitle('builder', { exact: true }).click()
+  await page.waitForURL('**/agents/builder')
+  await page.setViewportSize({ width: 320, height: 680 })
+  await policySwitch(false).waitFor()
+  assert.ok(await focusedChat.evaluate(el => el.scrollWidth <= el.clientWidth), '窄屏下成员卡片溢出')
+  const original = await readFile(projectFile, 'utf8')
+  const conflict = original.replace(/id\s*=\s*"builder"/, '$&\nsession_policy = "per_assignment"')
+  assert.notEqual(conflict, original)
+  await writeFile(projectFile, conflict)
+  await policySwitch(false).click()
+  await page.getByText(/成员或会话策略已变化/).waitFor()
+  assert.equal(await readFile(projectFile, 'utf8'), conflict)
+  assert.equal(policy('builder'), 'persistent')
+  await writeFile(projectFile, original)
+  await policySwitch(false).click()
+  await policySwitch(true).waitFor()
+  assert.equal(policy('builder'), 'per_assignment')
+  assert.equal(policy('developer'), 'persistent')
+  for (const brief of ['下载链接甲', '下载链接乙']) {
+    cli('tasks', 'assign', downloads.id, 'builder', '--brief', brief)
+    await until(() => {
+      const tree = downloadsStatus()
+      const done = tree.assignments.find(a => a.brief === brief && a.state === 'done')
+      return done && tree.sessions.some(s => s.id === done.session && s.status === 'closed')
+    }, '分派完成并封存会话 ' + brief)
+  }
+  const cards = downloadsStatus().assignments.filter(a => a.member === 'builder')
+  assert.equal(new Set(cards.map(a => a.session)).size, 2)
+  for (const card of cards) {
+    assert.equal(card.tool_requests.length, 1)
+    const [check] = card.tool_requests
+    assert.equal(check.trigger, 'before_assignment_done')
+    assert.equal(check.result.message, '已核对交付')
+    assert.match(check.program_sha256, /^[0-9a-f]{64}$/)
+    assert.deepEqual(card.report.artifacts, ['shared/' + card.id + '.txt'])
+  }
+  await focusedChat.getByRole('button', { name: '查看历史会话' }).click()
+  await focusedChat.getByText(/历史只读/).waitFor()
+  assert.equal(await focusedChat.getByRole('checkbox', { name: policyLabel }).count(), 0)
+  await page.getByLabel('builder 会话历史').click()
+  await page.getByRole('option', { name: /历史/ }).nth(1).waitFor()
+  assert.equal(await page.getByRole('option', { name: /历史/ }).count(), 2)
+  await page.keyboard.press('Escape')
+  await focusedChat.getByRole('button', { name: '返回当前工作' }).click()
+  await focusedChat.getByRole('button', { name: '发起对话' }).waitFor()
+  await policySwitch(true).waitFor()
+  await page.setViewportSize({ width: 1280, height: 860 })
+  await page.getByRole('tab', { name: '任务看板' }).click()
+  await page.getByRole('button', { name: /^下载链接乙/ }).click()
+  const downloadDetail = page.getByRole('dialog', { name: '任务卡详情' })
+  await downloadDetail.getByText('接受完成报告前').waitFor()
+  await downloadDetail.getByText('已核对交付').waitFor()
+  await downloadDetail.getByText('执行详情', { exact: true }).click()
+  await downloadDetail.getByText(/SHA-256/).waitFor()
+  await shot(page, 'hook-output.png')
+  await downloadDetail.getByRole('button', { name: '关闭' }).click()
+  cli('tasks', 'finish', downloads.id, '--summary', '下载完成')
 
   const incompatible = await browser.newPage()
   incompatible.setDefaultTimeout(8000)

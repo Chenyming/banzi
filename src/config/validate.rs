@@ -52,6 +52,9 @@ pub fn validate_team(global: &GlobalConfig, team: &TeamConfig, check_fs: bool) -
         .collect(),
     );
     for (id, role) in team.roles() {
+        if let Err(error) = super::programs::validate_env(&role.env, true, None) {
+            errors.push(format!("角色 {id} 的环境无效，{error}"));
+        }
         if !global.engines.contains_key(&role.engine) {
             errors.push(format!("角色 {id} 引用了不存在的引擎 {}", role.engine));
         }
@@ -120,49 +123,31 @@ pub fn validate_team(global: &GlobalConfig, team: &TeamConfig, check_fs: bool) -
         errors.push("外部目录不能使用受管仓库保留名称 @repo".into());
     }
 
-    let mut tool_names = BTreeSet::new();
-    for tool in &team.tools {
-        if team
-            .repo
-            .commands
-            .get(&tool.command)
-            .is_none_or(|line| line.trim().is_empty())
-        {
-            errors.push(format!(
-                "工具 {} 引用的命令未登记在 repo.commands 中",
-                tool.name
-            ));
+    let mut program_names = BTreeSet::new();
+    for (kind, name, run, schema) in team
+        .tools
+        .iter()
+        .map(|t| ("工具", &t.name, &t.run, Some(&t.input_schema)))
+        .chain(team.hooks.iter().map(|h| ("钩子", &h.name, &h.run, None)))
+    {
+        if !valid_skill_name(name) || !program_names.insert(name) {
+            errors.push(format!("{kind} {name} 名称无效或重复定义"));
         }
-        if !matches!(tool.workdir.as_str(), "home" | "shared")
-            && !tool.workdir.strip_prefix("root:").is_some_and(|name| {
-                valid_name(name)
+        if let Err(error) = run.validate(schema) {
+            errors.push(format!("{kind} {name} 运行配置无效，{error}"));
+        }
+        if !matches!(run.workdir.as_str(), "home" | "shared")
+            && !run.workdir.strip_prefix("root:").is_some_and(|root| {
+                valid_name(root)
                     && team
                         .roots
-                        .get(name)
-                        .is_some_and(|root| root.max_access == Access::Write)
+                        .get(root)
+                        .is_some_and(|r| r.max_access == Access::Write)
             })
         {
             errors.push(format!(
-                "工具 {} 的 workdir 必须为 home、shared 或已登记的可写 root:<名>",
-                tool.name
+                "{kind} {name} 的 workdir 必须为 home、shared 或已登记的可写 root:<名>"
             ));
-        }
-        if !tool_names.insert(tool.name.as_str()) {
-            errors.push(format!("工具 {} 重复定义", tool.name));
-        }
-        if tool
-            .input_schema
-            .get("type")
-            .and_then(|value| value.as_str())
-            != Some("object")
-        {
-            errors.push(format!(
-                "工具 {} 的 input_schema 必须是 object 类型",
-                tool.name
-            ));
-        }
-        if let Err(error) = jsonschema::validator_for(&tool.input_schema) {
-            errors.push(format!("工具 {} 的 JSON Schema 无效:{error}", tool.name));
         }
         if [
             "workspace_list",
@@ -199,27 +184,23 @@ pub fn validate_team(global: &GlobalConfig, team: &TeamConfig, check_fs: bool) -
             "propose_merge",
             "fail_task",
         ]
-        .contains(&tool.name.as_str())
+        .contains(&name.as_str())
         {
-            errors.push(format!("工具 {} 使用了系统保留名称", tool.name));
+            errors.push(format!("{kind} {name} 使用了系统保留名称"));
         }
-        if let Some(template) = &tool.args_template {
-            let mut rest = template.as_str();
-            while let Some(i) = rest.find('{') {
-                rest = &rest[i + 1..];
-                let Some(j) = rest.find('}') else {
-                    errors.push(format!("工具 {} 的参数占位符未闭合", tool.name));
-                    break;
-                };
-                let name = &rest[..j];
-                if tool.input_schema["properties"].get(name).is_none() {
-                    errors.push(format!(
-                        "工具 {} 的占位符 {name} 未在 schema 声明",
-                        tool.name
-                    ));
-                }
-                rest = &rest[j + 1..];
-            }
+    }
+    for tool in &team.tools {
+        if tool.description.trim().is_empty() {
+            errors.push(format!("工具 {} 缺少说明", tool.name));
+        }
+        if tool.input_schema["type"] != "object" {
+            errors.push(format!(
+                "工具 {} 的 input_schema 必须是 object 类型",
+                tool.name
+            ));
+        }
+        if let Err(error) = jsonschema::validator_for(&tool.input_schema) {
+            errors.push(format!("工具 {} 的 JSON Schema 无效:{error}", tool.name));
         }
     }
 
@@ -252,20 +233,34 @@ pub fn validate_team(global: &GlobalConfig, team: &TeamConfig, check_fs: bool) -
                 Some(_) => {}
             }
         }
-        for name in &member.tools {
-            match team.tool(name) {
-                None => errors.push(format!("{who} 引用了未定义的工具 {name}")),
-                Some(tool)
-                    if tool
+        let mut selected = BTreeSet::new();
+        for (kind, name, run) in member
+            .tools
+            .iter()
+            .map(|n| ("工具", n, team.tool(n).map(|t| &t.run)))
+            .chain(
+                member
+                    .hooks
+                    .iter()
+                    .map(|n| ("钩子", n, team.hook(n).map(|h| &h.run))),
+            )
+        {
+            if !selected.insert(name) {
+                errors.push(format!("{who} 重复引用了{kind} {name}"));
+            }
+            match run {
+                None => errors.push(format!("{who} 引用了未定义的{kind} {name}")),
+                Some(run)
+                    if run
                         .workdir
                         .strip_prefix("root:")
                         .is_some_and(|root| access.get(root) != Some(&Access::Write)) =>
                 {
                     errors.push(format!(
-                        "{who} 的工具 {name} 需要 workdir 对应的 add_dirs 写权限"
+                        "{who} 的{kind} {name} 需要 workdir 对应的 add_dirs 写权限"
                     ))
                 }
-                Some(_) => {}
+                _ => {}
             }
         }
     }
@@ -324,7 +319,6 @@ mod tests {
             r#"
             name = "t"
             repo.url = "./fixture"
-            repo.commands = {{ check = "true" }}
             [superagent]
             engine = "fake"
             [roots.src]
@@ -336,7 +330,7 @@ mod tests {
             [[tools]]
             name = "check"
             description = "检查"
-            command = "check"
+            program = "true"
             {members}
             "#
         ))
@@ -347,6 +341,7 @@ mod tests {
     fn unknown_repo_and_root_fields_are_rejected() {
         let config = "name='t'\nsuperagent.engine='fake'\nrepo.url='x'\n";
         for field in [
+            "repo.commands.check='true'",
             "repo.setup_hook='x'",
             "roots.src.path='.'\nroots.src.max_access='read'\nroots.src.commands={}",
         ] {
@@ -355,8 +350,85 @@ mod tests {
     }
 
     #[test]
+    fn tool_and_hook_declarations_enforce_names_templates_and_grants() {
+        let original = r#"
+            [[hooks]]
+            name = "verify"
+            trigger = "before_assignment_done"
+            program = "verify-files"
+            args = ["{ctx.shared}", "{ctx.assignment_id}"]
+            env = { INPUT = "{ctx.home}" }
+            workdir = "root:src"
+            [[members]]
+            id = "dev"
+            engine = "fake"
+            description = "执行"
+            env = { OUTPUT = "{ctx.cache}" }
+            add_dirs = { src = "write" }
+            hooks = ["verify"]
+            tools = ["check"]
+        "#;
+        let errors = |text: &str| validate_team(&global(), &team(text), false);
+        assert!(errors(original).is_empty());
+        for (from, to) in [
+            ("verify", "report_task"),
+            ("verify", "check"),
+            ("verify", "-bad"),
+            ("verify-files", "../bin/file"),
+            ("{ctx.shared}", "{args.input}"),
+            ("{ctx.cache}", "{ctx.task_id}"),
+            ("INPUT", "BANZI_REQUEST_ID"),
+            ("OUTPUT", "PATH"),
+            ("root:src", "root:spec"),
+            ("src = \"write\"", "src = \"read\""),
+            ("[\"verify\"]", "[\"unknown\"]"),
+            ("[\"verify\"]", "[\"verify\", \"verify\"]"),
+            ("[\"check\"]", "[\"verify\"]"),
+        ] {
+            assert!(
+                !errors(&original.replace(from, to)).is_empty(),
+                "{from} -> {to}"
+            );
+        }
+    }
+
+    #[test]
+    fn reject_old_program_settings_and_inapplicable_hook_fields() {
+        let base = "name='example'\nsuperagent.engine='fake'\nrepo.url='repo'\n";
+        let tool = "[[tools]]\nname='example'\ndescription='示例'\nprogram='echo'\n";
+        for entry in [
+            "command='compile'",
+            "args_template='old'",
+            "timeout_minutes=1",
+            "cache_env={}",
+            "trigger='before_assignment_done'",
+        ] {
+            assert!(
+                toml::from_str::<TeamConfig>(&format!("{base}{tool}{entry}")).is_err(),
+                "{entry}"
+            );
+        }
+        let hook = "[[hooks]]\nname='example'\nprogram='echo'\ntrigger='after_assignment_done'\n";
+        for entry in ["input_schema={type='object'}", "max_calls_per_task=3"] {
+            assert!(
+                toml::from_str::<TeamConfig>(&format!("{base}{hook}{entry}")).is_err(),
+                "{entry}"
+            );
+        }
+        for field in [
+            "superagent.hooks=['unknown']",
+            "memory_curator.engine='fake'\nmemory_curator.hooks=['unknown']",
+        ] {
+            assert!(
+                toml::from_str::<TeamConfig>(&format!("{base}{field}")).is_err(),
+                "{field}"
+            );
+        }
+    }
+
+    #[test]
     fn readonly_external_directory_keeps_worktree_command_tools() {
-        let mut config = team(
+        let config = team(
             r#"
             [[members]]
             id = "reviewer"
@@ -366,7 +438,6 @@ mod tests {
             tools = ["check"]
             "#,
         );
-        config.repo.commands.insert("check".into(), "true".into());
         let errors = validate_team(&global(), &config, false);
         assert!(errors.is_empty(), "{errors:?}");
     }

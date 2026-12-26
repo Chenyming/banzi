@@ -63,6 +63,9 @@ export interface Worktree {
   committed_at?: string
   unborn?: boolean
   changed?: number
+  tools_path?: string
+  tools_changed?: number
+  tools_error?: string
   error?: { code: string; message: string }
 }
 export interface WorktreePage { team: string; items: Worktree[]; next_before?: string }

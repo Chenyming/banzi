@@ -540,7 +540,9 @@ impl Orchestrator {
         let workspace = self.workspace_ops.lock().await;
         let launch = self.launching.lock().await;
         let next = task::transition(task.state, action)?;
-        self.mutate(self.event(&caller,&task,None,EK::TaskStateChanged,json!({"state":next,"summary":summary,"cycle":expected_cycle})),|tx|{
+        let (cancelled,batches)=self.mutate_events(self.event(&caller,&task,None,EK::TaskStateChanged,json!({"state":next,"summary":summary,"cycle":expected_cycle})),|tx,_,events|{
+            let mut cancelled=vec![];
+            let mut batches=vec![];
             let seq=id(task.id.as_str(),"t_")?;
             let current=db::task_on(tx,&self.dirs,&task.id)?;
             Self::authorize_task_on(tx,&caller,&current,false)?;
@@ -548,6 +550,9 @@ impl Orchestrator {
             reopen::fence_history(tx,seq)?;
             if action!=TE::Cancelled && tx.query_row("SELECT EXISTS(SELECT 1 FROM current_interruptions WHERE task_id=?)",[seq],|r|r.get::<_,bool>(0))? {
                 return Err(Error::InvalidState("仍有未处理的中断执行".into()));
+            }
+            if action!=TE::Cancelled && tx.query_row("SELECT EXISTS(SELECT 1 FROM tool_requests WHERE task_id=? AND trigger IS NOT NULL AND state IN ('queued','running'))",[seq],|r|r.get::<_,bool>(0))?{
+                return Err(Error::InvalidState("仍有分派钩子在执行，请等待收尾".into()));
             }
             let active=tx.prepare("SELECT id FROM assignments WHERE task_id=? AND state IN ('queued','running','waiting','blocked')")?
                 .query_map([seq],|r|r.get::<_,i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -560,13 +565,19 @@ impl Orchestrator {
             for aid in active {
                 tx.execute("UPDATE assignments SET state='cancelled',ended_at=? WHERE id=?",params![chrono::Utc::now().to_rfc3339(),aid])?;
                 tx.execute("DELETE FROM leases WHERE assignment_id=?",[aid])?;
-                Store::append_event_on(tx,&self.event(&caller,&task,Some(format!("a_{aid}").into()),EK::AssignmentStateChanged,json!({"state":"cancelled"})))?;
+                let assignment=AssignmentId::from_seq(aid);
+                events.push(self.event(&caller,&task,Some(assignment.clone()),EK::AssignmentStateChanged,json!({"state":"cancelled"})));
+                batches.push(self.queue_after_on(tx,&task,&assignment,AS::Cancelled,events)?);
+                cancelled.push(assignment);
             }
             if action == TE::Cancelled {
                 tx.execute("UPDATE delegations SET state='cancelled',reason='任务已取消' WHERE task_id=? AND state='pending'",[id(task.id.as_str(),"t_")?])?;
             }
-            Ok(())
+            Ok((cancelled,batches))
         })?;
+        for aid in cancelled {
+            self.stop_hooks(Some(&aid)).await?;
+        }
         for request in self.delegations(&task.id)? {
             self.close_delegation_notice(&caller, &request.id, "task_closed")?;
         }
@@ -580,6 +591,9 @@ impl Orchestrator {
                 self.host.stop(&session.id).await?;
             }
             self.router.close_session(&session.id)?;
+        }
+        for batch in batches {
+            self.dispatch_hooks(batch)?;
         }
         self.archive_changed(&task.id);
         drop(launch);

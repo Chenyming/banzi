@@ -63,6 +63,7 @@ function Capabilities({ value: caps }: { value: RolePreview['capabilities'] }) {
   const entries: [string, string][] = [
     ['引擎', caps.engine], ['模型', caps.model || '引擎默认'], ['权限模式', caps.mode || '引擎默认'],
     ['思考强度', caps.thinking || '引擎默认'], ['引擎参数（已脱敏）', JSON.stringify(caps.options, null, 2)],
+    ['角色环境变量名', caps.env_keys.join('、')], ['分派钩子', caps.hooks.join(' → ')],
     ['工具', caps.tools.join('、')], ['强制禁止', caps.deny_actions.join('、')], ['外部 MCP', caps.mcp.join('、')],
     ['外部及共享目录', caps.add_dirs.map(row => (row.access === 'read' ? '只读' : '读写') + ' · ' + row.path).join('\n')],
     ['记忆范围', caps.memory_blocks.join('、')],

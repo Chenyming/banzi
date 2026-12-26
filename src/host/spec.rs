@@ -4,13 +4,13 @@
 //! |---|---|---|
 //! | 会话参数 | 项目角色(模型、模式、工具、MCP、提示词)+ 请求(cwd、附加目录、规则) | 合并进 `SessionSpec` |
 //! | 首条 prompt | 分派说明、完成标准、预加载技能、记忆 | 不在这里;由 `orchestrator` 生成后经 router 发送 |
-//! | 进程级 | 成员运行目录、环境变量 | `home`、[`instance_env`] |
+//! | 进程级 | 成员运行目录、环境变量 | `home`、[`instance_context`] |
 
 use super::{LaunchRequest, SessionRole};
-use crate::config::{Config, MemberConfig};
+use crate::config::{Config, ProgramContext};
 use crate::engine::{ActionKind, McpServerSpec, SessionSpec};
 use crate::error::Result;
-use crate::ids::{InstanceId, TaskId, TeamId};
+use crate::ids::{InstanceId, SessionId, TaskId, TeamId};
 use crate::paths::Dirs;
 use std::collections::BTreeMap;
 
@@ -218,14 +218,15 @@ pub(super) fn build(
                 true,
             )?
         },
-        env: instance_env(
+        env: instance_context(
             dirs,
             &request.team,
             request.task.as_ref(),
-            member,
             &request.instance,
-            0,
-        ),
+            &request.session,
+            &request.cwd,
+        )
+        .env(&agent.env, None, &serde_json::Value::Null)?,
         resume: request.resume.clone(),
         stderr_log: (request.role == SessionRole::Superagent).then_some(
             dirs.agent_log(&request.team, &request.instance)
@@ -235,32 +236,23 @@ pub(super) fn build(
     Ok((agent.engine.clone(), spec))
 }
 
-/// 进程级环境变量(方案第 2 节;R-WS-9)。任务级信息不走环境变量,写进首条 prompt。
-///
-/// `slot` 是该实例在端口分配表里的序号,决定端口段。
-/// 槽位由 Host 启动锁分配,写入 instances.port_base。
-pub fn instance_env(
+/// 会话复用期间保持不变的上下文。分派和请求信息只在命令执行时补入。
+pub fn instance_context(
     dirs: &Dirs,
-    team_id: &TeamId,
+    team: &TeamId,
     task: Option<&TaskId>,
-    member: Option<&MemberConfig>,
     instance: &InstanceId,
-    slot: u32,
-) -> BTreeMap<String, String> {
-    let mut env = BTreeMap::new();
-    env.insert("BANZI_TEAM".into(), team_id.to_string());
-    env.insert("BANZI_MEMBER".into(), instance.member.to_string());
-    env.insert("BANZI_PORT_BASE".into(), port_base(slot).to_string());
-    if let Some(member) = member {
-        let cache = dirs.instance_cache(team_id, instance, task);
-        for (key, value) in &member.cache_env {
-            env.insert(
-                key.clone(),
-                value.replace("{cache}", &cache.display().to_string()),
-            );
-        }
-    }
-    env
+    session: &SessionId,
+    home: &std::path::Path,
+) -> ProgramContext {
+    let mut ctx = ProgramContext::default();
+    ctx.set("team", team);
+    ctx.set("member", &instance.member);
+    ctx.set("instance", instance);
+    ctx.set("session_id", session);
+    ctx.set("home", home.display());
+    ctx.set("cache", dirs.instance_cache(team, instance, task).display());
+    ctx
 }
 
 /// 每个实例一段 100 个端口,实例之间不重叠。
@@ -273,7 +265,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cache_env_is_expanded_per_instance() {
+    fn environment_is_expanded_per_instance() {
         let dirs = Dirs {
             config: "/c".into(),
             data: "/d".into(),
@@ -287,7 +279,7 @@ mod tests {
             id = "server-dev"
             engine = "fake"
             description = "d"
-            cache_env = { CARGO_TARGET_DIR = "{cache}/target" }
+            env = { CARGO_TARGET_DIR = "{ctx.cache}/target", LABEL = "{ctx.session_id}@{ctx.home}" }
             "#,
         )
         .unwrap();
@@ -295,18 +287,20 @@ mod tests {
             member: "server-dev".into(),
             index: 2,
         };
-        let env = instance_env(
+        let env = instance_context(
             &dirs,
             &TeamId::from("zed"),
             Some(&TaskId::from("t_9")),
-            team.member("server-dev"),
             &instance,
-            3,
-        );
+            &"s_1".into(),
+            std::path::Path::new("/work/role"),
+        )
+        .env(&team.members[0].role.env, None, &serde_json::Value::Null)
+        .unwrap();
         assert_eq!(
             env["CARGO_TARGET_DIR"],
             "/d/teams/zed/cache/server-dev/t_9/target"
         );
-        assert_eq!(env["BANZI_PORT_BASE"], "20300");
+        assert_eq!(env["LABEL"], "s_1@/work/role");
     }
 }

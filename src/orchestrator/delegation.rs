@@ -368,9 +368,9 @@ impl Orchestrator {
     ) -> Result<RequestResult> {
         Self::require_me(&caller)?;
         if !reference.request.as_str().starts_with("c_") {
-            return Ok(RequestResult::Command(
+            return Ok(RequestResult::Command(Box::new(
                 self.cancel_tool(caller, reference).await?,
-            ));
+            )));
         }
         let request = DelegationId::from(reference.request.to_string());
         let info = request_on(&self.store.conn(), &request)?;

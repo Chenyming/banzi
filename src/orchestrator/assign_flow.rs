@@ -2,8 +2,10 @@
 use super::assignment::{AssignmentEvent as AE, AssignmentState as AS};
 use super::db::{id, name};
 use super::delegation::request_on;
+use super::member_sessions::SessionPlan;
 use super::task::{TaskEvent as TE, TaskState as TS};
 use super::*;
+use crate::config::HookTrigger as Trigger;
 use crate::error::Error;
 use crate::event::Source;
 use crate::host::{LaunchRequest, SessionRole};
@@ -421,7 +423,7 @@ impl Orchestrator {
             self.deliver_deferred_answers(&task).await?;
         }
         waits.finish();
-        Ok(())
+        self.release_finished_sessions().await
     }
     pub(super) fn assignment_start_failed(
         &self,
@@ -486,19 +488,44 @@ impl Orchestrator {
             wait_graph::check(&conn, &request_on(&conn, request)?, &p.member)?;
         }
 
-        let reuse = if let Some(session) = &a.session {
-            Some(session.clone())
-        } else {
-            self.store
-                .conn()
-                .query_row(
-                    "SELECT id FROM sessions WHERE task_id=? AND member=? AND role='member'
-                 AND user_closed=0 AND (generation>0 OR closed_at IS NULL) AND cycle=(SELECT cycle FROM tasks WHERE id=sessions.task_id) ORDER BY id DESC LIMIT 1",
-                    params![id(task.id.as_str(), "t_")?, a.member.as_str()],
-                    |r| r.get::<_, i64>(0),
-                )
-                .optional()?
-                .map(SessionId::from_seq)
+        if self.member_hooks_busy(&task.id, &a.member, Some(&a.id))? {
+            waits.assignment(a, "member_busy");
+            return self.queue_reason(a, "等待该成员的准备或收尾钩子");
+        }
+        if a.session.is_some() && a.started_at.is_none() {
+            let startup = || {
+                a.tool_requests
+                    .iter()
+                    .filter(|r| r.trigger == Some(Trigger::BeforeAssignmentStart))
+            };
+            if startup().any(|r| !r.state.is_terminal()) {
+                return Ok(());
+            }
+            if let Some(bad) = startup().find(|r| r.state != assignment::ToolRequestState::Done) {
+                return Err(Error::InvalidState(format!(
+                    "启动钩子 {} 未通过，{}",
+                    bad.tool,
+                    bad.error.as_deref().unwrap_or("执行中断")
+                )));
+            }
+            let recorded=self.store.conn().prepare("SELECT tool,execution FROM tool_requests WHERE assignment_id=? AND trigger='before_assignment_start' ORDER BY id")?
+                .query_map([id(a.id.as_str(),"a_")?],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            if self.hook_definitions(task, &a.member, Trigger::BeforeAssignmentStart)? != recorded {
+                return Err(Error::InvalidState(
+                    "准备期间启动钩子已变更，请重新派卡".into(),
+                ));
+            }
+        }
+        let reuse = match self
+            .plan_member_session(task, a, member.session_policy)
+            .await?
+        {
+            SessionPlan::Start => None,
+            SessionPlan::Reuse(session) => Some(session),
+            SessionPlan::Wait => {
+                waits.assignment(a, "member_busy");
+                return self.queue_reason(a, "等待成员原会话收尾");
+            }
         };
         let mut instances = self.host.instances();
         {
@@ -583,7 +610,7 @@ impl Orchestrator {
                 "当前会话工作目录与分派不一致，请检查工作树".into(),
             ));
         }
-        let new_session = reuse.is_none();
+        let created = reuse.is_none();
         let session = match reuse {
             Some(s) => s,
             None => {
@@ -601,22 +628,61 @@ impl Orchestrator {
             }
         };
         // 先绑定分派身份，进程准备完成后再迁移状态。
-        let bound = self.store.conn().execute(
-            "UPDATE assignments SET instance=1,session_id=?,branch=? WHERE id=? AND state='queued'
-             AND task_id IN (SELECT id FROM tasks WHERE state='running')",
-            params![
-                id(session.as_str(), "s_")?,
-                Some(branch),
-                id(a.id.as_str(), "a_")?
-            ],
-        )?;
+        let (bound, batch) = {
+            let conn = self.store.conn();
+            let tx = conn.unchecked_transaction()?;
+            let sid = id(session.as_str(), "s_")?;
+            let rows = tx.execute(
+                "UPDATE assignments SET instance=1,session_id=?,branch=? WHERE id=? AND state='queued'
+                   AND task_id IN (SELECT id FROM tasks WHERE state='running')",
+                params![sid, branch, aid],
+            )?;
+            if rows == 1
+                && created
+                && member.session_policy == crate::config::SessionPolicy::PerAssignment
+            {
+                tx.execute("UPDATE sessions SET assignment_scoped=1 WHERE id=?", [sid])?;
+            }
+            let mut events = vec![];
+            let batch = if rows == 1 && a.session.is_none() {
+                self.queue_hooks_on(
+                    &tx,
+                    task,
+                    &a.id,
+                    Trigger::BeforeAssignmentStart,
+                    &mut events,
+                )?
+            } else {
+                None
+            };
+            let mut pushes = Vec::new();
+            let mut last = None;
+            for e in events {
+                last = Some(Store::append_event_on(&tx, &e)?);
+            }
+            if let Some(seq) = last {
+                pushes.push(crate::router::Push::TaskUpdated {
+                    task: task.id.clone(),
+                    seq,
+                });
+                pushes.push(crate::router::Push::BoardUpdated { seq });
+            }
+            self.router.commit_with_pushes(tx, pushes)?;
+            (rows, batch)
+        };
         if bound == 0 {
-            if new_session {
+            if created {
                 self.router.close_session(&session)?;
             }
             self.release_lease(a)?;
             return Ok(());
         }
+        if batch.is_some() {
+            self.archive_changed(&task.id);
+            self.dispatch_hooks(batch)?;
+            return Ok(());
+        }
+        let new_session = created || self.router.generation(&session)? == 0;
         if !self.host.is_running(&session) {
             let resume = self
                 .host
@@ -693,7 +759,7 @@ impl Orchestrator {
                 continue_of: p.continue_of.as_ref().map(ToString::to_string),
             },
         )?;
-        if a.session.is_some() && self.has_open_assistance(&a.id)? {
+        if a.started_at.is_some() && self.has_open_assistance(&a.id)? {
             // 恢复等待中的请求方，由调度器逐卡回送结果，避免重复请求。
             self.change_assignment(
                 &Caller::System,
@@ -704,7 +770,7 @@ impl Orchestrator {
             return Ok(());
         }
         let mut text = self.assignment_message(task, &p)?;
-        if a.session.is_some() {
+        if a.started_at.is_some() {
             text.push_str(&format!(
                 "\n{}",
                 prompts::recovery_notice(
@@ -756,9 +822,11 @@ impl Orchestrator {
         caller: &Caller,
         a: &AssignmentInfo,
     ) -> Result<AssignmentInfo> {
-        let next = self.change_assignment(caller, a, AE::Cancelled, None)?;
-        if let Some(session) = &a.session {
+        let (next, batch) = self.transition_assignment(caller, a, AE::Cancelled, None)?;
+        self.stop_hooks(Some(&a.id)).await?;
+        if let Some(session) = &next.session {
             self.cancel_commands(session).await?;
+            self.dispatch_hooks(batch)?;
             if self.host.is_running(session) {
                 self.router.cancel(session).await?;
             }
@@ -770,7 +838,7 @@ impl Orchestrator {
         &self,
         caller: Caller,
         generation: i64,
-        report: ReportParams,
+        mut report: ReportParams,
     ) -> Result<ReportReceipt> {
         let (session, task_id, aid) = match &caller {
             Caller::Member {
@@ -781,11 +849,7 @@ impl Orchestrator {
             _ => return Err(Error::Denied("只有成员可以 report".into())),
         };
         // 结算期间，同一成员的下一次执行不能复用尚未收尾的会话。
-        let launch = if matches!(report.status, ReportStatus::Done | ReportStatus::Failed) {
-            Some(self.launching.lock().await)
-        } else {
-            None
-        };
+        let mut launch = self.launching.lock().await;
         let a = self.assignment_info(aid)?;
         let task = self.task_info(task_id)?;
         if !self.router.is_current_generation(session, generation)
@@ -807,6 +871,17 @@ impl Orchestrator {
             ReportStatus::Done => assignment::transition(a.state, AE::ReportedDone)?,
             ReportStatus::Failed => assignment::transition(a.state, AE::ReportedFailed)?,
         };
+        if a.tool_requests
+            .iter()
+            .any(|r| r.trigger.is_some() && !r.state.is_terminal())
+            || self.store.conn().query_row(
+                "SELECT checking_done FROM assignments WHERE id=?",
+                [id(aid.as_str(), "a_")?],
+                |r| r.get::<_, bool>(0),
+            )?
+        {
+            return Err(Error::InvalidState("分派检查正在进行，请等待结果".into()));
+        }
         if next.is_terminal() && a.tool_requests.iter().any(|r| !r.state.is_terminal()) {
             return Err(Error::InvalidState(
                 "还有未完成的命令工具,请等待结果后上报".into(),
@@ -818,13 +893,40 @@ impl Orchestrator {
                 shared::delivery(&task_dir, std::path::Path::new(reference))?;
             }
         }
-        self.mutate(self.event(&caller,&task,Some(a.id.clone()),EK::AssignmentReported,json!({"generation":generation,"report":report,"state":next})),|tx|{
+        let mut check = None;
+        if next == AS::Done {
+            if let Some((guard, batch)) = self.begin_done_check(&task, &a, generation)? {
+                let worker = self.spawn_hooks(batch)?;
+                drop(launch);
+                let files = worker.await.map_err(anyhow::Error::from)??;
+                launch = self.launching.lock().await;
+                report.artifacts.extend(files);
+                check = Some(guard);
+            }
+            let mut seen = std::collections::HashSet::new();
+            report.artifacts.retain(|p| seen.insert(p.clone()));
+            if check.is_some() {
+                worktree::verify_task(&self.dirs, &task.team, &task.id).await?;
+                for path in &report.artifacts {
+                    shared::delivery(&task_dir, std::path::Path::new(path))?;
+                }
+            }
+        }
+        let batch=self.mutate_events(self.event(&caller,&task,Some(a.id.clone()),EK::AssignmentReported,json!({"generation":generation,"report":report,"state":next})),|tx,_,events|{
+            if next==AS::Done && self.hook_definitions(&task,&a.member,Trigger::BeforeAssignmentDone)?.as_slice()!=check.as_ref().map(|c|c.definitions.as_slice()).unwrap_or_default(){
+                return Err(Error::InvalidState("完成检查的配置已变化，请重新上报".into()))
+            }
+            if next.is_terminal() && tx.query_row("SELECT EXISTS(SELECT 1 FROM tool_requests WHERE assignment_id=? AND state IN ('queued','running'))",[id(aid.as_str(),"a_")?],|r|r.get::<_,bool>(0))?{
+                return Err(Error::InvalidState("还有未完成的命令或钩子".into()))
+            }
             if next == AS::Done && super::delegation::has_open_assistance_on(tx, aid)? {
                 return Err(Error::InvalidState("还有未完成的委派请求".into()));
             }
-            if tx.execute("UPDATE assignments SET report=?,state=?,ended_at=CASE WHEN ? THEN ? ELSE ended_at END WHERE id=? AND state='running' AND EXISTS(SELECT 1 FROM sessions WHERE id=assignments.session_id AND generation=? AND closed_at IS NULL) AND NOT EXISTS(SELECT 1 FROM delegations WHERE assignment_id=assignments.id AND state<>'assigned')",params![serde_json::to_string(&report)?,name(&next)?,next.is_terminal(),chrono::Utc::now().to_rfc3339(),id(aid.as_str(),"a_")?,generation])?!=1{return Err(Error::InvalidState("分派在上报期间已结束".into()));}
-            Ok(())
+            if tx.execute("UPDATE assignments SET checking_done=0,report=?,state=?,ended_at=CASE WHEN ? THEN ? ELSE ended_at END WHERE id=? AND state='running' AND checking_done=? AND EXISTS(SELECT 1 FROM sessions WHERE id=assignments.session_id AND generation=? AND closed_at IS NULL AND NOT user_closed) AND NOT EXISTS(SELECT 1 FROM delegations WHERE assignment_id=assignments.id AND state<>'assigned')",params![serde_json::to_string(&report)?,name(&next)?,next.is_terminal(),chrono::Utc::now().to_rfc3339(),id(aid.as_str(),"a_")?,check.is_some(),generation])?!=1{return Err(Error::InvalidState("分派在上报期间已结束".into()));}
+            self.queue_after_on(tx,&task,aid,next,events)
         })?;
+        drop(check);
+        self.dispatch_hooks(batch)?;
         if next.is_terminal() {
             self.release_lease(&a)?;
         }

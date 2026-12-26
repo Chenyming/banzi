@@ -271,7 +271,15 @@ impl Orchestrator {
                 let max = limits::effective_turn_limit(task.max_turns, p.max_turns);
                 if a.turns >= max || error.is_some() {
                     let reason = error.unwrap_or_else(|| format!("轮次达到上限 {max}"));
-                    self.change_assignment(&Caller::System, &a, AE::LimitExceeded, Some(&reason))?;
+                    let (_, batch) = self.transition_assignment(
+                        &Caller::System,
+                        &a,
+                        AE::LimitExceeded,
+                        Some(&reason),
+                    )?;
+                    self.stop_hooks(Some(&aid)).await?;
+                    self.cancel_commands(&info.id).await?;
+                    self.dispatch_hooks(batch)?;
                     self.wake_driver(
                         &task,
                         wake::Wake::AssignmentEnded {
@@ -283,7 +291,9 @@ impl Orchestrator {
                     )
                     .await?;
                 } else if a.state == AS::Running
-                    && a.tool_requests.iter().any(|r| !r.state.is_terminal())
+                    && a.tool_requests
+                        .iter()
+                        .any(|r| r.trigger.is_none() && !r.state.is_terminal())
                 {
                     self.change_assignment(&Caller::System, &a, AE::WaitingBegan, None)?;
                     return Ok(());
@@ -329,6 +339,7 @@ impl Orchestrator {
                 let reason = format!("实例退出,退出码 {code:?}");
                 self.member_failed(&task, a.member.as_str(), &reason, false)?;
                 self.change_assignment(&Caller::System, &a, AE::Interrupted, Some(&reason))?;
+                self.stop_hooks(Some(&aid)).await?;
                 self.wake_driver(
                     &task,
                     wake::Wake::AssignmentEnded {

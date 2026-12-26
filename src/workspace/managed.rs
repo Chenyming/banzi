@@ -45,6 +45,8 @@ pub fn prepare(dirs: &Dirs, team: &TeamConfig) -> Result<()> {
     verify_main(dirs, team)?;
     super::access::owned_dir(dirs, &dirs.public(&id), new)?;
     super::access::check_public(dirs, &id)?;
+    super::access::owned_dir(dirs, &dirs.tools(&id), true)?;
+    super::programs::checked_root(dirs, &id)?;
     if !meta.exists() {
         let local = format!("refs/heads/{}", spec.meta_branch);
         let remote = format!("refs/remotes/origin/{}", spec.meta_branch);

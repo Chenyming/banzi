@@ -138,10 +138,10 @@ flowchart LR
 |---|---|
 | **引擎 (`[engines.<名>]`)** | 对接底层 Agent 运行时的适配器配置（`codex-app-server`、`agy-headless`、`pi`、`external`、`fake`、`claude-headless`）。 |
 | **角色（Role）** | 项目内一个成员或特殊位置的完整配置。普通角色以 `member` 标识，换引擎不改变身份。同一角色在不同任务中可有独立的[运行实例](architecture/config-and-skills.md#role-reload) |
-| **项目组 (`teams/<组>.toml`)** | 协作单元：绑定唯一受管 Git 仓库 `[repo]`、外部可读/写目录 `[roots]`、`[superagent]`、`[[members]]`、命令工具 `[[tools]]` 与任务模板 `[[templates]]`。 |
+| **项目组 (`teams/<组>.toml`)** | 每个项目组绑定一个受管 Git 仓库 `[repo]`，在组内配置外部目录 `[roots]`、带队人 `[superagent]`、成员 `[[members]]`、命令工具 `[[tools]]`、分派钩子 `[[hooks]]` 与任务模板 `[[templates]]`。 |
 | **受管仓库** | 由 `[repo]` 标识。资料与任务分支的分工见第 2.3 节。外部目录的 Git 历史由其所属仓库管理。 |
 | **任务 (`t_<n>`)** | 一次完整需求及其看板、分派与委派、成员会话、工作文件、交付材料和执行记录。 |
-| **分派 (`a_<n>`)** | 任务内向某位成员发出的一次具体工作指派（包括续接）。同一工作轮次内同一成员复用会话且串行执行卡片。重开后，下一轮沿用文件并新建会话。 |
+| **分派 (`a_<n>`)** | 任务内向某位成员发出的一次具体工作指派（包括续接）。同一成员串行执行卡片。同一工作轮次内默认复用会话，也可[为每次分派新建会话](architecture/sessions-and-prompts.md#session-policy)。重开后，下一轮沿用文件并新建会话。 |
 | **委派 (`c_<n>`)** | 成员通过 `request_delegate` 提交的后续卡片，支持 `assist`（等报告返回后继续）和 `handoff`（独立移交，来源可先完成）。 |
 | **驱动方式 (`driver`)** | `me`（默认手动，`superagent` 仅响应直接对话）、`collab`（自动唤醒 `superagent` 并同步用户操作摘要）、`superagent`（由带队人自动接管派发）。 |
 | **Skill (`source/name`)** | 用户自行维护 Git 来源，Banzi [只读导入和查看](architecture/config-and-skills.md#skills)。角色按 `skills` 启用、按 `preload` 预加载。更新只提示受影响实例，由用户[主动重载](ui/web-guide.md#role-reload)开启新会话 |

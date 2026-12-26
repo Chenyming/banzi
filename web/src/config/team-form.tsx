@@ -3,15 +3,11 @@ import { useState } from 'react'
 import { Blank, Button, IconButton, Picker } from '../components/ui'
 import {
   AddNamedBar,
-  JsonField,
-  KeyValueField,
   NumberField,
   SectionCard,
   SelectField,
   StringListField,
-  TextareaField,
   TextField,
-  ToggleField,
 } from './controls'
 import {
   asRecord,
@@ -20,10 +16,10 @@ import {
   defaultMemoryBlocks,
   hasOwnPath,
   isRecord,
-  POLICY_CATEGORIES,
   tomlLiteral,
 } from './model'
 import type { BatchChangeFn, ChangeFn } from './model'
+import { ProgramForm } from './program-form'
 import { TemplateForm } from './template-form'
 
 export type TeamTab = 'basic' | 'roots' | 'members' | 'tools' | 'templates'
@@ -59,7 +55,6 @@ export function TeamForm({
   const workspace = asRecord(data.workspace)
   const roots = asRecord(data.roots)
   const members = Array.isArray(data.members) ? data.members : []
-  const tools = Array.isArray(data.tools) ? data.tools : []
   const templates = Array.isArray(data.templates) ? data.templates : []
 
   const globalMemoryBlocks = Object.keys(asRecord(asRecord(global.memory).blocks))
@@ -67,17 +62,6 @@ export function TeamForm({
   const memberIds = members
     .map((m) => (isRecord(m) && typeof m.id === 'string' ? m.id : ''))
     .filter(Boolean)
-  const toolNames = tools
-    .map((t) => (isRecord(t) && typeof t.name === 'string' ? t.name : ''))
-    .filter(Boolean)
-  const commandKeys = Object.keys(asRecord(repo.commands))
-  const toolDirectories = [
-    { value: 'home', label: '成员私有目录（默认）' },
-    { value: 'shared', label: '任务共享目录' },
-    ...rootNames.filter(name => asRecord(roots[name]).max_access === 'write')
-      .map(name => ({ value: 'root:' + name, label: '外部目录 · ' + name })),
-  ]
-
   const toggleCollapse = (key: string) =>
     setCollapsed((prev) => ({ ...prev, [key]: !prev[key] }))
 
@@ -192,7 +176,7 @@ export function TeamForm({
   if (tab === 'roots') {
     return (
       <div className="stack">
-        <SectionCard title="受管 Git 仓库" subtitle="每个任务使用独立的空分支。公共资料存放在 main/public，项目规则与记忆存放在资料分支。">
+        <SectionCard title="受管 Git 仓库" subtitle="每个任务使用独立的空分支。公共资料存放在 main/public，用户工具存放在 main/tools，项目规则与记忆存放在资料分支。">
           <div className="form-grid">
             {([['url', '仓库地址', 'Git URL 或本地路径'], ['branch', '数据分支', 'main'], ['meta_branch', '项目资料分支', 'banzi/meta']] as const).map(([key,label,placeholder]) => (
               <TextField key={key} label={label} value={typeof repo[key] === 'string' ? String(repo[key]) : undefined}
@@ -202,10 +186,6 @@ export function TeamForm({
           </div>
           {(repo.branch ?? 'main') === (repo.meta_branch ?? 'banzi/meta') &&
             <p className="field-error" role="alert">数据分支和项目资料分支必须不同。</p>}
-          <KeyValueField label="仓库命令" entries={asRecord(repo.commands) as Record<string,string>}
-            help="仅供显式调用的命令工具引用。check 不会自动运行。"
-            onSet={(k,v) => onChange(['repo','commands',k], v, tomlLiteral(v))}
-            onRemove={(k) => onChange(['repo','commands',k], undefined, null)} />
         </SectionCard>
         <SectionCard
           title="外部目录"
@@ -290,165 +270,7 @@ export function TeamForm({
 
   if (tab === 'members') return roles
 
-  if (tab === 'tools') {
-    return (
-      <div className="stack">
-        <SectionCard
-          title="命令工具"
-          items={tools.map((_, name) => 'tool:' + name)} setCollapsed={setCollapsed}
-          itemNames={tools.map((item, i) => asString(asRecord(item).name) || `工具 #${i+1}`)}
-          subtitle="由系统执行 repo.commands 中登记的命令。每次调用前都会核对成员与工作目录权限。"
-          badge={<span className="badge muted mono">{tools.length} 个工具</span>}
-          actions={
-            <Button
-              variant="primary"
-              onClick={() => {
-                const init = {
-                  name: '',
-                  description: '',
-                  command: commandKeys[0] ?? '',
-                }
-                onChange(['tools', tools.length], init, tomlLiteral(init))
-                setCollapsed((prev) => ({ ...prev, [`tool:${tools.length}`]: false }))
-              }}
-            >
-              <Plus size={15} /> 添加命令工具
-            </Button>
-          }
-        >
-          {!tools.length && <Blank>暂未配置命令工具。</Blank>}
-          {tools.map((rawTool, idx) => {
-            const tool = asRecord(rawTool)
-            const name = asString(tool.name)
-            const directory = tool.workdir === undefined ? 'home' : asString(tool.workdir)
-            const validDirectory = toolDirectories.some(option => option.value === directory)
-            const key = `tool:${idx}`
-            const isCollapsed = !!collapsed[key]
-            return (
-              <div key={idx} data-config-index={idx} data-config-name={name}
-                className={`config-item-card ${isCollapsed ? 'collapsed' : ''}`}>
-                <div className="row spread config-item-head">
-                  <button
-                    type="button"
-                    className="config-item-summary"
-                    aria-expanded={!isCollapsed}
-                    onClick={() => toggleCollapse(key)}
-                  >
-                    {isCollapsed ? <ChevronRight size={16} /> : <ChevronDown size={16} />}
-                    <strong className="mono">{name || `工具 #${idx + 1}`}</strong>
-                    {typeof tool.command === 'string' && tool.command && (
-                      <span className="badge brand mono">cmd: {tool.command}</span>
-                    )}
-                  </button>
-                  <IconButton
-                    label={`删除工具 ${name || idx + 1}`}
-                    variant="danger"
-                    onClick={() => onChange(['tools', idx], undefined, null)}
-                  >
-                    <Trash2 size={15} />
-                  </IconButton>
-                </div>
-                {!isCollapsed && (
-                  <div className="stack config-item-body">
-                    <div className="form-grid-3">
-                      <TextField
-                        label="工具名"
-                        value={name}
-                        required
-                        optional={false}
-                        monospace
-                        placeholder="如 run_tests"
-                        onChange={(v) => onChange(['tools', idx, 'name'], v ?? '', tomlLiteral(v ?? ''))}
-                      />
-                      <TextField
-                        label="引用命令键"
-                        value={asString(tool.command)}
-                        required
-                        optional={false}
-                        monospace
-                        suggestions={commandKeys}
-                        placeholder="repo.commands 中的键名"
-                        onChange={(v) =>
-                          onChange(['tools', idx, 'command'], v ?? '', tomlLiteral(v ?? ''))
-                        }
-                      />
-                      <SelectField
-                        label="命令工作目录"
-                        value={directory}
-                        options={toolDirectories}
-                        help="只改变命令的启动目录。外部目录还需要执行成员有写权限。"
-                        onChange={value => onChange(['tools', idx, 'workdir'], value, value === undefined ? null : tomlLiteral(value))}
-                      />
-                      {!validDirectory && (
-                        <p className="field-error" role="alert">
-                          已保存的命令工作目录无效或不再允许写入。请核对目录授权或重新选择。
-                        </p>
-                      )}
-                      <TextField
-                        label="参数模板"
-                        value={typeof tool.args_template === 'string' ? tool.args_template : undefined}
-                        monospace
-                        placeholder="可选，如 -- {path}"
-                        onChange={(v) =>
-                          onChange(
-                            ['tools', idx, 'args_template'],
-                            v,
-                            v === undefined ? null : tomlLiteral(v),
-                          )
-                        }
-                      />
-                    </div>
-                    <TextareaField
-                      label="用途说明"
-                      value={asString(tool.description)}
-                      required
-                      optional={false}
-                      rows={2}
-                      onChange={(v) =>
-                        onChange(['tools', idx, 'description'], v ?? '', tomlLiteral(v ?? ''))
-                      }
-                    />
-                    <div className="form-grid-3">
-                      <NumberField
-                        label="返回输出尾行数"
-                        value={typeof tool.tail_lines === 'number' ? tool.tail_lines : undefined}
-                        min={1}
-                        placeholder="默认 200"
-                        onChange={(v, raw) => onChange(['tools', idx, 'tail_lines'], v, raw)}
-                      />
-                      <NumberField
-                        label="每任务调用上限"
-                        value={
-                          typeof tool.max_calls_per_task === 'number' ? tool.max_calls_per_task : undefined
-                        }
-                        min={1}
-                        placeholder="默认 20"
-                        onChange={(v, raw) => onChange(['tools', idx, 'max_calls_per_task'], v, raw)}
-                      />
-                      <NumberField
-                        label="超时（分钟）"
-                        value={typeof tool.timeout_minutes === 'number' ? tool.timeout_minutes : undefined}
-                        min={1}
-                        placeholder="默认不限时"
-                        onChange={(v, raw) => onChange(['tools', idx, 'timeout_minutes'], v, raw)}
-                      />
-                    </div>
-                    <JsonField
-                      label="参数 Schema（JSON）"
-                      value={tool.input_schema}
-                      placeholder='默认 {"type": "object", "properties": {}}'
-                      onChange={(parsed, raw) => onChange(['tools', idx, 'input_schema'], parsed, raw)}
-                    />
-                  </div>
-                )}
-              </div>
-            )
-          })}
-        </SectionCard>
-
-      </div>
-    )
-  }
+  if (tab === 'tools') return <ProgramForm {...{ data, onChange }} />
 
   // tab === 'templates'
   return (

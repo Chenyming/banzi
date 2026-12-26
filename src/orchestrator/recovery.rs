@@ -21,6 +21,14 @@ pub async fn recover_on_start(orch: &Orchestrator) -> Result<usize> {
         tx.execute("UPDATE session_prompts SET state='uncertain',reason='daemon 重启，投递结果待核查' WHERE state='in_flight'",[])?;
         tx.execute("UPDATE session_prompts SET state='fenced',reason='原会话已结束' WHERE state IN ('pending','queued')",[])?;
         tx.execute("UPDATE task_boards SET merging=0 WHERE merging<>0", [])?;
+        tx.execute(
+            "UPDATE assignments SET checking_done=0 WHERE checking_done",
+            [],
+        )?;
+        // 包括已经取消任务的收尾队列。只记录中断，绝不自动重放。
+        tx.execute("UPDATE tool_requests SET checked_output=CASE WHEN state='running' THEN ? END,
+            state='interrupted',error='daemon 重启，未确认执行结果',ended_at=? WHERE state IN ('queued','running')",
+            params![crate::workspace::command::INCOMPLETE,chrono::Utc::now().to_rfc3339()])?;
         orch.router.commit_deliveries(tx)?;
     }
     // 兼容数据库升级前已结束任务遗留的业务待办。
@@ -67,7 +75,6 @@ pub async fn recover_on_start(orch: &Orchestrator) -> Result<usize> {
             }
             let task_seq = id(task.id.as_str(), "t_")?;
             tx.execute("UPDATE delegations SET state='interrupted',reason='daemon 重启',delivered=1 WHERE task_id=? AND state='pending' AND mode='assist' AND NOT EXISTS(SELECT 1 FROM current_interruptions WHERE assignment_id=delegations.requester_id)", [task_seq])?;
-            tx.execute("UPDATE tool_requests SET checked_output=CASE WHEN state='running' THEN ? END,state='interrupted',ended_at=? WHERE task_id=? AND state IN ('queued','running')",params![crate::workspace::command::INCOMPLETE,chrono::Utc::now().to_rfc3339(),id(task.id.as_str(),"t_")?])?;
             tx.execute("UPDATE tasks SET recovery_pending=1,state='waiting_for_me',wait_reason='daemon 重启,等待恢复',updated_at=? WHERE id=?",params![chrono::Utc::now().to_rfc3339(),id(task.id.as_str(),"t_")?])?;
             tx.execute("UPDATE task_boards SET hold='interrupted',reason='等待确认中断执行',revision=revision+1 WHERE task_id=?1 AND hold IS NULL AND EXISTS(SELECT 1 FROM current_interruptions WHERE task_id=?1)",[task_seq])?;
             tx.execute("DELETE FROM leases WHERE assignment_id IN (SELECT id FROM assignments WHERE task_id=?)",[id(task.id.as_str(),"t_")?])?;Ok(())
@@ -104,6 +111,7 @@ pub async fn recover_on_start(orch: &Orchestrator) -> Result<usize> {
         orch.clear_pending(&session.id)?;
         orch.router.close_session(&session.id)?;
     }
+    orch.release_finished_sessions().await?;
     orch.flush_archives()?;
     Ok(interrupted)
 }
@@ -255,7 +263,7 @@ impl Orchestrator {
             }
             for a in &interrupted_ids {
                 // 旧会话供续接使用，上一轮的准备标记不能让重排卡跳过暂停或排队。
-                let changed=tx.execute("UPDATE assignments SET state='queued',preparing=0,ended_at=NULL,started_at=NULL,allow_fresh=?,wait_reason=NULL WHERE id=? AND state='interrupted' AND EXISTS(SELECT 1 FROM board_cards WHERE current=1 AND assignment_id=assignments.id)",params![allow_fresh,id(a.id.as_str(),"a_")?])?;
+                let changed=tx.execute("UPDATE assignments SET state='queued',preparing=0,ended_at=NULL,allow_fresh=?,wait_reason=NULL WHERE id=? AND state='interrupted' AND EXISTS(SELECT 1 FROM board_cards WHERE current=1 AND assignment_id=assignments.id)",params![allow_fresh,id(a.id.as_str(),"a_")?])?;
                 if changed!=1{return Err(Error::InvalidState("中断分派已经变化".into()));}
                 Store::append_event_on(tx,&self.event(&caller,&task,Some(a.id.clone()),EK::AssignmentStateChanged,json!({"state":"queued","recovered":true})))?;
             }
@@ -296,7 +304,13 @@ impl Orchestrator {
                 continue;
             }
             let session = self.router.get_session(&instance.session)?;
-            if session.turn != crate::router::TurnState::Idle {
+            if session.turn != crate::router::TurnState::Idle
+                || self.store.conn().query_row(
+                    "SELECT EXISTS(SELECT 1 FROM busy_hook_sessions WHERE id=?)",
+                    [id(instance.session.as_str(), "s_")?],
+                    |r| r.get::<_, bool>(0),
+                )?
+            {
                 continue;
             }
             let active = match (&session.task, &session.assignment) {

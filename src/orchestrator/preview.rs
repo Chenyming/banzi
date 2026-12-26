@@ -186,6 +186,23 @@ pub(super) fn capabilities_for(
         .or_else(|| host?.known_capabilities(name, engine))
 }
 
+/// 草稿及实例检查只能指出角色的配置键，不暴露引用名和宿主变量内容。
+pub(super) fn environment_issues(role: &crate::config::RoleConfig) -> Vec<Value> {
+    role.env
+        .iter()
+        .filter_map(|(key, value)| {
+            let name = crate::config::reference(value)?;
+            std::env::var(name).is_err().then(|| {
+                issue(
+                    "precheck_failed",
+                    &format!("角色环境变量 {key} 引用的宿主变量不存在或无法读取"),
+                    &format!("env.{key}"),
+                )
+            })
+        })
+        .collect()
+}
+
 pub(super) fn capability_issues(
     role: SessionRole,
     caps: Option<Capabilities>,
@@ -345,6 +362,7 @@ impl Context<'_> {
             caps,
             member.is_some_and(|m| !m.mcp.is_empty()),
         );
+        issues.extend(environment_issues(role));
         let selection = Selection::resolve(self.dirs, self.config, team, who)?;
         let skills = skill_details(team, who, &selection, caps, &mut issues);
         let preload = selection.preview_preload()?;
@@ -461,6 +479,8 @@ impl Context<'_> {
             "first_message":first.map(|text|json!({"text":text})),
             "capabilities":{
                 "engine":role.engine,"model":role.model,"mode":spec::mode(role,req.scenario),
+                "env_keys":role.env.keys().collect::<Vec<_>>(),
+                "hooks":member.filter(|_|req.scenario==SessionRole::Member).map(|m|m.hooks.as_slice()).unwrap_or_default(),
                 "thinking":role.thinking,"options":options,"tools":tools,"deny_actions":spec::deny_actions(req.scenario),
                 "mcp":mcp,"skills":skills,"add_dirs":dirs,"memory_blocks":memory
             },

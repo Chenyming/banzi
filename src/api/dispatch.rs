@@ -176,6 +176,8 @@ async fn dispatch_request(
                 | m::TASKS_PROMPT_MEMBER
                 | m::TASKS_CHECK_ARCHIVE
                 | m::TASKS_PUBLISH
+                | m::TEAMS_TOOL_WRITE
+                | m::TEAMS_COMMIT_TOOLS
                 | m::TEAMS_COMMIT_META
                 | m::TASKS_SETTINGS
                 | m::TASKS_COMMIT_WORKTREE
@@ -312,6 +314,14 @@ async fn dispatch_request(
         m::TASKS_CANCEL_ASSIGNMENT => json(orch.cancel_assignment(me(), parse(params)?).await?),
         m::TASKS_GET_RESULT => json(orch.lookup_result(me(), parse(params)?).await?),
         m::TASKS_READ_TRANSCRIPT => json(orch.read_transcript(me(), parse(params)?).await?),
+        m::TEAMS_TOOLS => orch.team_tools(me(), parse::<TeamRef>(params)?.team).await,
+        m::TEAMS_TOOL_READ => {
+            let p: TeamToolRead = parse(params)?;
+            orch.team_tool_read(me(), p.team, p.path).await
+        }
+        m::TEAMS_TOOL_WRITE => orch.team_tool_write(me(), parse(params)?).await,
+        m::TEAMS_TOOL_CHANGES => orch.tool_changes(me(), parse(params)?).await,
+        m::TEAMS_COMMIT_TOOLS => orch.commit_tools(me(), parse(params)?).await,
         m::TEAMS_META_CHANGES => orch.meta_changes(me(), parse(params)?).await,
         m::TEAMS_COMMIT_META => orch.commit_meta(me(), parse(params)?).await,
         m::TASKS_WORKTREE_STATUS => {
@@ -729,10 +739,12 @@ fn team_summaries(services: &Services) -> Vec<TeamSummary> {
                         id: MemberId::from(member.id.as_str()),
                         description: member.description.as_str().to_owned(),
                         display_name: member.display_name.clone(),
+                        session_policy: member.session_policy,
                         engine: member.role.engine.clone(),
                         model: member.role.model.clone(),
                         add_dirs: member.add_dirs.clone(),
                         tools: member.tools.clone(),
+                        hooks: member.hooks.clone(),
                         allow_delegate: member.allow_delegate,
                     })
                     .collect(),

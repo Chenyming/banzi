@@ -1,5 +1,6 @@
-import { Copy, Files, GitBranch, RefreshCw } from 'lucide-react'
+import { Copy, Files, GitBranch, RefreshCw, Wrench } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { ProjectToolsDialog } from '../components/project-tools'
 import { CommitDialog } from '../components/changes'
 import { WorkspaceFiles } from '../components/files'
 import { Blank, Button, copy, explain, Picker, Problem, Status, statusLabel } from '../components/ui'
@@ -75,6 +76,7 @@ function TreeRow({ row, children }: { row: Worktree; children: React.ReactNode }
     {row.path && <div className="row wrap tree-path">
       <code>{row.path}</code><Button variant="ghost" onClick={() => copy(row.path!)}><Copy size={14} />复制路径</Button>
     </div>}
+    {row.tools_error && <p className="notice warning" role="status">工具目录不可用 · {row.tools_error}</p>}
     {row.error && <p className="notice warning" role="status">{row.error.message} · {row.error.code}，无法使用此工作树的文件操作。</p>}
     <div className="row wrap">{children}</div>
   </li>
@@ -142,7 +144,7 @@ function ProjectFiles({ team, location, choose, tasks, noPublic }: Pick<Workspac
 export function ProjectWorkspace({ team, location, choose, active, taskPage, repair, rules }: WorkspaceProps) {
   const [filter, setFilter] = useState('')
   const [hide, collapse] = useState(false)
-  const [dialog, open] = useState<'commit'>()
+  const [dialog, open] = useState<'commit' | 'tools' | 'commit-tools'>()
   const panel = useRef<HTMLDivElement>(null)
   const ready = useData(s => s.connection.phase === 'ready')
   const [lastFile, remember] = useState<ProjectLocation>()
@@ -196,6 +198,11 @@ export function ProjectWorkspace({ team, location, choose, active, taskPage, rep
           </> : <>
             <Button disabled={disabled} onClick={() => choose({ project: 'workspace', view: 'files', root: row.task ? 'task' : 'public', task: row.task })}>
               <Files size={14}/>查看文件</Button>
+            {row.kind === 'main' && <>
+              <Button disabled={disabled || !!row.tools_error} onClick={() => open('tools')}><Wrench size={14}/>管理工具</Button>
+              <Button disabled={disabled || !!row.tools_error || !row.tools_changed} onClick={() => open('commit-tools')}>
+                <GitBranch size={14}/>提交工具 · {row.tools_changed ?? '未知'}</Button>
+            </>}
             {row.task && <>
               <Button disabled={disabled} onClick={() => taskPage(row.task!, true)}>查看改动</Button>
               <Button onClick={() => taskPage(row.task!, false)}>查看任务</Button>
@@ -208,6 +215,7 @@ export function ProjectWorkspace({ team, location, choose, active, taskPage, rep
     {selected && <div hidden={!files} className="project-file-view">
       <ProjectFiles team={team} location={selected} choose={choose} tasks={tasks} noPublic={!!state.rows.find(row => row.kind === 'main')?.error} />
     </div>}
-    {dialog === 'commit' && <CommitDialog scope={{ team: team.name }} close={() => open(undefined)} saved={state.refresh} />}
+    {dialog === 'tools' && <ProjectToolsDialog key={team.name} team={team.name} close={() => open(undefined)} changed={state.refresh}/>}
+    {(dialog === 'commit' || dialog === 'commit-tools') && <CommitDialog scope={{ team: team.name, tools: dialog === 'commit-tools' }} close={() => open(undefined)} saved={state.refresh} />}
   </>
 }

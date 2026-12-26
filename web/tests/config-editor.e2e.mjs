@@ -449,7 +449,6 @@ name = "second"
 superagent.engine = "test"
 [repo]
 url = ${JSON.stringify(repo)}
-commands.build = "echo build"
 [roots.notes]
 path = ${JSON.stringify(join(folder, 'notes'))}
 max_access = "write"
@@ -464,7 +463,8 @@ add_dirs = { notes = "write" }
 tools = ["compile"]
 [[tools]]
 name = "compile"
-command = "build"
+program = "echo"
+args = ["build"]
 description = "构建"
 `)
   await reload()
@@ -498,25 +498,72 @@ description = "构建"
   await save()
   const shared = await readFile(secondPath, 'utf8')
   assert.match(shared, /workdir = "shared"/)
-  assert.match(shared, /echo build/)
+  assert.match(shared, /program = "echo"/)
   await pickOption('命令工作目录', '外部目录 · notes')
   await save()
   const external = await readFile(secondPath, 'utf8')
   assert.match(external, /workdir = "root:notes"/)
   assert.equal((await (await api('check')).json()).ok, true)
+  // 同一项目中新建钩子和角色环境，编辑有序授权并核对实际落盘的层级。
+  const addEnv = async (scope, title, key, value) => {
+    await scope.getByLabel(title + ' 新键名').fill(key)
+    await scope.getByLabel(title + ' 新值').fill(value)
+    await scope.getByLabel(title + ' 新值').press('Enter')
+  }
+  const hooks = page.locator('[data-program-kind=hooks]')
+  for (const [index, name] of ['verify', 'prepare'].entries()) {
+    await page.getByRole('button', { name: '添加分派钩子' }).click()
+    const item = hooks.nth(index)
+    await item.getByLabel('钩子名', { exact: true }).fill(name)
+    await item.getByLabel('执行程序', { exact: true }).fill(name + '-downloads')
+    if (index === 0) {
+      await item.getByRole('button', { name: '添加参数' }).click()
+      await item.getByLabel('参数 1', { exact: true }).fill('附件 {ctx.shared}\n{ctx.assignment_id}')
+      await addEnv(item, '程序环境变量', 'DEST', '{ctx.shared}/{ctx.assignment_id}')
+      await item.getByRole('combobox', { name: '输出格式' }).click()
+      await page.getByRole('option', { name: 'JSON' }).click()
+    } else {
+      await item.getByRole('combobox', { name: '触发时机' }).click()
+      await page.getByRole('option', { name: '开始分派前' }).click()
+    }
+  }
+  if (process.env.BANZI_WEB_SCREENSHOTS) {
+    await hooks.first().scrollIntoViewIfNeeded()
+    await page.screenshot({ path: join(process.env.BANZI_WEB_SCREENSHOTS, 'config-hooks.png') })
+  }
+  await save()
+  await page.getByRole('tab', { name: /^角色管理/ }).click()
+  const header = reviewer.locator('.config-item-summary')
+  if (await header.getAttribute('aria-expanded') !== 'true') await header.click()
+  await addEnv(reviewer, '角色环境变量', 'APP_CACHE', '{ctx.cache}/files')
+  for (const name of ['verify', 'prepare']) await reviewer.getByLabel('启用钩子 ' + name).check()
+  await reviewer.getByRole('button', { name: '上移钩子 prepare' }).click()
+  assert.ok(await reviewer.getByLabel('允许工具 compile').isChecked())
+  await save()
+  const updatedProgram = (await (await api('read', {file:'teams/second.toml'})).json()).data
+  assert.deepEqual(updatedProgram.members[0].env, {APP_CACHE:'{ctx.cache}/files'})
+  assert.deepEqual(updatedProgram.members[0].hooks, ['prepare', 'verify'])
+  assert.deepEqual(updatedProgram.hooks[0].args, ['附件 {ctx.shared}\n{ctx.assignment_id}'])
+  assert.deepEqual(updatedProgram.hooks[0].env, {DEST:'{ctx.shared}/{ctx.assignment_id}'})
+  assert.equal(updatedProgram.hooks[0].output_format, 'json')
+  assert.equal(updatedProgram.hooks[1].trigger, 'before_assignment_start')
+  assert.equal((await (await api('check')).json()).ok, true)
+  await page.getByRole('tab', { name: /^命令工具/ }).click()
   await writeFile(secondPath, external.replace('"root:notes"', '"root:spec"'))
   await reload()
-  await page.getByRole('button', { name: '全部展开' }).click()
+  await hooks.first().waitFor({state:'detached'})
+  await page.locator('.config-card').filter({has:page.getByRole('heading',{name:'命令工具',exact:true})})
+    .getByRole('button', { name: '全部展开' }).click()
   await page.getByText(/已保存的命令工作目录无效/).waitFor()
   assert.equal(await workdir.innerText(), 'root:spec（当前已存）')
 
   // 校验项目组路径。第二个成员名为 0，不能把 members[0] 定位到该成员。
   const invalidTeam = [
     'name = "second"', 'repo.url = ' + JSON.stringify(repo),
-    'repo.commands.build = "echo build"', 'superagent.engine = "test"',
+    'superagent.engine = "test"',
     ...['reviewer', '0', 'bad id'].map(id =>
       '[[members]]\nid = ' + JSON.stringify(id) + '\nengine = "test"\ndescription = "检查"'),
-    '[[tools]]\nname = "compile"\ncommand = "build"\ndescription = "构建"',
+    '[[tools]]\nname = "compile"\nprogram = "echo"\ndescription = "构建"',
     '[[templates]]\nid = "review"\ntitle = "复核"\nprompt = "检查材料"',
   ].join('\n')
   await writeFile(secondPath, invalidTeam)
@@ -533,13 +580,13 @@ description = "构建"
   }
   await locateIssue('成员 ID 无效:bad id', 2, '成员 ID')
   // 不同 TOML 解析器的诊断格式不同，固定三组带下标的路径检验定位和聚焦。
-  const paths = ['members[0].engine', 'tools[0].command', 'templates[0].title', 'tools[0].workdir']
+  const paths = ['members[0].engine', 'tools[0].program', 'templates[0].title', 'tools[0].workdir']
   const checkPaths = route => route.request().postDataJSON().op === 'check'
     ? route.fulfill({ json: { ok: false, errors: paths } }) : route.continue()
   await page.route('**/api', checkPaths)
   await checkDisk.click()
   await locateIssue(paths[0], 0, '引擎')
-  await locateIssue(paths[1], 0, '引用命令键')
+  await locateIssue(paths[1], 0, '执行程序')
   await locateIssue(paths[2], 0, '模板标题')
   await locateIssue(paths[3], 0, '命令工作目录')
   await page.unroute('**/api', checkPaths)

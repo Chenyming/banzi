@@ -101,6 +101,9 @@ max_access = "read"
 id = "dev"
 engine = "mock"
 description = "测试工作树"
+env = { CHECK_OWNER = "dev-{ctx.member}" }
+tools = ["deliver"]
+hooks = ["verify"]
 model = "offline/local"
 mode = "default"
 options = { auth_home = ${q(auth)} }
@@ -108,9 +111,23 @@ options = { auth_home = ${q(auth)} }
 id = "packaged"
 engine = "pi"
 description = "验证内置运行环境"
+session_policy = "per_assignment"
 model = "localtest/packaged"
 options = { auth_home = ${q(auth)} }
 add_dirs = { src = "read" }
+[[tools]]
+name = "deliver"
+description = "写入本次分派的交付文件"
+program = "pi-delivery"
+args = ["{args.value}"]
+input_schema = { type = "object", properties = { value = { type = "string" } }, required = ["value"] }
+workdir = "shared"
+[[hooks]]
+name = "verify"
+trigger = "before_assignment_done"
+program = "pi-delivery"
+workdir = "shared"
+output_format = "json"
 `)
   const base = ['--config-dir', config, '--data-dir', join(tmp, 'data')]
   const checked = JSON.parse(execFileSync(bin, [...base, '--json', 'teams', 'check'], { encoding: 'utf8' }))
@@ -157,8 +174,10 @@ add_dirs = { src = "read" }
   }
   const prompt = (session, text) => rpc('sessions/prompt', { session, content: [{ type: 'text', text }] })
   const history = async session => (await rpc('sessions/history', { session })).entries.map(item => item.event)
-  await rpc('hello', { protocol: 42, client: { name: 'pi-daemon-test', version: '1' } })
+  await rpc('hello', { protocol: 44, client: { name: 'pi-daemon-test', version: '1' } })
   const health = await rpc('teams/check')
+  assert.deepEqual(health.teams[0].members.map(m => [m.id, m.session_policy]),
+    [['dev', 'persistent'], ['packaged', 'per_assignment']])
   assert.equal(health.engines.pi.version, '0.76.0')
   assert.equal(health.engines.pi.ok, true)
   await access(join(tmp, 'data', 'runtime', 'pi', 'install.lock'))
@@ -241,6 +260,23 @@ add_dirs = { src = "read" }
   for (const name of ['bash', 'edit', 'write', 'read', 'grep', 'find', 'ls']) assert(!tools.text.split(',').includes(name))
   for (const name of ['workspace_list', 'workspace_read']) assert(tools.text.split(',').includes(name))
   assert.equal(task.cycle, 1)
+  assert(!tools.text.split(',').includes('deliver'))
+  // 通过 Pi 的工具表显式调用项目程序，完成上报由编排器调用同一个入口验收。
+  await rpc('teams/tool_write', { team: 'demo', path: 'pi-delivery', previous: '', executable: true, text: `#!/bin/sh
+set -eu
+test "$CHECK_OWNER" = dev-dev
+test "$PWD" = "$BANZI_SHARED"
+case "$BANZI_TRIGGER" in
+  tool)
+    test "$#" -eq 1
+    printf %s "$1" > "$BANZI_ASSIGNMENT_ID.txt"
+    echo pi_delivery_ok ;;
+  before_assignment_done)
+    test -s "$BANZI_ASSIGNMENT_ID.txt"
+    printf '{"artifacts":["shared/%s.txt"]}' "$BANZI_ASSIGNMENT_ID" ;;
+  *) exit 1 ;;
+esac
+` })
   const entry = join(task.task_dir, 'AGENTS.md')
   await rpc('tasks/assign', { task: task.id, expected_cycle: task.cycle, member: 'dev', brief: '准备工作目录' })
   const member = await until('工作树会话', async () => (await rpc('tasks/get', { task: task.id })).assignments.find(row => row.member === 'dev' && row.session))
@@ -257,8 +293,17 @@ add_dirs = { src = "read" }
   await until('规则保护', async () => (await history(session)).some(event => event.type === 'tool_call_updated' && event.status === 'declined'))
   assert.equal(await readFile(entry, 'utf8'), rules)
   assert.equal(await readFile(join(root, 'AGENTS.md'), 'utf8'), '保留规则\n')
+  await prompt(session, 'tool:deliver ' + q({ value: 'Pi 交付 {ctx.member}' }))
+  await until('项目工具结果送回原会话', async () => (await history(session))
+    .some(event => event.type === 'user_message' && event.text.includes('pi_delivery_ok')))
+  await until('工具结果轮次结束', async () => (await rpc('sessions/get', { session })).turn === 'idle')
+  const artifact = 'shared/' + member.id + '.txt'
+  assert.equal(await readFile(join(task.task_dir, artifact), 'utf8'), 'Pi 交付 {ctx.member}')
   await prompt(session, 'tool:report_task {"status":"done","summary":"Pi 工作区已验证"}')
-  await until('成员上报', async () => (await rpc('tasks/get', { task: task.id })).assignments.some(row => row.id === member.id && row.state === 'done'))
+  const reported = await until('成员上报', async () => (await rpc('tasks/get', { task: task.id })).assignments.find(row => row.id === member.id && row.state === 'done'))
+  assert.deepEqual(reported.report.artifacts, [artifact])
+  assert.deepEqual(reported.tool_requests.map(r => [r.tool, r.trigger, r.state]),
+    [['deliver', null, 'done'], ['verify', 'before_assignment_done', 'done']])
   await until('成员结束轮次', async () => (await rpc('sessions/get', { session })).turn === 'idle')
   const ref = { task: task.id, expected_cycle: task.cycle }
   await rpc('tasks/finish', { ...ref, summary: '第一轮通过' })
@@ -280,7 +325,7 @@ add_dirs = { src = "read" }
   await rpc('tasks/finish', { task: task.id, expected_cycle: 2, summary: '第二轮通过' })
   const archived = await rpc('tasks/check_archive', {task: task.id})
   assert(!archived.archive.pending && !archived.archive.error)
-  console.log('真实 daemon 验证通过，覆盖内置 Pi 本地对话、记忆注入与读取、按要求投稿、审批、带队人工具、分派、规则保护、成员上报、两次工作和档案核对')
+  console.log('真实 daemon 验证通过，覆盖内置 Pi 本地对话、记忆注入与读取、按要求投稿、审批、带队人工具、分派、规则保护、项目工具、钩子验收、成员上报、两次工作和档案核对')
 } catch (error) {
   console.error(log.slice(-6000))
   throw error

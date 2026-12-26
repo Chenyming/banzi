@@ -9,7 +9,7 @@
 | 统一理解目标、拆分工作、收集报告 | 项目组的 `[superagent]` 角色 |
 | 持续修改外部源码 | 普通成员 + `[roots.source]` + `add_dirs = { source = "write" }` |
 | 只读调查或审查 | 成员 + 按引擎选择只读/计划模式，配合只读附加目录 |
-| 固定构建、测试、检查命令 | `repo.commands` + `[[tools]]` + 成员 `tools` |
+| 固定构建、测试、检查命令 | `[[tools]]` + 成员 `tools`，自动执行用 `[[hooks]]` + 成员 `hooks` |
 | 需要外部资料目录 | `[roots.<name>]` + 成员 `add_dirs` |
 | 可重复的多岗位协作 | `[[templates]]` 或独立任务模板文件 |
 | 共享工作方法 | 全局 `skill_sources`，角色 `skills` 和 `preload` |
@@ -28,16 +28,14 @@
 
 ## 工具设计规则
 
-登记工具前确认命令在目标工作目录内可以运行、已在 `repo.commands` 登记、参数可用 JSON Schema 校验。工具的 `workdir` 可选 `home`（默认）、`shared` 或有写授权的 `root:<名>`。下例要求成员有 `source` 写授权。自定义工具名称不能使用系统保留名，例如 `status`、`workspace_list`、`workspace_read`、`cancel`、`assign_card`、`report_task` 和 `memory_*`。推荐把确定性检查交给工具，把判断和总结留给 agent。
+登记工具前确认命令在目标工作目录内可以运行、`program` 是程序名或绝对路径、参数可用 JSON Schema 校验。工具的 `workdir` 可选 `home`（默认）、`shared` 或有写授权的 `root:<名>`。下例要求成员有 `source` 写授权。自定义工具名称不能使用系统保留名，例如 `status`、`workspace_list`、`workspace_read`、`cancel`、`assign_card`、`report_task` 和 `memory_*`。推荐把确定性检查交给工具，把判断和总结留给 agent。
 
 ```toml
-[repo]
-commands = { check = "./scripts/check.sh", test = "cargo test" }
-
 [[tools]]
 name = "check"
 description = "运行静态检查并返回退出码和日志尾部"
-command = "check"
+program = "sh"
+args = ["./scripts/check.sh"]
 workdir = "root:source"
 input_schema = { type = "object", properties = {}, additionalProperties = false }
 tail_lines = 200
@@ -48,7 +46,7 @@ max_calls_per_task = 10
 
 ## 权限与人工介入
 
-默认 `allow` 中的 `registered_commands` 只放行一组保守的只读命令。`repo.commands` 中的命令由显式调用的登记工具执行。对引擎提交的推送、网络写入和越界删除请求，保留人工确认。只读/计划模式必须按引擎选择，Codex 和 Pi 支持 `read-only`，agy 使用 `plan`。对 `agy` 等没有权限请求通道的引擎，必须依靠该引擎自己的工具设置和目录约束，并在推荐中明确这一点。普通成员的全权限模式不会因为只读附加目录而自动收紧原生命令能力。
+默认 `allow` 中的 `registered_commands` 只放行一组保守的只读命令。只为项目工具和钩子优先查找 `main/tools/`，不要改变系统 `PATH`。对引擎提交的推送、网络写入和越界删除请求，保留人工确认。只读/计划模式必须按引擎选择，Codex 和 Pi 支持 `read-only`，agy 使用 `plan`。对 `agy` 等没有权限请求通道的引擎，必须依靠该引擎自己的工具设置和目录约束，并在推荐中明确这一点。普通成员的全权限模式不会因为只读附加目录而自动收紧原生命令能力。
 
 ## 技能与记忆
 

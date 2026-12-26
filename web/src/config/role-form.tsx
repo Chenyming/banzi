@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react'
 import { Bot, ChevronDown, ChevronRight, Copy, Crown, Eye, Library, Plus, Trash2 } from 'lucide-react'
 import { Button, explain, IconButton, Modal, namedOptions, Picker, Problem } from '../components/ui'
 import { Instances, useInstances } from '../components/role-instances'
-import { KeyValueField, SectionCard, StringListField, TextareaField, TextField, ToggleField } from './controls'
+import { EnvironmentField, ProgramChoices } from './program-form'
+import { SectionCard, StringListField, TextareaField, TextField, ToggleField } from './controls'
 import { RoleEngine } from './role-engine'
 import { PreviewDialog, usePreview } from './role-preview'
 import { SkillChoices, useLibrary, type SkillEditor } from './skill-library'
@@ -71,6 +72,8 @@ function AddMember({ form, close, from, append }: {
         <p>跨项目只复制角色说明、引擎与通用参数。引擎专属选项、部署环境与各项授权需在本组重新配置。</p>
         <p>原外部目录　{Object.keys(asRecord(role.data.add_dirs)).join('、') || '无'}</p>
         <p>原命令工具　{asStringArray(role.data.tools).join('、') || '无'}</p>
+        <p>原分派钩子　{asStringArray(role.data.hooks).join('、') || '无'}</p>
+        <p>原环境变量名　{Object.keys(asRecord(role.data.env)).join('、') || '无'}</p>
         <p>原记忆范围　{role.data.memory_blocks ? asStringArray(role.data.memory_blocks).join('、') || '无' : '按来源组挂载'}</p>
         <label className="check-line"><input type="checkbox" checked={reviewed} onChange={e => review(e.target.checked)} />我会在本项目复核并重新授权</label>
       </div>}
@@ -88,7 +91,6 @@ function MemberAccess({ role, form }: { role: RoleEntry; form: RoleFormProps }) 
   const { data, path } = role
   const roots = asRecord(form.data.roots)
   const dirs = asRecord(data.add_dirs)
-  const tools = Array.isArray(form.data.tools) ? form.data.tools.map(t => asString(asRecord(t).name)).filter(Boolean) : []
   const mcp = Object.keys(asRecord(form.global.mcp))
   function set(field: string, value: unknown) {
     form.onChange([...path, field], value, value === undefined ? null : tomlLiteral(value))
@@ -128,19 +130,16 @@ function MemberAccess({ role, form }: { role: RoleEntry; form: RoleFormProps }) 
         </div>
       })}
     </fieldset>
-    {choices('tools', '可用命令工具', tools, '使用外部目录时，成员必须拥有该目录的写权限。')}
+    <ProgramChoices kind="tools" data={form.data} role={role} onChange={form.onChange}/>
+    <ProgramChoices kind="hooks" data={form.data} role={role} onChange={form.onChange}/>
     {choices('mcp', '外部 MCP 服务', mcp, '从全局配置已登记的服务中选择。')}
     <ToggleField label="允许投递任务" checked={data.allow_delegate !== false} onChange={value => set('allow_delegate', value)} />
-    <details className="detail"><summary>原生工具、审批和缓存</summary>
+    <details className="detail"><summary>原生工具与审批</summary>
       <div className="stack">
         {choices('allow_tools', '允许使用的原生工具')}
         {choices('deny_tools', '禁止使用的原生工具')}
         {choices('auto_approve', '额外放行类别', POLICY_CATEGORIES)}
         {choices('auto_approve_commands', '额外放行命令前缀')}
-        <KeyValueField label="成员环境变量" entries={asRecord(data.cache_env) as Record<string, string>}
-          keyPlaceholder="变量名（如 CARGO_TARGET_DIR）" valuePlaceholder="支持 {cache} 占位（如 {cache}/target）"
-          onSet={(k, v) => form.onChange([...path, 'cache_env', k], v, tomlLiteral(v))}
-          onRemove={k => form.onChange([...path, 'cache_env', k], undefined, null)} />
       </div>
     </details>
   </>
@@ -180,8 +179,12 @@ function RoleFields({ role, form, saved, library }: {
       <TextField label="显示名称" value={asString(data.display_name)} placeholder={role.id} onChange={v => change('display_name', v)} />
       <TextareaField label="职责说明" value={asString(data.description)} rows={2} required
         placeholder="向带队人和用户说明何时选择此成员" onChange={v => change('description', v)} />
+      <ToggleField label="每次分派新建会话" checked={data.session_policy === 'per_assignment'}
+        onChange={enabled => change('session_policy', enabled ? 'per_assignment' : 'persistent')}
+        help="仅影响本项目后续任务分派。当前分派中的追问和工具调用沿用原会话，直接对话不受影响。" />
     </>}
     <RoleEngine {...{ role, request, global, onChange }} saved={form.saved} />
+    <EnvironmentField role path={path} values={data.env} onChange={onChange}/>
     {issues.value?.issues.map((item, i) => <p key={i} className="notice warning">{item.message}</p>)}
     {issues.error && <small className="field-error">草稿预览　{issues.error}</small>}
     <TextareaField label="角色提示词" value={asString(data.system_prompt)} rows={6} monospace
@@ -199,7 +202,7 @@ function RoleFields({ role, form, saved, library }: {
     </>}
     {ordinary ? <MemberAccess role={role} form={form} /> :
       <div className="stack sub-card">
-        {['外部目录','外部 MCP 服务','项目命令工具', ...(position === 'memory_curator' ? ['技能'] : [])].map(name =>
+        {['外部目录','外部 MCP 服务','项目命令工具','分派钩子', ...(position === 'memory_curator' ? ['技能'] : [])].map(name =>
           <label key={name} className="row muted"><input type="checkbox" checked={false} disabled />{name} · {role.label}禁用</label>)}
       </div>}
     {preview && <PreviewDialog key={JSON.stringify([team, role.id, position, online])}
