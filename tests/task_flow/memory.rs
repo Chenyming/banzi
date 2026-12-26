@@ -1,4 +1,4 @@
-//! v39 工作台、会话与工具的真实接线。只运行脚本引擎，不调用模型。
+//! v40 工作台、会话与工具的真实接线。只运行脚本引擎，不调用模型。
 use super::*;
 use banzi::api::{
     dispatch::{Conn, Identity, Origin, dispatch},
@@ -13,10 +13,10 @@ fn client() -> Conn {
     });
     conn
 }
-async fn rpc(h: &Harness, method: &str, p: Value) -> banzi::Result<Value> {
+pub(super) async fn rpc(h: &Harness, method: &str, p: Value) -> banzi::Result<Value> {
     dispatch(&h.s, &mut client(), method, p).await
 }
-async fn call(h: &Harness, method: &str, p: Value) -> Value {
+pub(super) async fn call(h: &Harness, method: &str, p: Value) -> Value {
     rpc(h, method, p)
         .await
         .unwrap_or_else(|e| panic!("{method} {e:?}"))
@@ -24,13 +24,13 @@ async fn call(h: &Harness, method: &str, p: Value) -> Value {
 fn text(s: &str) -> Value {
     json!([{"type":"text","text":s}])
 }
-async fn with_curator(turns: Value, blocks: &str) -> Harness {
+pub(super) async fn with_curator(turns: Value, blocks: &str) -> Harness {
     let h = setup(turns, "read").await;
     let file = h.s.orchestrator.dirs.teams_config_dir().join("demo.toml");
     let original = fs::read_to_string(&file).unwrap();
     fs::write(
         file,
-        format!("{original}\n[memory_curator]\nagent='dev'\nmemory_blocks={blocks}\n"),
+        format!("{original}\n[memory_curator]\nengine='fake'\nmemory_blocks={blocks}\n"),
     )
     .unwrap();
     h.s.config.reload().unwrap();
@@ -895,7 +895,7 @@ async fn authority_requires_an_explicit_batch_and_preserves_verified_time_when_e
     }
     fs::write(knowledge.join("mobile/PROJ-123.md"), "正式条目").unwrap();
     let team = dirs.teams_config_dir().join("demo.toml");
-    fs::write(&team,format!("{}\n[memory]\nblocks=['wiki','global']\n[memory_curator]\nagent='dev'\nmemory_blocks=['wiki','global']\n",fs::read_to_string(&team).unwrap())).unwrap();
+    fs::write(&team,format!("{}\n[memory]\nblocks=['wiki','global']\n[memory_curator]\nengine='fake'\nmemory_blocks=['wiki','global']\n",fs::read_to_string(&team).unwrap())).unwrap();
     let path = dirs.global_config();
     fs::write(
         &path,
@@ -1411,7 +1411,8 @@ async fn scoped_catalog_only_exposes_the_selected_position_and_no_admin_metadata
     let h = with_curator(json!([]), "['global']").await;
     let team = call(&h, m::MEMORY_BLOCKS, json!({"team":"demo"})).await;
     assert!(team["mounted"].as_array().unwrap().len() > 1);
-    assert_eq!(team["curator"]["agent"], "dev");
+    assert_eq!(team["curator"]["engine"], "fake");
+    assert!(team["curator"].get("options").is_none());
     let view = call(
         &h,
         m::MEMORY_BLOCKS,

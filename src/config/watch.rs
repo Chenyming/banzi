@@ -82,6 +82,15 @@ impl ConfigHandle {
         }
     }
 
+    /// daemon 接线期间校验保存的运行记录，首个可见快照仍为第 0 代。
+    pub(crate) fn check_initial(&self, check: impl FnOnce(&mut Config)) {
+        let mut current = self
+            .current
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        check(Arc::make_mut(&mut current));
+    }
+
     pub(crate) fn publish(&self, loaded: Result<Config>) -> ReloadOutcome {
         let mut current = self
             .current

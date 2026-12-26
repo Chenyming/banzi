@@ -34,18 +34,8 @@ try {
   assert.equal((await api('index', {}, { Authorization: '' })).status, 403)
   assert.equal((await api('index', {}, { Origin: 'https://unrelated.example' })).status, 403)
   assert.equal((await api('read', { file: '../config.toml' })).status, 400)
-  const listed = await (
-    await api('models', {
-      engine: { adapter: 'external', command: binary, args: ['fake-agent'] },
-    })
-  ).json()
-  assert.equal(listed.supported, true)
-  assert.deepEqual(
-    listed.models.map((m) => m.id).sort(),
-    ['fake-large', 'fake-plain', 'fake-small', 'fake-unknown'],
-  )
-  assert.deepEqual(listed.models.find(m => m.id === 'fake-plain').thinking_levels, [])
-  assert.equal(listed.models.find(m => m.id === 'fake-unknown').thinking_levels, undefined)
+  assert.equal((await api('models', { engine: { adapter: 'external', command: binary, args: ['fake-agent'] } })).status, 400)
+  assert.equal((await api('models', { engine_name: 'ext', auth_home: folder })).status, 400)
 
   browser = await chromium.launch({ executablePath: process.env.BANZI_WEB_CHROMIUM || undefined })
   const page = await browser.newPage()
@@ -73,10 +63,10 @@ try {
     await page.getByRole('button', { name: '保存', exact: true }).click()
     await page.waitForFunction(() => document.querySelector('#status')?.textContent === '已保存')
     // 磁盘保存后还会异步载入目录索引。键盘导航要等按钮解除禁用。
-    await page.getByRole('button', { name: '重读', disabled: false }).waitFor()
+    await page.getByRole('button', { name: '重读文件', disabled: false }).waitFor()
   }
 
-  // 1. 全局配置表单：新增引擎 test(fake) + ext(fake-agent 外置适配器)、Agent lead/worker、默认带队人 lead
+  // 1. 全局配置表单：新增引擎 test(fake) + ext(fake-agent 外置适配器)，保存后才允许查询模型。
   await page.getByRole('button', { name: '登记引擎', exact: true }).click()
   await page.getByPlaceholder('新引擎名称（如 pi、codex、demo）').fill('test')
   await page.getByRole('button', { name: '添加引擎' }).click()
@@ -91,39 +81,14 @@ try {
   await extArgs.fill('fake-agent')
   await extArgs.press('Enter')
 
-  await page.getByRole('tab', { name: /^Agent/ }).click()
-  await page.getByPlaceholder('新 Agent 定义名称（如 lead、coder、reviewer）').fill('lead')
-  await page.getByRole('button', { name: '添加 Agent' }).click()
-  await page.getByPlaceholder('新 Agent 定义名称（如 lead、coder、reviewer）').fill('worker')
-  await page.getByRole('button', { name: '添加 Agent' }).click()
-  // 切换 worker 引擎为 ext，确认自动从适配器拉取模型并可下拉选择 fake-large
-  await page.getByRole('combobox', { name: '引擎', exact: true }).last().click()
-  await page.getByRole('option', { name: /ext/ }).click()
-  await page.getByRole('combobox', { name: '选择模型', exact: true }).waitFor()
-  const thinking = page.getByLabel('思考强度', { exact: true }).last()
-  await pickOption('选择模型', /fake-plain/)
-  assert(await thinking.isDisabled())
-  await pickOption('选择模型', /fake-unknown/)
-  assert(await thinking.isEnabled())
-  await page.getByText(/适配器未提供档位列表/).last().waitFor()
-  await pickOption('选择模型', /fake-large/)
-  await thinking.click()
-  await page.getByRole('option',{name:'high',exact:true}).click()
-  assert.equal(await thinking.innerText(),'high')
-  assert.equal(await page.getByLabel('模型', { exact: true }).last().inputValue(), 'fake-large')
-  await pickOption('默认带队人 Agent', 'lead')
-  // 再次点开带队人下拉框，确认所有已定义 Agent（lead、worker）均完整显示而非被当前值过滤
-  await page.getByRole('combobox', { name: '默认带队人 Agent', exact: true }).click()
-  await page.getByRole('option', { name: 'lead', exact: true }).waitFor()
-  await page.getByRole('option', { name: 'worker', exact: true }).waitFor()
-  await page.getByRole('option', { name: 'lead', exact: true }).click()
+  assert.equal(await page.getByRole('tab', { name: /^Agent/ }).count(), 0)
   await page.getByRole('tab', { name: /^技能/ }).click()
   await page.getByPlaceholder('技能源名称（如 common）').fill('common')
   await page.getByRole('button', { name: '添加技能源' }).click()
   await page.getByLabel('仓库地址', { exact: true }).fill(repo)
   await page.getByLabel('单文件最大字节数').fill('4096')
   const sections = page.getByRole('tablist', { name: '全局配置分组' })
-  assert.equal(await sections.getByRole('tab').count(), 7)
+  assert.equal(await sections.getByRole('tab').count(), 6)
   for (const label of [/^MCP/, /^记忆/, /^技能/]) {
     const button = sections.getByRole('tab', { name: label })
     await button.click()
@@ -167,6 +132,15 @@ try {
   assert.ok(savedWiki.includes(wiki))
   assert.doesNotMatch(savedWiki, /example\.invalid\/notes\.git|propose|branch\s*=\s*"v1"/)
 
+  const listed = await (await api('models', { engine_name: 'ext' })).json()
+  assert.equal(listed.supported, true)
+  assert.deepEqual(
+    listed.models.map((m) => m.id).sort(),
+    ['fake-large', 'fake-plain', 'fake-small', 'fake-unknown'],
+  )
+  assert.deepEqual(listed.models.find(m => m.id === 'fake-plain').thinking_levels, [])
+  assert.equal(listed.models.find(m => m.id === 'fake-unknown').thinking_levels, undefined)
+
   // 2. 新建项目组 first，在表单中直接填写别名
   const newDoc = async (kindLabel, id, sourcePattern) => {
     await page.getByRole('button', { name: '新建', exact: true }).click()
@@ -178,11 +152,6 @@ try {
   }
 
   await newDoc('项目组', 'first')
-  await page.getByRole('button', { name: '+ common', exact: true }).click()
-  const skill = page.getByLabel('启用技能', { exact: true })
-  await skill.fill('common/guide')
-  await skill.press('Enter')
-  await page.getByRole('button', { name: '+ common/guide', exact: true }).click()
   await page.getByRole('button', { name: '上移 tasks:first' }).click()
   await page.getByRole('button', { name: '检查配置' }).click()
   await page.getByText('本次检查不包含未保存的草稿。').waitFor()
@@ -198,11 +167,11 @@ try {
   await page.getByText('已保存', { exact: true }).waitFor()
   await page.locator('#validation').filter({ hasText: 'banzi reload' }).waitFor()
 
-  // 成员页列出全部登记目录，旧引用转换后可保存各目录权限。
+  // 项目角色页从登记的引擎选择模型，且只可收窄目录权限。
   const teamFile = join(config, 'teams/first.toml')
   const first = await readFile(teamFile, 'utf8')
-  assert.match(first, /skill_sources = \["common"\]/)
-  assert.match(first, /preload = \["common\/guide"\]/)
+  assert.match(first, /superagent/)
+  assert.doesNotMatch(first, /skill_sources|\bagent\s*=/)
   assert.match(first, /"tasks:first".*"team:first"/)
   await mkdir(join(folder, "notes"))
   await mkdir(join(folder, "spec"))
@@ -217,13 +186,34 @@ max_access = "write"
 
 [[members]]
 id = "reviewer"
-agent = "worker"
+engine = "test"
 description = "审查"
-mode = "read"
-workdir = "spec"
+add_dirs = { spec = "read" }
 `)
-  await page.getByRole('button', { name: '重读' }).click()
-  await page.getByRole('tab', { name: /^成员/ }).click()
+  await page.getByRole('button', { name: '重读文件' }).click()
+  await page.getByRole('tab', { name: /^角色管理/ }).click()
+  const reviewer = page.locator('[data-config-name="reviewer"]')
+  await reviewer.locator('.config-item-summary').click()
+  assert.ok(await reviewer.getByLabel('成员 ID', { exact: true }).evaluate(node => node.readOnly))
+  await pickOption('引擎', /^ext$/)
+  await reviewer.getByRole('button', { name: '刷新模型', disabled: false }).waitFor()
+  const thinking = reviewer.getByLabel('思考强度', { exact: true })
+  await pickOption('模型', /fake-plain/)
+  assert(await thinking.isDisabled())
+  await pickOption('模型', /fake-unknown/)
+  assert(await thinking.isEnabled())
+  await reviewer.getByText(/引擎未提供档位列表/).waitFor()
+  await pickOption('模型', /fake-large/)
+  await thinking.click()
+  await page.getByRole('option',{name:'high',exact:true}).click()
+  assert.equal(await thinking.innerText(),'high')
+  assert.equal(await reviewer.getByLabel('自定义模型 ID').inputValue(), 'fake-large')
+  await reviewer.getByLabel('角色提示词').fill('仅根据项目材料复核。')
+  await reviewer.getByRole('button', { name: '预览', exact: true }).click()
+  const preview = page.getByRole('dialog')
+  await preview.getByText(/独立编辑器使用占位任务/).waitFor()
+  await preview.locator('pre').filter({ hasText: '仅根据项目材料复核。' }).waitFor()
+  await preview.getByRole('button', { name: '关闭' }).click()
   const spec = page.getByRole('checkbox', { name: /^spec/ })
   const notes = page.getByRole('checkbox', { name: /^notes/ })
   const specAccess = page.getByRole('combobox', { name: 'spec 权限' })
@@ -251,9 +241,9 @@ workdir = "spec"
   await save()
   const updated = await readFile(teamFile, 'utf8')
   assert.match(updated, /allow_delegate = false/)
-  assert.match(updated, /\[members\.add_dirs\]\n"?notes"? = "write"/)
+  assert.match(updated, /(?:\[members\.add_dirs\s*\]\n|add_dirs\s*=\s*\{\s*)"?notes"? = "write"/)
   assert.doesNotMatch(updated, /^(mode|workdir) =/m)
-  await page.getByRole('button', { name: '重读' }).click()
+  await page.getByRole('button', { name: '重读文件' }).click()
   await page.getByRole('button', { name: '全部展开' }).click()
   await notes.waitFor()
   assert.equal(await notesAccess.innerText(), '读写')
@@ -283,27 +273,33 @@ workdir = "spec"
   assert.equal(report.teams.length, 2)
   assert.equal(report.teams.find((t) => t.name === 'second').templates, 1)
 
-  // 管理员独立于执行成员，选用同一个 Agent 不会改变成员的授权。
-  await pickOption('管理员 Agent', 'lead')
-  await page.getByLabel('管理员记忆范围', { exact:true }).waitFor()
+  // 管理员使用独立位置，不能开启技能和目录。
+  await page.getByRole('tab', { name: /^角色管理/ }).click()
+  await page.getByRole('button', { name: '添加记忆管理员' }).click()
+  const curator = page.locator('[data-config-name="memory_curator"]')
+  await curator.getByLabel('角色提示词').fill('整理证据')
+  assert(await curator.getByRole('checkbox', { name: /^技能/ }).isDisabled())
   await save()
   const updatedTeam = await readFile(join(config, 'teams/second.toml'), 'utf8')
-  assert.match(updatedTeam, /\[memory_curator\]\s*agent = "lead"/)
+  assert.match(updatedTeam, /memory_curator/)
+  assert.match(updatedTeam, /整理证据/)
   assert.match(updatedTeam, /add_dirs/)
   assert.doesNotMatch(updatedTeam, /role = "memory_curator"/)
-  await pickOption('管理员 Agent', '不启用')
+  await page.getByRole('button', { name: '移除角色 memory_curator' }).click()
+  await page.getByRole('button', { name: '确认移除' }).click()
   await save()
   assert.doesNotMatch(await readFile(join(config, 'teams/second.toml'), 'utf8'), /memory_curator/)
-  await page.getByRole('button', { name: /项目组成员/ }).click()
-  await page.getByRole('button', { name: '全部展开' }).click()
   await page.getByRole('button', { name: '添加成员' }).click()
-  await page.waitForFunction(() => document.activeElement === document.querySelector('#member-1 input'))
-  await page.getByLabel('成员 ID', { exact: true }).last().fill('superagent')
-  await page.getByText(/成员 ID 为系统保留名/).waitFor()
+  const add = page.getByRole('dialog')
+  await add.getByLabel('成员 ID', { exact: true }).fill('superagent')
+  await add.getByText(/系统保留名/).waitFor()
+  await add.getByLabel('成员 ID', { exact: true }).fill('copy')
+  await add.getByRole('button', { name: '确认添加' }).click()
+  await page.locator('[data-config-name="copy"]').getByLabel('职责说明').fill('测试新成员')
   await page.getByRole('button', { name: 'TOML 源码' }).click()
   assert.match(await page.locator('#raw').inputValue(), /add_dirs/)
   page.once('dialog', (d) => d.accept())
-  await page.getByRole('button', { name: '重读' }).click()
+  await page.getByRole('button', { name: '重读文件' }).click()
   await page.getByRole('button', { name: '全部展开' }).click()
   await notes.waitFor()
   assert.equal(await notesAccess.innerText(), '读写')
@@ -327,7 +323,7 @@ workdir = "spec"
   await readCheck.uncheck()
   await conflict.waitFor({state:'hidden'})
   await save()
-  await page.getByRole('button', { name: '重读' }).click()
+  await page.getByRole('button', { name: '重读文件' }).click()
   await page.locator('#status').filter({ hasText: '已保存' }).waitFor()
   assert.ok(!await readCheck.isChecked())
   assert.ok(await ask.getByRole('checkbox', { name: /读取文件/ }).isChecked())
@@ -336,7 +332,7 @@ workdir = "spec"
   await save()
   await sections.getByRole('tab', { name: '限额与策略' }).press('Home')
   await sections.getByRole('tab', { name: '基础与服务', selected: true }).waitFor()
-  await sections.getByRole('tab', { name: /^Agent/ }).click()
+  await sections.getByRole('tab', { name: /^引擎/ }).click()
   const definitions = page.locator('.config-item-summary')
   assert.equal(await definitions.count(), 2)
   assert.deepEqual(await definitions.evaluateAll(items => items.map(e => e.ariaExpanded)), ['false', 'false'])
@@ -360,7 +356,7 @@ workdir = "spec"
 
   await writeFile(file, '[broken')
   page.once('dialog', (d) => d.accept())
-  await page.getByRole('button', { name: '重读' }).click()
+  await page.getByRole('button', { name: '重读文件' }).click()
   await page.locator('#raw').waitFor()
   await page.fill('#raw', '# 保留注释\n' + original)
   await save()
@@ -376,11 +372,11 @@ workdir = "spec"
   await days.fill('0')
   await page.locator('#status').filter({ hasText: '输入未完成' }).waitFor()
   page.once('dialog', dialog => dialog.accept())
-  await page.getByRole('button', { name: '重读' }).click()
+  await page.getByRole('button', { name: '重读文件' }).click()
   await page.locator('#status').filter({ hasText: '已保存' }).waitFor()
   assert.equal(await days.inputValue(), '17')
 
-  // 真实磁盘校验。短名称 a 也出现在 agent 一词中，只应展开实际报错的 reviewer。
+  // 真实磁盘校验。只展开实际报错的配置。
   const validGlobal = await readFile(file, 'utf8')
   const checkDisk = page.getByRole('button', { name: '检查配置', exact: true })
   const locate = page.getByRole('button', { name: '定位错误', exact: true })
@@ -392,18 +388,9 @@ workdir = "spec"
   await sections.getByRole('tab', { name: /基础与服务/, selected: true }).waitFor()
   await page.waitForFunction(() => document.activeElement?.labels?.[0]?.textContent === '对外地址')
 
-  await writeFile(file, validGlobal + '\n[agents.a]\nengine = "test"\n[agents.reviewer]\nengine = "missing"\n')
-  await page.getByRole('button', { name: '重读' }).click()
-  await sections.locator('#global-tab-agents .tab-count').filter({ hasText: '4' }).waitFor()
-  await checkDisk.click()
-  await sections.getByRole('tab', { name: /^Agent.*1 错误/ }).waitFor()
-  await locate.click()
-  await sections.getByRole('tab', { name: /^Agent/, selected: true }).waitFor()
-  await page.locator('.config-item-summary[aria-expanded=true] strong').filter({ hasText: 'reviewer' }).waitFor()
-  assert.deepEqual(await page.locator('.config-item-summary[aria-expanded=true] strong').allTextContents(), ['reviewer'])
   await writeFile(file, validGlobal)
-  await page.getByRole('button', { name: '重读' }).click()
-  await sections.locator('#global-tab-agents .tab-count').filter({ hasText: '2' }).waitFor()
+  await page.getByRole('button', { name: '重读文件' }).click()
+  await sections.locator('#global-tab-engines .tab-count').filter({ hasText: '2' }).waitFor()
   await sections.getByRole('tab', { name: '基础与服务' }).click()
 
   // 6. 主题切换与持久化（复用主界面 Radix Picker 与 banzi.theme）
@@ -437,31 +424,30 @@ workdir = "spec"
   assert.equal(await menu.getAttribute('aria-expanded'), 'false')
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
 
-  for (const name of [/基本与角色/, /仓库与外部目录/, /^成员/, /^命令工具/, /^内嵌模板/]) {
+  for (const name of [/基本与记忆/, /仓库与外部目录/, /^角色管理/, /^命令工具/, /^内嵌模板/]) {
     await page.getByRole('tab', { name }).click()
     assert.ok(await page.locator('.page-body').evaluate(el => el.scrollWidth <= el.clientWidth), String(name))
   }
 
-  // 停用的命令不被默默迁移。只有可写的外部目录能成为命令工作目录。
+  // 跨项目复制必须清空原授权。只有可写的外部目录能成为命令工作目录。
   await page.setViewportSize({width: 1280, height: 840})
   const secondPath = join(config, 'teams/second.toml')
-  const reload = () => page.getByRole('button', { name: '重读' }).click()
+  const reload = () => page.getByRole('button', { name: '重读文件' }).click()
   await writeFile(secondPath, `
 name = "second"
+superagent.engine = "test"
 [repo]
 url = ${JSON.stringify(repo)}
-setup_hook = "echo old"
 commands.build = "echo build"
 [roots.notes]
 path = ${JSON.stringify(join(folder, 'notes'))}
 max_access = "write"
-commands = { legacy = "echo old" }
 [roots.spec]
 path = ${JSON.stringify(join(folder, 'spec'))}
 max_access = "read"
 [[members]]
 id = "reviewer"
-agent = "worker"
+engine = "test"
 description = "复核"
 add_dirs = { notes = "write" }
 tools = ["compile"]
@@ -471,10 +457,26 @@ command = "build"
 description = "构建"
 `)
   await reload()
-  await page.getByRole('tab', { name: /仓库与外部目录/ }).click()
-  await page.getByRole('button', { name: '全部展开' }).click()
-  await page.getByRole('button', { name: '移除 setup_hook' }).click()
-  await page.getByRole('button', { name: '移除 notes 旧命令' }).click()
+  await page.getByRole('tab', { name: /^角色管理/ }).click()
+  await page.getByRole('button', { name: '添加成员' }).click()
+  const addMember = page.getByRole('dialog')
+  await addMember.getByLabel('成员 ID', {exact:true}).fill('review-copy')
+  await pickOption('复制来源', /^first$/)
+  await pickOption('来源角色', /reviewer/)
+  await addMember.getByText(/原外部目录.*notes/).waitFor()
+  const addRole = addMember.getByRole('button', {name:'确认添加'})
+  assert.ok(await addRole.isDisabled())
+  await addMember.getByRole('checkbox', {name:/重新授权/}).check()
+  await addRole.click()
+  await save()
+  const members = (await (await api('read', {file:'teams/second.toml'})).json()).data.members
+  assert.deepEqual(members[0].add_dirs, { notes:'write' })
+  assert.equal(members[1].id, 'review-copy')
+  assert.equal(members[1].engine, 'ext')
+  assert.equal(members[1].system_prompt, '仅根据项目材料复核。')
+  assert.equal(members[1].add_dirs, undefined)
+  assert.equal(members[1].allow_delegate, false)
+  assert.deepEqual(members[1].memory_blocks, [])
   await page.getByRole('tab', { name: /^命令工具/ }).click()
   await page.getByRole('button', { name: '全部展开' }).click()
   const workdir = page.getByRole('combobox', { name: '命令工作目录' })
@@ -483,10 +485,9 @@ description = "构建"
   assert.equal(await page.getByRole('option', { name: '外部目录 · spec' }).count(), 0)
   await page.getByRole('option', { name: '任务共享目录' }).click()
   await save()
-  const migrated = await readFile(secondPath, 'utf8')
-  assert.doesNotMatch(migrated, /setup_hook|legacy/)
-  assert.match(migrated, /workdir = "shared"/)
-  assert.match(migrated, /echo build/)
+  const shared = await readFile(secondPath, 'utf8')
+  assert.match(shared, /workdir = "shared"/)
+  assert.match(shared, /echo build/)
   await pickOption('命令工作目录', '外部目录 · notes')
   await save()
   const external = await readFile(secondPath, 'utf8')
@@ -501,15 +502,15 @@ description = "构建"
   // 校验项目组路径。第二个成员名为 0，不能把 members[0] 定位到该成员。
   const invalidTeam = [
     'name = "second"', 'repo.url = ' + JSON.stringify(repo),
-    'repo.commands.build = "echo build"',
+    'repo.commands.build = "echo build"', 'superagent.engine = "test"',
     ...['reviewer', '0', 'bad id'].map(id =>
-      '[[members]]\nid = ' + JSON.stringify(id) + '\nagent = "worker"\ndescription = "检查"'),
+      '[[members]]\nid = ' + JSON.stringify(id) + '\nengine = "test"\ndescription = "检查"'),
     '[[tools]]\nname = "compile"\ncommand = "build"\ndescription = "构建"',
     '[[templates]]\nid = "review"\ntitle = "复核"\nprompt = "检查材料"',
   ].join('\n')
   await writeFile(secondPath, invalidTeam)
-  await page.getByRole('button', { name: '重读' }).click()
-  await page.getByRole('tab', { name: /^成员/ }).locator('.tab-count').filter({ hasText: '3' }).waitFor()
+  await page.getByRole('button', { name: '重读文件' }).click()
+  await page.getByRole('tab', { name: /^角色管理/ }).locator('.tab-count').filter({ hasText: '4' }).waitFor()
   await checkDisk.click()
   const locateIssue = async (text, index, label) => {
     await page.locator('#validation p').filter({hasText: text}).getByRole('button', { name: '定位错误' }).click()
@@ -521,19 +522,19 @@ description = "构建"
   }
   await locateIssue('成员 ID 无效:bad id', 2, '成员 ID')
   // 不同 TOML 解析器的诊断格式不同，固定三组带下标的路径检验定位和聚焦。
-  const paths = ['members[0].agent', 'tools[0].command', 'templates[0].title', 'tools[0].workdir']
+  const paths = ['members[0].engine', 'tools[0].command', 'templates[0].title', 'tools[0].workdir']
   const checkPaths = route => route.request().postDataJSON().op === 'check'
     ? route.fulfill({ json: { ok: false, errors: paths } }) : route.continue()
   await page.route('**/api', checkPaths)
   await checkDisk.click()
-  await locateIssue(paths[0], 0, 'Agent 定义')
+  await locateIssue(paths[0], 0, '引擎')
   await locateIssue(paths[1], 0, '引用命令键')
   await locateIssue(paths[2], 0, '模板标题')
   await locateIssue(paths[3], 0, '命令工作目录')
   await page.unroute('**/api', checkPaths)
   // 空 ID 展开后会触发必填校验，单独重读并验证回退标题对应的原始 ID。
   await writeFile(secondPath, invalidTeam.replace('id = "bad id"', 'id = ""'))
-  await page.getByRole('button', { name: '重读' }).click()
+  await page.getByRole('button', { name: '重读文件' }).click()
   await page.locator('#validation').waitFor({ state: 'hidden' })
   await checkDisk.click()
   await locateIssue(/成员 ID 无效:\s*定位错误/, 2, '成员 ID')
@@ -553,7 +554,7 @@ description = "构建"
   assert.deepEqual(errors, [])
   await assert.rejects(access(data))
   console.log(
-    '独立配置页验证通过：表单编辑（全局/项目组/模板）、旧命令迁移与目录选择、项目组模板复制、外部修改冲突、TOML 修复与注释保留、主题同步和移动适配。',
+    '独立配置页验证通过：表单编辑（全局/项目组/模板）、跨组复制角色与目录授权、项目组模板复制、外部修改冲突、TOML 修复与注释保留、主题同步和移动适配。',
   )
 } finally {
   await browser?.close()

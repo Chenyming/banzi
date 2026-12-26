@@ -38,6 +38,7 @@ pub fn build(dirs: Dirs, config: ConfigHandle, store: Store) -> Arc<Services> {
         memory.clone(),
         Notifier::new(&global.notify),
     ));
+    config.check_initial(|candidate| orchestrator.validate_live_roles(candidate));
     let _ = orchestrator.self_ref.set(Arc::downgrade(&orchestrator));
     let provider: Arc<dyn crate::router::DeliveryContext> = orchestrator.clone();
     let _ = router.delivery_context.set(Arc::downgrade(&provider));

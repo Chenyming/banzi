@@ -53,24 +53,22 @@ async fn setup_in(turns: Value, mode: &str, dir: tempfile::TempDir) -> Harness {
         data: dir.path().join("data"),
     };
     std::fs::create_dir_all(dirs.teams_config_dir()).unwrap();
-    std::fs::write(dirs.global_config(),"[engines.fake]\nadapter='fake'\nscript='scenario.json'\n[agents.dev]\nengine='fake'\ndescription='测试'\n[superagent]\nagent='dev'\n").unwrap();
+    std::fs::write(
+        dirs.global_config(),
+        "[engines.fake]\nadapter='fake'\nscript='scenario.json'\n",
+    )
+    .unwrap();
     std::fs::write(
         dirs.config.join("scenario.json"),
         json!({"version":2,"turns":turns}).to_string(),
     )
     .unwrap();
-    std::fs::write(dirs.teams_config_dir().join("demo.toml"),format!("name='demo'\n[repo]\nurl={0:?}\n[roots.src]\npath={0:?}\nmax_access='write'\n[superagent]\n[[members]]\nid='dev'\nagent='dev'\nworkdir='src'\nmode='{mode}'\n",repo)).unwrap();
+    let grant = test_grant(mode);
+    std::fs::write(dirs.teams_config_dir().join("demo.toml"),format!("name='demo'\n[repo]\nurl={0:?}\n[roots.src]\npath={0:?}\nmax_access='write'\n[superagent]\nengine='fake'\n[[members]]\nid='dev'\nengine='fake'\ndescription='测试'\n{grant}\n",repo)).unwrap();
     if mode != "read" {
         let path = dirs.teams_config_dir().join("demo.toml");
         let mut text = std::fs::read_to_string(&path).unwrap();
-        text = text.replace(
-            "max_access='write'",
-            "max_access='write'\ndirect_write='exclusive'",
-        );
-        text = text.replace(
-            "agent='dev'\nworkdir",
-            "agent='dev'\ntools=['print','slow']\nworkdir",
-        );
+        text.push_str("tools=['print','slow']\n");
         text.push_str(r#"
 [repo.commands]
 print = "printf '%s\n'"
@@ -86,9 +84,6 @@ name = "slow"
 description = "等待"
 command = "slow"
 "#);
-        if mode == "worktree" {
-            text = text.replace("workdir='src'\n", "");
-        }
         std::fs::write(path, text).unwrap();
     }
     let config = Config::load_with(&dirs, false, banzi::workspace::managed::prepare).unwrap();
@@ -782,28 +777,32 @@ async fn shutdown_cancels_command_processes_and_rejects_new_workers() {
     .expect("命令进程未退出");
 }
 
+fn test_grant(mode: &str) -> &'static str {
+    match mode {
+        "worktree" => "",
+        "direct" => "add_dirs.src='write'",
+        _ => "add_dirs.src='read'",
+    }
+}
+
 fn add_test_member(h: &Harness, name: &str, mode: &str) {
     let path = h.s.orchestrator.dirs.teams_config_dir().join("demo.toml");
-    let workdir = if mode == "worktree" {
-        ""
-    } else {
-        "workdir='src'\n"
-    };
     let mut text = std::fs::read_to_string(&path).unwrap();
     text.push_str(&format!(
-        "\n[[members]]\nid='{name}'\nagent='dev'\n{workdir}mode='{mode}'\n"
+        "\n[[members]]\nid='{name}'\nengine='fake'\ndescription='测试'\n{}\n",
+        test_grant(mode)
     ));
     std::fs::write(path, text).unwrap();
     assert!(h.s.config.reload().unwrap().broken_teams.is_empty());
 }
 
 #[tokio::test]
-async fn legacy_external_selection_uses_a_worktree_and_keeps_the_user_index() {
+async fn external_selection_uses_a_worktree_and_keeps_the_user_index() {
     let h = setup(json!([{"steps":[{"type":"wait"}]}]), "direct").await;
     let team = h.s.config.current();
     let team = team.team(&"demo".into()).unwrap();
     assert_eq!(
-        team.member("dev").unwrap().external_access(team)["src"],
+        team.member("dev").unwrap().add_dirs["src"],
         banzi::config::Access::Write
     );
     std::fs::write(h.repo.join("staged.txt"), "我的暂存内容\n").unwrap();
@@ -1193,12 +1192,14 @@ fn live_codex_version() -> String {
 
 fn configure_luna(h: &Harness) -> std::io::Result<()> {
     let version = json!(live_codex_version());
+    let dirs = &h.s.orchestrator.dirs;
     std::fs::write(
-        h.s.orchestrator.dirs.global_config(),
-        format!(
-            "[engines.codex]\nadapter='codex-app-server'\nversion={version}\n[agents.dev]\nengine='codex'\ndescription='开发与审查'\nmodel='gpt-5.6-luna'\nthinking='low'\nmode='workspace-write'\noptions={{project_doc_max_bytes=0}}\n[superagent]\nagent='dev'\n"
-        ),
-    )
+        dirs.global_config(),
+        format!("[engines.codex]\nadapter='codex-app-server'\nversion={version}\n"),
+    )?;
+    let path = dirs.teams_config_dir().join("demo.toml");
+    let text = std::fs::read_to_string(&path)?.replace("engine='fake'", "engine='codex'\nmodel='gpt-5.6-luna'\nthinking='low'\nmode='workspace-write'\noptions={project_doc_max_bytes=0}");
+    std::fs::write(path, text)
 }
 
 async fn wait_for_luna_edit(h: &Harness, task: &TaskId) {
@@ -1231,7 +1232,7 @@ async fn luna_parallel_harness() -> Harness {
     );
     config["tools"].as_array_mut().unwrap().push(toml::Value::try_from(json!({"name":"check","description":"运行 Python unittest,异步返回,请结束当前轮次等待系统唤醒给出结果","command":"check"})).unwrap());
     config["members"].as_array_mut().unwrap().push(
-        toml::Value::try_from(json!({"id":"reader","agent":"dev","mode":"read","workdir":"src"}))
+        toml::Value::try_from(json!({"id":"reader","engine":"codex","description":"只读检查","mode":"read-only","add_dirs":{"src":"read"}}))
             .unwrap(),
     );
     std::fs::write(team_path, toml::to_string(&config).unwrap()).unwrap();
@@ -1700,22 +1701,14 @@ async fn delegation_harness(requester_turns: Value) -> Harness {
     let mut harness = setup(requester_turns, "read").await;
     let dirs = harness.s.orchestrator.dirs.clone();
     let global = dirs.global_config();
-    let mut config = std::fs::read_to_string(&global)
-        .unwrap()
-        .replace("[superagent]\nagent='dev'", "[superagent]\nagent='lead'");
+    let mut config = std::fs::read_to_string(&global).unwrap();
     config.push_str(
         r#"
 [engines.builder]
 adapter = "fake"
 script = "builder.json"
-[agents.builder]
-engine = "builder"
-description = "构建执行成员"
 [engines.lead]
 adapter = "fake"
-[agents.lead]
-engine = "lead"
-description = "superagent"
 "#,
     );
     std::fs::write(global, config).unwrap();
@@ -1732,19 +1725,21 @@ description = "superagent"
     )
     .unwrap();
     let team = dirs.teams_config_dir().join("demo.toml");
-    let mut config = std::fs::read_to_string(&team).unwrap();
+    let mut config = std::fs::read_to_string(&team)
+        .unwrap()
+        .replace("[superagent]\nengine='fake'", "[superagent]\nengine='lead'");
     config.push_str(
         r#"
 [[members]]
 id = "builder"
-agent = "builder"
-workdir = "src"
-mode = "read"
+engine = "builder"
+description = "构建执行成员"
+add_dirs.src = "read"
 [[members]]
 id = "backup"
-agent = "builder"
-workdir = "src"
-mode = "read"
+engine = "builder"
+description = "构建执行成员"
+add_dirs.src = "read"
 "#,
     );
     std::fs::write(team, config).unwrap();
@@ -1773,9 +1768,13 @@ async fn luna_request_build_releases_the_worker_and_receives_result() {
         ))
         .unwrap(),
     );
-    global["agents"]["dev"] = toml::from_str(
-        "engine='codex'\ndescription='发起构建请求'\nmodel='gpt-5.6-luna'\nthinking='low'\nmode='read-only'\noptions={project_doc_max_bytes=0}",
+    let team_path = h.s.orchestrator.dirs.teams_config_dir().join("demo.toml");
+    let mut team: toml::Value =
+        toml::from_str(&std::fs::read_to_string(&team_path).unwrap()).unwrap();
+    team["members"].as_array_mut().unwrap()[0] = toml::from_str(
+        "id='dev'\nengine='codex'\ndescription='发起构建请求'\nmodel='gpt-5.6-luna'\nthinking='low'\nmode='read-only'\noptions={project_doc_max_bytes=0}",
     ).unwrap();
+    std::fs::write(&team_path, toml::to_string(&team).unwrap()).unwrap();
     std::fs::write(config, toml::to_string(&global).unwrap()).unwrap();
     h.s.config.reload().unwrap();
     let orch = &h.s.orchestrator;
@@ -1846,7 +1845,7 @@ async fn delegation_rejects_self_dispatch_and_obsolete_business_fields() {
 }
 
 #[tokio::test]
-async fn legacy_setup_hook_requires_explicit_migration_and_never_runs() {
+async fn unknown_setup_hook_breaks_the_project_and_never_runs() {
     let h = setup(json!([]), "worktree").await;
     let o = &h.s.orchestrator;
     let config = o.dirs.teams_config_dir().join("demo.toml");
@@ -2019,7 +2018,7 @@ async fn handover_waits_behind_user_turn_and_resets_the_active_source() {
 }
 
 #[tokio::test]
-async fn skill_sync_skips_running_member_and_task_never_inherits_main() {
+async fn config_reload_preserves_running_member_and_task_never_inherits_main() {
     let h = setup(json!([]), "worktree").await;
     let task = create(&h, Driver::Me).await;
     let orch = &h.s.orchestrator;
@@ -2061,155 +2060,12 @@ async fn skill_sync_skips_running_member_and_task_never_inherits_main() {
             .is_err()
     );
     assert_eq!(git(&["rev-parse", "HEAD"]).await.unwrap().trim(), head);
-    let rows = orch
-        .sync_skills(me(), &"demo".into(), Some(MemberId::superagent()))
-        .await
-        .unwrap();
-    assert_eq!(rows[0]["status"], "skipped");
-    assert_eq!(rows[0]["active"][0]["task"], task.as_str());
-}
-
-#[tokio::test]
-async fn concurrent_skill_sync_waits_for_the_same_member_only() {
-    use std::os::unix::fs::PermissionsExt;
-    let h = setup(json!([]), "read").await;
-    let orch = &h.s.orchestrator;
-    let cache = h._dir.path().join("skit");
-    std::fs::create_dir(&cache).unwrap();
-    for version in ["older", "newer"] {
-        let path = cache.join(version);
-        std::fs::create_dir(&path).unwrap();
-        std::fs::write(
-            path.join("SKILL.md"),
-            format!("---\nname: demo\n---\n{version}"),
-        )
-        .unwrap();
-        std::fs::write(
-            cache.join(format!("{version}.json")),
-            json!({"path": path, "content":version, "digest":version, "commit":version})
-                .to_string(),
-        )
-        .unwrap();
-    }
-    let skit = cache.join("load");
-    std::fs::write(
-        &skit,
-        r#"#!/bin/sh
-set -eu
-cd "$SKIT_CACHE"
-if mkdir first 2>/dev/null; then
-    while [ ! -f release ]; do sleep 0.02; done
-    cat older.json
-else
-    cat newer.json
-fi
-"#,
-    )
-    .unwrap();
-    std::fs::set_permissions(&skit, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let global_path = orch.dirs.global_config();
-    let global = std::fs::read_to_string(&global_path).unwrap();
-    std::fs::write(
-        global_path,
-        format!("{global}\n[skills]\nskit={skit:?}\ncache={cache:?}\n"),
-    )
-    .unwrap();
-    let path = orch.dirs.teams_config_dir().join("demo.toml");
-    let team_config = std::fs::read_to_string(&path)
-        .unwrap()
-        .replace("[superagent]", "[superagent]\nskills=['demo']");
-    std::fs::write(path, team_config).unwrap();
-    let reload = orch.reload_config().unwrap();
-    assert!(reload.ok && reload.broken_teams.is_empty());
-
-    let team = "demo".into();
-    let sync = |member| orch.sync_skills(me(), &team, Some(member));
-    let mut first = Box::pin(sync(MemberId::superagent()));
-    assert!(futures_util::poll!(&mut first).is_pending());
-    let limit = Duration::from_secs(5);
-    tokio::time::timeout(limit, async {
-        while !cache.join("first").exists() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap();
-    let other = tokio::time::timeout(limit, sync("dev".into()))
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(other[0]["status"], "synced");
-    let mut second = Box::pin(sync(MemberId::superagent()));
     assert!(
-        tokio::time::timeout(Duration::from_millis(150), &mut second)
-            .await
-            .is_err()
+        h.s.host
+            .instances()
+            .iter()
+            .any(|i| i.task.as_ref() == Some(&task))
     );
-    std::fs::write(cache.join("release"), "").unwrap();
-    let older = tokio::time::timeout(limit, first).await.unwrap().unwrap();
-    let newer = tokio::time::timeout(limit, second).await.unwrap().unwrap();
-    assert_eq!(older[0]["changes"]["added"], json!(["demo"]));
-    assert_eq!(newer[0]["changes"]["updated"], json!(["demo"]));
-    let manifest = orch
-        .dirs
-        .member_skills(&team, &MemberId::superagent())
-        .join("current/.manifest.json");
-    let installed: Value = serde_json::from_slice(&std::fs::read(manifest).unwrap()).unwrap();
-    assert_eq!(installed["skills"][0]["commit"], "newer");
-}
-
-#[tokio::test]
-async fn skill_sync_prefers_project_then_fetches_missing_names_from_skit() {
-    use std::os::unix::fs::PermissionsExt;
-    let h = setup(json!([]), "worktree").await;
-    let orch = &h.s.orchestrator;
-    let dirs = &orch.dirs;
-    let team = TeamId::from("demo");
-    let meta = dirs.team_meta(&team);
-    let project = meta.join("skills/one");
-    let remote = h._dir.path().join("two");
-    for (name, path) in [("one", &project), ("two", &remote)] {
-        std::fs::create_dir_all(path).unwrap();
-        std::fs::write(
-            path.join("SKILL.md"),
-            format!("---\nname: {name}\n---\n{name}"),
-        )
-        .unwrap();
-    }
-    let response =
-        json!({"name":"two","content":"two","path":remote,"digest":"two","commit":"skit-version"});
-    let skit = h._dir.path().join("mock-skit");
-    std::fs::write(&skit,format!("#!/bin/sh\ncase \"$1:$2\" in\nsearch:) echo '{{\"skills\":[{{\"name\":\"one\",\"description\":\"skit 同名技能\"}},{{\"name\":\"two\"}}]}}';;\nload:two) echo '{response}';;\n*) exit 1;;\nesac\n")).unwrap();
-    std::fs::set_permissions(&skit, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let global = dirs.global_config();
-    let text = std::fs::read_to_string(&global).unwrap();
-    std::fs::write(global, format!("{text}\n[skills]\nskit={skit:?}\n")).unwrap();
-    let config = dirs.teams_config_dir().join("demo.toml");
-    let text = std::fs::read_to_string(&config)
-        .unwrap()
-        .replace("id='dev'", "id='dev'\nskills=['one','two']");
-    std::fs::write(config, text).unwrap();
-    assert!(orch.reload_config().unwrap().broken_teams.is_empty());
-    let member = MemberId::from("dev");
-    let catalog = orch.skill_catalog(&team, &member).await.unwrap();
-    assert_eq!(catalog["items"].as_array().unwrap().len(), 2);
-    assert_eq!(catalog["items"][0]["name"], "one");
-    assert_eq!(catalog["items"][0]["description"], "");
-    let result = orch
-        .sync_skills(me(), &team, Some(member.clone()))
-        .await
-        .unwrap();
-    assert_eq!(result[0]["status"], "synced", "{result:?}");
-    let published = dirs.member_skills(&team, &member).join("current");
-    assert_eq!(
-        std::fs::read(published.join("one/SKILL.md")).unwrap(),
-        std::fs::read(project.join("SKILL.md")).unwrap()
-    );
-    assert_eq!(
-        std::fs::read(published.join("two/SKILL.md")).unwrap(),
-        std::fs::read(remote.join("SKILL.md")).unwrap()
-    );
-    assert!(!dirs.team_repo(&team).join("skills/one/SKILL.md").exists());
 }
 
 #[tokio::test]
@@ -2223,7 +2079,11 @@ async fn delegation_links_the_report_and_hands_off_the_declared_file() {
     .await;
     let dirs = &h.s.orchestrator.dirs;
     let global = std::fs::read_to_string(dirs.global_config()).unwrap();
-    std::fs::write(dirs.global_config(),format!("{global}\n[engines.reviewer]\nadapter='fake'\nscript='reviewer.json'\n[agents.reviewer]\nengine='reviewer'\n")).unwrap();
+    std::fs::write(
+        dirs.global_config(),
+        format!("{global}\n[engines.reviewer]\nadapter='fake'\nscript='reviewer.json'\n"),
+    )
+    .unwrap();
     std::fs::write(
         dirs.config.join("reviewer.json"),
         json!({"version":2,"turns":[{"steps":[{"type":"wait"}]},{"steps":[]}]}).to_string(),
@@ -2234,10 +2094,9 @@ async fn delegation_links_the_report_and_hands_off_the_declared_file() {
         + "
 [[members]]
 id='reviewer'
-agent='reviewer'
+engine='reviewer'
 description='独立审查'
-workdir='src'
-mode='read'
+add_dirs.src='read'
 ";
     std::fs::write(team, conf).unwrap();
     h.s.config.reload().unwrap();
@@ -3552,5 +3411,7 @@ mod board_review;
 mod kanban;
 #[path = "task_flow/memory.rs"]
 mod memory;
+#[path = "task_flow/roles.rs"]
+mod roles;
 #[path = "task_flow/workspace.rs"]
 mod workspace;

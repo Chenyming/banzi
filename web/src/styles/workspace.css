@@ -63,7 +63,12 @@
   gap: 3px; padding: 9px; background: var(--panel); scrollbar-width: thin; container-type: inline-size;
 }
 .agent-sidebar > .row { padding: 6px 9px; color: var(--muted); font-size: 12px; }
-.agent-sidebar > .button { flex: none; width: 100%; padding: 8px 9px; justify-content: flex-start; gap: 9px; }
+.member-actions { display: flex; align-items: center; flex-wrap: wrap; flex: none; }
+.member-actions > .button:first-child { min-width: 0; flex: 1 1 85px; }
+.member-actions .session-reload { padding-inline: 6px; margin-inline-start: auto; }
+.session-reload.pending { color: var(--warning); }
+.agent-sidebar > .button { flex: none; width: 100%; }
+.agent-sidebar > .button, .member-actions > .button:first-child { padding: 8px 9px; justify-content: flex-start; gap: 9px; }
 .agent-sidebar .button[aria-current='true'] { background: var(--active); color: var(--brand); font-weight: 600; }
 .agent-sidebar .button small { flex: none; color: var(--muted); }
 @container (width < 170px) {

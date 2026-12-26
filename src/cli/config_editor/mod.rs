@@ -1,9 +1,5 @@
 //! 独立配置编辑器。只读写磁盘文件，生命周期由前台 CLI 管理。
-use crate::{
-    Error, Result,
-    config::{EngineConfig, editor},
-    paths::Dirs,
-};
+use crate::{Error, Result, config::editor, paths::Dirs};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -14,15 +10,25 @@ use std::{
 use tiny_http::{Header, Method, Request, Response, Server};
 
 #[derive(Deserialize)]
-#[serde(tag = "op", rename_all = "snake_case")]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Operation {
     Index,
     Schema,
     Check,
+    Preview {
+        request: crate::orchestrator::preview::PreviewRequest,
+    },
+    SkillsRead {
+        request: crate::skills::ReadRequest,
+    },
+    SkillsCatalog {
+        source: Option<String>,
+        query: Option<String>,
+    },
     Models {
-        engine: EngineConfig,
-        engine_name: Option<String>,
-        auth_home: Option<String>,
+        engine_name: String,
+        team: Option<crate::ids::TeamId>,
+        member: Option<crate::ids::MemberId>,
     },
     Read {
         file: String,
@@ -44,54 +50,25 @@ fn execute(dirs: &Dirs, runtime: &tokio::runtime::Handle, op: Operation) -> Resu
         Operation::Index => Ok(serde_json::to_value(editor::index(dirs)?)?),
         Operation::Schema => Ok(editor::schema()),
         Operation::Models {
-            engine,
             engine_name,
-            auth_home,
-        } => {
-            let auth_home = auth_home
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(crate::paths::expand_tilde);
-            let discovery_options = std::fs::read_to_string(dirs.global_config())
-                .ok()
-                .and_then(|text| toml::from_str::<crate::config::GlobalConfig>(&text).ok())
-                .map(|global| {
-                    let name = engine_name
-                        .as_deref()
-                        .and_then(|name| {
-                            global.engines.contains_key(name).then_some(name.to_owned())
-                        })
-                        .or_else(|| {
-                            global
-                                .engines
-                                .iter()
-                                .find(|(_, saved)| {
-                                    serde_json::to_value(saved).ok()
-                                        == serde_json::to_value(&engine).ok()
-                                })
-                                .map(|(name, _)| name.clone())
-                        });
-                    name.map_or_else(Vec::new, |name| global.model_discovery_options(&name))
-                })
-                .filter(|options: &Vec<_>| !options.is_empty())
-                .unwrap_or_else(|| vec![std::collections::BTreeMap::new()]);
-            let mut supported = false;
-            let mut by_id = std::collections::BTreeMap::new();
-            for options in discovery_options {
-                let (available, entries) = runtime.block_on(crate::engine::query_models(
-                    &engine,
-                    Some(dirs),
-                    auth_home.clone(),
-                    options,
-                ))?;
-                supported |= available;
-                for model in entries {
-                    by_id.entry(model.id.clone()).or_insert(model);
-                }
-            }
-            let models = by_id.into_values().collect::<Vec<_>>();
-            Ok(json!({ "supported": supported, "models": models }))
+            team,
+            member,
+        } => runtime.block_on(crate::engine::saved_models(
+            dirs.clone(),
+            engine_name,
+            team,
+            member,
+        )),
+        Operation::Preview { request } => {
+            crate::orchestrator::preview::offline(dirs, request, crate::tools::catalog::tools_for)
+        }
+        Operation::SkillsRead { request } => {
+            let config = crate::config::Config::load(dirs, false)?;
+            crate::skills::read(dirs, &config, &request)
+        }
+        Operation::SkillsCatalog { source, query } => {
+            let config = crate::config::Config::load(dirs, false)?;
+            crate::skills::catalog(dirs, &config, source.as_deref(), query.as_deref())
         }
         Operation::Read { file } => editor::read(dirs, &file),
         Operation::Render { text, changes } => Ok(editor::render(&text, changes)?),

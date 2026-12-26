@@ -31,7 +31,7 @@ export function AccessMatrix({ data, team, only }: { data: Catalog; team: string
       })}
     </tbody></table></div>
     <section className="mem-box stack">
-      <strong>{team} · 记忆管理员{data.curator ? ' · ' + data.curator.agent : '未设置'}</strong>
+      <strong>{team} · 记忆管理员{data.curator ? ' · ' + data.curator.engine : '未设置'}</strong>
       {current?.read_blocks && <>
         <span>可读　{current.read_blocks.map(blockName).join('、') || '无'}</span>
         <span>可提议　{current.propose_blocks?.map(blockName).join('、') || '无'}</span>

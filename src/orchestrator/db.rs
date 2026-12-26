@@ -82,7 +82,7 @@ pub(super) fn task_on(
 ) -> Result<TaskInfo> {
     let seq = id(task.as_str(), "t_")?;
     conn.query_row(
-        "SELECT t.*, (SELECT used FROM card_counts WHERE id=t.id) AS card_count, (SELECT s.id FROM sessions s WHERE s.task_id=t.id AND s.role='superagent' AND s.cycle=t.cycle AND (s.generation>0 OR s.closed_at IS NULL)
+        "SELECT t.*, (SELECT used FROM card_counts WHERE id=t.id) AS card_count, (SELECT s.id FROM sessions s WHERE s.task_id=t.id AND s.role='superagent' AND NOT s.user_closed AND s.cycle=t.cycle AND (s.generation>0 OR s.closed_at IS NULL)
          ORDER BY s.id DESC LIMIT 1) AS lead,
          t.ended_at IS NULL AND (t.recovery_pending=1 OR
              (t.state='waiting_for_me' AND COALESCE(t.wait_reason,'') NOT IN ('等待回答','等待合并确认'))

@@ -41,7 +41,7 @@ fn worktree_files(raw: &str) -> Result<Vec<Value>> {
     Ok(files)
 }
 
-async fn changed_files(cwd: &Path, task: bool) -> Result<Vec<Value>> {
+pub(super) async fn changed_files(cwd: &Path, task: bool) -> Result<Vec<Value>> {
     let raw = git::run_ok(
         cwd,
         &[
@@ -80,6 +80,35 @@ async fn changed_files(cwd: &Path, task: bool) -> Result<Vec<Value>> {
         }
     }
     Ok(files)
+}
+
+pub(super) async fn public_changes(repo: &Path) -> Result<Vec<Value>> {
+    let raw = git::run_ok(
+        repo,
+        &[
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v1",
+            "--no-renames",
+            "-z",
+            "--untracked-files=all",
+            "--",
+            "public/",
+        ],
+    )
+    .await?;
+    worktree_files(&raw)
+}
+
+pub(super) fn exclude_memory(files: &mut Vec<Value>) {
+    files.retain(|f| {
+        f["path"].as_str().is_some_and(|name| {
+            !name
+                .split('/')
+                .next()
+                .is_some_and(|first| first.eq_ignore_ascii_case("memory"))
+        })
+    });
 }
 
 impl Orchestrator {
@@ -138,14 +167,7 @@ impl Orchestrator {
         };
         let mut files = changed_files(cwd, task.is_some()).await?;
         if meta {
-            files.retain(|f| {
-                f["path"].as_str().is_some_and(|name| {
-                    !name
-                        .split('/')
-                        .next()
-                        .is_some_and(|first| first.eq_ignore_ascii_case("memory"))
-                })
-            });
+            exclude_memory(&mut files);
         }
         let ignored = files
             .iter()
@@ -246,21 +268,7 @@ impl Orchestrator {
         );
         let public = crate::workspace::access::check_public(&self.dirs, &task.team);
         if public.is_ok() {
-            let raw = git::run_ok(
-                &self.dirs.team_repo(&task.team),
-                &[
-                    "--no-optional-locks",
-                    "status",
-                    "--porcelain=v1",
-                    "--no-renames",
-                    "-z",
-                    "--untracked-files=all",
-                    "--",
-                    "public/",
-                ],
-            )
-            .await?;
-            view["public_changes"] = json!(worktree_files(&raw)?);
+            view["public_changes"] = json!(public_changes(&self.dirs.team_repo(&task.team)).await?);
         } else {
             view["public_error"] = json!("请核对公共资料目录");
         }

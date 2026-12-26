@@ -1,17 +1,17 @@
 # banzi 源码说明
 
-本文对应客户端协议 v39 与 SQLite v25。运行数据目录见[工作区与任务档案](../architecture/workspace-and-records.md)，系统总览见[设计总览](../README.md)。
+本文对应客户端协议 v40 与 SQLite v26。运行数据目录见[工作区与任务档案](../architecture/workspace-and-records.md)，系统总览见[设计总览](../README.md)。
 
 ## 角色与技能相关的源码位置
 
-下表区分现有 v39 源码与[新配置设计](../architecture/config-and-skills.md#roles)的工作范围。后文文件索引以当前实现为准。涉及未来改动的条目另行标注。项目角色和只读技能库尚待实现，新字段请参阅[配置手册](configuration.md#role-settings)。
+[项目角色与技能库](../architecture/config-and-skills.md#roles)贯穿配置、编排、会话启动和客户端。字段和示例见[配置手册](configuration.md#role-settings)。
 
-| 核对范围 | 当前入口 | 目标行为 |
+| 核对范围 | 入口 | 职责 |
 |---|---|---|
 | 配置与模板 | `src/config/{global,team,validate,mod}.rs`、`src/config/editor/` | 全局登记资源，各项目角色直接选引擎、运行参数、提示词、技能及适用的 MCP。在线与独立编辑器共用校验 |
-| 预览和启动 | `src/orchestrator/prompts.rs`、`src/host/spec.rs` | 预览与启动共用完整提示词组装，区分系统提示词、首条任务消息及实际能力 |
-| 只读技能库 | `src/skills.rs`、`src/orchestrator/{task_flow,skills_flow}.rs`、`src/tools/` | 导入、更新、查看及按角色选用。按实例固定版本，移除技能投稿、审核和对来源的写入流程 |
-| 主动重载 | `src/orchestrator/`、`src/router/`、`src/host/` | 预检后替换选中实例，建立全新会话。保留任务和文件，清空上下文，不转投旧消息 |
+| 预览和启动 | `src/orchestrator/{prompts,preview}.rs`、`src/host/{spec,snapshot}.rs` | 预览与启动共用完整提示词组装，区分系统提示词、首条任务消息及实际能力 |
+| 只读技能库 | `src/skills.rs`、`src/skills/import.rs`、`src/orchestrator/skills_flow.rs`、`src/tools/` | 导入、更新、查看及按角色选用。按实例固定版本，只读访问来源 |
+| 主动重载 | `src/orchestrator/{roles,role_config}.rs`、`src/router/`、`src/host/` | 预检后替换选中实例，建立全新会话。保留任务和文件，清空上下文，不转投旧消息 |
 | 用户入口 | `web/src/config/`、`web/src/components/`、`src/api/` | [项目角色和技能库](../ui/gui-spec.md#role-management)与[角色接口](../api/README.md#role-api) |
 
 ## 仓库入口
@@ -22,7 +22,7 @@
 | [`web/`](../../web) | React/TypeScript 工作台和配置编辑器，两者共享一次 Vite 构建。 |
 | [`adapters/`](../../adapters) | 独立适配器工程，当前包含 Pi SDK 适配器。 |
 | [`tests/`](../../tests) | Rust 集成测试、真实引擎专项测试和录制样本。 |
-| [`config.example/`](../../config.example) | 当前实现的配置样本。目标结构示例见[配置手册](configuration.md#最小示例)。 |
+| [`config.example/`](../../config.example) | 配置样本。最小示例见[配置手册](configuration.md#最小示例)。 |
 | [`script/`](../../script) | 模块分层检查、工作区与编排验收脚本、可选的进程托管配置。 |
 | [`.github/`](../../.github) | GitHub 仓库自动化配置。 |
 | [`docs/`](..) | 系统总览、架构设计、适配器、记忆、协议、UI 与运维文档。 |
@@ -73,16 +73,16 @@
 | `event.rs` | 统一会话事件和引擎控制类型，包括 prompt 内容块、事件信封、投递状态、工具、提问、权限与轮次结果。 |
 | `memory.rs`、`memory/{blocks,catalog,reference,recall,task_records}.rs` | 正式来源、任务摘要投影、双向关联、语法解析、检索与参考预算。 |
 | `memory/{drafts,publication,recovery,git_source,review}.rs` | 本组收件箱、留存及基线、发布意图与回执、Git 分支同步、手动快照核实。 |
-| `skills.rs` | 当前管理具名 Git 技能源检出、技能包校验、成员选择和同步副本，读取成员的版本清单。目标改为只读导入并按运行实例固定版本。 |
+| `skills.rs`、`skills/import.rs` | 显式读取 Git 来源、校验并原子发布包快照，列举、分页读取、按实例固定和回收版本。 |
 | `notify.rs` | 根据通知配置向 ntfy 发送人工待处理等通知。 |
 
 ### `src/config/` 配置加载与生效
 
 | 文件 | 职责 |
 | --- | --- |
-| `mod.rs` | 当前加载全局和项目组 TOML，合并独立模板文件，解析 Agent 提示词与项目规则，并按项目位置查找全局 Agent 定义。 |
-| `global.rs`、`sources.rs` | 当前定义服务、引擎、全局 `[agents.<名>]`、默认带队人、外部 MCP、技能源、限额和记忆块，校验来源与路径。目标移除全局 Agent 和默认带队人。 |
-| `team.rs` | 当前定义项目组仓库、外部目录、引用 Agent 的成员与特殊位置、目录权限、命令工具和任务模板。目标由各位置直接配置引擎与角色参数。 |
+| `mod.rs` | 加载全局和项目组 TOML，合并独立模板文件，查找项目角色并读取项目规则。 |
+| `global.rs`、`sources.rs` | 定义服务、引擎、外部 MCP、技能来源、限额和记忆块，校验来源与路径。 |
+| `team.rs` | 定义项目组仓库、外部目录、角色运行参数及各位置的授权、命令工具和任务模板。 |
 | `validate.rs` | 校验名称、引用、路径、技能来源与访问范围，检查目录权限、命令工具和模板之间的约束。 |
 | `watch.rs` | 加载、持有和发布配置快照，显式重载成功后切换生效版本，供运行中组件订阅。 |
 | `editor.rs`、`editor/{document,files}.rs` | 共享配置编辑后端：跨进程文件锁、白名单枚举、路径化 TOML 渲染、乐观并发保存与磁盘检查。 |
@@ -100,6 +100,7 @@
 | `memory-v23.sql` | 任务记忆选择与块核实记录的初始表结构 |
 | `workspace-v24.sql` | 工作序号与完成历史、补充需求、归档顺序、工具及投递归属 |
 | `memory-v25.sql` | 管理员唯一活动会话、模板范围、创建任务幂等、任务外对话写档游标，移除定时复核调度 |
+| `roles-v26.sql` | 记录主动重载的会话和分派、首条消息的预加载标记以及等待主动输入的实例 |
 
 ### `src/engine/` 引擎适配器
 
@@ -165,7 +166,7 @@
 | 文件 | 职责 |
 | --- | --- |
 | `mod.rs` | 启停并跟踪 agent 实例，维护实例端口、会话恢复签名、引擎事件泵、工具表刷新、空闲回收和孤儿进程清理。 |
-| `spec.rs` | 当前根据全局 Agent 定义、项目位置和启动请求组装 `SessionSpec`，注入工作目录和实例环境，强制位置限制。目标从本组角色读取运行参数。 |
+| `spec.rs`、`snapshot.rs` | 从本组角色与启动请求组装 `SessionSpec`，强制位置限制，固定启动时的配置、技能和差异比较依据。 |
 
 ### `src/router/` 会话流与客户端推送
 
@@ -184,7 +185,8 @@
 | `ops.rs` | 定义 CLI、协议和工具共享的编排参数、结果和调用者身份。 |
 | `db.rs` | 读写任务、分派、投递、幂等键和恢复意图，封装授权查询及业务状态和事件的同事务更新。 |
 | `task.rs` | 定义任务状态、驱动方和合法状态转换。 |
-| `task_flow.rs` | 当前负责创建与结束任务、带队人对话、驱动切换、任务记忆范围及按成员查询、保存和同步技能。目标移除按成员单独保存与同步技能的流程。 |
+| `task_flow.rs` | 创建与结束任务、带队人对话、驱动切换和任务记忆范围。 |
+| `worktrees.rs` | 项目工作树总览、任务分页、逐项 Git 状态核对。 |
 | `assignment.rs` | 定义分派和工具请求的状态与终态规则，以及分派状态转换。 |
 | `board.rs` | 读取任务看板，登记卡片，校验修订号、排队编辑与启动条件 |
 | `schedule_log.rs` | 记录调度等待原因及其解除 |
@@ -209,7 +211,8 @@
 | `curation.rs`、`curation/{preview,dreaming}.rs`、`conversations.rs` | 项目组管理员、材料预检、手动检查、未绑定任务的对话档案。 |
 | `member_chat.rs` | 处理任务内休眠成员唤醒、无活动分派的用户对话与上下文恢复确认。 |
 | `memory_desk.rs`、`memory_flow.rs`、`memory_tools.rs`、`memory_review.rs` | 用户操作与发布、逐轮参考、工具来源验证、快照与核实记录。 |
-| `skills_flow.rs` | 现有技能写入与恢复流程。新设计中技能内容由用户在来源仓库维护，本流程移除。 |
+| `skills_flow.rs` | 按启动快照与当前授权读取技能。 |
+| `preview.rs`、`role_config.rs`、`roles.rs` | 预览角色提示词，校验角色引用，比较运行实例，预检并替换指定实例。 |
 | `devices.rs` | 校验外部连接地址，注册设备并返回设备令牌及包含该令牌的连接链接。 |
 
 ### `src/tools/` 提供给 agent 的工具
@@ -279,7 +282,7 @@
 | 文件 | 职责 |
 | --- | --- |
 | `login.tsx` | 输入设备连接链接，展示连接结果并进入工作台。 |
-| `board.tsx` | 当前实现包含总览、项目组、任务入口和独立文件页。计划中的[项目工作区](../ui/gui-spec.md#project-workspace)将文件页移入项目并加入工作树总览。 |
+| `board.tsx`、`project-workspace.tsx` | 总览、项目、任务入口及[项目工作区](../ui/gui-spec.md#project-workspace)的工作树总览和文件浏览。 |
 | `task-overview.tsx` | 展示任务概览（Agent 状态区与「未开始 / 执行中 / 已完成」固定三栏任务进度）。 |
 | `task-kanban.tsx` | 按请求 ID 合并卡片与执行信息，展示看板与详情，处理暂停、仅此卡继续与编辑排队卡。 |
 | `task-cycles.tsx` | 展示工作历史、重开确认、限额、档案状态与首条消息。 |
@@ -300,7 +303,7 @@
 | `files.tsx` | 浏览可访问的工作区目录，按需展开目录并分页读取文件。 |
 | `content.tsx` | 渲染 Markdown、代码高亮和可导航的文件路径等会话与文件内容。 |
 | `drivers.ts` | 提供任务驱动方式标识映射。 |
-| `team-settings.tsx` | 现有工作台的配置重载、提示词和技能操作。角色编辑与选用技能将统一到项目角色页。 |
+| `team-settings.tsx`、`role-instances.tsx` | 引擎检查、项目规则编辑，比较实例差异、主动重载并逐项显示结果。 |
 
 ### `web/src/protocol/` 协议与数据变换
 
@@ -326,14 +329,15 @@
 | `app.css` | 工作台色彩主题、布局、通用组件和响应式样式。 |
 | `desk.css`、`memory.css`、`workspace.css` | 任务概览/看板、记忆工作台与工作台分屏的专用样式。 |
 
-### `web/src/config/` 独立配置编辑器界面
+## `web/src/config/` 工作台与独立配置编辑器的共用界面
 
 | 文件 | 职责 |
 | --- | --- |
-| `App.tsx` | 管理配置文件导航、主题、草稿、校验、预览和保存，调用独立编辑器的本机 HTTP 接口。 |
+| `App.tsx` | 管理配置文件导航、主题、草稿、校验、预览和保存，通过工作台 WebSocket 或独立编辑器本机 HTTP 接口请求数据。 |
 | `model.ts` | 定义配置编辑的数据类型、默认值、文件分类、模型查询缓存及路径化编辑和 TOML 字面量转换。 |
 | `controls.tsx` | 提供表单分区、数值、文本、布尔、枚举、列表、键值和 JSON 编辑控件。 |
-| `global-form.tsx` | 编辑全局设置、引擎和运行策略。角色运行参数将移至项目。 |
+| `global-form.tsx`、`skill-library.tsx` | 编辑全局资源与运行策略，查看只读技能库。 |
+| `roles.ts`、`role-form.tsx`、`role-engine.tsx`、`role-preview.tsx` | 编辑项目角色，按引擎选择模型与运行参数，预览提示词。 |
 | `team-form.tsx` | 编辑项目组仓库、目录、成员、工具、能力和模板等配置。 |
 | `template-form.tsx` | 编辑任务模板的目标、驱动方、成员范围和分工示例 |
 | `config.css` | 配置编辑器的主题、导航、表单与响应式布局样式。 |
@@ -440,7 +444,6 @@
 | --- | --- |
 | `config.example/` | `config.toml` 演示全局引擎、凭据来源和运行策略。 |
 | `config.example/teams/` | `zed.toml` 演示项目仓库、外部目录、不同职责的成员、命令工具和能力。 |
-| `config.example/prompts/` | `superagent.md` 演示项目组带头人的职责、分派、验收和交接流程。 |
 | `script/` | `check-layers.py` 检查 Rust 模块依赖方向。 |
 | `script/` | `workspace-acceptance.py` 以 README 的 fake 配置启动本地 daemon，验收 CLI、提交、发布、重启、重开和归档。`orchestration-acceptance.py` 生成含外部代码和登记工具的看板验收目录。 |
 | `script/` | `supervise.py` 提供进程监护和故障通知，也可仅发送通知。 |

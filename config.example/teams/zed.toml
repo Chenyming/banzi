@@ -32,24 +32,32 @@ cache_disk_limit_gb = 200
 
 # ---- superagent:每个项目组有且只有一个 ----
 [superagent]
-# agent = "orchestrator"         # 不写用全局 [superagent] agent
-extra_rules = "改动超过 3 个 crate 时拆成多个子任务"
-skill_sources = ["common"]
+engine = "codex"
+model = "gpt-5.6-luna"
+system_prompt = """
+按成员职责派发当前可执行的卡片，改动超过 3 个 crate 时拆成多个子任务。
+派卡时明确交付物和验收标准。
+"""
 skills = ["common/zed-team-conventions"]
 
-# ---- 成员:引用一个 agent 定义,加上只属于本项目的绑定 ----
+# ---- 成员:每个角色独立配置引擎和项目授权 ----
 [[members]]
 id = "server-dev"
-agent = "coder"
-description = "acp-mux 服务端的 Rust 开发"   # 不写用 agent 定义的
+engine = "codex"
+model = "gpt-5.6-luna"
+mode = "full-access"
+thinking = "high"
+description = "acp-mux 服务端的 Rust 开发"
 add_dirs = { server = "write", acp-spec = "read" }
-skill_sources = ["common"]
 skills = ["common/git-commit"]
 cache_env = { CARGO_TARGET_DIR = "{cache}/target" }
 
 [[members]]
 id = "server-build"
-agent = "coder"
+engine = "codex"
+model = "gpt-5.6-luna"
+mode = "full-access"
+thinking = "high"
 description = "按项目约定编译源码并上报结果"
 allow_delegate = false
 add_dirs = { server-build-src = "write" }
@@ -58,7 +66,10 @@ cache_env = { CARGO_TARGET_DIR = "{cache}/target" }
 
 [[members]]
 id = "android-dev"
-agent = "coder"                  # 同一个 agent 定义，可供多个成员引用
+engine = "codex"
+model = "gpt-5.6-luna"
+mode = "full-access"
+thinking = "high"
 description = "Android 客户端开发"
 add_dirs = { app = "write", server = "read", acp-spec = "read" }
 tools = ["test"]
@@ -66,24 +77,33 @@ cache_env = { GRADLE_USER_HOME = "{cache}/gradle" }
 
 [[members]]
 id = "hotfix"
-agent = "coder"
+engine = "codex"
+model = "gpt-5.6-luna"
+mode = "full-access"
+thinking = "high"
 description = "在外部源码目录处理服务端小修复"
 add_dirs = { server = "write" }
 tools = ["check"]
 
 [[members]]
 id = "doc-writer"
-agent = "assistant"
+engine = "codex"
+model = "gpt-5.6-luna"
 description = "整理笔记和文档"
 add_dirs = { notes = "write" }
 
 [[members]]
 id = "reviewer"
-agent = "reviewer"               # 职责说明用 agent 定义的
+description = "审查改动，检查正确性和边界条件"
+engine = "codex"
+model = "gpt-5.6-luna"
+mode = "read-only"
+system_prompt = "优先报告可复现的缺陷并给出文件和行号。"
 add_dirs = { server = "read", app = "read" }
 
 [memory_curator]
-agent = "assistant"
+engine = "codex"
+model = "gpt-5.6-luna"
 
 # ---- 命令工具(第 4.3 节)----
 [[tools]]

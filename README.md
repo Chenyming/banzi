@@ -71,8 +71,8 @@ Linux 和 macOS 使用相同的默认目录。以运行 daemon 的用户身份�
 
 | 内容 | 默认路径 | 用途 |
 | --- | --- | --- |
-| 全局配置 | `~/.config/banzi/config.toml` | 登记引擎、agent 定义、默认 superagent、网关和全局策略 |
-| 项目组配置 | `~/.config/banzi/teams/<项目组>.toml` | 每组一个 TOML，声明项目路径、成员、工具和模板 |
+| 全局配置 | `~/.config/banzi/config.toml` | 登记引擎、技能与记忆来源、外部 MCP、网关和全局策略 |
+| 项目组配置 | `~/.config/banzi/teams/<项目组>.toml` | 每组一个 TOML，声明项目路径、带队人、成员、可选记忆管理员、工具和模板 |
 | 独立任务模板 | `~/.config/banzi/teams/<项目组>.templates.d/*.toml` | `tasks save-template` 生成，与项目组配置一起加载 |
 | 数据目录 | `~/.local/share/banzi/` | `state.sqlite`、记忆仓库、任务工作区、会话记录和成员进程日志 |
 | 本机 Unix socket | `~/.local/state/banzi/control.sock` | CLI 和 ACP 连接 daemon，可用 `[gateway].socket` 修改 |
@@ -80,7 +80,7 @@ Linux 和 macOS 使用相同的默认目录。以运行 daemon 的用户身份�
 
 ### 最小可运行项目组
 
-下面的 `demo` 使用内置 fake 引擎，首次试跑无需模型账号。先运行 `mkdir -p ~/.config/banzi/teams ~/src/banzi-demo`。演示需要带初始提交的 Git 仓库。对于新建的空目录，执行 `git -C ~/src/banzi-demo init -b main` 和 `git -C ~/src/banzi-demo commit --allow-empty -m "Initialize demo"`。若已有配置，将示例中需要的表合入现有文件。`repo.url` 指向专用的数据仓库，成员的 `agent` 引用全局定义。这个示例无需外部代码目录。
+下面的 `demo` 使用内置 fake 引擎，首次试跑无需模型账号。先运行 `mkdir -p ~/.config/banzi/teams ~/src/banzi-demo`。演示需要带初始提交的 Git 仓库。对于新建的空目录，执行 `git -C ~/src/banzi-demo init -b main` 和 `git -C ~/src/banzi-demo commit --allow-empty -m "Initialize demo"`。若已有配置，将示例中需要的表合入现有文件。`repo.url` 指向专用的数据仓库，带队人和成员分别引用已登记引擎。这个示例无需外部代码目录。
 
 **全局文件 `~/.config/banzi/config.toml`**
 
@@ -96,16 +96,6 @@ adapter = "fake"
 [engines.worker]
 adapter = "fake"
 script = "member.json"
-
-[agents.lead]
-engine = "echo"
-
-[agents.reader]
-engine = "worker"
-description = "读取项目资料并上报结果"
-
-[superagent]
-agent = "lead"
 ```
 
 **项目组文件 `~/.config/banzi/teams/demo.toml`**
@@ -114,9 +104,13 @@ agent = "lead"
 name = "demo"
 repo.url = "~/src/banzi-demo"
 
+[superagent]
+engine = "echo"
+
 [[members]]
 id = "reader"
-agent = "reader"
+engine = "worker"
+description = "读取项目资料并上报结果"
 ```
 
 **演示成员脚本 `~/.config/banzi/member.json`**
@@ -138,7 +132,7 @@ agent = "reader"
 
 ### 接入真实项目和模型
 
-需要访问代码时，在项目组文件中添加 `[roots.source]`，把 `path` 指向已有项目目录，设置 `max_access = "read"`，再在 `[[members]]` 下添加 `add_dirs = { source = "read" }`。请为 banzi 单独保留数据仓库。以 Codex 为例，先用运行 daemon 的用户完成登录，在全局文件中添加以下配置，并把已有的 `[agents.lead]` 和 `[agents.reader]` 中的 `engine` 改为 `"codex"`。切换完成后可以删除两个 fake 引擎的配置。
+需要访问代码时，在项目组文件中添加 `[roots.source]`，把 `path` 指向已有项目目录，设置 `max_access = "read"`，再在 `[[members]]` 下添加 `add_dirs = { source = "read" }`。请为 banzi 单独保留数据仓库。以 Codex 为例，先用运行 daemon 的用户完成登录，在全局文件中添加以下配置，并把项目组文件 `[superagent]` 和 `[[members]]` 中的 `engine` 改为 `"codex"`。切换完成后可以删除两个 fake 引擎的配置。
 
 ```toml
 [engines.codex]
@@ -152,17 +146,17 @@ codex_home = "~/.codex"       # 已登录账号的凭据来源
 
 | 配置项 | 写法和生效范围 |
 | --- | --- |
-| agent 和 superagent | 在 `[agents.<名称>]` 指定 `engine`，可加 `model`、`thinking`、`prompt_file`。项目组的 `[superagent].agent` 可覆盖全局默认。 |
-| 项目路径和规则 | `[roots.<名称>].path` 使用存在的绝对路径或 `~/`。项目规则只读取资料分支的 `rules.md`，在项目组页面编辑。Agent 的 `prompt_file` 相对全局配置目录解析。 |
+| [项目角色](docs/architecture/config-and-skills.md#roles) | 本组必填 `[superagent]`，各 `[[members]]` 必填 `id`、`description`。各位置直接指定 `engine`，按需填写 `model`、`mode`、`thinking`、`options`、`system_prompt`。 |
+| 项目路径和规则 | `[roots.<名称>].path` 使用存在的绝对路径或 `~/`。项目规则只读取资料分支的 `rules.md`，在项目组页面编辑。角色提示词随项目 TOML 保存。 |
 | 成员工作目录与外部目录 | 每个任务共用一个独立 Git worktree。普通成员从各自的 `homes/<成员>/` 启动，交付引用统一写作 `shared/<文件>`，只读公共资料在 `main/public/`。可在 `banzi config` 的成员页勾选已登记的外部目录，并逐项选只读或读写。TOML 用 `add_dirs = { source = "read" }`。 |
 | 命令工具和委派 | 在 `[repo.commands]` 登记命令，由 `[[tools]]` 引用。命令的 `workdir` 默认是 `home`，也可选择 `shared` 或获准写入的 `root:<名称>`。成员用 `tools = ["check"]` 声明工具。设置 `allow_delegate = false` 可禁止该成员投卡，仍可接单和上报。 |
-| 技能、记忆和运行策略 | 在 `[skill_sources.<源>]` 登记 Git 技能源，项目组位置通过 `skill_sources` 和 `skills` 选择后手动同步。`[memory.blocks.<名称>]` 登记记忆块，项目组 `[memory].blocks` 选择挂载项。并发与运行上限在 `[limits]`，授权在 `[policies.*]`，中断恢复在 `[recovery]`。 |
+| 技能、记忆和运行策略 | 在 `[skill_sources.<源>]` 登记 Git 技能源，在全局技能库手动导入。带队人和成员通过 `skills` 选择包，`preload` 选其中需要预加载的入口。`[memory.blocks.<名称>]` 登记记忆块，项目组 `[memory].blocks` 选择挂载项。并发与运行上限在 `[limits]`，授权在 `[policies.*]`，中断恢复在 `[recovery]`。 |
 
 打开[记忆工作台](docs/ui/web-guide.md#memory-workbench)，按项目组查阅知识和任务摘要。用 `@memory:块名/条目` 引用，或明确要求成员生成草稿。审核后先归档到本机，外部 Git 来源另行确认推送。可选的[项目组记忆管理员](docs/ops/configuration.md#memory-target)在独立会话内整理草稿，按用户选择执行手动 Dreaming。
 
-普通成员按 Agent 定义的权限运行。附加目录的只读标记不会自动降低全权限，原生命令能否受到限制取决于引擎。superagent 和记忆管理员使用各自的工具限制。新会话使用 agent 定义的 `model` 和 `thinking`。在 Web 会话页可以修改当前会话的模型和思考强度，也可以运行 `banzi sessions set-model s_1 <模型ID>` 和 `banzi sessions set-thinking s_1 high`。修改在空闲时保存，下一轮生效。
+普通成员按项目角色的权限运行。附加目录的只读标记不会自动降低全权限，原生命令能否受到限制取决于引擎。superagent 和记忆管理员使用各自的工具限制。新会话使用本组角色的 `model` 和 `thinking`。在 Web 会话页可以修改当前会话的模型和思考强度，也可以运行 `banzi sessions set-model s_1 <模型ID>` 和 `banzi sessions set-thinking s_1 high`。修改在空闲时保存，下一轮生效。
 
-多成员配置可参考[全局示例](config.example/config.toml)和[项目组示例](config.example/teams/zed.toml)。照用这组示例时，须替换 `/home/me/…`，并创建示例引用的 `prompts/reviewer.md`，或删去相应的可选字段。Antigravity 使用 `agy-headless`，Pi 使用 `adapter = "pi"`，daemon 自动启动同一可执行文件的 `banzi pi` 子命令。首次探测或启动 Pi 时，程序将内置运行包解压至 `<数据目录>/runtime/pi/<SHA-256>/`。后续实例共用运行环境，各自使用独立的会话目录。[Pi 构建和配置](docs/adapter/pi.md)
+多成员配置可参考[全局示例](config.example/config.toml)和[项目组示例](config.example/teams/zed.toml)。照用这组示例时，须替换 `/home/me/…`，登记实际仓库并导入所选技能，或移除示例的技能引用。Antigravity 使用 `agy-headless`，Pi 使用 `adapter = "pi"`，daemon 自动启动同一可执行文件的 `banzi pi` 子命令。首次探测或启动 Pi 时，程序将内置运行包解压至 `<数据目录>/runtime/pi/<SHA-256>/`。后续实例共用运行环境，各自使用独立的会话目录。[Pi 构建和配置](docs/adapter/pi.md)
 
 ## 启动和验证
 
@@ -185,7 +179,7 @@ banzi tasks result a_1
 banzi tasks finish t_1 --summary "本地试跑完成"
 ```
 
-修改 TOML、提示词或项目规则后，可执行 `banzi config check && banzi reload`，或在检查通过后点击 Web 的「重载配置」。新分派按生效配置执行，新会话加载更新后的提示词。技能清单重载后还需执行 `banzi skills sync demo reader` 发布成员的技能副本。修改 `gateway.listen` 或 `gateway.socket` 需要重启 daemon。
+修改 TOML、提示词或项目规则后，可执行 `banzi config check && banzi reload`，或在检查通过后点击 Web 的「重读配置」。新会话使用生效配置。已运行实例保留启动快照，可在「项目 → 角色管理」检查差异并[逐项确认重载](docs/ui/web-guide.md#role-reload)。重载会立即中断工作，新会话没有旧上下文。修改 `gateway.listen` 或 `gateway.socket` 需要重启 daemon。
 
 在前台按 Ctrl-C 可停止 daemon。需要等活动轮次结束时，在另一个终端执行 `banzi restart --drain`，进程退出后再运行 `banzi serve`。
 
@@ -218,11 +212,11 @@ banzi devices add web --url ws://127.0.0.1:8765/ws
 | `BANZI_WS_TARGET` | `ws://127.0.0.1:8765` | Vite 开发及预览服务器的 `/ws` 代理目标 |
 | `BANZI_TEAM`、`BANZI_MEMBER`、`BANZI_INSTANCE`、`BANZI_PORT_BASE` | banzi 在启动成员实例时注入 | 实例可读取项目组、成员、实例标识和分配的端口段起点。成员的 `cache_env` 可用 `{cache}` 引用该实例的缓存目录 |
 
-外部 MCP 服务的环境变量在全局配置的 `[mcp.<名称>.env]` 中映射。例如 `API_KEY = "MY_SERVICE_TOKEN"` 表示从 daemon 环境里的 `MY_SERVICE_TOKEN` 取值，作为 `API_KEY` 传给该服务。使用 skit 时，banzi 会根据 `[skills].cache` 设置子进程的 `SKIT_CACHE`。
+外部 MCP 服务的环境变量在全局配置的 `[mcp.<名称>.env]` 中映射。例如 `API_KEY = "MY_SERVICE_TOKEN"` 表示从 daemon 环境里的 `MY_SERVICE_TOKEN` 取值，作为 `API_KEY` 传给该服务。
 
 例如，`banzi --config-dir /srv/banzi/config --data-dir /srv/banzi/data --json status` 会连接使用这套目录的本机 daemon。同时运行多个 daemon 时，为每个实例分别指定数据目录、`gateway.socket` 和 `gateway.listen`。
 
-| 常用命令（现行 v39） | 用途 |
+| 常用命令（现行 v40） | 用途 |
 | --- | --- |
 | `banzi status --watch` | 持续查看运行中的任务和待处理项 |
 | `banzi tasks create --team demo --driver collab "任务说明"` | 选择驱动方，可用 `me`、`collab`、`superagent` |
@@ -235,7 +229,10 @@ banzi devices add web --url ws://127.0.0.1:8765/ws
 | `banzi tasks hand-over t_1 --driver collab`、`banzi tasks take-over t_1` | 将任务交给 superagent 或收回驱动权 |
 | `banzi attention list`、`banzi attention answer <ID> --option <选项>` | 查看和应答审批或提问，自由文本用 `--text` |
 | `banzi sessions log <会话 ID>`、`banzi tasks trace t_1` | 查看会话记录或任务时间线 |
-| `banzi skills sync <项目组> [成员]` | 同步指定空闲成员的技能，省略成员时处理全组 |
+| `banzi teams worktrees demo` | 分页查看项目的主工作树、资料树及所有任务工作树 |
+| `banzi skills refresh <来源>`、`banzi skills catalog`、`banzi skills read <来源/技能> [包内路径]` | 手动导入 Git 版本、查看目录或只读文件 |
+| `banzi prompts preview demo reader --scenario member` | 核对系统提示词、首次任务消息及有效能力。可加 `--task t_1 --assignment a_1` |
+| `banzi --json roles instances demo reader`、`banzi roles reload demo reader '<目标数组>'` | 核对差异和影响，再逐项提交原 `session` 和 `expected`。见[实例重载](docs/api/README.md#role-instances) |
 | `banzi memory blocks <项目组>`、`banzi memory search <项目组> [关键词]`、`banzi memory read <项目组> <块名> <键>` | 查看挂载、检索或按键读取 |
 | `banzi memory fetch <项目组> <块名>`、`banzi memory push-preview <项目组> <块名>` | 获取 Git 分支更新或预览待推提交。推送另需确认 |
 | `banzi memory list <项目组>`、`banzi memory curator <项目组>` | 查看本组待审稿与当前管理员状态。更多命令见[记忆操作示例](docs/playbook/memory-blocks.md) |
@@ -267,6 +264,6 @@ python3 script/check-layers.py
 
 运行 `cargo build --locked` 后，可用 `python3 -B script/workspace-acceptance.py -v` 在隔离目录中验收上述示例、跨重启的任务重开和导出。详见[工作区验收](docs/ops/workspace-acceptance.md)。
 
-远程客户端使用 banzi 协议 v39。外置适配器可用 `banzi adapter-check -- <程序> [参数…]` 自检。[系统总览](docs/README.md) · [客户端协议](docs/api/README.md) · [适配器协议](docs/adapter/protocol.md) · [源码说明](docs/ops/source-guide.md)
+远程客户端使用 banzi 协议 v40。外置适配器可用 `banzi adapter-check -- <程序> [参数…]` 自检。[系统总览](docs/README.md) · [客户端协议](docs/api/README.md) · [适配器协议](docs/adapter/protocol.md) · [源码说明](docs/ops/source-guide.md)
 
 许可证为 [GPL-3.0-or-later](LICENSE)。

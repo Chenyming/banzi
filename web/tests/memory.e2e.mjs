@@ -135,13 +135,6 @@ scope: A1 固件 2.1
 adapter="fake"
 script="curator.json"
 
-[agents.expert]
-engine="test"
-description="核实问题并记录证据"
-
-[superagent]
-agent="expert"
-
 [gateway]
 listen="127.0.0.1:${port}"
 socket=${JSON.stringify(join(temp, 'd.sock'))}
@@ -155,13 +148,16 @@ description="蓝牙技术库"
 access="propose"
 `)
   for (const name of ['alpha','beta','gamma']) {
-    const curator = name === 'gamma' ? '' : `[memory_curator]\nagent="expert"\nmemory_blocks=["global","research"]`
+    const curator = name === 'gamma' ? '' : `[memory_curator]\nengine="test"\nmemory_blocks=["global","research"]`
     await writeFile(join(config, 'teams', name + '.toml'), `name="${name}"
 repo.url=${JSON.stringify(repo)}
 memory.blocks=["team:${name}","tasks:${name}","global"${name === 'gamma' ? '' : ',"research"'}]
+[superagent]
+engine="test"
 [[members]]
 id="worker"
-agent="expert"
+engine="test"
+description="核实问题并记录证据"
 ${curator}
 `)
   }
@@ -473,6 +469,20 @@ ${curator}
   await input().waitFor()
   assert.equal(mem('curator','alpha').session,after)
   assert.equal(await active().getByText(/已核对回连说明/).count(),0)
+  // 主动重载和切换管理员使用独立确认。轮次、上下文及未发草稿都不能转入新实例。
+  await input().fill('仅属于当前管理员的草稿')
+  await button('管理员会话操作',active()).click()
+  await button('重载角色',dialog()).click()
+  await dialog().getByText(after, {exact:true}).waitFor()
+  await button('重载角色',dialog()).click()
+  await dialog().getByText('按当前配置重新开始。').waitFor()
+  await button('确认停止并重载',dialog()).click()
+  await dialog().waitFor({state:'hidden'})
+  await until(() => {
+    const latest = mem('curator','alpha')
+    return latest.session && latest.session !== after && latest.last_seq === 0
+  },'管理员重载为空白会话')
+  await until(async () => (await input().inputValue()) === '', '原管理员草稿不转移')
   await button('管理员会话操作',active()).click()
   await button('结束会话',dialog()).click()
   await button('确认结束会话',dialog()).click()

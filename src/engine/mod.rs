@@ -72,23 +72,23 @@ use tokio::sync::mpsc;
 pub const MCP_SERVER_NAME: &str = "banzi";
 
 /// 启动一个会话所需的全部参数(方案 2.1 的“启动会话”一行)。
-/// 由 `host` 按 agent 定义、成员配置和分派组装;适配器负责翻译成各引擎的官方参数。
+/// 由 `host` 按角色配置、位置和分派组装;适配器负责翻译成各引擎的官方参数。
 #[derive(Debug, Clone, Default)]
 pub struct SessionSpec {
     pub cwd: PathBuf,
-    /// 附加目录(方案 5.1 末):任务共享目录、成员 `read` 中的路径、技能缓存、被审 worktree。
+    /// 附加目录包括任务共享目录、公共资料和角色获准的外部目录。原生技能单独使用 `skills`。
     pub add_dirs: Vec<AddDir>,
     /// 追加的系统提示词:角色说明、项目组规则(长期规则双保险,方案 6.1)。
     pub system_prompt: Option<String>,
     pub allow_tools: Vec<String>,
     pub deny_tools: Vec<String>,
-    /// 按动作禁用引擎自带的工具。由位置决定,不来自 agent 定义:superagent 位置上的会话
+    /// 按动作禁用引擎自带的工具。由位置决定，superagent 位置上的会话
     /// 禁改文件、禁执行命令、禁起子 agent,只能通过编排工具做事。适配器把它映射成引擎
     /// 自己的工具名;禁不掉的引擎靠权限请求那一层拒绝(`orchestrator::authorize`)。
     pub deny_actions: Vec<ActionKind>,
-    /// 引擎的权限模式,原样来自 agent 定义的 `mode`。
+    /// 引擎的权限模式,原样来自角色配置的 `mode`。
     pub permission_mode: Option<String>,
-    /// 外部的 stdio MCP 服务:agent 定义引用的服务。
+    /// 外部的 stdio MCP 服务:角色配置引用的服务。
     /// banzi 自己的工具不在这里,见 `banzi_tools`。
     pub mcp_servers: BTreeMap<String, McpServerSpec>,
     /// banzi 提供给这个会话的工具,由适配器按 [`Capabilities::banzi_tools`] 的方式送达。
@@ -96,9 +96,9 @@ pub struct SessionSpec {
     /// 这个会话能用的技能,由适配器按引擎的方式送达(R-SKILL-6)。
     pub skills: SkillsSpec,
     pub model: Option<String>,
-    /// 思考深度,原样来自 agent 定义的 `thinking`。
+    /// 思考深度,原样来自角色配置的 `thinking`。
     pub thinking: Option<String>,
-    /// 其余引擎特有的配置,原样来自 agent 定义的 `options`。
+    /// 其余引擎特有的配置,原样来自角色配置的 `options`。
     pub options: BTreeMap<String, serde_json::Value>,
     /// 分派的轮次上限(R-LIM-3)。引擎自己的 `--max-turns` 只是第二道保险,
     /// 权威计数在 `orchestrator::limits`。
@@ -179,7 +179,7 @@ pub enum ToolDelivery {
 }
 
 /// 适配器的能力声明(R-ENG-10)。上游按它降级:不支持的操作在调用前就拒绝并说明原因,
-/// `teams check` 按它报告 agent 定义用不了的功能。不要在上游写 `if 引擎 == …`。
+/// `teams check` 按它报告角色配置用不了的功能。不要在上游写 `if 引擎 == …`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Capabilities {
     /// 执行工具前会发权限请求([`EngineEvent::Permission`])。为假时授权策略(方案 4.7)
@@ -198,7 +198,7 @@ pub struct Capabilities {
     /// 进程结束后能按引擎会话 ID 接着工作(R-TASK-5 的续接、重启后恢复依赖它)。
     pub resume: bool,
     pub fork: bool,
-    /// 能挂 agent 定义引用的外部 MCP 服务。
+    /// 能挂角色配置引用的外部 MCP 服务。
     pub external_mcp: bool,
     /// 能从目录原生加载技能([`SkillsSpec::dirs`])。
     #[serde(default)]
@@ -272,7 +272,15 @@ pub trait EngineAdapter: Send + Sync {
 
     /// 这种引擎(在配置固定的版本上)能做什么。内置适配器直接返回常量;外置适配器的能力
     /// 来自握手,第一次调用时探测(启动程序、`initialize`、`shutdown`)并缓存。
-    async fn capabilities(&self) -> Result<Capabilities>;
+    async fn capabilities(&self) -> Result<Capabilities> {
+        self.declared_capabilities()
+            .ok_or_else(|| crate::Error::Config("引擎尚未确认能力".into()))
+    }
+
+    /// 只返回适配器的静态声明，预览绝不触发外置进程或引擎自检。
+    fn declared_capabilities(&self) -> Option<Capabilities> {
+        None
+    }
 
     /// 检查版本和关键参数是否被接受。daemon 启动和 `teams check` 时调用。
     async fn self_check(&self) -> EngineHealth;
@@ -330,7 +338,7 @@ pub trait EngineSession: Send {
 
 pub type Adapters = BTreeMap<String, Arc<dyn EngineAdapter>>;
 
-/// 按 `[engines.*]` 构造适配器。键是配置里的引擎名(agent 定义的 `engine` 引用它)。
+/// 按 `[engines.*]` 构造适配器。键是配置里的引擎名(角色配置的 `engine` 引用它)。
 pub fn build_adapters(global: &GlobalConfig) -> Adapters {
     build_adapters_in(global, None)
 }
@@ -363,17 +371,11 @@ pub(crate) fn build_adapter_in(
     }
 }
 
-/// 将实例的原生搜索路径指向该成员已同步的私有副本，清理上一版本的链接。
+/// 将实例的原生搜索路径指向本次启动固定的技能副本，清理上一版本的链接。
 fn link_private_skills(root: &std::path::Path, dirs: &[PathBuf]) -> Result<()> {
     std::fs::create_dir_all(root)?;
-    let libraries = dirs
-        .first()
-        .and_then(|p| p.parent())
-        .map(|p| p.join("_lib"))
-        .filter(|p| p.is_dir());
     let expected = dirs
         .iter()
-        .chain(libraries.iter())
         .map(|path| {
             let name = path
                 .file_name()
@@ -426,15 +428,15 @@ pub fn auth_home(adapter: &dyn EngineAdapter, global: &GlobalConfig) -> PathBuf 
     }
 }
 
-/// 解析某个 agent 定义的凭据目录。
+/// 解析项目角色的凭据目录。
 ///
 /// 适配器特有的 `options` 只在适配器边界解释。Pi 的模型目录和凭据可以
 /// 通过 `options.auth_home` 独立于全局配置指定，因此会话模型查询和实际
 /// 会话启动必须使用同一来源。
-pub fn auth_home_for_agent(
+pub fn auth_home_for_role(
     adapter: &dyn EngineAdapter,
     global: &GlobalConfig,
-    agent: &crate::config::AgentConfig,
+    agent: &crate::config::RoleConfig,
 ) -> PathBuf {
     if adapter.kind() == AdapterKind::Pi
         && let Some(path) = agent
@@ -449,16 +451,60 @@ pub fn auth_home_for_agent(
     auth_home(adapter, global)
 }
 
-/// 按已保存的引擎配置查询可用模型。调用方负责选择可信配置并设置超时。
-pub async fn query_models(
-    config: &EngineConfig,
-    dirs: Option<&crate::paths::Dirs>,
-    auth_home: Option<std::path::PathBuf>,
-    options: BTreeMap<String, serde_json::Value>,
-) -> Result<(bool, Vec<ModelInfo>)> {
-    let adapter = build_adapter_in(config, dirs);
-    let query = ModelQuery { auth_home, options };
-    let models = adapter.list_models(&query).await?;
-    let supported = adapter.capabilities().await?.list_models;
-    Ok((supported, models))
+/// 在线和离线编辑器都只允许选择磁盘已校验的引擎和单个角色。
+pub async fn saved_models(
+    dirs: crate::paths::Dirs,
+    engine_name: String,
+    team: Option<crate::ids::TeamId>,
+    member: Option<crate::ids::MemberId>,
+) -> Result<serde_json::Value> {
+    use crate::Error;
+    if engine_name.trim().is_empty() || team.is_some() != member.is_some() {
+        return Err(Error::InvalidParams(
+            "需要 engine_name，team 和 member 必须同时提供".into(),
+        ));
+    }
+    let (adapter, query) = tokio::task::spawn_blocking(move || {
+        let _guard = crate::config::editor::lock(&dirs)?;
+        let saved = crate::config::Config::load(&dirs, true)?;
+        let config = saved
+            .global
+            .engines
+            .get(&engine_name)
+            .ok_or_else(|| Error::NotFound(format!("引擎 {engine_name}")))?;
+        let adapter = build_adapter_in(config, Some(&dirs));
+        let (auth, options) = match (team, member) {
+            (Some(team), Some(member)) => {
+                let role = saved.team(&team)?.role(member.as_str())?;
+                if role.engine != engine_name {
+                    return Err(Error::InvalidParams("所选引擎与已保存角色不符".into()));
+                }
+                (
+                    auth_home_for_role(adapter.as_ref(), &saved.global, role),
+                    role.options.clone(),
+                )
+            }
+            _ => (auth_home(adapter.as_ref(), &saved.global), BTreeMap::new()),
+        };
+        Ok::<_, Error>((
+            adapter,
+            ModelQuery {
+                auth_home: (!auth.as_os_str().is_empty()).then_some(auth),
+                options,
+            },
+        ))
+    })
+    .await
+    .map_err(anyhow::Error::from)??;
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        let supported = adapter.capabilities().await?.list_models;
+        let models = if supported {
+            adapter.list_models(&query).await?
+        } else {
+            vec![]
+        };
+        Ok(serde_json::json!({"supported":supported, "models":models}))
+    })
+    .await
+    .map_err(|_| Error::InvalidState("模型查询超时".into()))?
 }

@@ -157,13 +157,23 @@ pub fn lock(dirs: &Dirs) -> Result<fs::File> {
 }
 
 pub fn save(dirs: &Dirs, file: &str, previous: Option<&str>, text: &str) -> Result<()> {
+    save_checked(dirs, file, previous, text, |_, _| Ok(()))
+}
+
+pub(super) fn save_checked(
+    dirs: &Dirs,
+    file: &str,
+    previous: Option<&str>,
+    text: &str,
+    check_team: impl FnOnce(Option<&TeamConfig>, &TeamConfig) -> Result<()>,
+) -> Result<()> {
     let (path, kind) = location(dirs, file)?;
     let invalid = |e: toml::de::Error| Error::Config(format!("{file}: {e}"));
     let identity = match kind {
         Kind::Global => {
-            toml::from_str::<GlobalConfig>(text)
-                .map_err(invalid)?
-                .validate()?;
+            let mut global = toml::from_str::<GlobalConfig>(text).map_err(invalid)?;
+            global.resolve_paths(dirs)?;
+            global.validate()?;
             None
         }
         Kind::Team | Kind::Blueprint => {
@@ -196,6 +206,23 @@ pub fn save(dirs: &Dirs, file: &str, previous: Option<&str>, text: &str) -> Resu
         {
             return Err(Error::InvalidState(format!("已有其他项目组使用标识 {id}")));
         }
+        if kind == Kind::Team {
+            let mut team = toml::from_str::<TeamConfig>(text).map_err(invalid)?;
+            let old = previous.and_then(|t| toml::from_str::<TeamConfig>(t).ok());
+            let mut errors = Vec::new();
+            crate::config::load_templates(
+                &dirs.team_templates_dir(&team.name.as_str().into()),
+                &mut team,
+                &mut errors,
+            )?;
+            check_team(old.as_ref(), &team)?;
+            let mut global: GlobalConfig = crate::config::read_toml(&dirs.global_config())?;
+            global.resolve_paths(dirs)?;
+            errors.extend(crate::config::validate_team(&global, &team, false));
+            if !errors.is_empty() {
+                return Err(Error::Config(errors.join("、")));
+            }
+        }
         if kind == Kind::Template {
             let folder = Path::new(file)
                 .parent()
@@ -210,6 +237,17 @@ pub fn save(dirs: &Dirs, file: &str, previous: Option<&str>, text: &str) -> Resu
                 .get(owner)
                 .ok_or_else(|| Error::InvalidParams(format!("找不到模板所属的项目组 {owner}")))?;
             let team = crate::config::read_toml::<TeamConfig>(&dirs.config.join(owner_file))?;
+            let template: TemplateConfig = toml::from_str(text).map_err(invalid)?;
+            if let Some(member) = template
+                .members
+                .iter()
+                .chain(template.reference_flow.iter().map(|step| &step.member))
+                .find(|m| team.member(m).is_none())
+            {
+                return Err(Error::Config(format!(
+                    "模板 {id} 引用了不存在的成员 {member}"
+                )));
+            }
             let mut duplicate = team.template(&id).is_some();
             for other in catalog
                 .files

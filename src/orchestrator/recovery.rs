@@ -132,12 +132,6 @@ impl Orchestrator {
                 }
                 continue;
             }
-            if kind == "skill_publish" {
-                if let Err(error) = self.reconcile_skill_publish_intent(intent, &data).await {
-                    tracing::warn!(intent,%error,"Skill 发布恢复未完成,保留意图");
-                }
-                continue;
-            }
             let Some(task_id) = data["task"].as_str() else {
                 continue;
             };
@@ -201,8 +195,15 @@ impl Orchestrator {
         // 无法确认是否送达的 prompt 由使用者核对;保留意图作为审计证据,不据此自动补发。
         let seq = id(task.id.as_str(), "t_")?;
         let assignments = self.task_assignments(&task.id)?;
+        let recoverable = self
+            .store
+            .conn()
+            .prepare("SELECT assignment_id FROM current_interruptions WHERE task_id=?")?
+            .query_map([seq], |row| Ok(AssignmentId::from_seq(row.get(0)?)))?
+            .collect::<rusqlite::Result<std::collections::HashSet<_>>>()?;
         let interrupted_ids: Vec<_> = assignments
             .iter()
+            .filter(|a| recoverable.contains(&a.id))
             .filter(|a| {
                 decision::recoverable(
                     board
@@ -238,7 +239,8 @@ impl Orchestrator {
         };
         crate::workspace::worktree::verify_task(&self.dirs, &task.team, &task.id).await?;
         if has_lead {
-            self.start_lead(&task, allow_fresh).await?;
+            self.start_lead(&self.config.current(), &task, allow_fresh)
+                .await?;
         }
         let target=self.mutate_event(self.event(&caller,&task,None,EK::TaskStateChanged,json!({"state":target,"recovered":true,"allow_fresh":allow_fresh})),|tx,event|{
             let reason=db::pending_decision(tx,seq)?;
@@ -307,11 +309,10 @@ impl Orchestrator {
             let idle_since = chrono::DateTime::parse_from_rfc3339(&session.updated_at)
                 .map_err(|e| Error::Other(e.into()))?;
             if !active
-                && (self.host.needs_restart(&instance.session).unwrap_or(true)
-                    || chrono::Utc::now()
-                        .signed_duration_since(idle_since)
-                        .num_seconds()
-                        >= config.global.limits.idle_timeout_minutes as i64 * 60)
+                && chrono::Utc::now()
+                    .signed_duration_since(idle_since)
+                    .num_seconds()
+                    >= config.global.limits.idle_timeout_minutes as i64 * 60
             {
                 if session.role == crate::host::SessionRole::MemoryCurator {
                     self.reclaim_curator(&session).await?;

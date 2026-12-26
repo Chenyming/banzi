@@ -1,7 +1,7 @@
 //! 受管目录的归属和授权。只检查 banzi 自己能够验证的路径，不假设引擎提供文件系统沙箱。
 use crate::config::{Access, MemberConfig, TeamConfig};
 use crate::engine::AddDir;
-use crate::ids::{MemberId, TaskId, TeamId};
+use crate::ids::{TaskId, TeamId};
 use crate::paths::{Dirs, canonicalize_planned_dir, expand_tilde};
 use crate::{Error, Result};
 use std::os::unix::fs::MetadataExt;
@@ -182,7 +182,7 @@ fn grant(dirs: &mut Vec<AddDir>, path: PathBuf, writable: bool) -> Result<()> {
 
 pub fn external_dirs(dirs: &Dirs, team: &TeamConfig, member: &MemberConfig) -> Result<Vec<AddDir>> {
     let mut result = Vec::new();
-    let grants = member.external_access(team);
+    let grants = member.add_dirs.clone();
     if grants.is_empty() {
         return Ok(result);
     }
@@ -225,49 +225,11 @@ pub fn external_dirs(dirs: &Dirs, team: &TeamConfig, member: &MemberConfig) -> R
     Ok(result)
 }
 
-/// 技能清单、预加载正文和原生附加目录共用此检查，避免只在下发目录时发现越界。
-pub(crate) fn skill_version(base: &Path) -> Result<Option<PathBuf>> {
-    let current = base.join("current");
-    let version = match std::fs::read_link(&current) {
-        Ok(name) => name,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e.into()),
-    };
-    if !base.symlink_metadata()?.is_dir()
-        || version.components().count() != 1
-        || !version.to_str().is_some_and(|v| v.starts_with("version-"))
-        || !base.join(&version).symlink_metadata()?.is_dir()
-    {
-        return Err(denied(&current));
-    }
-    Ok(Some(version))
-}
-
-/// 技能同步将 current 原子切换到同级 version-*。只承认此指针，不接受任意目录链接。
-pub(crate) fn skill_dir(
-    dirs: &Dirs,
-    team: &TeamId,
-    member: &MemberId,
-    path: &Path,
-) -> Result<PathBuf> {
-    let base = owned_dir(dirs, &dirs.member_skills(team, member), false)?;
-    let current = base.join("current");
-    let name = path.file_name().ok_or_else(|| denied(path))?;
-    if path.parent() != Some(current.as_path()) {
-        return Err(denied(path));
-    }
-    let version = skill_version(&base)?.ok_or_else(|| denied(&current))?;
-    let actual = owned_dir(dirs, &base.join(version).join(name), false)?;
-    check_tree(&actual)?;
-    Ok(actual)
-}
-
 pub fn session_dirs(
     dirs: &Dirs,
     team: &TeamConfig,
     member: &MemberConfig,
     task: Option<&TaskId>,
-    skills: &[AddDir],
 ) -> Result<Vec<AddDir>> {
     let id = TeamId::from(team.name.as_str());
     let mut result = Vec::new();
@@ -276,17 +238,6 @@ pub fn session_dirs(
     }
     grant(&mut result, check_public(dirs, &id)?, false)?;
     result.extend(external_dirs(dirs, team, member)?);
-    for skill in skills {
-        let path = skill_dir(dirs, &id, &MemberId::from(member.id.as_str()), &skill.path)?;
-        let authorised = member
-            .preload
-            .iter()
-            .any(|name| path.file_name().and_then(|s| s.to_str()) == name.rsplit('/').next());
-        if !authorised || skill.writable {
-            return Err(denied(&path));
-        }
-        grant(&mut result, path, false)?;
-    }
     Ok(result)
 }
 
@@ -423,7 +374,7 @@ mod tests {
         };
         std::fs::create_dir(&dirs.data).unwrap();
         let team: TeamConfig = toml::from_str(
-            "name='demo'\nrepo.url='./fixture'\n[[members]]\nid='dev'\nagent='dev'\n",
+            "name='demo'\nrepo.url='./fixture'\nsuperagent.engine='fake'\n[[members]]\nid='dev'\nengine='fake'\ndescription='开发'\n",
         )
         .unwrap();
         let dev = &team.members[0];
@@ -431,10 +382,10 @@ mod tests {
         let task = TaskId::from("t_1");
         let cwd = owned_dir(&dirs, &dirs.task_home(&id, &task, &"dev".into()), true).unwrap();
         let shared = owned_dir(&dirs, &dirs.shared(&id, &task), true).unwrap();
-        assert!(session_dirs(&dirs, &team, dev, Some(&task), &[]).is_err());
+        assert!(session_dirs(&dirs, &team, dev, Some(&task)).is_err());
         let public = owned_dir(&dirs, &dirs.public(&id), true).unwrap();
         std::fs::write(public.join("book"), "read only").unwrap();
-        let grants = session_dirs(&dirs, &team, dev, Some(&task), &[]).unwrap();
+        let grants = session_dirs(&dirs, &team, dev, Some(&task)).unwrap();
         assert_eq!(grants.len(), 2);
         assert_eq!(grants[0].path, shared);
         assert!(grants[0].writable);
@@ -468,7 +419,7 @@ mod tests {
                 "{path}"
             );
         }
-        let direct = session_dirs(&dirs, &team, dev, None, &[]).unwrap();
+        let direct = session_dirs(&dirs, &team, dev, None).unwrap();
         assert_eq!(direct.len(), 1);
         assert_eq!(direct[0].path, public);
         std::os::unix::fs::symlink(&public, shared.join("alias")).unwrap();
@@ -478,7 +429,7 @@ mod tests {
             Path::new("../../shared/alias/book"),
             true
         ));
-        assert!(session_dirs(&dirs, &team, dev, Some(&task), &[]).is_err());
+        assert!(session_dirs(&dirs, &team, dev, Some(&task)).is_err());
     }
 
     #[test]
@@ -493,8 +444,8 @@ mod tests {
         std::fs::create_dir(&data).unwrap();
         symlink(&root, &alias).unwrap();
         let team: TeamConfig = toml::from_str(&format!(
-            "name='demo'\nrepo.url='./fixture'\nroots.src.path={root:?}\nroots.src.max_access='read'\n\
-             [[members]]\nid='dev'\nagent='dev'\nadd_dirs.src='read'\n"
+            "name='demo'\nrepo.url='./fixture'\nsuperagent.engine='fake'\nroots.src.path={root:?}\nroots.src.max_access='read'\n\
+             [[members]]\nid='dev'\nengine='fake'\ndescription='开发'\nadd_dirs.src='read'\n"
         )).unwrap();
         let grants = |config| {
             external_dirs(
@@ -540,6 +491,7 @@ mod tests {
             r#"
             name='demo'
             repo.url='./fixture'
+            superagent.engine='fake'
             [roots.code]
             path={source:?}
             max_access='write'
@@ -548,7 +500,8 @@ mod tests {
             max_access='read'
             [[members]]
             id='dev'
-            agent='dev'
+            engine='fake'
+            description='开发'
             add_dirs={{code='write',docs='read'}}
         "#
         ))

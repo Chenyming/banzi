@@ -1,8 +1,8 @@
 # banzi 客户端与界面体系
 
-[GUI 设计规范](gui-spec.md)定义页面、交互和验收条件。[Web 使用手册](web-guide.md)说明部署、操作与接入方法。客户端直接使用 [banzi 协议 v39](../api/README.md)，编辑器还可通过 `banzi acp` 接入。
+[GUI 设计规范](gui-spec.md)定义页面、交互和验收条件。[Web 使用手册](web-guide.md)说明部署、操作与接入方法。客户端直接使用 [banzi 协议 v40](../api/README.md)，编辑器还可通过 `banzi acp` 接入。
 
-> **设计状态**　[项目工作区](gui-spec.md#project-workspace)和[项目角色、技能库与重载](../architecture/config-and-skills.md#roles)已定稿。新导航、[工作树查询](../api/README.md#project-worktrees)和[角色接口](../api/README.md#role-api)尚待实现。
+> **项目入口**　[项目工作区](gui-spec.md#project-workspace)和[项目角色、技能库与重载](../architecture/config-and-skills.md#roles)可直接从项目页打开。另见[工作树查询](../api/README.md#project-worktrees)和[角色接口](../api/README.md#role-api)。
 
 ## 1. 客户端定位
 
@@ -12,7 +12,7 @@
 | **CLI (`banzi`)** | 本机 Unix socket（NDJSON） | 管理服务和设备、校验配置、编排任务、应答待办、查询诊断信息，支持 `--json` 脚本输出 |
 | **独立配置编辑器 (`banzi config`)** | 本机回环临时 HTTP 服务 | 无需启动 daemon 即可编辑全局、项目组角色和模板 TOML，校验磁盘配置。在 Web 指挥台管理运行实例 |
 | **ACP 编辑器 (`banzi acp`)** | stdio ACP v1 桥接 | 发起任务对话或直接对话、审批与提问。看板管理、成果发布与记忆审阅请用 Web |
-| **独立客户端（如移动端 App）** | WebSocket `banzi` 协议 v39 | 按协议实现，可聚合多个服务端档案并处理 `ntfy` 通知跳转 |
+| **独立客户端（如移动端 App）** | WebSocket `banzi` 协议 v40 | 按协议实现，可聚合多个服务端档案并处理 `ntfy` 通知跳转 |
 
 ## 2. 从项目进入工作区和设置
 

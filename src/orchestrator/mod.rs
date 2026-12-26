@@ -58,10 +58,13 @@ mod memory_review;
 mod memory_tools;
 pub mod ops;
 pub mod policy;
+pub mod preview;
 pub mod prompts;
 mod publish;
 pub mod recovery;
 mod reopen;
+mod role_config;
+pub mod roles;
 mod schedule_log;
 mod sessions;
 mod skills_flow;
@@ -71,6 +74,7 @@ pub mod template;
 mod wait_graph;
 pub mod wake;
 mod wake_flow;
+mod worktrees;
 
 use crate::config::watch::ConfigHandle;
 use crate::error::Result;
@@ -92,7 +96,6 @@ use std::sync::{Arc, Mutex};
 #[derive(Default)]
 pub struct Runtime {
     commands_stopping: bool,
-    skill_syncs: std::collections::HashMap<(TeamId, MemberId), Arc<tokio::sync::Mutex<()>>>,
     pending_permissions: std::collections::HashMap<
         AttentionId,
         (
@@ -119,6 +122,7 @@ pub struct Orchestrator {
     pub memory: Arc<Memory>,
     pub notifier: Notifier,
     reloading: std::sync::Mutex<()>,
+    role_nonces: Mutex<std::collections::BTreeMap<TeamId, [u8; 32]>>,
     runtime: Mutex<Runtime>,
     pub(crate) self_ref: std::sync::OnceLock<std::sync::Weak<Self>>,
     flushing_wakes: tokio::sync::Mutex<()>,
@@ -128,106 +132,21 @@ pub struct Orchestrator {
     recording: Mutex<()>,
     curators: Mutex<std::collections::HashMap<SessionId, curation::State>>,
     memory_decisions: tokio::sync::Mutex<()>,
-    skill_migrations: tokio::sync::Mutex<()>,
     restarting_direct: tokio::sync::Mutex<()>,
     last_cleanup: tokio::sync::Mutex<Option<std::time::Instant>>,
 }
 
 impl Orchestrator {
-    pub fn preview_prompt(&self, team: &TeamId, member: &MemberId) -> Result<String> {
-        let config = self.config.current();
-        let team = config.team(team)?;
-        let (_, agent) = config.global.agent_for(team, member.as_str())?;
-        let instructions = match team.member(member.as_str()) {
-            None if member.as_str() == MemberId::CURATOR => {
-                return Ok(prompts::MEMORY_CURATOR_PROMPT.into());
-            }
-            Some(m) => prompts::member_system_prompt(
-                team,
-                m,
-                config.global.description_of(m),
-                &team.rules_text,
-            ),
-            None => prompts::superagent_task_system_prompt(team, "<任务 ID>", "<任务目标>"),
-        };
-        Ok(agent.system_prompt(&instructions).unwrap_or_default())
-    }
-    pub fn prompt_file(&self, scope: crate::config::PromptScope, target: &str) -> Result<String> {
-        let path = self
-            .config
-            .current()
-            .prompt_path(&self.dirs, scope, target)?;
-        match std::fs::read_to_string(path) {
-            Err(e)
-                if matches!(scope, crate::config::PromptScope::Team)
-                    && e.kind() == std::io::ErrorKind::NotFound =>
-            {
-                Ok(String::new())
-            }
-            other => Ok(other?),
-        }
-    }
-
-    pub fn save_prompt(
-        &self,
-        scope: crate::config::PromptScope,
-        target: &str,
-        previous: &str,
-        content: &str,
-    ) -> Result<()> {
-        use std::io::Write;
-        let _guard = self
-            .reloading
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let config = self.config.current();
-        let managed_rule = match scope {
-            crate::config::PromptScope::Team => {
-                let team = TeamId::from(target);
-                crate::workspace::managed::verify_meta(
-                    &self.dirs,
-                    &team,
-                    &config.team(&team)?.repo.meta_branch,
-                )?;
-                Some(self.dirs.team_meta(&team).join("rules.md"))
-            }
-            crate::config::PromptScope::Agent => None,
-        };
-        let path = config.prompt_path(&self.dirs, scope, target)?;
-        if managed_rule.as_ref() == Some(&path) && !path.try_exists()? && previous.is_empty() {
-            let mut new = tempfile::NamedTempFile::new_in(
-                path.parent()
-                    .ok_or_else(|| crate::Error::Config("缺少规则目录".into()))?,
-            )?;
-            new.write_all(content.as_bytes())?;
-            new.persist_noclobber(path).map_err(|e| e.error)?;
-            return Ok(());
-        }
-        let path = path.canonicalize()?;
-        if std::fs::read_to_string(&path)? != previous {
-            return Err(crate::Error::InvalidState(
-                "规则已被修改，请重新读取后保存".into(),
-            ));
-        }
-        let mut file = tempfile::NamedTempFile::new_in(
-            path.parent()
-                .ok_or_else(|| crate::Error::Config("规则文件缺少父目录".into()))?,
-        )?;
-        file.as_file()
-            .set_permissions(path.metadata()?.permissions())?;
-        file.write_all(content.as_bytes())?;
-        file.as_file().sync_all()?;
-        file.persist(path).map_err(|e| e.error)?;
-        Ok(())
-    }
     pub fn reload_config(&self) -> Result<crate::config::watch::ReloadOutcome> {
         let _guard = self
             .reloading
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let outcome = self
-            .config
-            .publish(crate::workspace::managed::load(&self.dirs));
+        let loaded = crate::workspace::managed::load(&self.dirs).map(|mut config| {
+            self.validate_live_roles(&mut config);
+            config
+        });
+        let outcome = self.config.publish(loaded);
         tracing::info!(
             event = "config.reload",
             generation = outcome.generation,
@@ -235,6 +154,10 @@ impl Orchestrator {
             broken_teams = outcome.broken_teams.len()
         );
         if outcome.ok {
+            self.role_nonces
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .retain(|team, _| self.config.current().team(team).is_ok());
             self.notifier.reload(&self.config.current().global.notify);
             self.refresh_rosters()?;
         }
@@ -274,12 +197,12 @@ impl Orchestrator {
             flushing_wakes: Default::default(),
             scheduling: Default::default(),
             reloading: std::sync::Mutex::new(()),
+            role_nonces: Default::default(),
             launching: tokio::sync::Mutex::new(()),
             workspace_ops: tokio::sync::Mutex::new(()),
             recording: Mutex::new(()),
             curators: Default::default(),
             memory_decisions: tokio::sync::Mutex::new(()),
-            skill_migrations: tokio::sync::Mutex::new(()),
             restarting_direct: tokio::sync::Mutex::new(()),
             last_cleanup: tokio::sync::Mutex::new(None),
         }

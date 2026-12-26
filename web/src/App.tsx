@@ -1,11 +1,12 @@
+import { ProjectRules } from './components/team-settings'
 import { themes, useTheme, type Theme } from './theme'
 import { useGuardedHistory } from './history'
-import { BookOpen, Bell, ChevronDown, ChevronRight, CircleAlert, Command, FolderCode, LayoutGrid, Menu, MessageSquare, PanelLeftClose, PanelLeftOpen, Plus, Search, Settings, X } from 'lucide-react'
+import { BookOpen, Bell, ChevronDown, ChevronRight, CircleAlert, Command, LayoutGrid, Menu, MessageSquare, PanelLeftClose, PanelLeftOpen, Plus, Search, Settings, X } from 'lucide-react'
 import { Activity, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Toaster, toast } from 'sonner'
 import { AttentionList } from './components/attention'
 import type { AttentionActions } from './components/attention'
-import { locateFile, teamRoots } from './protocol/workspace'
+import { fileLink, locateFile, teamRoots, type ProjectLocation } from './protocol/workspace'
 import type { TaskTree, Session } from './protocol/types'
 import type { Handoff } from './memory/model'
 import { MemoryNavigation } from './memory/hooks'
@@ -14,32 +15,45 @@ import { SessionPanel } from './components/session'
 import { Blank, Button, IconButton, Modal, HeaderActions, PageHeader, Picker, Problem, Status } from './components/ui'
 import type { Task } from './protocol/types'
 import { pendingPermission, loadDirect, retry, rpc, signOut, useData } from './store'
-import { BoardPage, FilesPage, TeamPage } from './pages/board'
+import { RoleNavigation, SessionDialogs } from './components/role-instances'
+import { BoardPage, TeamPage } from './pages/board'
 import { CreateSession, CreateTask } from './pages/forms'
 import { Brand, Login } from './pages/login'
 import { TaskPage, taskTabs } from './pages/task'
 import type { TaskTab } from './pages/task'
-import { configFile, globalPages } from './config/model'
+import { globalPages } from './config/model'
 import ConfigApp from './config/App'
 import type { ConfigTransport, ReloadOutcome } from './config/App'
 
-type Page = 'board' | 'team' | 'task' | 'direct' | 'files' | 'memory' | 'config' | 'nav'
-interface Route { page: Page; memory?: Handoff; id?: string; tab?: TaskTab; detail?: string; root?: string; task?: string }
+type Page = 'board' | 'team' | 'task' | 'direct' | 'memory' | 'config' | 'nav'
+interface Route extends ProjectLocation { page: Page; rules?: string; memory?: Handoff; id?: string; tab?: TaskTab; detail?: string; root?: string; task?: string }
 
 function readRoute(): Route {
   try {
-    const [page, id, tab, detail, relative] = location.hash.slice(1).split('/').filter(Boolean).map(decodeURIComponent)
+    const [page, id, tab, detail, task, root, relative] = location.hash.slice(1).split('/').filter(Boolean).map(decodeURIComponent)
     if (page === 'task' && id) return { page, id, tab: tab === 'files' ? 'agents' : taskTabs.find(([key]) => key === tab)?.[0] ?? 'summary', detail }
-    if (page === 'files') return {page, id, task: tab === '-' ? undefined : tab, root: detail, detail: relative}
+    if (page === 'files' && id && detail) return {
+      page: 'team', project: 'workspace', view: 'files', id, task: tab === '-' ? undefined : tab, root: detail, detail: task,
+    }
+    if (page === 'team' && id) {
+      if (tab === 'rules') return { page, id, project: 'workspace', view: 'trees', rules: id }
+      if (tab === 'workspace') return { page, id, project: tab, view: detail === 'files' ? 'files' : 'trees',
+        task: task === '-' ? undefined : task, root: root === '-' ? undefined : root, detail: relative }
+      if (tab === 'roles') return { page, id, project: tab, detail }
+      return { page, id }
+    }
     if (page === 'memory') return { page, id, detail: tab }
     if (page === 'config') return { page, id, detail: tab }
-    if (page === 'team' && id || page === 'direct' || page === 'nav') return { page, id }
+    if (page === 'direct' || page === 'nav') return { page, id }
   } catch { /* 无效的页面路径回到总览。 */ }
   return { page: 'board' }
 }
 
-function routeHref({ page, id, tab, detail, task, root }: Route) {
-  if (page === 'files' && root) return '#/files/' + [id!, task ?? '-', root, detail ?? ''].map(encodeURIComponent).join('/')
+function routeHref({ page, id, tab, detail, task, root, project, view, rules }: Route) {
+  if (rules) return '#/team/' + encodeURIComponent(rules) + '/rules'
+  if (page === 'team' && id && project === 'workspace' && view === 'files') return fileLink(id, { task, root, detail })
+  if (page === 'team' && id && project && project !== 'members')
+    return '#/team/' + [id, project, project === 'roles' ? detail : undefined].filter(Boolean).map(part => encodeURIComponent(part!)).join('/')
   return '#/' + [page === 'board' ? '' : page, id, tab, detail].filter(Boolean).map(value => encodeURIComponent(value!)).join('/')
 }
 
@@ -47,8 +61,8 @@ function useRoute() {
   const [route, setRoute] = useState(readRoute)
   const accept = useCallback((next:Route) => {
     if (next.page === 'nav') return true
-    const file = next.page === 'config' ? configFile(next.id) : undefined
-    return window.dispatchEvent(new CustomEvent('banzi:leave-config', { cancelable: true, detail: file }))
+    const id = next.page === 'config' || next.page === 'team' ? next.rules ?? next.id ?? '@global' : undefined
+    return window.dispatchEvent(new CustomEvent('banzi:leave-config', { cancelable: true, detail: id }))
   }, [])
   const writeHistory = useGuardedHistory(true, () => {
     const next = readRoute()
@@ -58,10 +72,11 @@ function useRoute() {
     return true
   })
   const navigate = useCallback((next: Route, replace = false) => {
-    if (!accept(next)) return
+    if (!accept(next)) return false
     const hash = routeHref(next)
     if (location.hash !== hash) writeHistory(hash, replace)
     setRoute(next)
+    return true
   }, [accept, writeHistory])
   return [route, navigate] as const
 }
@@ -92,8 +107,6 @@ function Sidebar({ route, go, newSession, settings, theme, setTheme, collapsed, 
       <nav className="stack nav-main">
         <button type="button" title="总览" aria-label="总览" className="nav-row" aria-current={route.page === 'board' ? 'page' : undefined} onClick={() => go({ page: 'board' })}>
           <LayoutGrid size={17} /><span>总览</span>{count > 0 && <span className="count has-count right">{count}</span>}</button>
-        <button type="button" title="工作区文件" aria-label="工作区文件" className="nav-row" aria-current={route.page === 'files' ? 'page' : undefined} onClick={() => go({ page: 'files' })}>
-          <FolderCode size={17} /><span>工作区文件</span></button>
         <button type="button" title="记忆工作台" aria-label="记忆工作台" className="nav-row" aria-current={route.page === 'memory' ? 'page' : undefined} onClick={() => go({ page: 'memory' })}>
           <BookOpen size={17} /><span>记忆工作台</span></button>
         <button type="button" title="配置" aria-label="配置" className="nav-row" aria-current={route.page === 'config' ? 'page' : undefined} onClick={() => go({ page: 'config' })}>
@@ -154,7 +167,10 @@ function QuickSearch({ close, go }: { close: () => void; go: (route: Route) => v
     ...teams.map(team => ({ label: team.name, sub: '项目组', route: { page: 'team', id: team.name } as Route })),
     ...tasks.map(task => ({ label: task.title, sub: task.team, route: { page: 'task', id: task.id, tab: 'summary' } as Route })),
     ...Object.values(direct).map(session => ({ label: session.title, sub: `${session.team} / ${session.member}`, route: { page: 'direct', id: session.id } as Route })),
-    { label: '工作区文件', sub: '文件', route: { page: 'files' } },
+    ...teams.flatMap(team => ([
+      { label: '工作区', sub: team.name, route: { page: 'team', id: team.name, project: 'workspace' } as Route },
+      { label: '角色管理', sub: team.name, route: { page: 'team', id: team.name, project: 'roles' } as Route },
+    ])),
     { label: '配置', sub: '系统配置', route: { page: 'config' } },
   ]
   const matches = entries.filter(item => `${item.label} ${item.sub}`.toLowerCase().includes(query.trim().toLowerCase()))
@@ -215,7 +231,7 @@ function Workbench({ theme, setTheme }: { theme: Theme; setTheme: (theme: Theme)
   const viewingNav = locationRoute.page === 'nav'
   const target = viewingNav ? previousPage : locationRoute
   const [source, setSource] = useState<Route>()
-  const reading = target.page === 'files' && !!target.root
+  const reading = target.page === 'team' && target.project === 'workspace' && !!source
   const route = reading && source ? source : target
   const fileTrigger = useRef<HTMLElement | null>(null)
   useEffect(() => {
@@ -236,7 +252,25 @@ function Workbench({ theme, setTheme }: { theme: Theme; setTheme: (theme: Theme)
   const ready = useData(s => s.connection.phase === 'ready')
   const teams = useData(s => s.teams)
   const memory = (id?: string, detail?: string) => go({ page: 'memory', id, detail })
-  const activeTeam = teams.find(team => team.name === route.id)
+  const [rulesOrigin, returnTo] = useState<Route>()
+  const showRules = (team: string) => {
+    returnTo(target)
+    go({ ...target, rules: team })
+  }
+  const [lastProject, rememberProject] = useState<Route>()
+  const [editorTeam, cacheEditor] = useState<string>()
+  const projectRoute = target.page === 'team' ? target : lastProject
+  const activeTeam = teams.find(team => team.name === projectRoute?.id)
+  const editingRole = target.page === 'team' && target.project === 'roles'
+  const compact = target.page === 'team' && !!activeTeam && (editingRole || editorTeam === target.id)
+  useEffect(() => {
+    if (target.page === 'team') rememberProject(target)
+    if (editingRole || target.page === 'config') cacheEditor(target.id)
+    else if (target.page !== 'team' || target.id !== editorTeam) cacheEditor(undefined)
+  }, [target, editingRole, editorTeam])
+  const chooseProject = useCallback((next: ProjectLocation, replace?: boolean) => {
+    go({ page: 'team', id: activeTeam?.name, ...next }, replace)
+  }, [go, activeTeam?.name])
   const pending = useData(s => s.visibleAttention)
   const count = useMemo(() => pending.filter(pendingPermission).length, [pending])
   const device = useData(s => s.connection.hello?.device)
@@ -244,7 +278,15 @@ function Workbench({ theme, setTheme }: { theme: Theme; setTheme: (theme: Theme)
   const directError = useData(s => s.errors.direct)
   const configTransport = useMemo<ConfigTransport>(() => ({
     request<T>(operation: string, params: Record<string, unknown> = {}) {
-      return rpc<T>(`config/${operation}`, params)
+      if (operation === 'preview') return rpc<T>('prompts/preview', params.request as object)
+      if (operation === 'skills_catalog') return rpc<T>('skills/catalog', params)
+      if (operation === 'skills_refresh') return rpc<T>('skills/refresh', params).then(value => {
+        window.dispatchEvent(new Event('banzi:roles-changed'))
+        return value
+      })
+      if (operation === 'skills_read') return rpc<T>('skills/read', params.request as object)
+      if (operation === 'instances') return rpc<T>('roles/instances', params)
+      return rpc<T>('config/' + operation, params)
     },
     reload() {
       return rpc<ReloadOutcome>('daemon/reload')
@@ -277,13 +319,14 @@ function Workbench({ theme, setTheme }: { theme: Theme; setTheme: (theme: Theme)
         .filter(t => t.match).sort((a,b) => b.match!.root.path.length - a.match!.root.path.length)
       const first = matches[0]
       if (!first?.match?.root.key) throw new Error('路径不属于可用工作区，文件可能已清理或目录未登记。')
-      if (target.page !== 'files') {
+      if (target.page !== 'team' && !reading) {
         fileTrigger.current = trigger instanceof HTMLElement ? trigger : null
         setSource(route)
       }
-      go({page:'files', id:first.team, task, root:first.match.root.key, detail:first.match.relative})
+      go({ page: 'team', project: 'workspace', view: 'files', id: first.team,
+        task: first.match.root.key === 'task' ? task : undefined, root: first.match.root.key, detail: first.match.relative })
     } catch (error) { toast.error(String(error)) }
-  }, [go, target, route])
+  }, [go, target, route, reading])
   const actions = useMemo<AttentionActions>(() => ({
     openFile,
     editConfig: id => { setInbox(false); go({ page: 'config', id }) },
@@ -308,15 +351,21 @@ function Workbench({ theme, setTheme }: { theme: Theme; setTheme: (theme: Theme)
     : work?.id && work.page === 'direct' ? s.direct[work.id]?.team ?? s.sessions[work.id]?.info?.team : undefined)
   const memoryTeam = route.page === 'memory'
     ? route.id ?? teams.find(t => t.ok && t.name === lastMemoryTeam)?.name ?? teams.find(t => t.ok)?.name : undefined
-  const contextTeam = target.page === 'files' ? target.id ?? teams.find(t => t.ok)?.name
-    : target.page === 'team' || target.page === 'config' ? target.id : memoryTeam ?? workTeam
+  const contextTeam = target.page === 'team' || target.page === 'config' ? target.id : memoryTeam ?? workTeam
   function openSection(next: Route) {
-    if (!next.id && (next.page === 'files' || next.page === 'memory') && teams.some(t => t.ok && t.name === contextTeam)) {
+    if (!next.id && next.page === 'memory' && teams.some(t => t.ok && t.name === contextTeam)) {
       go({ ...next, id: contextTeam })
     } else go(next)
   }
   const openMemory = (id: string, memory: Handoff) => go({ page: 'memory', id, memory })
-  return <MemoryNavigation.Provider value={openMemory}><div className={`app-shell ${viewingNav ? 'show-nav' : ''}`}
+  return <MemoryNavigation.Provider value={openMemory}><RoleNavigation.Provider value={{
+    open: (team, row) => {
+      if (row.task) openTask(row.task, row.session)
+      else if (row.scenario === 'memory_curator') memory(team, 'curator')
+      else go({ page: 'direct', id: row.session })
+    },
+    repair: id => go({ page: 'config', id }),
+  }}><SessionDialogs><div className={`app-shell ${viewingNav ? 'show-nav' : ''}`}
     data-sidebar-collapsed={collapsed}>
     <Sidebar route={target.page === 'memory' ? { ...target, id: memoryTeam } : target} go={openSection} newSession={() => setNewSession(true)}
       settings={() => setSettings(true)} theme={theme} setTheme={setTheme}
@@ -333,11 +382,6 @@ function Workbench({ theme, setTheme }: { theme: Theme; setTheme: (theme: Theme)
       <ConnectionNotice settings={() => setSettings(true)} />
       <Activity mode={reading ? 'hidden' : 'visible'}>
       {route.page === 'board' && <BoardPage memory={memory} nav={nav} actions={actions} teamPage={openTeam} taskPage={openTask} create={team => setCreateTask({ team })} />}
-      {route.page === 'team' && (activeTeam ? <TeamPage memory={memory} key={activeTeam.name} team={activeTeam} nav={nav} back={() => go({ page: 'board' })}
-        actions={actions} taskPage={openTask} create={() => setCreateTask({ team: activeTeam.name })} files={() => go({ page: 'files', id: activeTeam.name })}
-        editConfig={() => go({ page: 'config', id: activeTeam.name })} />
-        : <><PageHeader><div className="row">{nav}<h1>{route.id}</h1></div></PageHeader><div className="page-body">
-          <Problem message={teamError} /><Blank>等待加载项目组配置，或该项目组已从配置中移除。</Blank></div></>)}
       <Activity mode={route.page === 'memory' ? 'hidden' : 'visible'}>
         {work?.page === 'task' && <TaskPage key={work.id} id={work.id!} tab={work.tab ?? 'summary'}
           session={work.tab === 'agents' ? work.detail : undefined}
@@ -364,14 +408,29 @@ function Workbench({ theme, setTheme }: { theme: Theme; setTheme: (theme: Theme)
         choose={(id, transfer) => go({ page: 'memory', id, memory: transfer })}
         tasks={openTeam} home={() => go({ page: 'board' })} task={openTask} settings={id => go({ page: 'config', id, detail: 'basic' })}
         origin={origin && workTeam ? { team: workTeam, label: origin.page === 'task' ? '返回原任务' : '返回原对话', back: () => go(origin) } : undefined} />
-      {route.page === 'config' && <ConfigApp nav={nav} memory={memory} embedded transport={configTransport} route={route} navigate={detail => go({page:'config',id:'@global',detail})} />}
       {inbox && <Modal title={`权限审批 · ${count}`} close={() => setInbox(false)} sheet><AttentionList items={pending.filter(pendingPermission)} actions={actions} /></Modal>}
       </Activity>
       {reading && fileInbox && <Modal title={`权限审批 · ${count}`} close={() => setFileInbox(false)} sheet>
         <AttentionList items={pending.filter(pendingPermission)} actions={actions} />
       </Modal>}
-      {target.page === 'files' && <FilesPage teams={teams} current={target.id} task={target.task} root={target.root} relative={target.detail}
-        choose={id => go({ page: 'files', id })} nav={nav} openFile={openFile} />}
+      <Activity mode={target.page === 'team' ? 'visible' : 'hidden'}>
+        {projectRoute && (activeTeam
+          ? <TeamPage memory={memory} key={activeTeam.name} team={activeTeam} nav={nav} back={() => go({ page: 'board' })}
+              actions={actions} taskPage={openTask} create={() => setCreateTask({ team: activeTeam.name })}
+              location={projectRoute} choose={chooseProject} rules={() => showRules(activeTeam.name)} changes={id => go({ page: 'task', id, tab: 'changes' })}
+              editConfig={() => go({ page: 'config', id: activeTeam.name, detail: 'basic' })} />
+          : <><PageHeader><div className="row">{nav}<h1>{projectRoute.id}</h1></div></PageHeader><div className="page-body">
+              <Problem message={teamError} /><Blank>等待加载项目组配置，或该项目组已从配置中移除。</Blank></div></>)}
+      </Activity>
+      {(target.page === 'config' || compact) && <ConfigApp nav={nav} memory={memory} embedded transport={configTransport}
+        compact={compact} hidden={compact && !editingRole} rules={showRules} rulesOpen={!!target.rules}
+        route={compact ? { id: target.id, detail: 'members', role: editingRole ? target.detail : undefined } : target}
+        project={(id, detail) => go({ page: 'team', project: 'roles', id, detail })}
+        navigate={(id, detail, replace) => go({page:'config',id,detail},replace)} />}
+      {target.rules && <ProjectRules key={target.rules} team={target.rules} close={() => {
+        if (rulesOrigin && rulesOrigin.id === target.id) history.back()
+        else go({ page: 'team', id: target.rules, project: 'workspace' }, true)
+      }} />}
       </HeaderActions.Provider>
     </main>
     {viewingNav && <div className="mobile-nav-footer"><Button onClick={() => go(previousPage)}><X size={16} />关闭导航</Button></div>}
@@ -383,7 +442,7 @@ function Workbench({ theme, setTheme }: { theme: Theme; setTheme: (theme: Theme)
       <Login key={device} embedded />
       <hr/><Button variant="danger" onClick={signOut}>断开并清除令牌</Button>
     </Modal>}
-  </div></MemoryNavigation.Provider>
+  </div></SessionDialogs></RoleNavigation.Provider></MemoryNavigation.Provider>
 }
 
 export default function App() {

@@ -14,11 +14,12 @@ use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write;
 
 /// 历史职责只取自当时的业务事件。档案重建不再依赖当前配置，也不从历史恢复任何授权。
-pub(super) fn roster(config: &crate::config::Config, team: &crate::config::TeamConfig) -> Value {
+pub(super) fn roster(team: &crate::config::TeamConfig) -> Value {
     Value::Array(
-        team.members.iter()
-            .map(|member| json!({"id":member.id, "description":config.global.description_of(member)}))
-            .collect()
+        team.members
+            .iter()
+            .map(|member| json!({"id":member.id, "description":member.description.as_str()}))
+            .collect(),
     )
 }
 
@@ -317,7 +318,7 @@ impl Orchestrator {
                 let Ok(settings) = config.team(&team) else {
                     continue;
                 };
-                let members = roster(&config, settings);
+                let members = roster(settings);
                 if previous
                     .as_deref()
                     .map(serde_json::from_str::<Value>)

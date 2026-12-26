@@ -22,50 +22,9 @@ adapter = "fake"                  # 测试和 App fake 环境
 # adapter = "pi"
 # version = "0.76.0"
 
-# [agents.pi-coder]
-# engine = "pi"
-# description = "使用 Pi 实现与验证代码"
-# model = "provider/model-id"    # 替换为 Pi 已配置凭据的模型
-# mode = "full-access"
-# thinking = "medium"
-
 [mcp.context7]
 command = "npx"
 args = ["-y", "@upstash/context7-mcp"]
-
-# ---- agent 定义:独立于项目组,可复用。项目组的成员和 superagent 都引用它 ----
-# 一个定义 = 引擎(经适配器封装)+ 模型 + system prompt。不含任何项目相关的东西。
-[agents.orchestrator]
-engine = "codex"
-model = "gpt-5.6-luna"
-description = "带头人：拆解需求、发布任务卡、查看执行结果"
-prompt_file = "prompts/superagent.md"
-# 不用写 deny_tools:放在 superagent 位置上时,系统按位置禁改文件、禁执行命令
-
-[agents.coder]
-engine = "codex"
-model = "gpt-5.6-luna"
-description = "写代码,跑检查和测试"
-mode = "full-access"
-thinking = "high"                 # 思考深度;取值由引擎决定,原样传给适配器
-# mcp = ["context7"]             # 按需启用外部 MCP
-# options = { … }                 # 其余引擎特有的配置,键值原样传给适配器
-
-[agents.reviewer]
-engine = "codex"
-model = "gpt-5.6-luna"
-description = "审查 diff,找正确性和边界问题,不改代码"
-mode = "read-only"
-prompt_file = "prompts/reviewer.md"
-
-[agents.assistant]
-engine = "codex"
-model = "gpt-5.6-luna"
-description = "整理文档、笔记之类的轻量工作"
-
-# 项目组没有自己指定时,superagent 位置用哪个 agent 定义
-[superagent]
-agent = "orchestrator"
 
 [skill_sources.common]
 url = "git@github.com:me/skills-common.git"

@@ -107,7 +107,13 @@ pub enum Command {
     /// 会话。
     #[command(subcommand)]
     Sessions(SessionsCommand),
-    /// 同步成员技能。
+    /// 查询和主动重载已确认的运行实例。
+    #[command(subcommand)]
+    Roles(RolesCommand),
+    /// 按使用场景预览完整提示词和有效能力。
+    #[command(subcommand)]
+    Prompts(PromptsCommand),
+    /// 浏览和刷新只读 Git 技能库。
     #[command(subcommand)]
     Skills(SkillsCommand),
     /// 查阅记忆、审阅本组草稿、管理 Git 同步和管理员会话。
@@ -141,6 +147,14 @@ pub enum ConfigCommand {
 
 #[derive(Subcommand, Debug)]
 pub enum TeamsCommand {
+    /// 查看主工作树、资料工作树与任务工作树的实际状态。
+    Worktrees {
+        team: String,
+        #[arg(long)]
+        limit: Option<u32>,
+        #[arg(long)]
+        before: Option<String>,
+    },
     /// 预览项目资料，排除记忆。
     MetaChanges {
         team: String,
@@ -418,15 +432,61 @@ pub enum SessionsCommand {
 }
 
 #[derive(Subcommand, Debug)]
-pub enum SkillsCommand {
-    Sync {
+pub enum RolesCommand {
+    /// 列出本组此角色的运行实例、变更及确认值。
+    Instances { team: String, member: String },
+    /// 只替换逐项确认的实例。targets 为含 session 和 expected 的 JSON 数组。
+    Reload {
         team: String,
-        member: Option<String>,
+        member: String,
+        #[arg(value_parser = parse_json_argument)]
+        targets: Value,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum PromptsCommand {
+    /// 只读预览，不启动会话。可从本地文件代入完整项目草稿。
+    Preview {
+        team: String,
+        member: String,
+        #[arg(long, value_parser = ["member","superagent","direct","memory_curator"])]
+        scenario: String,
+        #[arg(long)]
+        task: Option<String>,
+        #[arg(long)]
+        assignment: Option<String>,
+        #[arg(long)]
+        draft: Option<std::path::PathBuf>,
+    },
+    /// 读取当前磁盘上的项目规则。
+    Get { team: String },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum SkillsCommand {
+    /// 查看已导入的技能和版本。
+    Catalog {
+        #[arg(long)]
+        source: Option<String>,
+        #[arg(long)]
+        query: Option<String>,
+    },
+    /// 从已登记的 Git 分支导入一次已提交的版本。
+    Refresh { source: String },
+    /// 读取技能入口或包内文本。
+    Read {
+        skill: String,
+        path: Option<String>,
+        #[arg(long, default_value_t = 0)]
+        offset: usize,
+        #[arg(long)]
+        limit: Option<usize>,
     },
 }
 
 // Value 同时实现了 From<String>。显式指定解析器，避免把对象和数组作为普通字符串发给 daemon。
-fn parse_memory_json(input: &str) -> serde_json::Result<Value> {
+fn parse_json_argument(input: &str) -> serde_json::Result<Value> {
     serde_json::from_str(input)
 }
 
@@ -506,7 +566,7 @@ pub enum MemoryCommand {
     /// 用完整候选 JSON 保存草稿。
     Save {
         team: String,
-        #[arg(value_parser = parse_memory_json)]
+        #[arg(value_parser = parse_json_argument)]
         candidate: Value,
         #[arg(long)]
         proposal_id: Option<String>,
@@ -522,7 +582,7 @@ pub enum MemoryCommand {
     /// 预览一个或多个变更，items 为 JSON 数组。
     Preview {
         team: String,
-        #[arg(value_parser = parse_memory_json)]
+        #[arg(value_parser = parse_json_argument)]
         items: Value,
     },
     /// 使用刚才核对的预览凭据执行本地归档。
@@ -540,7 +600,7 @@ pub enum MemoryCommand {
     /// 执行工作台操作，传入含 team 的 JSON 对象。
     Request {
         operation: MemoryOperation,
-        #[arg(value_parser = parse_memory_json)]
+        #[arg(value_parser = parse_json_argument)]
         params: Value,
     },
 }
@@ -811,12 +871,8 @@ async fn run_command(dirs: Dirs, command: Command, json: bool) -> Result<()> {
                     result["error"].as_str().unwrap_or("配置重载失败").into(),
                 ));
             }
-            if method == m::SKILLS_SYNC
-                && result
-                    .as_array()
-                    .is_some_and(|rows| rows.iter().any(|r| r["status"] == "failed"))
-            {
-                return Err(crate::Error::Config("部分成员技能同步失败".into()));
+            if method == m::SKILLS_REFRESH && !result["error"].is_null() {
+                return Err(crate::Error::Config("技能源导入失败".into()));
             }
             Ok(())
         }
@@ -856,6 +912,14 @@ fn request_for(command: Command) -> Result<(&'static str, Value)> {
             DevicesCommand::Revoke { name } => (m::DEVICES_REVOKE, json!({ "name": name })),
         },
         Command::Teams(command) => match command {
+            TeamsCommand::Worktrees {
+                team,
+                limit,
+                before,
+            } => (
+                m::TEAMS_WORKTREES,
+                json!({"team":team,"limit":limit,"before":before}),
+            ),
             TeamsCommand::MetaChanges { team, paths } => {
                 (m::TEAMS_META_CHANGES, json!({ "team":team,"paths":paths }))
             }
@@ -919,9 +983,54 @@ fn request_for(command: Command) -> Result<(&'static str, Value)> {
                 json!({ "session": session, "limit": 200 }),
             ),
         },
-        Command::Skills(SkillsCommand::Sync { team, member }) => {
-            (m::SKILLS_SYNC, json!({ "team": team, "member": member }))
-        }
+        Command::Roles(command) => match command {
+            RolesCommand::Instances { team, member } => {
+                (m::ROLES_INSTANCES, json!({"team":team,"member":member}))
+            }
+            RolesCommand::Reload {
+                team,
+                member,
+                targets,
+            } => (
+                m::ROLES_RELOAD,
+                json!({"team":team,"member":member,"targets":targets}),
+            ),
+        },
+        Command::Prompts(command) => match command {
+            PromptsCommand::Get { team } => (m::PROMPTS_GET, json!({"scope":"team","target":team})),
+            PromptsCommand::Preview {
+                team,
+                member,
+                scenario,
+                task,
+                assignment,
+                draft,
+            } => {
+                let draft = draft
+                    .map(std::fs::read_to_string)
+                    .transpose()?
+                    .map(|text| json!({"text":text}));
+                (
+                    m::PROMPTS_PREVIEW,
+                    json!({"team":team,"member":member,"scenario":scenario,"task":task,"assignment":assignment,"draft":draft}),
+                )
+            }
+        },
+        Command::Skills(command) => match command {
+            SkillsCommand::Catalog { source, query } => {
+                (m::SKILLS_CATALOG, json!({ "source":source,"query":query }))
+            }
+            SkillsCommand::Refresh { source } => (m::SKILLS_REFRESH, json!({ "source":source })),
+            SkillsCommand::Read {
+                skill,
+                path,
+                offset,
+                limit,
+            } => (
+                m::SKILLS_READ,
+                json!({ "skill":skill,"path":path,"offset":offset,"limit":limit }),
+            ),
+        },
         Command::Memory(command) => memory_request(command),
         Command::Breakers(command) => match command {
             BreakersCommand::List => (m::BREAKERS_LIST, json!({})),

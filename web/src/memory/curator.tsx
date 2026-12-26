@@ -4,6 +4,7 @@ import {
   PanelRightClose, Plus, SlidersHorizontal, Sparkles, Square, X,
 } from 'lucide-react'
 import { toast } from 'sonner'
+import { SessionReload } from '../components/role-instances'
 import { rpc } from '../store'
 import { Button, IconButton, Modal, Problem } from '../components/ui'
 import { ChatStream, DraftCard, DreamProgress, TaskSuggestion } from './chat'
@@ -252,7 +253,7 @@ export function CuratorPanel({ offer, expanded, expand, collapse, back, narrow, 
         <small className="row" title={session || '首次发送时启动'}><LockKeyhole size={12} />
           <span className="ellipsis">{team.name} · 本组私有{session && ' · ' + session}</span></small></div>
       <div className="right row">
-        <Button className="mem-tiny" disabled={!configured || !status || action.busy || running} onClick={() => openReset('new')}>
+        <Button className="mem-tiny" disabled={!configured || !status || !!status.archive_error || action.busy || running} onClick={() => openReset('new')}>
           <Plus size={14} />新会话</Button>
         {!narrow && <IconButton label={expanded ? '还原管理员' : '最大化管理员'} onClick={expand}>
           {expanded ? <Minimize2 size={15} /> : <Maximize2 size={15} />}</IconButton>}
@@ -355,8 +356,10 @@ export function CuratorPanel({ offer, expanded, expand, collapse, back, narrow, 
     {reset && <Modal title={reset === 'menu' ? '当前管理员会话' : reset === 'new' ? '新建管理员会话？' : '结束管理员会话？'}
       close={() => ask(undefined)}>
       {reset === 'menu' ? <>
-        <p>{team.name} · {catalog?.curator?.agent ?? '未配置'} · {session || '未启动'}</p>
+        <p>{team.name} · {catalog?.curator?.engine ?? '未配置'} · {session || '未启动'}</p>
         <Button onClick={() => { ask(undefined); setNonce(n => n + 1); update() }}>重新连接当前会话</Button>
+        {session && <SessionReload key={session} team={team.name} member="memory_curator" session={session} turn={status?.turn}
+          beforeOpen={() => ask(undefined)} changed={update} replaced={() => { clear(); ask(undefined); setNonce(n => n + 1) }} />}
         <Button onClick={config}>管理员设置</Button>
         <Button disabled={running || !session} onClick={() => openReset('close')}>结束会话</Button>
       </> : <>

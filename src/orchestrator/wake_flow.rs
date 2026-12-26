@@ -21,6 +21,10 @@ impl Orchestrator {
         session: &SessionId,
         wake: &wake::Wake,
     ) -> Result<()> {
+        if conn.query_row("SELECT EXISTS(SELECT 1 FROM roles_awaiting_input r JOIN sessions s ON s.task_id=r.task_id AND s.cycle=r.cycle AND s.member=r.member WHERE s.id=?)",
+            [id(session.as_str(),"s_")?], |row|row.get::<_,bool>(0))? {
+            return Ok(());
+        }
         let inserted = conn.execute("INSERT INTO session_prompts(session_id,prompt,generation,assignment_id,state)
             SELECT s.id,?2,s.generation,(SELECT max(id) FROM assignments WHERE session_id=s.id AND state IN ('running','waiting','blocked')),'pending'
             FROM sessions s WHERE s.id=?1 AND s.closed_at IS NULL",
@@ -101,7 +105,10 @@ impl Orchestrator {
         if task.cycle != cycle || task.state.is_terminal() {
             return Ok(());
         }
-        if task.recovery_pending {
+        if task.recovery_pending
+            || self.config.current().team(&task.team).is_err()
+            || self.awaiting_role_instruction(&task, &MemberId::superagent())?
+        {
             return Ok(());
         }
         if task.driver.auto_wake()
@@ -116,7 +123,10 @@ impl Orchestrator {
                 return Ok(());
             }
             if task.driver.auto_wake() && task.superagent_session.is_none() {
-                task.superagent_session = Some(self.start_lead(&task, false).await?);
+                task.superagent_session = Some(
+                    self.start_lead(&self.config.current(), &task, false)
+                        .await?,
+                );
             }
         }
         if task.driver.auto_wake()
@@ -161,6 +171,9 @@ impl Orchestrator {
             return Ok(());
         }
         let info = self.router.get_session(session)?;
+        if self.config.current().team(&info.team).is_err() {
+            return Ok(());
+        }
         if let Some(task_id) = &info.task {
             let task = self.task_info(task_id)?;
             let allowed = match info.assignment.as_ref() {

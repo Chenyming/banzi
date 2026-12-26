@@ -19,8 +19,8 @@
 | `teams/<组>/memory/conversations/<会话>.ndjson` | 本组管理员的脱敏会话事件 | 无 raw 文件，无历史续接，写档失败先核对已有文件 |
 | `teams/<组>/tasks/<任务>/.banzi/tools/` | 登记命令的已检查日志 | 按请求 ID 查找 `r_*.log` |
 | `teams/<组>/tasks/<任务>/.banzi/conversations/` | 按成员保存的统一事件 | 按 `(session_id,seq)` 核对，随任务保留 |
-| `skill-sources/<来源>/`（目标） | 全局导入的 Git 来源 | 核对来源绑定和上次成功导入的提交，保留当前发布版本 |
-| `teams/<组>/runtime/<成员>/synced-skills/<快照标识>/`（目标） | 按技能短名存放[实例固定的副本](../architecture/workspace-and-records.md#skill-snapshots) | 从实例清单核对版本，不按目录时间猜测。确认已无引用后方可回收 |
+| `skill-sources/<来源>/` | 全局导入的 Git 来源 | 核对来源绑定和上次成功导入的提交，保留当前发布版本 |
+| `teams/<组>/runtime/<成员>/synced-skills/<快照标识>/` | 按技能短名存放[实例固定的副本](../architecture/workspace-and-records.md#skill-snapshots) | 从实例清单核对版本，不按目录时间猜测。确认已无引用后方可回收 |
 
 按[草稿工具归档规则](../api/event-model.md#memory-reference)，草稿调用的参数、结果、错误和增量不进入对话档案或诊断日志。核查本组收件箱与业务事件时使用 `proposal_id` 和修订号。诊断文件缺少载荷并不能说明调用未发生。
 
@@ -110,7 +110,7 @@ banzi memory read demo release checklist
 <a id="role-reload"></a>
 <a id="role-diagnostics"></a>
 
-## 5. 角色与技能变更（目标设计，待实现）
+## 5. 角色与技能变更
 
 先核对目标项目、成员 ID、任务或直接对话、变更前后的会话 ID。磁盘配置、daemon 已生效配置和实例启动快照可能不同。详见[检查与重载](configuration.md#检查与重载)及[只读技能库](configuration.md#skills-library)。
 
@@ -128,12 +128,12 @@ banzi memory read demo release checklist
 
 ### 追踪来源刷新和实例重载
 
-沿用[结构化日志](#2-请求与轮次追踪方法)的 `boot_id`、`request_id` 与 `rpc_method` 串联请求。以下为目标诊断信息，具体事件名随实现确定。排查批量重载时逐项核对，不以一次 RPC 成功推断各实例均已重载。
+沿用[结构化日志](#2-请求与轮次追踪方法)的 `boot_id`、`request_id` 与 `rpc_method` 串联请求。按事件名筛选刷新与重载日志。排查批量重载时逐项核对，不以一次 RPC 成功推断各实例均已重载。
 
-| 方法 | 需要记录的信息 |
+| 方法与日志事件 | 诊断信息 |
 |---|---|
-| `skills/refresh` | 来源名、刷新前后提交、增删改数量、耗时、结果和失败代码。失败时注明是否保留同一绑定的上次快照 |
-| `roles/reload` | 项目、成员、原会话及适用的任务与 `cycle`、逐项结果、耗时。成功关联新会话，失败注明阶段和错误代码 |
+| `skills/refresh` / `skills.refresh` | 来源名、刷新前后提交、增删改数量、耗时、结果和失败代码。失败时注明是否保留同一绑定的上次快照 |
+| `roles/reload` / `role.reload` | 项目、成员、原会话及适用的任务与 `cycle`、逐项结果、耗时。成功关联新会话，失败注明阶段和错误代码 |
 
 不记录凭据、带认证信息的仓库地址、`expected`、规则和技能正文、管理员对话或未脱敏的工具参数。
 

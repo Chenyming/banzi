@@ -17,7 +17,7 @@ export function teamRoots(team?: Team, tree?: TaskTree, direct?: Session): Works
   if (direct?.role === 'direct' && !direct.task && direct.team === team?.name && direct.cwd) {
     roots.push({name:'直接对话 · '+direct.member, key:'direct:'+direct.id, path:direct.cwd})
   }
-  if (tree?.task.workspace_mode === 'independent') {
+  if (tree?.task.workspace_mode === 'independent' && (!team || tree.task.team === team.name)) {
     roots.push({ name: '任务工作区 · ' + tree.task.id, path: tree.task.task_dir, key: 'task' })
   }
   if (team?.repo) {
@@ -42,4 +42,45 @@ export function resolveFile(roots: WorkspaceRoot[], key: string, relative: strin
   const root = roots.find(r => r.key === key)
   if (!root || relative.startsWith('/') || relative.split('/').some(part => part === '..' || part === '.' || part.toLowerCase() === '.git')) return
   return { root, path: relative ? root.path.replace(/\/$/, '') + '/' + relative : undefined }
+}
+
+export type ProjectTab = 'members' | 'workspace' | 'roles'
+export interface ProjectLocation {
+  project?: ProjectTab
+  view?: 'trees' | 'files'
+  task?: string
+  root?: string
+  detail?: string
+}
+export interface Worktree {
+  kind: 'main' | 'meta' | 'task'
+  task?: string
+  status?: string
+  title?: string
+  path?: string
+  branch?: string
+  head?: string
+  committed_at?: string
+  unborn?: boolean
+  changed?: number
+  error?: { code: string; message: string }
+}
+export interface WorktreePage { team: string; items: Worktree[]; next_before?: string }
+
+export const finishedTree = (row: Worktree) => row.kind === 'task' && ['done', 'failed', 'cancelled'].includes(row.status ?? '')
+export const pendingTree = (row: Worktree) => finishedTree(row) && (row.changed ?? 0) > 0
+
+export function worktreeSummary(items: Worktree[], loaded: boolean) {
+  const rows = [...new Map(items.map(item => [item.task ?? item.kind, item])).values()]
+  const priority = (item: Worktree) => item.kind === 'main' ? 0 : item.kind === 'meta' ? 1 : pendingTree(item) ? 2 : 3
+  rows.sort((a, b) => priority(a) - priority(b) || Number(b.task?.slice(2)) - Number(a.task?.slice(2)))
+  const count = rows.filter(pendingTree).length
+  const unknown = rows.filter(row => finishedTree(row) && row.changed == null).length
+  return { rows, count, unknown, total: loaded && !unknown ? count : null }
+}
+
+export function fileLink(team: string, target: ProjectLocation) {
+  if (!target.root) return '#/team/' + encodeURIComponent(team) + '/workspace/files'
+  return '#/files/' + [team, target.task || '-', target.root, target.detail || '']
+    .map(encodeURIComponent).join('/')
 }

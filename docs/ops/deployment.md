@@ -43,7 +43,7 @@ launchctl bootout gui/$(id -u) ~/Library/LaunchAgents/dev.banzi.plist
 - **优雅退出**：`banzi restart --drain` 停止接收新轮次，等待所有活动会话进入空闲状态（期间仍可回答挂起待办），关闭引擎并落盘事件与原始日志，最后执行 SQLite WAL checkpoint。再次发送终止信号可中止等待。
 - **重启后恢复**：daemon 重启后，所有未结束任务统一进入 `waiting_for_me` 状态等待用户确认（不会自动重发未知送达状态的 Prompt 或重跑外部命令）。核对现场后运行 `banzi recover <任务>`（原会话不可用且确认使用新上下文时加 `--allow-fresh`）。
 
-按[角色设计](configuration.md#role-reload)，切换个别角色的引擎、提示词或技能时可直接重载选中的运行实例，无需重启 daemon。此操作会立即中断执行并开启全新会话，当前版本尚待实现。
+按[角色设计](configuration.md#role-reload)，切换个别角色的引擎、提示词或技能时可直接重载选中的运行实例，无需重启 daemon。此操作会立即中断执行并开启全新会话，旧消息不会转投。
 
 ### 停机备份
 

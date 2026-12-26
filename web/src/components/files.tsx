@@ -195,7 +195,7 @@ export function FileReader({ file, revision = 0, openFile }: {
   </div>
 }
 
-export function WorkspaceFiles({ roots, openFile, divider, tools, initial }: { initial?: {root: WorkspaceRoot; path?: string}; roots: WorkspaceRoot[]; openFile: (path: string) => void; divider?: React.ReactNode; tools?: React.ReactNode | ((root: WorkspaceRoot) => React.ReactNode) }) {
+export function WorkspaceFiles({ roots, openFile, divider, tools, initial, selected }: { selected?: (key: string, relative?: string) => void; initial?: {root: WorkspaceRoot; path?: string}; roots: WorkspaceRoot[]; openFile: (path: string) => void; divider?: React.ReactNode; tools?: React.ReactNode | ((root: WorkspaceRoot) => React.ReactNode) }) {
   const [rootPath, setRootPath] = useState(initial?.root.path ?? roots[0]?.path ?? '')
   const accessId = useId()
   const root = roots.find(item => item.path === rootPath) ?? roots[0]
@@ -205,10 +205,26 @@ export function WorkspaceFiles({ roots, openFile, divider, tools, initial }: { i
   const [hidden, setHidden] = useState(initial?.root.key === 'task' || !!initial?.path?.includes('/.'))
   const [revision, setRevision] = useState(0)
   const ready = useData(s => s.connection.phase === 'ready')
+  useEffect(() => {
+    if (!selected || !initial) return
+    if (initial.root.path !== rootPath) {
+      setRootPath(initial.root.path)
+      setFolder(undefined)
+    }
+    if (initial.path !== file?.path) {
+      setFile(initial.path ? { path: initial.path } : undefined)
+      setReading(!!initial.path)
+      if (initial.path?.includes('/.')) setHidden(true)
+    }
+  }, [initial?.root.path, initial?.path])
   if (!root) return <Blank>请在配置中修复项目组的受管仓库设置，再重载配置。</Blank>
   const path = folder ?? root.path
   const fromRoot = path.startsWith(root.path + '/') ? path.slice(root.path.length).split('/').filter(Boolean) : []
-  const select = (item: Selection) => { setFile(item); setReading(true) }
+  const select = (item: Selection) => {
+    setFile(item)
+    setReading(true)
+    if (root.key) selected?.(root.key, item.path.slice(root.path.length).replace(/^\//, ''))
+  }
 
   return <div className={`card workspace ${divider ? "split-files" : ""} ${reading ? 'reading' : ''}`}>
     <div className="workspace-toolbar row wrap">
@@ -216,7 +232,11 @@ export function WorkspaceFiles({ roots, openFile, divider, tools, initial }: { i
         <Picker label="切换根目录" value={root.path} describedBy={root.max_access ? accessId : undefined}
           options={roots.map(item => ({
             value: item.path, label: item.name, badge: item.max_access && accessLabels[item.max_access],
-          }))} change={value => { setRootPath(value); setFolder(undefined); setFile(undefined); setReading(false) }} />
+          }))} change={value => {
+            setRootPath(value); setFolder(undefined); setFile(undefined); setReading(false)
+            const key = roots.find(item => item.path === value)?.key
+            if (key) selected?.(key)
+          }} />
         {root.max_access && <span className="badge" id={accessId}>
           {root.max_access === 'read' ? <LockKeyhole size={13} aria-hidden /> : <KeyRound size={13} aria-hidden />}
           {accessLabels[root.max_access]}

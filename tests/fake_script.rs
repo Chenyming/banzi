@@ -418,11 +418,6 @@ async fn config_to_host_runs_relative_script_without_blocking_cancel() {
 [engines.fake]
 adapter = "fake"
 script = "scenario.json"
-[agents.dev]
-engine = "fake"
-description = "测试成员"
-[superagent]
-agent = "dev"
 "#,
     )
     .unwrap();
@@ -431,12 +426,14 @@ agent = "dev"
         r#"
 name = "demo"
 repo.url = "./fixture"
+superagent.engine = "fake"
 [roots.src]
 path = "./fixture"
 max_access = "read"
 [[members]]
 id = "dev"
-agent = "dev"
+engine = "fake"
+description = "测试成员"
 
 "#,
     )
@@ -459,11 +456,13 @@ agent = "dev"
     let cwd = dirs.direct_workspaces(&team).join("session-test");
     std::fs::create_dir_all(&cwd).unwrap();
     std::fs::create_dir_all(dirs.public(&team)).unwrap();
-    let host = Host::new(dirs.clone(), ConfigHandle::fixed(dirs, config));
+    let config = ConfigHandle::fixed(dirs.clone(), config);
+    let host = Host::new(dirs.clone(), config.clone());
     let (tx, mut rx) = mpsc::unbounded_channel();
     host.set_sink(Arc::new(Sink(tx)));
     let id = SessionId::from_seq(1);
     host.launch(LaunchRequest {
+        config: config.current(),
         session: id.clone(),
         team: "demo".into(),
         instance: InstanceId {
@@ -473,11 +472,7 @@ agent = "dev"
         role: SessionRole::Direct,
         task: None,
         cwd,
-        add_dirs: vec![],
-        system_prompt: String::new(),
-        extra_deny_tools: vec![],
-        mcp_servers: Default::default(),
-        skills: Default::default(),
+        system_prompt: Vec::new(),
         max_turns: None,
         resume: None,
     })

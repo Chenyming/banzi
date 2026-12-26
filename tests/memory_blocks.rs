@@ -19,7 +19,7 @@ async fn setup() -> (tempfile::TempDir, Memory, Dirs) {
     let repo = temp.path().join("knowledge.git");
     fs::create_dir_all(&repo).unwrap();
     git::run_ok(&repo, &["init", "--bare"]).await.unwrap();
-    let mut config="[engines.fake]\nadapter='fake'\n[agents.dev]\nengine='fake'\ndescription='测试'\n[superagent]\nagent='dev'\n".to_owned();
+    let mut config = "[engines.fake]\nadapter='fake'\n".to_owned();
     for (id, branch, access) in [
         ("jira", "jira", "propose"),
         ("release", "release/2.x", "propose"),
@@ -29,7 +29,7 @@ async fn setup() -> (tempfile::TempDir, Memory, Dirs) {
     }
     fs::write(dirs.global_config(), config).unwrap();
     for name in ["demo", "other"] {
-        fs::write(dirs.teams_config_dir().join(format!("{name}.toml")),format!("name='{name}'\n[repo]\nurl={repo:?}\n[memory]\nblocks=['jira','release','missing']\n[[members]]\nid='dev'\nagent='dev'\nmemory_blocks=['release']\n")).unwrap();
+        fs::write(dirs.teams_config_dir().join(format!("{name}.toml")),format!("name='{name}'\nsuperagent.engine='fake'\n[repo]\nurl={repo:?}\n[memory]\nblocks=['jira','release','missing']\n[[members]]\nid='dev'\nengine='fake'\ndescription='测试'\nmemory_blocks=['release']\n")).unwrap();
     }
     let config = Config::load(&dirs, false).unwrap();
     config.team(&"demo".into()).unwrap();
@@ -74,7 +74,7 @@ async fn registration_mounts_and_policy_use_file_revisions() {
     for name in ["demo", "other"] {
         fs::write(
             dirs.teams_config_dir().join(format!("{name}.toml")),
-            format!("name='{name}'\n[repo]\nurl={repo:?}\n[[members]]\nid='dev'\nagent='dev'\n"),
+            format!("name='{name}'\nsuperagent.engine='fake'\n[repo]\nurl={repo:?}\n[[members]]\nid='dev'\nengine='fake'\ndescription='测试'\n"),
         )
         .unwrap();
     }

@@ -21,17 +21,12 @@ const GLOBAL: &str = r#"
 [engines.fake]
 adapter = "fake"
 
-[agents.fake-dev]
-engine = "fake"
-model = "test-model"
-
-[superagent]
-agent = "fake-dev"
 "#;
 
 const TEAM: &str = r#"
 name = "demo"
 repo.url = "./fixture"
+superagent.engine = "fake"
 repo.commands.check = "true"
 
 [roots.src]
@@ -41,9 +36,10 @@ max_access = "write"
 
 [[members]]
 id = "dev"
-agent = "fake-dev"
+engine = "fake"
+model = "test-model"
+display_name = "开发者"
 description = "开发"
-mode = "worktree"
 tools = ["check"]
 
 [[tools]]
@@ -119,10 +115,11 @@ async fn hello_and_teams_list_over_local_socket() {
     assert_eq!(teams[0].roots[0].path, harness.dir.path().join("src"));
     assert!(teams[0].ok, "{:?}", teams[0].errors);
     assert_eq!(teams[0].members[0].id.as_str(), "dev");
-    assert_eq!(teams[0].members[0].agent, "fake-dev");
+    assert_eq!(teams[0].members[0].display_name.as_deref(), Some("开发者"));
+    assert_eq!(teams[0].members[0].model.as_deref(), Some("test-model"));
     assert_eq!(teams[0].members[0].engine, "fake");
-    // 每个项目组有且只有一个 superagent:这里用的是全局默认的 agent 定义。
-    assert_eq!(teams[0].superagent.as_deref(), Some("fake-dev"));
+    assert_eq!(teams[0].superagent.as_ref().unwrap().engine, "fake");
+    assert!(client.server.capabilities.iter().any(|c| c == "roles"));
 }
 
 fn assert_thinking_catalog(response: &Value) {

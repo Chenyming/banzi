@@ -493,6 +493,23 @@ impl Router {
             .map(|_| ())
     }
 
+    /// 只登记需要预加载的首条消息。不能在排队记录里提前固化技能正文。
+    pub(crate) async fn prompt_with_skills(
+        &self,
+        session: &SessionId,
+        prompt: Prompt,
+    ) -> Result<()> {
+        self.prompt_recorded(session, prompt, |conn, delivery| {
+            conn.execute(
+                "UPDATE session_prompts SET preload_skills=1 WHERE id=?",
+                [delivery],
+            )?;
+            Ok(())
+        })
+        .await
+        .map(|_| ())
+    }
+
     /// 投递 ID 与调用方的幂等记录一起提交，发送失败或响应丢失时也不会产生第二次投递。
     pub(crate) async fn prompt_recorded(
         &self,
@@ -509,6 +526,7 @@ impl Router {
         if !self.host.is_running(session) {
             return Err(Error::NotFound(format!("会话 {session} 的实例未运行")));
         }
+        self.host.check_authority(session)?;
         let delivery = {
             let conn = self.store.conn();
             let tx = conn.unchecked_transaction()?;
@@ -517,7 +535,8 @@ impl Router {
              SELECT s.id,?2,s.generation,(SELECT max(id) FROM assignments WHERE session_id=s.id AND state IN ('running','waiting','blocked')) FROM sessions s LEFT JOIN tasks t ON t.id=s.task_id
              WHERE s.id=?1 AND s.closed_at IS NULL AND NOT s.user_closed
              AND (s.task_id IS NULL OR s.cycle=t.cycle AND t.ended_at IS NULL)
-             AND NOT (s.role='superagent' AND t.driver='me' AND ?3)",
+             AND NOT (s.role='superagent' AND t.driver='me' AND ?3)
+             AND NOT (?3 AND EXISTS(SELECT 1 FROM roles_awaiting_input r WHERE r.task_id=s.task_id AND r.cycle=s.cycle AND r.member=s.member))",
             params![
                 seq_of(session.as_str()),
                 serde_json::to_string(&prompt)?,
@@ -547,7 +566,7 @@ impl Router {
         if self.is_stopping() {
             return Ok(());
         }
-        let (prompt, generation, id) = {
+        let (prompt, generation, id, preload) = {
             let conn = self.store.conn();
             let tx = conn.unchecked_transaction()?;
             let state: String = tx.query_row(
@@ -558,16 +577,17 @@ impl Router {
             if state != "idle" {
                 return Ok(());
             }
-            let next: Option<(i64, String,i64)> = tx
+            let next: Option<(i64, String,i64,bool)> = tx
                 .query_row(
-                    "SELECT id,coalesce(batch_prompt,prompt),generation FROM session_prompts WHERE session_id=?1 AND state='queued' AND generation=(SELECT generation FROM sessions WHERE id=?1) AND (json_extract(coalesce(batch_prompt,prompt),'$.source')<>'system' OR NOT EXISTS(SELECT 1 FROM board_held_sessions WHERE id=?1)) ORDER BY id LIMIT 1",
+                    "SELECT id,coalesce(batch_prompt,prompt),generation,preload_skills FROM session_prompts WHERE session_id=?1 AND state='queued' AND generation=(SELECT generation FROM sessions WHERE id=?1) AND (json_extract(coalesce(batch_prompt,prompt),'$.source')<>'system' OR NOT EXISTS(SELECT 1 FROM board_held_sessions WHERE id=?1)) ORDER BY id LIMIT 1",
                     [seq_of(session.as_str())],
-                    |r| Ok((r.get(0)?, r.get(1)?,r.get(2)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?,r.get(2)?,r.get(3)?)),
                 )
                 .optional()?;
-            let Some((id, json, generation)) = next else {
+            let Some((id, json, generation, preload)) = next else {
                 return Ok(());
             };
+            self.host.check_authority(session)?;
             let prompt: Prompt = serde_json::from_str(&json)?;
             let settings: String = tx.query_row(
                 "SELECT settings FROM sessions WHERE id=?",
@@ -615,12 +635,13 @@ impl Router {
                     Push::SessionEvent(Arc::new(start)),
                 ],
             )?;
-            (prompt, generation, id)
+            (prompt, generation, id, preload)
         };
         let started = std::time::Instant::now();
         let mut prompt = prompt;
         let info = self.get_session(session)?;
         let mut references = vec![];
+        let mut dynamic = String::new();
         if let Some(provider) = self
             .delivery_context
             .get()
@@ -629,9 +650,7 @@ impl Router {
             match provider.prepare(&info, &prompt).await {
                 Ok(recall) => {
                     references = recall.events;
-                    if !recall.text.is_empty() {
-                        prompt.content.push(PromptBlock::Text { text: recall.text });
-                    }
+                    dynamic = recall.text;
                 }
                 Err(error) if info.role == SessionRole::MemoryCurator => {
                     self.finish_turn(session, None, StopReason::Error, Some(error.to_string()))?;
@@ -643,7 +662,10 @@ impl Router {
         if info.role == SessionRole::Member && info.assignment.is_none() {
             prompt.content.insert(0,PromptBlock::Text{text:"【任务内用户对话】当前没有分派，在原工作树按权限处理并直接回复用户，不要上报、委派或沿用旧卡临时授权。\n".into()});
         }
-        let result = self.host.prompt_at(session, generation, prompt).await;
+        let result = self
+            .host
+            .prompt_at(session, generation, prompt, preload, dynamic)
+            .await;
         tracing::info!(event="prompt.submitted", session_id=%session, generation, turn_id=%format_args!("t_{id}"),delivery_id=%format_args!("dl_{id}"),ok=result.is_ok(),elapsed_ms=started.elapsed().as_millis() as u64);
         if let Err(error) = result {
             if self.is_current_generation(session, generation) {
@@ -918,16 +940,24 @@ impl Router {
         session: &SessionId,
         validate: impl FnOnce(&rusqlite::Connection) -> Result<()>,
     ) -> Result<()> {
+        self.seal_session_with(session, |tx, _| validate(tx))
+    }
+
+    pub(crate) fn seal_session_with(
+        &self,
+        session: &SessionId,
+        validate: impl FnOnce(&rusqlite::Connection, &mut Vec<Push>) -> Result<()>,
+    ) -> Result<()> {
         let id = crate::ids::parse_seq(session.as_str(), SessionId::PREFIX)?;
         let conn = self.store.conn();
         let tx = conn.unchecked_transaction()?;
-        validate(&tx)?;
+        let mut pushes = Vec::new();
+        validate(&tx, &mut pushes)?;
         let active = tx.query_row(
             "SELECT turn<>'idle' FROM sessions WHERE id=?",
             [id],
             |row| row.get::<_, bool>(0),
         )?;
-        let mut pushes = Vec::new();
         if active {
             let event = Self::append_event(
                 &tx,
@@ -954,7 +984,13 @@ impl Router {
         )?;
         self.commit_with_pushes(tx, pushes)?;
         drop(conn);
-        self.push(Push::SessionsChanged(Arc::new(self.get_session(session)?)));
+        // 此时封存已经提交，推送读取失败不能让调用者误以为旧会话仍可操作。
+        match self.get_session(session) {
+            Ok(info) => self.push(Push::SessionsChanged(Arc::new(info))),
+            Err(error) => {
+                tracing::error!(event="session.notify_failed",session_id=%session,error_code=error.code())
+            }
+        }
         Ok(())
     }
 

@@ -48,7 +48,7 @@ inject = "search_only"
 
 Git 来源也可以在 Web「记忆工作台 → 管理记忆块 → 登记自定义 Block」中查询并登记。若填写新分支名，先核对[初始化条件](../memory/blocks-and-git.md#22-首次登记与初始化分支)。`read_only` 不创建分支。
 
-下面按[项目角色设计](../ops/configuration.md#role-settings)编写，角色字段待实现。将节选合入已有带队人和受管仓库的 `demo` 组配置。假设已全局登记 `[engines.codex]`，模板为成员预选一条工单记录。创建任务时的设置优先级见[模板手册](templates.md)。
+下面按[项目角色设计](../ops/configuration.md#role-settings)编写。将节选合入已有带队人和受管仓库的 `demo` 组配置。假设已全局登记 `[engines.codex]`，模板为成员预选一条工单记录。创建任务时的设置优先级见[模板手册](templates.md)。
 
 ```toml
 # ~/.config/banzi/teams/demo.toml

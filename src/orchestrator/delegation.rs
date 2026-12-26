@@ -405,7 +405,19 @@ impl Orchestrator {
             if request.envelope.mode == DelegateMode::Assist
                 && matches!(requester.state, AS::Queued | AS::Interrupted)
             {
-                // 中断后保留在途协助，等来源分派恢复再处理。
+                // 主动重载的来源不再恢复。回送结果只更新原委派，不按成员重新寻找接收者。
+                if requester.state == AS::Interrupted
+                    && request.state.is_terminal()
+                    && self.store.conn().query_row(
+                        "SELECT EXISTS(SELECT 1 FROM role_reloads WHERE assignment_id=?)",
+                        [id(requester.id.as_str(), "a_")?],
+                        |row| row.get::<_, bool>(0),
+                    )?
+                {
+                    self.store
+                        .conn()
+                        .execute("UPDATE delegations SET delivered=1 WHERE id=?", [seq])?;
+                }
                 continue;
             }
             if !request.state.is_terminal()

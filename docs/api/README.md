@@ -1,8 +1,8 @@
 # banzi 协议接口文档
 
-协议版本 **39**（`src/api/mod.rs::PROTOCOL_VERSION`）。客户端与服务端使用相同版本。相关设计：[会话事件模型](event-model.md) · [任务看板与编排](../architecture/orchestration.md) · [适配器文档](../adapter/README.md) · [fake 测试环境](06-fake.md)。
+协议版本 **40**（`src/api/mod.rs::PROTOCOL_VERSION`）。客户端与服务端使用相同版本。相关设计：[会话事件模型](event-model.md) · [任务看板与编排](../architecture/orchestration.md) · [适配器文档](../adapter/README.md) · [fake 测试环境](06-fake.md)。
 
-> 本版包含[记忆工作台协议](#memory-target)、专用管理员订阅和[逐轮记忆参考](event-model.md#memory-reference)。[项目角色、只读技能库和主动重载](#role-api)与[项目工作树总览](#project-worktrees)为后续协议设计，尚未接入 v39。
+> v40 加入[项目角色、只读技能库和主动重载](#role-api)及[项目工作树总览](#project-worktrees)。[记忆工作台](#memory-target)继续使用专用管理员订阅和[逐轮记忆参考](event-model.md#memory-reference)。
 
 ## 连接、身份和错误
 
@@ -13,13 +13,13 @@
 连接后先调用 `hello`。以下两行分别是请求和响应。
 
 ```jsonl
-{"jsonrpc":"2.0","id":1,"method":"hello","params":{"protocol":39,"client":{"name":"banzi-android","version":"0.1.0"},"token":"设备令牌"}}
-{"jsonrpc":"2.0","id":1,"result":{"server_id":"服务端持久ID","version":"0.1.0","protocol":39,"device":"phone","capabilities":["teams","sessions","attention","tasks","board","memory","memory_blocks","memory_curator","memory_reference","files","breakers","skills","prompts"]}}
+{"jsonrpc":"2.0","id":1,"method":"hello","params":{"protocol":40,"client":{"name":"banzi-android","version":"0.1.0"},"token":"设备令牌"}}
+{"jsonrpc":"2.0","id":1,"result":{"server_id":"服务端持久ID","version":"0.1.0","protocol":40,"device":"phone","capabilities":["teams","sessions","attention","tasks","board","memory","memory_blocks","memory_curator","memory_reference","files","breakers","roles","skills","prompts"]}}
 ```
 
 本机不需要 `token`,身份为 `local`;WebSocket 必填设备令牌。设备令牌只在创建时返回一次,服务端保存哈希。`server_id` 变更时客户端不能沿用旧游标。服务能力表示接口已接线,运行中会话的引擎能力见 `SessionInfo.capabilities`。转接程序在本机通过 `mcp:{session,token}` 握手,随后只能调用 `mcp/message`。
 
-**后续版本。** [角色接口](#role-api)接入时在 `hello.capabilities` 增加 `roles`，保留 `skills` 和 `prompts`，以升级后的协议版本区分其方法与字段。[工作树总览](#project-worktrees)归入 `teams`。两组变更均不删除现有能力位，也不为单个方法新增能力位。上例仍是 v39 的握手结果。
+[角色接口](#role-api)在 `hello.capabilities` 中声明 `roles`，技能和提示词分别使用 `skills`、`prompts`。[工作树总览](#project-worktrees)归入 `teams`。客户端须使用 v40 的方法与字段。
 
 错误统一为 `{"jsonrpc":"2.0","id":1,"error":{"code":-32004,"message":"当前状态不允许:…"}}`。下表适用于所有方法;引擎不支持的控制也明确返回错误。
 
@@ -66,7 +66,7 @@
 | `sessions/create` | `{team,member,title?}` | SessionInfo;仅直接对话,任务成员由 assign 创建 |
 | `sessions/get` | `{session}` | SessionInfo |
 | `sessions/history` | `{session,before?,limit?}` | `{entries:[SessionEvent],before}`;默认50,上限500,before=null为没有更早页 |
-| `sessions/models` | `{session}` | `{supported,set_model,set_thinking,models:[{id,label?,thinking_levels?,default_thinking?,context_window?,max_output_tokens?}]}`，v39 按会话所属成员和当前引擎配置查询，[目标版本](#role-models)按该实例的启动配置查询。`thinking_levels` 省略或为 `null` 表示未知，`[]` 表示明确不支持推理级别，非空数组列出可选值。无枚举能力时返回 `supported=false` 和空列表 |
+| `sessions/models` | `{session}` | `{supported,set_model,set_thinking,models:[{id,label?,thinking_levels?,default_thinking?,context_window?,max_output_tokens?}]}`，按[运行实例的受信启动配置](#role-models)查询，无运行实例返回 `-32004`。`thinking_levels` 省略或为 `null` 表示未知，`[]` 表示明确不支持推理级别，非空数组列出可选值。无枚举能力时返回 `supported=false` 和空列表 |
 | `sessions/prompt` | `{session,content:[PromptBlock],allow_fresh?,expected_assignment?}`(文本/附件块见[会话事件模型](event-model.md)) | `null`;接收/排队成功,不是模型完成 |
 | `sessions/cancel` | `{session}` | `null`;取消当前轮次 |
 | `sessions/close` | `{session}` | `SessionInfo`。仅直接对话可手动关闭。关闭后归档只读历史、推进 `generation` 并围栏旧投递。 |
@@ -141,7 +141,7 @@ SessionInfo 字段 `id,team,member,task,cycle,assignment,role,status,input_block
 | `tasks/fail` | `{task,expected_cycle,reason}` | TaskInfo |
 | `board/get` | `{}` | `{agents_running,running,queued,recent,teams,direct_sessions,cursor}` |
 
-v39 的 `TeamSummary.superagent` 是带队人使用的全局 Agent 定义名。`TeamSummary.roots` 的每项包含 `name,path,max_access`。`repo` 返回 `url,branch,meta_branch,commands` 与公共资料的规范路径 `path`，只指向 `main/public/`。配置损坏时 `repo` 为 null，`roots` 为空。`members[]` 只列普通成员，返回 `id,description,agent,engine,allow_delegate,add_dirs,tools`。`add_dirs` 按登记名列外部范围，v39 会话另按位置取得共享目录、公共资料和必要的只读技能。项目角色启用后改用[目标摘要](#role-summary)。
+`TeamSummary.roots` 的每项包含 `name,path,max_access`。`repo` 返回 `url,branch,meta_branch,commands` 与公共资料的规范路径 `path`，只指向 `main/public/`。配置损坏时 `repo=null`，`roots=[]`。带队人和普通成员的身份、显示名、模型及授权目录见[角色摘要](#role-summary)。
 
 `BoardPlan` 含 `revision,published,history,hold,reason,edit_blocked,paused,controls,preparing,phases`。`published` 是已派发的普通卡片。待分派委派从 `TaskTree.delegations` 的 `pending` 项读取。修改排队卡时须提供读取时的版本。
 
@@ -266,16 +266,16 @@ daemon 重启后所有未结束任务进入 `waiting_for_me` 并置 `recovery_pe
 | `config/render` | `{text,changes}` | `{text,data?,error?}`；只生成预览，不写磁盘 |
 | `config/save` | `{file,previous,text,changes}` | 渲染后的文档和磁盘检查结果；只允许 `Identity::Me`，使用 `previous` 做乐观并发检查 |
 | `config/check` | `{}` | `{ok,errors}`；只检查磁盘文件 |
-| `config/models` | `{engine_name,auth_home?}` | `{supported,models}`，模型项与 `sessions/models` 相同，保留 `thinking_levels: []`。服务端在配置目录锁内从磁盘读取并校验 `config.toml`，`engine_name` 必须是已保存且通过校验的引擎名称。`auth_home` 只能使用已保存配置中的认证目录，模型查询有超时限制 |
+| `config/models` | `{engine_name,team?,member?}` | `{supported,models}`，模型项与 `sessions/models` 相同。服务端在配置目录锁内读取已保存的引擎和可选角色，按[模型查询规则](#role-models)校验，探测和枚举合计限时 30 秒 |
 | `daemon/reload` | `{}` | 用户通过本机或已认证 WebSocket 手动重载，返回 `{generation, ok, error, broken_teams:[{team,errors}], restart_required:[field]}`。全局失败沿用原配置代数 |
 | `daemon/restart` | `{drain?}` | `null`;仅本机,drain 默认false |
 | `mcp/message` | `{message:MCP帧}` | `{message:应答帧或null}`;仅已认证的转接会话 |
 
 <a id="role-api"></a>
 
-## 项目角色、技能库和实例重载（目标接口）
+## 项目角色、技能库和实例重载
 
-**本节为目标接口，当前 v39 尚未实现。** v39 的 `prompts/preview` 只返回基础提示词。实现下列变更时提升客户端协议版本，按[握手约定](#连接身份和错误)更新能力位，同步更新 daemon、CLI 和 Web。适配器继续使用 v4 的 `session/start` 字段。
+客户端使用 v40 的[握手](#连接身份和错误)。角色配置与技能副本由宿主解析，适配器仍接收 [v4 `session/start`](../adapter/protocol.md) 的字段。
 
 [项目角色](../architecture/config-and-skills.md#roles) · [提示词预览](../architecture/sessions-and-prompts.md#prompt-preview) · [技能版本](../architecture/config-and-skills.md#skills) · [界面入口](../ui/gui-spec.md#role-reload)
 
@@ -375,9 +375,9 @@ daemon 重启后所有未结束任务进入 `waiting_for_me` 并置 `recovery_pe
 
 <a id="project-worktrees"></a>
 
-## 项目工作树总览（目标接口）
+## 项目工作树总览
 
-**当前 v39 尚无此查询。** 以下为[项目工作区](../ui/gui-spec.md#project-workspace)拟定的只读接口，实现时同步更新客户端协议版本，沿用 `hello.capabilities` 中的 `teams`。现有 `tasks/worktree_status` 仍用于单个任务。项目总览无需打开任务、加载差异或逐个请求任务状态。
+[项目工作区](../ui/gui-spec.md#project-workspace)使用只读接口 `teams/worktrees`，能力位为 `teams`。单个任务仍用 `tasks/worktree_status`。项目总览无需打开任务、加载差异或逐个请求任务状态。
 
 | 方法 | params | result |
 |---|---|---|
@@ -418,7 +418,7 @@ restart 令 daemon 退出,由服务管理器重启;drain 会拒绝新轮次,等�
 
 ## ACP 投影
 
-`banzi acp --team <team> [--member <member>] [--task <task>]` 提供 ACP v1 stdio。使用 `--task` 时必须指定 `--member`，创建分派先读取当前 `cycle`，编辑器的历史会话不会跨次复用。支持 initialize、session/new/load/list/prompt/cancel/set_mode。编辑器 cwd 不覆盖登记目录。权限投影为 request_permission;问题以文本展示并接受下一条 prompt 回答。断线最多重连60秒,恢复日志但不重发未知送达的 prompt。尚不声明 elicitation、subagents 或客户端 fs/terminal 能力。关闭的直接会话可加载记录;再次 prompt 时核对目录和名额后恢复原线程,无法 resume 时带历史摘要启动。任务会话需先 tasks/recover。直接会话默认只读沙箱,写入仍需审批。
+`banzi acp --team <team> [--member <member>] [--task <task>]` 提供 ACP v1 stdio。使用 `--task` 时必须指定 `--member`，创建分派先读取当前 `cycle`，编辑器的历史会话不会跨次复用。支持 initialize、session/new/load/list/prompt/cancel/set_mode。编辑器 cwd 不覆盖登记目录。权限投影为 request_permission;问题以文本展示并接受下一条 prompt 回答。断线最多重连60秒,恢复日志但不重发未知送达的 prompt。尚不声明 elicitation、subagents 或客户端 fs/terminal 能力。关闭的直接会话可加载记录;再次 prompt 时核对目录和名额后恢复原线程,无法 resume 时带历史摘要启动。任务会话需先 tasks/recover。普通成员直接对话沿用[角色配置的 `mode`](../ops/configuration.md)，未指定时为 `full-access`。具体执行与审批能力由适配器和生效策略决定。
 
 ## 工具和 CLI 补充
 
@@ -466,7 +466,7 @@ banzi tasks check-archive t_1
 
 | 方法 | 参数与返回 |
 |---|---|
-| `memory/blocks` | `{team,member?,task?}` 返回 `blocks,mounted,available,registry,matrix,drafts,curator,unresolved,revision,global_revision`。有效块按挂载顺序给出。指定 `member` 或 `task` 时只返回有效范围内的 `blocks,mounted`，不含管理信息。未指定位置与任务时，`matrix` 列出各组的挂载和管理员可读、可提议范围。两个修订号分别用于组配置和全局配置 |
+| `memory/blocks` | `{team,member?,task?}` 返回 `blocks,mounted,available,registry,matrix,drafts,curator,unresolved,revision,global_revision`。有效块按挂载顺序给出。指定 `member` 或 `task` 时只返回有效范围内的 `blocks,mounted`，不含管理信息。未指定位置与任务时，`matrix` 列出各组的挂载和管理员可读、可提议范围。`curator` 为本组管理员的 `{id,engine,model,memory_blocks}` 摘要，未配置时为 `null`。两个修订号分别用于组配置和全局配置 |
 | `memory/describe` | `{team,block,member?,task?}` 返回单块状态及 `rules,missing_rules,match_version,match_enabled,match_error`。未指定位置和任务时，Git 来源还返回 `binding,sync,pending,can_initialize`。本地副本尚不存在时 `writable=false`，`can_initialize=true` 表示可申请新分支初始化预览。缺少 `MEMORY.md` 时使用登记简介，不代写只读来源 |
 | `memory/branches` | `{team,url}` 查询远端分支名，返回字符串数组。不会切换分支 |
 | `memory/register` | `{team,revision,block,source,description,inject?,path?,url?,branch?,access?}` 使用全局修订号登记。`directory` 用 `path`，只读。`git` 用 `url,branch`，`access` 可取 `read_only`、`propose`。保存成功返回 `null`，另行挂载 |

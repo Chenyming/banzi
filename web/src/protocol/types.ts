@@ -14,7 +14,8 @@ export interface Root {
 export interface Member {
   id: string
   description: string
-  agent: string
+  display_name: string | null
+  model: string | null
   engine: string
   add_dirs: Record<string, 'read' | 'write'>
   tools: string[]
@@ -31,7 +32,7 @@ export interface Team {
   name: string
   ok: boolean
   errors: string[]
-  superagent: string | null
+  superagent: { id: 'superagent'; engine: string; model: string | null } | null
   members: Member[]
   templates: string[]
   repo?: { path: string; url: string; branch: string; meta_branch: string; commands: Record<string,string> } | null

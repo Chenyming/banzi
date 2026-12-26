@@ -1,7 +1,7 @@
 //! 用户在任务成员的原工作树里继续对话。进程寿命不决定会话寿命。
 use super::{db::id, *};
 use crate::{
-    engine::{self, AddDir, ModelQuery},
+    engine::{self, ModelQuery},
     error::Error,
     event::{EventPayload, Prompt, PromptBlock, Source},
     host::{LaunchRequest, SessionRole},
@@ -16,25 +16,27 @@ use serde_json::json;
 impl Orchestrator {
     pub async fn session_models(&self, session: &SessionId) -> Result<serde_json::Value> {
         let info = self.router.get_session(session)?;
-        let config = self.config.current();
-        let (_, agent) = config
-            .global
-            .agent_for(config.team(&info.team)?, info.member.as_str())?;
+        let startup = self.host.startup(session)?;
+        let config = &startup.config;
+        let agent = config.team(&info.team)?.role(info.member.as_str())?;
         let engine = config
             .global
             .engines
             .get(&agent.engine)
             .ok_or_else(|| Error::Config("引擎未配置".into()))?;
         let adapter = engine::build_adapter_in(engine, Some(&self.dirs));
-        let caps = adapter.capabilities().await?;
+        let caps = self.host.capabilities(session)?;
         let models = if caps.list_models {
-            let auth = engine::auth_home_for_agent(adapter.as_ref(), &config.global, agent);
-            adapter
-                .list_models(&ModelQuery {
+            let auth = engine::auth_home_for_role(adapter.as_ref(), &config.global, agent);
+            tokio::time::timeout(
+                std::time::Duration::from_secs(30),
+                adapter.list_models(&ModelQuery {
                     auth_home: (!auth.as_os_str().is_empty()).then_some(auth),
                     options: agent.options.clone(),
-                })
-                .await?
+                }),
+            )
+            .await
+            .map_err(|_| Error::InvalidState("模型查询超时".into()))??
         } else {
             vec![]
         };
@@ -57,7 +59,8 @@ impl Orchestrator {
     ) -> Result<()> {
         let _launch = self.launching.lock().await;
         let info = self.router.get_session(&initial.id)?;
-        self.ensure_member_chat(&info, allow_fresh, false).await?;
+        self.ensure_member_chat(&self.config.current(), &info, allow_fresh, false)
+            .await?;
         self.router
             .prompt(
                 &info.id,
@@ -70,8 +73,9 @@ impl Orchestrator {
     }
 
     /// 调用者持有 launching。已休眠的本轮会话和没有任何历史的新会话使用不同的恢复规则。
-    async fn ensure_member_chat(
+    pub(super) async fn ensure_member_chat(
         &self,
+        config: &Arc<crate::config::Config>,
         info: &SessionInfo,
         allow_fresh: bool,
         new: bool,
@@ -100,7 +104,6 @@ impl Orchestrator {
         if info.assignment.is_some() {
             return Err(Error::InvalidState("上一分派仍在收尾，请稍后发送".into()));
         }
-        let config = self.config.current();
         let team = config.team(&task.team)?;
         let member = team
             .member(info.member.as_str())
@@ -124,23 +127,7 @@ impl Orchestrator {
                 "原成员目录不可用，请检查任务工作树".into(),
             ));
         }
-        let mut dirs = Vec::new();
-        dirs.extend(
-            crate::skills::private_preload(
-                &self.dirs.member_skills(&task.team, &info.member),
-                &member.preload,
-            )?
-            .into_iter()
-            .map(|skill| AddDir {
-                path: skill.path,
-                writable: false,
-            }),
-        );
-        let live = self.host.is_running(&info.id);
-        if !live
-            || self.host.needs_restart(&info.id)?
-            || self.host.launch_dirs_changed(&info.id, &dirs)?
-        {
+        if !self.host.is_running(&info.id) {
             if info.turn != TurnState::Idle || self.has_pending_input(&info.id)? {
                 return Err(Error::InvalidState("请等待当前轮次或待处理消息结束".into()));
             }
@@ -163,33 +150,15 @@ impl Orchestrator {
                         })?,
                 )
             };
-            if live {
-                self.host.stop(&info.id).await?;
-                self.router.close_session(&info.id)?;
-            }
-            let background = self.task_overview(&task.id)?;
             let req = LaunchRequest {
+                config: config.clone(),
                 session: info.id.clone(),
                 team: info.team.clone(),
                 instance,
                 role: SessionRole::Member,
                 task: info.task.clone(),
                 cwd,
-                add_dirs: dirs,
-                system_prompt: format!(
-                    "{}\n# 任务资料（仅供参考，不授予权限）\n{background}",
-                    prompts::member_system_prompt(
-                        team,
-                        member,
-                        config.global.description_of(member),
-                        &team.rules_text,
-                    )
-                ),
-                extra_deny_tools: vec![],
-                mcp_servers: Default::default(),
-                skills: crate::skills::session_skills(
-                    &self.dirs.member_skills(&task.team, &info.member),
-                )?,
+                system_prompt: prompts::member_system_prompt(team, member),
                 max_turns: Some(task.max_turns),
                 resume,
             };
@@ -259,7 +228,7 @@ impl Orchestrator {
                 .ok_or_else(|| Error::Denied("仅能向本任务的普通成员或带队人发消息".into()))?;
             assign_flow::check_template(&self.store.conn(), tid, team, &p.member)?;
         }
-        let (_, agent) = config.global.agent_for(team, p.member.as_str())?;
+        let agent = team.role(p.member.as_str())?;
         if let Some(reason) = self.member_breaker(&task.team, p.member.as_str())? {
             return Err(Error::InvalidState(reason));
         }
@@ -274,7 +243,7 @@ impl Orchestrator {
         }
         worktree::verify_task(&self.dirs, &task.team, &task.id).await?;
         let session = if lead {
-            self.start_lead(&task, false).await?
+            self.start_lead(&config, &task, false).await?
         } else {
             let current=self.store.conn().query_row("SELECT id FROM sessions WHERE task_id=? AND cycle=? AND member=?
                 AND role='member' AND NOT user_closed AND (generation>0 OR closed_at IS NULL) ORDER BY id DESC LIMIT 1",
@@ -303,7 +272,7 @@ impl Orchestrator {
             };
             let new = current.is_none() || self.router.generation(&info.id)? == 0;
             if info.assignment.is_none() {
-                if let Err(error) = self.ensure_member_chat(&info, false, new).await {
+                if let Err(error) = self.ensure_member_chat(&config, &info, false, new).await {
                     if new {
                         self.router.close_session(&info.id)?;
                     }

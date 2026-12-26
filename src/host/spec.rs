@@ -1,8 +1,8 @@
-//! 把 agent 定义 + 成员配置 + [`LaunchRequest`] 组装成 `engine::SessionSpec`(方案 6.1 的注入层次)。
+//! 把 项目角色 + [`LaunchRequest`] 组装成 `engine::SessionSpec`(方案 6.1 的注入层次)。
 //!
 //! | 层 | 来源 | 这里怎么处理 |
 //! |---|---|---|
-//! | 会话参数 | agent 定义(模型、模式、工具、MCP、提示词)+ 请求(cwd、附加目录、规则) | 合并进 `SessionSpec` |
+//! | 会话参数 | 项目角色(模型、模式、工具、MCP、提示词)+ 请求(cwd、附加目录、规则) | 合并进 `SessionSpec` |
 //! | 首条 prompt | 分派说明、完成标准、预加载技能、记忆 | 不在这里;由 `orchestrator` 生成后经 router 发送 |
 //! | 进程级 | 成员运行目录、环境变量 | `home`、[`instance_env`] |
 
@@ -14,32 +14,8 @@ use crate::ids::{InstanceId, TaskId, TeamId};
 use crate::paths::Dirs;
 use std::collections::BTreeMap;
 
-/// 返回(引擎名, 会话参数)。
-pub(super) fn build(
-    dirs: &Dirs,
-    config: &Config,
-    request: &LaunchRequest,
-) -> Result<(String, SessionSpec)> {
-    let team = config.team(&request.team)?;
-    let member_id = &request.instance.member;
-    let member = team.member(member_id.as_str());
-
-    let curator = request.role == SessionRole::MemoryCurator;
-    if curator != (member_id.as_str() == crate::ids::MemberId::CURATOR)
-        || curator
-            && (request.task.is_some()
-                || request.resume.is_some()
-                || !request.skills.dirs.is_empty()
-                || !request.mcp_servers.is_empty())
-    {
-        return Err(crate::Error::Denied("记忆管理员与会话位置不匹配".into()));
-    }
-
-    // 这个位置上放的是哪个 agent 定义:成员用自己引用的;superagent 是项目组指定的或全局默认的。
-    let (_agent_name, agent) = config.global.agent_for(team, member_id.as_str())?;
-
-    // 按位置加的限制,不看 agent 定义写了什么:superagent 只能通过编排工具做事。
-    let deny_actions = match request.role {
+pub(crate) fn deny_actions(role: SessionRole) -> Vec<ActionKind> {
+    match role {
         SessionRole::Superagent | SessionRole::MemoryCurator => vec![
             ActionKind::Read,
             ActionKind::Edit,
@@ -48,12 +24,103 @@ pub(super) fn build(
         ],
         SessionRole::Direct => vec![ActionKind::Delegate],
         SessionRole::Member => Vec::new(),
-    };
+    }
+}
 
-    let mut mcp_servers = request.mcp_servers.clone();
-    for name in agent
-        .mcp
-        .iter()
+pub(crate) fn mode(role: &crate::config::RoleConfig, position: SessionRole) -> Option<String> {
+    role.mode.clone().or_else(|| {
+        matches!(position, SessionRole::Member | SessionRole::Direct).then(|| "full-access".into())
+    })
+}
+
+/// 先标注来源，再按顺序投递。规则和用户正文可能包含相同的字串。
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct PromptSection {
+    pub source: String,
+    pub text: String,
+}
+
+impl PromptSection {
+    pub fn new(source: impl Into<String>, text: impl Into<String>) -> Self {
+        Self {
+            source: source.into(),
+            text: text.into(),
+        }
+    }
+}
+
+pub(crate) fn compose(
+    role: &crate::config::RoleConfig,
+    instructions: &[PromptSection],
+    workspace: &str,
+    add_dirs: &[crate::engine::AddDir],
+    preload: &[crate::skills::LoadedSkill],
+) -> Vec<PromptSection> {
+    let mut parts = vec![];
+    if let Some(text) = &role.system_prompt {
+        parts.push(PromptSection {
+            source: "system_prompt".into(),
+            text: format!("{text}\n\n"),
+        });
+    }
+    parts.extend_from_slice(instructions);
+    for skill in preload {
+        parts.push(PromptSection {
+            source: skill.name.clone(),
+            text: skill.prompt(),
+        });
+    }
+    if !workspace.is_empty() {
+        parts.push(PromptSection {
+            source: "AGENTS.md".into(),
+            text: workspace.into(),
+        });
+    }
+    if !add_dirs.is_empty() {
+        let mut text = String::from("\n# 附加目录\n");
+        for dir in add_dirs {
+            let access = if dir.writable { "读写" } else { "只读" };
+            text.push_str(&format!("- {}（{access}）\n", dir.path.display()));
+        }
+        parts.push(PromptSection {
+            source: "add_dirs".into(),
+            text,
+        });
+    }
+    parts
+}
+
+pub(crate) fn full_text(parts: &[PromptSection]) -> String {
+    parts.iter().map(|p| p.text.as_str()).collect()
+}
+
+/// 返回(引擎名, 会话参数)。
+pub(super) fn build(
+    dirs: &Dirs,
+    config: &Config,
+    request: &LaunchRequest,
+    snapshot: &crate::skills::Snapshot,
+) -> Result<(String, SessionSpec)> {
+    let team = config.team(&request.team)?;
+    let member_id = &request.instance.member;
+    let member = team.member(member_id.as_str());
+
+    let curator = request.role == SessionRole::MemoryCurator;
+    if curator != (member_id.as_str() == crate::ids::MemberId::CURATOR)
+        || (request.role == SessionRole::Superagent)
+            != (member_id == &crate::ids::MemberId::superagent())
+        || curator && (request.task.is_some() || request.resume.is_some())
+    {
+        return Err(crate::Error::Denied("角色与会话位置不匹配".into()));
+    }
+
+    let agent = team.role(member_id.as_str())?;
+
+    let deny_actions = deny_actions(request.role);
+    let mut mcp_servers = BTreeMap::new();
+    for name in member
+        .into_iter()
+        .flat_map(|m| &m.mcp)
         .filter(|_| !curator && !matches!(request.role, SessionRole::Superagent))
     {
         if let Some(server) = config.global.mcp.get(name) {
@@ -74,15 +141,8 @@ pub(super) fn build(
         }
     }
 
-    let mut system_prompt = agent.system_prompt(&request.system_prompt);
-
-    let mut deny_tools = agent.deny_tools.clone();
-    for tool in &request.extra_deny_tools {
-        if !deny_tools.contains(tool) {
-            deny_tools.push(tool.clone());
-        }
-    }
-
+    let mut workspace = String::new();
+    let deny_tools = member.map(|m| m.deny_tools.clone()).unwrap_or_default();
     use crate::workspace::access;
     let cwd = match (&request.task, request.role) {
         (Some(task), SessionRole::Member | SessionRole::Superagent) => {
@@ -92,9 +152,7 @@ pub(super) fn build(
             } else {
                 access::owned_dir(dirs, &dirs.task_home(&request.team, task, member_id), false)?
             };
-            system_prompt.get_or_insert_with(String::new).push_str(
-                &crate::workspace::shared::task_instructions(&root, task, member_id, &cwd)?,
-            );
+            workspace = crate::workspace::shared::task_instructions(&root, task, member_id, &cwd)?;
             cwd
         }
         (None, SessionRole::Direct) => access::direct_dir(dirs, &request.team, &request.cwd)?,
@@ -112,44 +170,35 @@ pub(super) fn build(
         vec![]
     } else {
         let member = member.ok_or_else(|| crate::Error::Denied("无效的成员位置".into()))?;
-        access::session_dirs(dirs, team, member, request.task.as_ref(), &request.add_dirs)?
+        access::session_dirs(dirs, team, member, request.task.as_ref())?
     };
     if !curator && request.role != SessionRole::Superagent {
         access::check_tree(&cwd)?;
     }
-    let mut skills = request.skills.clone();
-    let allowed = member.map(|m| &m.skills).unwrap_or(&team.superagent.skills);
-    if !skills.dirs.is_empty() {
-        let installed =
-            crate::skills::read_manifest(&dirs.member_skills(&request.team, member_id))?;
-        skills.dirs.retain(|dir| {
-            installed.as_ref().is_some_and(|m| {
-                m.skills.iter().any(|skill| {
-                    dir.file_name().and_then(|s| s.to_str()) == Some(skill.name.as_str())
-                        && allowed.contains(&crate::skills::display_ref(skill))
-                })
-            })
-        });
-    }
-    for dir in &mut skills.dirs {
-        *dir = access::skill_dir(dirs, &request.team, member_id, dir)?;
-    }
-    if member.is_some() && !add_dirs.is_empty() {
-        let prompt = system_prompt.get_or_insert_with(String::new);
-        prompt.push_str("\n# 附加目录\n");
-        for dir in &add_dirs {
-            let access = if dir.writable { "读写" } else { "只读" };
-            prompt.push_str(&format!("- {}（{access}）\n", dir.path.display()));
-        }
-    }
+    let skills = crate::engine::SkillsSpec {
+        dirs: snapshot.dirs(),
+    };
+    let loaded = if request.role == SessionRole::Direct {
+        snapshot.preload(config, team, member_id.as_str())?
+    } else {
+        vec![]
+    };
+    let sections = compose(
+        agent,
+        &request.system_prompt,
+        &workspace,
+        &add_dirs,
+        &loaded,
+    );
+    let system_prompt = Some(full_text(&sections));
     let spec = SessionSpec {
         cwd,
         add_dirs,
         system_prompt,
-        allow_tools: agent.allow_tools.clone(),
+        allow_tools: member.map(|m| m.allow_tools.clone()).unwrap_or_default(),
         deny_tools,
         deny_actions,
-        permission_mode: agent.mode.clone(),
+        permission_mode: mode(agent, request.role),
         mcp_servers,
         // 由 Host::launch 向 ToolProvider 取,这里不知道有哪些工具。
         banzi_tools: Default::default(),
@@ -233,9 +282,10 @@ mod tests {
             r#"
             name = "zed"
             repo.url = "./fixture"
+            superagent.engine = "fake"
             [[members]]
             id = "server-dev"
-            agent = "p"
+            engine = "fake"
             description = "d"
             cache_env = { CARGO_TARGET_DIR = "{cache}/target" }
             "#,

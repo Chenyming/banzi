@@ -1,6 +1,6 @@
 # 项目角色、只读技能库与配置生效
 
-**设计状态**　项目角色配置、只读技能库和按实例重载已定案，尚待实现。当前客户端协议为 v39，[目标接口](../api/README.md#role-api)单列。项目尚未上线，按新结构直接配置。
+[客户端协议 v40](../api/README.md#role-api) 使用项目内角色、只读技能库和按实例重载。项目直接按本文的 TOML 结构创建。
 
 [角色配置](#roles) · [技能库](#skills) · [重载角色](#role-reload) · [TOML 手册](../ops/configuration.md) · [界面](../ui/gui-spec.md#role-management) · [验收场景](roles-and-skills-review.md#acceptance)
 

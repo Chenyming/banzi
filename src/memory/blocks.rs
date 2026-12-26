@@ -215,20 +215,10 @@ impl Memory {
         let group = config.team(team)?;
         let mut names = self.names(team)?;
         if let Some(id) = member {
-            let selected = if id.as_str() == MemberId::SUPERAGENT {
-                &group.superagent.memory_blocks
-            } else if id.as_str() == MemberId::CURATOR {
-                &group
-                    .memory_curator
-                    .as_ref()
-                    .ok_or_else(Error::unavailable)?
-                    .memory_blocks
-            } else {
-                &group
-                    .member(id.as_str())
-                    .ok_or_else(|| Error::Denied(format!("未知成员 {id}")))?
-                    .memory_blocks
-            };
+            let selected = &group
+                .role(id.as_str())
+                .map_err(|_| Error::unavailable())?
+                .memory_blocks;
             if let Some(list) = selected {
                 names.retain(|b| list.contains(b))
             }

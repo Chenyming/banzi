@@ -16,7 +16,7 @@ export interface Catalog {
   blocks: Block[]; available: string[]; mounted: string[]
   matrix: { team: string; blocks: string[]; read_blocks?: string[]; propose_blocks?: string[] }[]
   registry: Pick<Block, 'block' | 'description' | 'backend' | 'writable'>[]
-  curator?: { agent: string; memory_blocks?: string[] }
+  curator?: { id: 'memory_curator'; engine: string; model: string | null; memory_blocks?: string[] | null } | null
   drafts: number; unresolved: string[]; revision: string; global_revision: string
 }
 export type Page<T> = { items: T[]; total: number; next_cursor: number | null; counts?: Record<string, number>; incomplete?: string[] }

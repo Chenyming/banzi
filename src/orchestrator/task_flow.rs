@@ -286,7 +286,7 @@ impl Orchestrator {
             event.data = json!({
                 "cycle":1, "title":title, "prompt":text, "driver":driver,
                 "max_turns":max_turns, "max_cards":max_cards, "hint_dispatch":hint_dispatch,
-                "memory":memory, "members":archive::roster(&config, team)
+                "memory":memory, "members":archive::roster(team)
             });
             Store::append_event_on(&tx, &event)?;
             tx.execute(
@@ -307,9 +307,14 @@ impl Orchestrator {
         self.task_info(&task)
     }
     pub(super) async fn start_superagent(&self, task: &TaskInfo) -> Result<SessionId> {
-        self.start_lead(task, true).await
+        self.start_lead(&self.config.current(), task, true).await
     }
-    pub(super) async fn start_lead(&self, task: &TaskInfo, allow_fresh: bool) -> Result<SessionId> {
+    pub(super) async fn start_lead(
+        &self,
+        config: &Arc<crate::config::Config>,
+        task: &TaskInfo,
+        allow_fresh: bool,
+    ) -> Result<SessionId> {
         if let Some(session) = task
             .superagent_session
             .as_ref()
@@ -329,9 +334,8 @@ impl Orchestrator {
                 "无法恢复原 superagent 会话，请确认是否允许新会话".into(),
             ));
         }
-        let config = self.config.current();
         let team = config.team(&task.team)?;
-        let (_, agent) = config.global.superagent_agent(team)?;
+        let agent = &team.superagent.role;
         let instances = self.host.instances();
         let index = (1..)
             .find(|i| {
@@ -349,9 +353,6 @@ impl Orchestrator {
         let cwd = worktree::verify_task(&self.dirs, &task.team, &task.id).await?;
         let goal = self.task_overview(&task.id)?;
         let system_prompt = prompts::superagent_task_system_prompt(team, task.id.as_str(), &goal);
-        let skills = crate::skills::session_skills(
-            &self.dirs.member_skills(&task.team, &MemberId::superagent()),
-        )?;
         let session = self.router.create_session(NewSession {
             team: task.team.clone(),
             instance: instance.clone(),
@@ -397,17 +398,14 @@ impl Orchestrator {
         let result = self
             .router
             .launch(LaunchRequest {
+                config: config.clone(),
                 session: session.id.clone(),
                 team: task.team.clone(),
                 instance,
                 role: SessionRole::Superagent,
                 task: Some(task.id.clone()),
                 cwd,
-                add_dirs: Vec::new(),
                 system_prompt,
-                extra_deny_tools: vec![],
-                mcp_servers: Default::default(),
-                skills,
                 max_turns: None,
                 resume,
             })
@@ -425,30 +423,17 @@ impl Orchestrator {
             .superagent_session
             .as_ref()
             .ok_or_else(|| Error::InvalidState("superagent 尚未启动".into()))?;
+        let text = self.lead_first_message(&task)?;
+        self.router
+            .prompt_with_skills(session, prompt(text, Source::System))
+            .await
+    }
+    pub(super) fn lead_first_message(&self, task: &TaskInfo) -> Result<String> {
         let text = self.task_overview(&task.id)?;
-        let config = self.config.current();
-        let team = config.team(&task.team)?;
         let mut text = prompts::superagent_first_prompt(
             &text,
             &self.dirs.task(&task.team, &task.id).to_string_lossy(),
         );
-        let loaded = self
-            .load_skills(
-                &task.team,
-                Some(&task.id),
-                None,
-                &MemberId::superagent(),
-                team.superagent.preload.clone(),
-            )
-            .await?;
-        for skill in loaded {
-            text.push_str(&format!(
-                "\n# 技能:{} ({})\n{}\n",
-                skill.name,
-                skill.path.display(),
-                skill.content
-            ));
-        }
         let assignments = self.task_assignments(&task.id)?.into_iter().filter(|a|a.cycle==task.cycle).map(|assignment| {
             json!({
                 "id":assignment.id, "member":assignment.member, "state":assignment.state,
@@ -466,9 +451,7 @@ impl Orchestrator {
             serde_json::to_string(&assignments)?,
             serde_json::to_string(&pending)?
         ));
-        self.router
-            .prompt(session, prompt(text, Source::System))
-            .await
+        Ok(text)
     }
     async fn notify_superagent_handover(&self, task: &TaskInfo) -> Result<()> {
         let Some(session) = &task.superagent_session else {
@@ -514,206 +497,6 @@ impl Orchestrator {
         ),Source::System)).await
     }
 
-    pub async fn skill_catalog(&self, team_id: &TeamId, member: &MemberId) -> Result<Value> {
-        let config = self.config.current();
-        let team = config.team(team_id)?;
-        // 展示磁盘上已保存的清单。运行时仍从 config 快照取值。
-        let saved: crate::config::TeamConfig =
-            toml::from_str(&std::fs::read_to_string(&team.config_path)?)
-                .map_err(|e| Error::Config(e.to_string()))?;
-        let selected = if member == &MemberId::superagent() {
-            &saved.superagent.skills
-        } else {
-            &saved
-                .member(member.as_str())
-                .ok_or_else(|| Error::NotFound(member.to_string()))?
-                .skills
-        };
-        let sources = if member == &MemberId::superagent() {
-            &saved.superagent.skill_sources
-        } else {
-            &saved
-                .member(member.as_str())
-                .ok_or_else(|| Error::NotFound(member.to_string()))?
-                .skill_sources
-        };
-        let catalog = if config.global.skill_sources.is_empty() {
-            crate::skills::SkillCatalog {
-                items: crate::skills::catalog_legacy(
-                    &config.global.skills,
-                    &self.dirs.team_meta(team_id).join("skills"),
-                )
-                .await?,
-                ..Default::default()
-            }
-        } else {
-            crate::skills::catalog_from_sources(
-                &config.global.skill_sources,
-                &self.dirs.skill_sources(),
-                sources,
-                &config.global.skills,
-            )
-            .await
-        };
-        Ok(
-            json!({"items":catalog.items, "source_errors":catalog.source_errors,
-            "selected":selected, "skill_sources":sources}),
-        )
-    }
-
-    pub fn save_skills(
-        &self,
-        team: &TeamId,
-        member: &MemberId,
-        previous: &[String],
-        selected: &[String],
-    ) -> Result<()> {
-        let _guard = self
-            .reloading
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let config = self.config.current();
-        let team = config.team(team)?;
-        crate::skills::validate_selection(&config.global, team, member.as_str(), selected)?;
-        crate::skills::save_selection(&team.config_path, member.as_str(), previous, selected)
-    }
-
-    pub async fn sync_skills(
-        &self,
-        caller: Caller,
-        team_id: &TeamId,
-        member: Option<MemberId>,
-    ) -> Result<Vec<Value>> {
-        Self::require_me(&caller)?;
-        let config = self.config.current();
-        let team = config.team(team_id)?;
-        let members = member.map(|m| vec![m]).unwrap_or_else(|| {
-            team.members
-                .iter()
-                .map(|m| MemberId::from(m.id.clone()))
-                .chain(std::iter::once(MemberId::superagent()))
-                .collect()
-        });
-        let mut results = Vec::new();
-        for member in members {
-            let _sync = self.member_skill_sync(team_id, &member).lock_owned().await;
-            if let Some(skip) = self.busy_skill_member(team_id, &member)? {
-                results.push(skip);
-                continue;
-            }
-            let names = match team.member(member.as_str()) {
-                Some(m) => m.skills.clone(),
-                None if member == MemberId::superagent() => team.superagent.skills.clone(),
-                None => return Err(Error::NotFound(format!("未登记成员 {member}"))),
-            };
-            let root = crate::workspace::access::owned_dir(
-                &self.dirs,
-                &self.dirs.member_skills(team_id, &member),
-                true,
-            )?;
-            let prepared = if config.global.skill_sources.is_empty() {
-                crate::skills::prepare_sync_legacy(
-                    &config.global.skills,
-                    &self.dirs.team_meta(team_id).join("skills"),
-                    &names,
-                    &root,
-                )
-                .await
-            } else {
-                crate::skills::prepare_sync_from_sources(
-                    &config.global.skill_sources,
-                    &self.dirs.skill_sources(),
-                    &names,
-                    &root,
-                    &config.global.skills,
-                )
-                .await
-            };
-            let _launch = self.launching.lock().await;
-            if let Some(skip) = self.busy_skill_member(team_id, &member)? {
-                results.push(skip);
-                continue;
-            }
-            let _reload = self
-                .reloading
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !std::sync::Arc::ptr_eq(&config, &self.config.current()) {
-                results.push(json!({"member":member,"status":"failed","error":"准备技能时配置已重载，请再次同步"}));
-                continue;
-            }
-            match prepared.and_then(|p| p.publish()) {
-                Ok((manifest, changes)) => {
-                    results.push(json!({"member":member,"status":"synced","manifest":manifest,"changes":changes}))
-                }
-                Err(error) => results
-                    .push(json!({"member":member,"status":"failed","error":error.to_string()})),
-            }
-        }
-        Ok(results)
-    }
-
-    fn member_skill_sync(&self, team: &TeamId, member: &MemberId) -> Arc<tokio::sync::Mutex<()>> {
-        let mut runtime = self
-            .runtime
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        // 等待者和持锁者都持有 Arc，只有表本身还持有的条目可以清理。
-        runtime
-            .skill_syncs
-            .retain(|_, lock| Arc::strong_count(lock) > 1);
-        runtime
-            .skill_syncs
-            .entry((team.clone(), member.clone()))
-            .or_default()
-            .clone()
-    }
-
-    fn busy_skill_member(&self, team: &TeamId, member: &MemberId) -> Result<Option<Value>> {
-        let mut sessions = Vec::new();
-        for instance in self
-            .host
-            .instances()
-            .into_iter()
-            .filter(|i| &i.team == team && &i.instance.member == member)
-        {
-            let info = self.router.get_session(&instance.session)?;
-            sessions.push(json!({"task":info.task,"session":info.id}));
-        }
-        Ok((!sessions.is_empty())
-            .then(|| json!({"member":member,"status":"skipped","active":sessions})))
-    }
-
-    pub(super) async fn load_skills(
-        &self,
-        team: &TeamId,
-        task: Option<&TaskId>,
-        assignment: Option<&AssignmentId>,
-        member: &MemberId,
-        names: Vec<String>,
-    ) -> Result<Vec<crate::skills::LoadedSkill>> {
-        let root = self.dirs.member_skills(team, member);
-        let loaded = crate::skills::private_preload(&root, &names)?;
-        if let Some(manifest) = crate::skills::read_manifest(&root)? {
-            let mut event =
-                BusinessEvent::new(EK::SkillLoaded, crate::store::events::Actor::System);
-            event.team = Some(team.clone());
-            event.task = task.cloned();
-            event.assignment = assignment.cloned();
-            event.data = json!({"member":member,"manifest":manifest});
-            self.store.append_event(&event)?;
-        }
-        for skill in &loaded {
-            let mut event =
-                BusinessEvent::new(EK::SkillLoaded, crate::store::events::Actor::System);
-            event.team = Some(team.clone());
-            event.task = task.cloned();
-            event.assignment = assignment.cloned();
-            event.data = json!({"name":skill.name,"path":skill.path,"digest":skill.digest,"commit":skill.commit});
-            self.store.append_event(&event)?;
-        }
-        Ok(loaded)
-    }
     pub(super) fn task_attention(
         &self,
         task: &TaskInfo,
@@ -1293,7 +1076,7 @@ impl Orchestrator {
                 )
             })
             .collect();
-        let members:Vec<Value>=team.members.iter().map(|m|json!({"member":m.id,"description":config.global.description_of(m),"add_dirs":m.external_access(team),"tools":m.tools,"allow_delegate":m.allow_delegate,"skills":m.skills,"skill_sources":m.skill_sources})).collect();
+        let members:Vec<Value>=team.members.iter().map(|m|json!({"member":m.id,"description":m.description.as_str(),"add_dirs":m.add_dirs.clone(),"tools":m.tools,"allow_delegate":m.allow_delegate,"skills":m.skills})).collect();
         Ok(
             json!({"team":task.team,"task":task.id,"driver":task.driver,"rules":team.rules_text.clone(),"task_dir":self.dirs.task(&task.team,&task.id),"roots":roots,"members":members}),
         )

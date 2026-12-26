@@ -1,6 +1,6 @@
 # 独立任务工作区验收
 
-适用于 banzi 协议 v39、SQLite v25 和任务档案格式 v1。验收目标见[工作区核对清单](../architecture/workspace-and-records.md#6-实施核对清单)、[任务重开](../architecture/task-reopen.md#6-实施和验收)和[档案脱敏](../api/event-model.md#archive-redaction)。
+适用于 banzi 协议 v40、SQLite v26 和任务档案格式 v1。验收目标见[工作区核对清单](../architecture/workspace-and-records.md#6-实施核对清单)、[任务重开](../architecture/task-reopen.md#6-实施和验收)和[档案脱敏](../api/event-model.md#archive-redaction)。
 
 <a id="memory-target"></a>
 
@@ -19,7 +19,11 @@ python3 -B script/workspace-acceptance.py -v
 
 [CLI 验收脚本](../../script/workspace-acceptance.py)读取 README 中的三份示例，使用独立的配置、数据目录、Git 仓库、本机 socket 和回环端口。脚本只在临时仓库内设置提交身份。结束后关闭测试进程并清理本次创建的临时目录。
 
-脚本覆盖首个孤立提交、按文件发布、归档、重启、重开和首次消息幂等。还会对照两次完成记录与导出包，核对工作序号、中文文件名及文件内容，并检查包内没有 Git 管理数据。
+脚本包含三组检查。
+
+- 在两个项目使用同一来源、不同分支，核对项目隔离、忽略项和主工作树的公开范围。移走公共目录并重读配置，检查异常项目不可访问，恢复并重读后能继续查询。
+- 使用 `prompts preview --draft` 对照同一任务和分派的预览。依次写盘、重读配置、按 `roles instances` 返回值执行 `roles reload`，验证旧确认值和重复请求都不能再次中断实例。给不支持外部 MCP 的角色选中一个服务，确认预览与实例都报告能力冲突，保留原角色配置和运行实例。撤销选择后重新比较。
+- 从任务首个孤立提交走到发布、归档、重启和重开，核对工作树行、档案变更数及首次消息幂等。对照两次完成记录与导出包，核对工作序号、中文文件名和文件内容，检查包内没有 Git 管理数据。
 
 ## 回归检查
 
@@ -32,6 +36,7 @@ npm --prefix web test
 npm --prefix web run build
 npm --prefix web run test:config
 npm --prefix web run test:e2e
+npm --prefix web run test:memory
 npm --prefix adapters/banzi-pi test
 npm --prefix adapters/banzi-pi run test:daemon
 ```
@@ -43,6 +48,7 @@ npm --prefix adapters/banzi-pi run test:daemon
 | 现象 | 用例 |
 |---|---|
 | 目录授权、共享交接或会话归属异常 | [工作区](../../tests/task_flow/workspace.rs)、[文件接口](../../tests/walking_skeleton.rs)、[配置](../../tests/config_safety.rs)、[会话](../../tests/session_flow.rs) |
+| 角色配置、提示词、技能版本与主动重载 | [角色与技能](../../tests/task_flow/roles.rs)、`python3 -B script/workspace-acceptance.py -v WorkspaceAcceptance.test_role_reload` |
 | 重开、额度、历史投递或中断恢复异常 | `cargo test --test task_flow workspace::` |
 | 提交、预览失效或发布冲突 | `cargo test --test task_flow board_review::` 和工作区集成测试 |
 | 对话归档缺行、迟到增量或遮盖异常 | `cargo test --lib records::redact` 和工作区集成测试 |
@@ -53,9 +59,9 @@ npm --prefix adapters/banzi-pi run test:daemon
 
 <a id="project-worktrees"></a>
 
-## 项目工作区验收（目标设计，待实现）
+## 项目工作区验收
 
-以下用例对应 [R-WS-23 至 R-WS-25](../architecture/requirements.md#24-工作区与交付r-ws-)、[项目工作区交互](../ui/gui-spec.md#project-workspace)和[工作树查询](../api/README.md#project-worktrees)。现有 v39 脚本和下方历史验收均未覆盖这些用例。
+以下用例对应 [R-WS-23 至 R-WS-25](../architecture/requirements.md#24-工作区与交付r-ws-)、[项目工作区交互](../ui/gui-spec.md#project-workspace)和[工作树查询](../api/README.md#project-worktrees)。
 
 | 操作 | 预期 |
 |---|---|
@@ -70,9 +76,9 @@ npm --prefix adapters/banzi-pi run test:daemon
 
 <a id="reload-failures"></a>
 
-## 按实例重载的工作区验收（目标设计，待实现）
+## 按实例重载的工作区验收
 
-同一项目角色在任务 A、B 分别运行，另有未选同一技能的角色 C。各任务保留一份未提交的工作文件。用 fake 引擎按[角色重载设计](../architecture/config-and-skills.md#role-reload)核对下列结果。下方历史验收记录不覆盖本节。
+同一项目角色在任务 A、B 分别运行，另有未选同一技能的角色 C。各任务保留一份未提交的工作文件。用 fake 引擎按[角色重载设计](../architecture/config-and-skills.md#role-reload)核对下列结果。v39 和更早版本的历史记录不覆盖本节。
 
 1. 在 Git 中仅修改一个已启用技能的包内文件并提交，再手动更新来源。只有 A、B 的实例提示待重载。单纯改变 Git 提交号不产生新提示。
 2. 仅在任务 A 确认重载。检查 A 中活动分派记为中断，旧审批、消息和模型上下文不转入新会话。任务工作树、未提交文件、看板和 `cycle` 保留。B 继续使用旧副本，C 不受影响。
@@ -81,6 +87,21 @@ npm --prefix adapters/banzi-pi run test:daemon
 5. 在独立用例中确保 A、B 的技能均可用。选中 A 和 B 后仅让 A 进入新轮次，再用旧 `expected` 批量确认。A 返回 `rejected` 和 `stale_target`，不停止当前会话。B 仍可独立成功。重复请求不能再次中断 B。
 6. 让 fake 引擎通过预检、在旧实例停止后启动失败。该项返回 `start_failed`，无新活动会话。核对工作树、未提交内容、旧档案和 `cycle`，确认没有自动重试、恢复或重放。
 7. 管理员停止后让旧档案核对失败。该项返回 `start_failed` 和 `archive_error`，不启动新实例，不清理唯一数据和待核对目录。修复并核对完成后，用户才可在新目录启动。
+
+## 2026-12-26 项目角色与工作区 v40 本地验收
+
+按 `0f6309f`、`d662668` 两次设计修订核对。环境为 macOS、Git 2.55.0、Node.js 26.15.1 和 Python 3.14.5。客户端协议 v40，适配器协议 v4，SQLite v26。
+
+| 范围 | 验收结果 |
+|---|---|
+| Rust | Rust 1.95.0 和 1.100.0 分别通过 362 项，失败 0 项，默认跳过 12 项。两套工具链均通过格式、严格 Clippy 与分层检查。 |
+| 角色与技能 | `cargo test --test task_flow roles::` 验证三个任务独立使用各自的技能版本、撤销授权、按角色查询模型和阻止移除仍有引用的角色。逐字比对预览与适配器收到的提示词。另核对批量重载中的过期确认、旧审批与在途投递，以及引擎启动失败、管理员档案核对失败后的数据保留。 |
+| 技能来源 | 使用临时 Git 仓库和本机 HTTPS 服务，按指定分支导入。断开服务后仍可浏览和读取，显式更新报告失败并保留原副本，源工作区的未提交文件未改变。 |
+| 工作区 | 三组 CLI 验收通过。`script/orchestration-acceptance.py --engine fake` 生成的项目配置通过检查。任务集成测试另核对跨页顺序、变更数、首个提交前的分支、缺失和归属不符的工作树。 |
+| Web | 52 项单测与生产构建通过。Chromium 连接本机服务，`test:e2e`、`test:config` 和 `test:memory` 通过。覆盖角色草稿与规则页往返、配置文件丢失和重读、跨项目复制不继承同名目录授权、技能导入与预览、资料提交、成员与管理员重载以及窄屏操作。验证项目损坏后清空工作树与提交预览，修复后重新查询。 |
+| 适配器 | Pi 14 项测试通过。真实 daemon 连接 Pi SDK 和本地模拟模型，核对两轮任务与档案。另用 Codex CLI 0.179.0 单独执行两项无需请求模型的测试，核对默认权限、会话设置与新实例的原生技能目录。 |
+
+默认跳过的用例中，已单独跑过上述两项 Codex 测试。8 项 Luna、1 项 agy 真实模型测试和 1 项独立卷写满测试未运行。技能导入只用本机仓库和 HTTPS 服务，未连接第三方 Git 托管平台。
 
 ## 2026-12-24 本地验收记录
 

@@ -234,7 +234,7 @@ impl Orchestrator {
                 return Err(Error::InvalidParams("暂停和继续不能同时修改任务卡".into()));
             }
             if let Some(member) = &p.member {
-                config.global.agent_for(team, member.as_str())?;
+                team.role(member.as_str())?;
             }
             p.brief = p.brief.map(|v| v.trim().to_string());
             p.done_criteria = p.done_criteria.filter(|v| !v.trim().is_empty());

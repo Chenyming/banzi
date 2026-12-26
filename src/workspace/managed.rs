@@ -108,7 +108,7 @@ pub fn prepare(dirs: &Dirs, team: &TeamConfig) -> Result<()> {
             "资料分支必须与主分支具有独立的提交历史".into(),
         ));
     }
-    for name in ["rules.md", "memory", "skills"] {
+    for name in ["rules.md", "memory"] {
         let path = meta.join(name);
         match path.symlink_metadata() {
             Ok(m)
@@ -131,6 +131,10 @@ pub fn verify_main(dirs: &Dirs, team: &TeamConfig) -> Result<()> {
     let id = TeamId::from(team.name.as_str());
     let repo = super::access::owned_dir(dirs, &dirs.team_repo(&id), false)?;
     if !repo.join(".git").symlink_metadata()?.is_dir()
+        || Path::new(&git(
+            &repo,
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        )?) != repo.join(".git")
         || !same_origin(
             &git(&repo, &["config", "--get", "remote.origin.url"])?,
             &team.repo.url,
@@ -147,14 +151,14 @@ pub fn verify_main(dirs: &Dirs, team: &TeamConfig) -> Result<()> {
 /// 检查资料工作树仍属于指定仓库并停在资料分支。
 pub fn verify_meta(dirs: &Dirs, id: &TeamId, branch: &str) -> Result<()> {
     let repo = super::access::owned_dir(dirs, &dirs.team_repo(id), false)?;
-    let meta = super::access::owned_dir(dirs, &dirs.team_meta(id), false)?;
+    let meta = super::worktree::linked_root(dirs, id, &dirs.team_meta(id), branch)?;
     let common = git(
         &meta,
         &["rev-parse", "--path-format=absolute", "--git-common-dir"],
     )?;
     if !meta.join(".git").symlink_metadata()?.is_file()
         || Path::new(&common).canonicalize()? != repo.join(".git").canonicalize()?
-        || git(&meta, &["symbolic-ref", "--short", "HEAD"])? != branch
+        || git(&meta, &["symbolic-ref", "HEAD"])? != format!("refs/heads/{branch}")
     {
         return Err(Error::Config("meta/ 未检出受管仓库的资料分支".into()));
     }

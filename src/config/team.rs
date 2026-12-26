@@ -22,11 +22,10 @@ pub struct TeamConfig {
     #[serde(default)]
     pub workspace: WorkspaceConfig,
     /// superagent 位置:每个项目组有且只有一个(R-TEAM-9)。
-    #[serde(default)]
     pub superagent: TeamSuperagentConfig,
     /// 独立的组级会话，不进入任务成员名册。
     pub memory_curator: Option<MemoryCuratorConfig>,
-    /// 成员:每个条目引用一个 agent 定义,加上只属于本项目的绑定。
+    /// 每个普通角色直接对应一个可派卡的成员。
     #[serde(default)]
     pub members: Vec<MemberConfig>,
     #[serde(default)]
@@ -48,7 +47,6 @@ pub struct RepoConfig {
     pub branch: String,
     #[serde(default = "default_meta_branch")]
     pub meta_branch: String,
-    pub setup_hook: Option<String>,
     #[serde(default)]
     pub commands: BTreeMap<String, String>,
 }
@@ -81,33 +79,12 @@ pub enum Access {
     Write,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum DirectWrite {
-    #[default]
-    Off,
-    /// 允许直接写,独占租约(方案 5.4)。
-    Exclusive,
-}
-
 /// 登记并命名的路径(R-TEAM-2)。
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RootConfig {
     pub path: String,
     pub max_access: Access,
-    /// 旧配置的读写权限迁移。
-    #[serde(default, skip_serializing)]
-    #[schemars(skip)]
-    pub direct_write: DirectWrite,
-    /// 仅为读取旧配置保留。
-    #[serde(default, skip_serializing, rename = "require_clean")]
-    #[schemars(skip)]
-    _require_clean: bool,
-    /// 旧工作区字段，只用于提示手工迁移到 repo.commands。
-    #[serde(default, skip_serializing)]
-    #[schemars(skip)]
-    pub commands: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
@@ -116,82 +93,61 @@ pub struct WorkspaceConfig {
     pub cache_disk_limit_gb: Option<u64>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields, default)]
-pub struct TeamSuperagentConfig {
-    pub memory_blocks: Option<Vec<String>>,
-    /// 放在 superagent 位置上的 agent 定义;不写用全局 `[superagent] agent`(R-TEAM-6)。
-    /// 两处都没有时这个项目组的配置无效。
-    pub agent: Option<String>,
-    pub extra_rules: Option<String>,
-    /// 本位置可浏览的具名 Git 技能源。
+/// 所有位置共用的运行参数。工具与资源授权由外层位置定义，TOML 中内联书写。
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RoleConfig {
+    pub engine: String,
+    pub model: Option<String>,
+    pub mode: Option<String>,
+    pub thinking: Option<String>,
     #[serde(default)]
-    pub skill_sources: Vec<String>,
-    /// 本位置原生暴露和可读取的 Skill，值为 `source/name`。
+    pub options: BTreeMap<String, serde_json::Value>,
+    pub system_prompt: Option<String>,
+    pub memory_blocks: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TeamSuperagentConfig {
+    #[serde(flatten)]
+    pub role: RoleConfig,
     #[serde(default)]
     pub skills: Vec<String>,
     #[serde(default)]
     pub preload: Vec<String>,
 }
 
-/// 仅用于解析旧配置中的外部路径授权，新任务始终使用独立工作树。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum WriteMode {
-    Read,
-    Worktree,
-    Direct,
-}
+/// 管理员没有技能、外部服务、目录及命令授权。
+pub type MemoryCuratorConfig = RoleConfig;
 
-#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct MemoryCuratorConfig {
-    pub agent: String,
-    pub memory_blocks: Option<Vec<String>>,
-}
-
-/// 成员(`[[members]]`):名单中的一个岗位(R-TEAM-3)= 一个 agent 定义 + 只属于本项目的绑定
-/// (外部目录权限、命令工具、放行规则)。同一个 agent 定义可以被多个成员引用。
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MemberConfig {
-    pub memory_blocks: Option<Vec<String>>,
+    #[serde(flatten)]
+    pub role: RoleConfig,
     pub id: String,
-    /// 引用全局 `[agents.<名>]`。
-    pub agent: String,
-    /// 职责说明,superagent 靠它选人。不写用 agent 定义的;两处至少写一处。
-    pub description: Option<String>,
-    /// 外部目录名与此成员的权限；缺省时读取旧配置中的路径授权。
-    pub add_dirs: Option<BTreeMap<String, Access>>,
-    #[serde(default, skip_serializing)]
-    #[schemars(skip)]
-    mode: Option<WriteMode>,
-    #[serde(default, skip_serializing)]
-    #[schemars(skip)]
-    workdir: Option<String>,
-    #[serde(default, skip_serializing)]
-    #[schemars(skip)]
-    workdirs: Vec<String>,
-    #[serde(default, skip_serializing)]
-    #[schemars(skip)]
-    read: Vec<String>,
+    pub display_name: Option<String>,
+    pub description: String,
+    #[serde(default)]
+    pub mcp: Vec<String>,
+    #[serde(default)]
+    pub allow_tools: Vec<String>,
+    #[serde(default)]
+    pub deny_tools: Vec<String>,
+    #[serde(default)]
+    pub add_dirs: BTreeMap<String, Access>,
     /// 可用的命令工具名。
     #[serde(default)]
     pub tools: Vec<String>,
     /// 成员能否向看板投递协助或独立移交。
     #[serde(default = "default_allow_delegate")]
     pub allow_delegate: bool,
-    /// 本位置可浏览的具名 Git 技能源。
-    #[serde(default)]
-    pub skill_sources: Vec<String>,
     /// 本位置原生暴露和可读取的 Skill，值为 `source/name`。
     #[serde(default)]
     pub skills: Vec<String>,
     #[serde(default)]
     pub preload: Vec<String>,
-    /// 是否允许该普通成员提交 Skill 提议，默认关闭。
-    #[serde(default)]
-    pub allow_skill_propose: bool,
     /// 进程级环境变量;`{cache}` 替换为该实例的缓存目录(方案第 2 节)。
     #[serde(default)]
     pub cache_env: BTreeMap<String, String>,
@@ -203,31 +159,32 @@ pub struct MemberConfig {
     pub auto_approve_commands: Vec<String>,
 }
 
-impl MemberConfig {
-    pub fn external_access(&self, team: &TeamConfig) -> BTreeMap<String, Access> {
-        if let Some(access) = &self.add_dirs {
-            return access.clone();
+impl TeamConfig {
+    pub fn role(&self, member: &str) -> crate::Result<&RoleConfig> {
+        use crate::ids::MemberId;
+        match member {
+            MemberId::SUPERAGENT => Some(&self.superagent.role),
+            MemberId::CURATOR => self.memory_curator.as_ref(),
+            _ => self.member(member).map(|m| &m.role),
         }
-        let mut access = self
-            .read
-            .iter()
-            .map(|name| (name.clone(), Access::Read))
-            .collect::<BTreeMap<_, _>>();
-        for name in self.workdir.iter().chain(&self.workdirs) {
-            let writable = self.mode == Some(WriteMode::Direct)
-                && team.roots.get(name).is_some_and(|root| {
-                    root.max_access == Access::Write && root.direct_write == DirectWrite::Exclusive
-                });
-            access.insert(
-                name.clone(),
-                if writable {
-                    Access::Write
-                } else {
-                    Access::Read
-                },
-            );
+        .ok_or_else(|| crate::Error::NotFound(format!("项目 {} 的角色 {member}", self.name)))
+    }
+
+    pub fn roles(&self) -> impl Iterator<Item = (&str, &RoleConfig)> {
+        use crate::ids::MemberId;
+        std::iter::once((MemberId::SUPERAGENT, &self.superagent.role))
+            .chain(self.memory_curator.iter().map(|r| (MemberId::CURATOR, r)))
+            .chain(self.members.iter().map(|m| (m.id.as_str(), &m.role)))
+    }
+
+    pub fn selected_skills(&self, member: &str) -> (&[String], &[String]) {
+        if member == crate::ids::MemberId::SUPERAGENT {
+            (&self.superagent.skills, &self.superagent.preload)
+        } else if let Some(m) = self.member(member) {
+            (&m.skills, &m.preload)
+        } else {
+            (&[], &[])
         }
-        access
     }
 }
 

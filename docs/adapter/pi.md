@@ -68,7 +68,7 @@ flowchart LR
 
 ### 2.2 配置示例与 `options` 白名单
 
-以下示例采用[项目角色目标结构](../architecture/config-and-skills.md#roles)，配置入口待实现。引擎登记与角色分别写在全局和项目文件中。
+以下示例采用[项目角色结构](../architecture/config-and-skills.md#roles)。引擎登记与角色分别写在全局和项目文件中。
 
 ```toml
 # config.toml
@@ -140,7 +140,7 @@ options = { openai_compatible_base_url = "http://127.0.0.1:8001/v1" }
 - **元数据与三态 `thinking_levels`**：
   - 响应 `data` 中的模型项支持解析 `context_window` / `context_length`、`max_output_tokens` / `max_tokens`、`thinking_levels` 与 `reasoning`。
   - 仅返回模型 ID 时，Pi SDK 内部使用 `32768` 上下文窗口和 `4096` 输出上限作兼容兜底，同时在目录中**省略未声明的 `thinking_levels`（`null`）**；明确返回 `reasoning: false` 或 `thinking_levels: []` 时保留空数组 `[]`（明确不支持推理）。
-- **[角色查询设计](../api/README.md#role-api)（待实现）**
+- **[角色查询设计](../api/README.md#role-api)**
   - `config/models` 必须传入已保存的 `engine_name`。指定角色时，`team` 和 `member` 必须成对提供，且角色已保存的引擎要与 `engine_name` 一致，才能采用该角色的 `options`（含 `auth_home`）。缺一项或引擎不匹配时拒绝请求。新建角色或在草稿中切换引擎时只传引擎名，按引擎默认选项查询。不同角色使用同一引擎时，各自的服务地址和凭据路径不能混用。缓存须区分这些选项，不执行草稿中的命令或路径。
   - `sessions/models` 按当前实例启动时的 `options` 与受信 `auth_home` 查询目录。`session/start` 省略 `model` 时自动采用服务返回的第一个可用模型。重载角色后新会话以新的启动配置为准。
 

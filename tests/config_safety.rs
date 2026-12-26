@@ -12,13 +12,13 @@ fn files() -> (tempfile::TempDir, Dirs) {
         data: dir.path().join("data"),
     };
     std::fs::create_dir_all(dirs.teams_config_dir()).unwrap();
-    std::fs::write(dirs.global_config(),"[engines.fake]\nadapter='fake'\n[agents.dev]\nengine='fake'\ndescription='测试'\n[superagent]\nagent='dev'\n").unwrap();
+    std::fs::write(dirs.global_config(), "[engines.fake]\nadapter='fake'\n").unwrap();
     support::init_repo(&dirs.config.join("fixture"));
     (dir, dirs)
 }
 
 #[test]
-fn global_memory_keeps_prompt_files_and_local_git_out_of_config_mounts() {
+fn global_memory_excludes_team_roles_and_local_git_from_config_mounts() {
     let (_dir, dirs) = files();
     let global = std::fs::read_to_string(dirs.global_config()).unwrap();
     let reference = dirs.config.join("reference/hardware");
@@ -27,17 +27,12 @@ fn global_memory_keeps_prompt_files_and_local_git_out_of_config_mounts() {
     let mount = "[memory.blocks.hardware]\npath='reference/hardware'\n";
     std::fs::write(dirs.global_config(), format!("{global}{mount}")).unwrap();
     Config::load(&dirs, true).unwrap();
-    let with_prompt = global.replace(
-        "[agents.dev]",
-        "[agents.dev]\nprompt_file='reference/hardware/role.md'",
-    );
-    std::fs::write(dirs.global_config(), format!("{with_prompt}{mount}")).unwrap();
-    assert!(
-        Config::load(&dirs, true)
-            .unwrap_err()
-            .to_string()
-            .contains("prompt_file")
-    );
+    std::fs::write(
+        dirs.global_config(),
+        format!("{global}[memory.blocks.hardware]\npath='teams'\n"),
+    )
+    .unwrap();
+    assert!(Config::load(&dirs, true).is_err());
     let repo = dirs.config.join("fixture");
     std::fs::write(
         dirs.global_config(),
@@ -79,7 +74,7 @@ async fn config_check_reads_disk_without_contacting_a_listening_socket() {
     std::fs::write(
         dirs.teams_config_dir().join("demo.toml"),
         "name='demo'
-repo.url='./fixture'",
+repo.url='./fixture'\nsuperagent.engine='fake'",
     )
     .unwrap();
 
@@ -114,13 +109,13 @@ fn config_check_reports_all_broken_teams_and_global_load_errors() {
     std::fs::write(
         teams.join("files.toml"),
         "name='files'
-repo.url='./fixture'\nrules_file='missing.md'",
+repo.url='./fixture'\nsuperagent.engine='fake'\nrules_file='missing.md'",
     )
     .unwrap();
     std::fs::write(
         teams.join("valid.toml"),
         "name='valid'
-repo.url='./fixture'",
+repo.url='./fixture'\nsuperagent.engine='fake'",
     )
     .unwrap();
     let output = config_check(&dirs, &["--json"]);
@@ -173,7 +168,7 @@ fn config_directory_cannot_hide_inside_writable_root_via_symlink() {
         dirs.teams_config_dir().join("demo.toml"),
         format!(
             "name='demo'
-repo.url='./fixture'\n[roots.src]\npath={alias:?}\nmax_access='write'\n"
+repo.url='./fixture'\nsuperagent.engine='fake'\n[roots.src]\npath={alias:?}\nmax_access='write'\n"
         ),
     )
     .unwrap();
@@ -192,7 +187,7 @@ fn roots_are_checked_before_clone_with_a_linked_data_directory() {
     dirs.data = dirs.data.join("future");
     let config_file = dirs.teams_config_dir().join("demo.toml");
     let write_root = |root: &std::path::Path| {
-        std::fs::write(&config_file, format!("name='demo'\nrepo.url='./fixture'\n[roots.reference]\npath={root:?}\nmax_access='read'")).unwrap();
+        std::fs::write(&config_file, format!("name='demo'\nrepo.url='./fixture'\nsuperagent.engine='fake'\n[roots.reference]\npath={root:?}\nmax_access='read'")).unwrap();
     };
     write_root(&real);
     let id = "demo".into();
@@ -211,15 +206,12 @@ fn roots_are_checked_before_clone_with_a_linked_data_directory() {
 }
 
 #[test]
-fn missing_prompt_fails_global_reload_and_duplicate_team_is_visible() {
+fn removed_prompt_file_option_is_rejected_and_duplicate_team_is_visible() {
     let (_dir, dirs) = files();
     let global = std::fs::read_to_string(dirs.global_config()).unwrap();
     std::fs::write(
         dirs.global_config(),
-        global.replace(
-            "description='测试'",
-            "description='测试'\nprompt_file='missing.md'",
-        ),
+        format!("{global}prompt_file='missing.md'\n"),
     )
     .unwrap();
     assert!(
@@ -233,7 +225,7 @@ fn missing_prompt_fails_global_reload_and_duplicate_team_is_visible() {
         std::fs::write(
             dirs.teams_config_dir().join(format!("{name}.toml")),
             "name='demo'
-repo.url='./fixture'\n",
+repo.url='./fixture'\nsuperagent.engine='fake'\n",
         )
         .unwrap();
     }
@@ -256,19 +248,19 @@ async fn reload_failure_preserves_snapshot_and_records_both_outcomes() {
     let original = std::fs::read_to_string(dirs.global_config()).unwrap();
     std::fs::write(dirs.global_config(), "this is invalid toml").unwrap();
     let failure = s.orchestrator.reload_config().unwrap();
-    assert!(handle.current().global.agents.contains_key("dev"));
+    assert!(handle.current().global.engines.contains_key("fake"));
     assert_eq!(failure.generation, 0);
     assert!(failure.error.is_some());
     std::fs::write(
         dirs.global_config(),
-        original.replace("description='测试'", "description='新定义'"),
+        format!("{original}version='新定义'\n"),
     )
     .unwrap();
     let success = s.orchestrator.reload_config().unwrap();
     assert_eq!(success.generation, 1);
     assert!(success.error.is_none());
     assert_eq!(
-        handle.current().global.agents["dev"].description.as_deref(),
+        handle.current().global.engines["fake"].version.as_deref(),
         Some("新定义")
     );
     let rows: Vec<String> = s
@@ -296,12 +288,7 @@ async fn saved_prompts_rules_and_memory_mounts_wait_for_explicit_reload() {
     use banzi::config::{PromptScope, watch::ConfigHandle};
     use banzi::ids::TeamId;
     let (_dir, dirs) = files();
-    let global = std::fs::read_to_string(dirs.global_config())
-        .unwrap()
-        .replace(
-            "description='测试'",
-            "description='测试'\nprompt_file='role.md'",
-        );
+    let global = std::fs::read_to_string(dirs.global_config()).unwrap();
     let external = dirs.data.join("knowledge");
     std::fs::create_dir_all(&external).unwrap();
     std::fs::write(external.join("readme.md"), "外部资料").unwrap();
@@ -310,10 +297,9 @@ async fn saved_prompts_rules_and_memory_mounts_wait_for_explicit_reload() {
         format!("{global}\n[memory.blocks.knowledge]\npath={external:?}"),
     )
     .unwrap();
-    std::fs::write(dirs.config.join("role.md"), "角色一").unwrap();
     let team_path = dirs.teams_config_dir().join("demo.toml");
     let team_text = "name='demo'
-repo.url='./fixture'\n[memory]\nblocks=['knowledge']";
+repo.url='./fixture'\nsuperagent.engine='fake'\nsuperagent.system_prompt='角色一'\n[memory]\nblocks=['knowledge']";
     std::fs::write(&team_path, team_text).unwrap();
     banzi::workspace::managed::load(&dirs).unwrap();
     std::fs::write(
@@ -334,10 +320,6 @@ repo.url='./fixture'\n[memory]\nblocks=['knowledge']";
     let before = config.current();
     services
         .orchestrator
-        .save_prompt(PromptScope::Agent, "dev", "角色一", "角色二")
-        .unwrap();
-    services
-        .orchestrator
         .save_prompt(PromptScope::Team, "demo", "规则一", "规则二")
         .unwrap();
     assert!(
@@ -346,9 +328,21 @@ repo.url='./fixture'\n[memory]\nblocks=['knowledge']";
             .save_prompt(PromptScope::Team, "demo", "规则一", "过期编辑")
             .is_err()
     );
-    std::fs::write(&team_path, team_text.replace("['knowledge']", "[]")).unwrap();
+    std::fs::write(
+        &team_path,
+        team_text
+            .replace("['knowledge']", "[]")
+            .replace("角色一", "角色二"),
+    )
+    .unwrap();
     assert_eq!(
-        before.global.agents["dev"].prompt_text.as_deref(),
+        before
+            .team(&team)
+            .unwrap()
+            .superagent
+            .role
+            .system_prompt
+            .as_deref(),
         Some("角色一")
     );
     assert_eq!(config.current().team(&team).unwrap().rules_text, "规则一");
@@ -370,7 +364,14 @@ repo.url='./fixture'\n[memory]\nblocks=['knowledge']";
     assert_eq!(outcome.broken_teams.len(), 1);
     assert_eq!(outcome.broken_teams[0].team.as_str(), "bad");
     assert_eq!(
-        config.current().global.agents["dev"].prompt_text.as_deref(),
+        config
+            .current()
+            .team(&team)
+            .unwrap()
+            .superagent
+            .role
+            .system_prompt
+            .as_deref(),
         Some("角色二")
     );
     assert_eq!(config.current().team(&team).unwrap().rules_text, "规则二");
@@ -401,7 +402,7 @@ async fn rule_creation_and_updates_require_the_team_metadata_checkout() {
     let (_dir, dirs) = files();
     std::fs::write(
         dirs.teams_config_dir().join("demo.toml"),
-        "name='demo'\nrepo.url='./fixture'",
+        "name='demo'\nrepo.url='./fixture'\nsuperagent.engine='fake'",
     )
     .unwrap();
     let team = "demo".into();
@@ -467,7 +468,7 @@ async fn published_memory_blocks_preserve_external_directories_and_summarize_the
     std::fs::write(
         dirs.teams_config_dir().join("demo.toml"),
         "name='demo'
-repo.url='./fixture'\n[memory]\nblocks=['wiki','global','local']",
+repo.url='./fixture'\nsuperagent.engine='fake'\n[memory]\nblocks=['wiki','global','local']",
     )
     .unwrap();
     let handle = ConfigHandle::load(dirs.clone()).unwrap();
@@ -580,7 +581,7 @@ async fn existing_metadata_updates_rules_and_keeps_business_history_separate() {
     git::run_ok(&source, &["switch", "main"]).await.unwrap();
     std::fs::write(
         dirs.teams_config_dir().join("demo.toml"),
-        "name='demo'\nrepo.url='./fixture'\n",
+        "name='demo'\nrepo.url='./fixture'\nsuperagent.engine='fake'\n",
     )
     .unwrap();
     let config = managed::load(&dirs).unwrap();
@@ -627,7 +628,7 @@ async fn reloading_rules_never_changes_task_exclusions_or_creates_missing_public
     let (_dir, dirs) = files();
     std::fs::write(
         dirs.teams_config_dir().join("demo.toml"),
-        "name='demo'\nrepo.url='./fixture'",
+        "name='demo'\nrepo.url='./fixture'\nsuperagent.engine='fake'",
     )
     .unwrap();
     let team = "demo".into();

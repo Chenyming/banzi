@@ -36,13 +36,17 @@ async fn harness(turns: Value) -> Harness {
     std::fs::create_dir_all(dirs.teams_config_dir()).unwrap();
     support::init_repo(&dirs.config.join("fixture"));
     std::fs::create_dir_all(dir.path().join("src")).unwrap();
-    std::fs::write(dirs.global_config(),"[engines.fake]\nadapter='fake'\nscript='scenario.json'\n[agents.dev]\nengine='fake'\ndescription='测试'\n[superagent]\nagent='dev'\n").unwrap();
+    std::fs::write(
+        dirs.global_config(),
+        "[engines.fake]\nadapter='fake'\nscript='scenario.json'\n",
+    )
+    .unwrap();
     std::fs::write(
         dirs.config.join("scenario.json"),
         json!({"version":2,"turns":turns}).to_string(),
     )
     .unwrap();
-    std::fs::write(dirs.teams_config_dir().join("demo.toml"),format!("name='demo'\nrepo.url='./fixture'\n[roots.src]\npath='{}/src'\nmax_access='write'\n[[members]]\nid='dev'\nagent='dev'\nworkdir='src'\nmode='read'\n",dir.path().display())).unwrap();
+    std::fs::write(dirs.teams_config_dir().join("demo.toml"),format!("name='demo'\nrepo.url='./fixture'\nsuperagent.engine='fake'\n[roots.src]\npath='{}/src'\nmax_access='write'\n[[members]]\nid='dev'\nengine='fake'\ndescription='测试'\nadd_dirs.src='read'\n",dir.path().display())).unwrap();
     let config = Config::load_with(&dirs, false, banzi::workspace::managed::prepare).unwrap();
     let store = Store::open(&dirs.sqlite()).unwrap();
     let services = banzi::daemon::build(dirs.clone(), ConfigHandle::fixed(dirs, config), store);
@@ -609,13 +613,20 @@ async fn acp_restart_case(mode: &str, real_codex: bool) {
     std::fs::create_dir_all(dirs.teams_config_dir()).unwrap();
     support::init_repo(&dirs.config.join("fixture"));
     std::fs::create_dir_all(dir.path().join("src")).unwrap();
-    let engine = if real_codex {
-        "[engines.test]\nadapter='codex-app-server'\nversion='0.156.0'\n[agents.dev]\nengine='test'\nmodel='gpt-5.6-luna'\nthinking='low'\nmode='read-only'\noptions={project_doc_max_bytes=0}\n"
+    let (engine, role) = if real_codex {
+        (
+            "adapter='codex-app-server'\nversion='0.156.0'",
+            "model='gpt-5.6-luna'\nthinking='low'\nmode='read-only'\noptions={project_doc_max_bytes=0}",
+        )
     } else {
-        "[engines.test]\nadapter='fake'\n[agents.dev]\nengine='test'\n"
+        ("adapter='fake'", "")
     };
-    std::fs::write(dirs.global_config(),format!("[gateway]\nlisten='127.0.0.1:0'\nsocket={socket:?}\n{engine}description='测试'\n[superagent]\nagent='dev'\n")).unwrap();
-    std::fs::write(dirs.teams_config_dir().join("demo.toml"),format!("name='demo'\nrepo.url='./fixture'\n[roots.src]\npath={repo:?}\nmax_access='read'\n[[members]]\nid='dev'\nagent='dev'\nworkdir='src'\nmode='read'\n")).unwrap();
+    std::fs::write(
+        dirs.global_config(),
+        format!("[gateway]\nlisten='127.0.0.1:0'\nsocket={socket:?}\n[engines.test]\n{engine}\n"),
+    )
+    .unwrap();
+    std::fs::write(dirs.teams_config_dir().join("demo.toml"),format!("name='demo'\nrepo.url='./fixture'\nsuperagent.engine='test'\n[roots.src]\npath={repo:?}\nmax_access='read'\n[[members]]\nid='dev'\nengine='test'\ndescription='测试'\nadd_dirs.src='read'\n{role}\n")).unwrap();
     if mode != "idle" && !real_codex {
         let text = std::fs::read_to_string(dirs.global_config()).unwrap();
         std::fs::write(
@@ -962,8 +973,8 @@ async fn daemon_drain_rejects_new_rounds_accepts_answer_and_flushes_before_exit(
     support::init_repo(&dirs.config.join("fixture"));
     std::fs::create_dir_all(dir.path().join("src")).unwrap();
     let socket = dir.path().join("daemon.sock");
-    std::fs::write(dirs.global_config(),format!("[gateway]\nlisten='127.0.0.1:0'\nsocket={socket:?}\n[engines.fake]\nadapter='fake'\nscript='scenario.json'\n[agents.dev]\nengine='fake'\ndescription='测试'\n[superagent]\nagent='dev'\n")).unwrap();
-    std::fs::write(dirs.teams_config_dir().join("demo.toml"),format!("name='demo'\nrepo.url='./fixture'\n[roots.src]\npath={repo:?}\nmax_access='read'\n[[members]]\nid='dev'\nagent='dev'\nworkdir='src'\nmode='read'\n")).unwrap();
+    std::fs::write(dirs.global_config(),format!("[gateway]\nlisten='127.0.0.1:0'\nsocket={socket:?}\n[engines.fake]\nadapter='fake'\nscript='scenario.json'\n")).unwrap();
+    std::fs::write(dirs.teams_config_dir().join("demo.toml"),format!("name='demo'\nrepo.url='./fixture'\nsuperagent.engine='fake'\n[roots.src]\npath={repo:?}\nmax_access='read'\n[[members]]\nid='dev'\nengine='fake'\ndescription='测试'\nadd_dirs.src='read'\n")).unwrap();
     std::fs::write(dirs.config.join("scenario.json"),json!({"version":2,"turns":[{"steps":[{"type":"permission","tool_name":"test","input":{},"action":{"kind":"other"},"on_allow":[{"type":"message","text":"DRAIN_FINISHED"}]}]}]}).to_string()).unwrap();
     let spawn = || {
         tokio::process::Command::new(env!("CARGO_BIN_EXE_banzi"))
@@ -1162,6 +1173,7 @@ async fn launch_requires_a_registered_session_before_contacting_the_engine() {
         .join("session-unregistered");
     std::fs::create_dir_all(&cwd).unwrap();
     let request = LaunchRequest {
+        config: h.services.config.current(),
         session: SessionId::from_seq(1),
         team: "demo".into(),
         instance: InstanceId {
@@ -1171,11 +1183,7 @@ async fn launch_requires_a_registered_session_before_contacting_the_engine() {
         role: SessionRole::Direct,
         task: None,
         cwd,
-        add_dirs: vec![],
-        system_prompt: String::new(),
-        extra_deny_tools: vec![],
-        mcp_servers: Default::default(),
-        skills: Default::default(),
+        system_prompt: Vec::new(),
         max_turns: None,
         resume: None,
     };
@@ -1192,7 +1200,7 @@ async fn standalone_empty_session_keeps_its_working_directory_on_resume() {
     let orch = &h.services.orchestrator;
     std::fs::write(
         orch.dirs.teams_config_dir().join("demo.toml"),
-        "name='demo'\nrepo.url='./fixture'\n[[members]]\nid='dev'\nagent='dev'\nmode='worktree'\n",
+        "name='demo'\nrepo.url='./fixture'\nsuperagent.engine='fake'\n[[members]]\nid='dev'\nengine='fake'\ndescription='测试'\n",
     )
     .unwrap();
     assert!(orch.reload_config().unwrap().broken_teams.is_empty());

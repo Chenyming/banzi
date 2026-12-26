@@ -96,7 +96,9 @@ impl Fields {
             | "elapsed" | "start_seq" | "seq" | "error_code" | "operation"
             | "attention_id" | "exit_code" | "rpc_method" | "origin" | "ok" | "version"
             | "protocol" | "broken_teams" | "engine" | "state" | "status" | "source"
-            | "skipped" | "pid" | "adapter" | "recovered" | "files") => key,
+            | "cycle" | "new_session" | "previous_commit" | "commit" | "retained"
+            | "added" | "updated" | "removed" | "skipped" | "pid" | "adapter"
+            | "recovered" | "files") => key,
             _ => return,
         };
         let value = value.into();
@@ -282,6 +284,61 @@ mod tests {
             );
         }
         assert!(!path.with_extension("log.5").exists());
+    }
+
+    #[test]
+    fn skill_and_reload_diagnostics_keep_counts_and_identifiers_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("banzi.log");
+        let (layer, guard) = writer(&path).unwrap();
+        tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), || {
+            let span =
+                tracing::info_span!("rpc", request_id = 11u64, rpc_method = "skills/refresh");
+            span.in_scope(|| {
+                tracing::info!(
+                    event = "skills.refresh",
+                    source = "docs",
+                    previous_commit = Some("before"),
+                    commit = Some("after"),
+                    added = 1,
+                    updated = 2,
+                    removed = 3,
+                    retained = false,
+                    url = "PRIVATE",
+                    content = "PRIVATE"
+                )
+            });
+            tracing::info!(
+                event = "role.reload",
+                stage = "complete",
+                team = "demo",
+                member = "dev",
+                session_id = "s_1",
+                task_id = Some("t_1"),
+                cycle = Some(2u32),
+                new_session = Some("s_2"),
+                status = "reloaded",
+                expected = "PRIVATE",
+                options = "PRIVATE"
+            );
+        });
+        drop(guard);
+        let data = fs::read_to_string(path).unwrap();
+        assert!(!data.contains("PRIVATE"));
+        let rows: Vec<Value> = data
+            .lines()
+            .map(|row| serde_json::from_str(row).unwrap())
+            .collect();
+        assert_eq!(rows[0]["rpc_method"], "skills/refresh");
+        assert_eq!(rows[0]["previous_commit"], "before");
+        assert_eq!(rows[0]["commit"], "after");
+        assert_eq!(rows[0]["added"], 1);
+        assert_eq!(rows[0]["updated"], 2);
+        assert_eq!(rows[0]["removed"], 3);
+        assert_eq!(rows[0]["retained"], false);
+        assert_eq!(rows[1]["new_session"], "s_2");
+        assert_eq!(rows[1]["task_id"], "t_1");
+        assert_eq!(rows[1]["cycle"], 2);
     }
 
     #[test]

@@ -77,16 +77,26 @@ pub fn task_instructions(
             "任务入口与当前任务不符，请核对档案".into(),
         ));
     }
+    Ok(workspace_text(root, task, member, cwd))
+}
+
+pub(crate) fn workspace_text(
+    root: &Path,
+    task: &crate::ids::TaskId,
+    member: &crate::ids::MemberId,
+    cwd: &Path,
+) -> String {
+    let entry = root.join("AGENTS.md");
     let rules = if member == &crate::ids::MemberId::superagent() {
         LEAD_RULES
     } else {
         MEMBER_RULES
     };
-    Ok(format!(
+    format!(
         "\n# 工作区\n已读取任务入口 {}。当前任务 {task}，成员 {member}，cwd 为 {}。\n{rules}\n{COMMON_RULES}\n",
         entry.display(),
         cwd.display()
-    ))
+    )
 }
 
 #[cfg(test)]

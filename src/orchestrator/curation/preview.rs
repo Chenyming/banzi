@@ -485,10 +485,8 @@ impl Orchestrator {
                 .collect();
             let mut texts = vec![(Origin::UserMessage, op.content.clone())];
             let config = self.config.current();
-            let (_, agent) = config
-                .global
-                .agent_for(config.team(team)?, MemberId::CURATOR)?;
-            if let Some(system) = &agent.prompt_text {
+            let agent = config.team(team)?.role(MemberId::CURATOR)?;
+            if let Some(system) = &agent.system_prompt {
                 texts.push((Origin::SystemPrompt, system.clone()))
             }
             recall = memory

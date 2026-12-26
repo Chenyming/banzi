@@ -1,10 +1,11 @@
+import { changeSkills, conflictingSkill, replaceSkill, modelQuery, newMember, projectRoles } from '../src/config/roles'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
-  loadMemoryMounts,
+  configFile, configId, loadMemoryMounts,
   worktreePolicy, setPolicyChecked, POLICY_CATEGORIES,
   applyDraftBatch,
-  copiedMemoryChanges, teamRoles, skillChoices,
+  copiedMemoryChanges,
   applyDraftEdit,
   fileLabel,
   tomlLiteral,
@@ -84,11 +85,36 @@ test('项目组复制仅改写本组记忆与任务记录，保留顺序和显�
   assert.deepEqual(copiedMemoryChanges({ name: 'old' }, 'new'), [])
 })
 
-test('带队人逐级继承，预加载候选仅使用岗位技能', () => {
-  const global = { superagent: { agent: 'lead' } }
-  assert.deepEqual(teamRoles({}, global), { defaultLead: 'lead', lead: 'lead' })
-  const local = { superagent: { agent: 'local' } }
-  assert.deepEqual(skillChoices({ skills: ['b', 'c', 'b'] }), ['b', 'c'])
+test('项目按位置定义角色，只有已保存且匹配的角色可传模型查询上下文', () => {
+  const team = { name: 't', superagent: { engine: 'x' }, members: [{ id: 'dev', engine: 'p', options: { auth_home: '/local' } }], memory_curator: { engine: 'y' } }
+  assert.deepEqual(projectRoles(team).map(r => r.id), ['superagent', 'dev', 'memory_curator'])
+  assert.deepEqual(modelQuery('p', team, 'dev'), { engine_name: 'p', team: 't', member: 'dev' })
+  assert.deepEqual(modelQuery('x', team, 'dev'), { engine_name: 'x' })
+  assert.deepEqual(modelQuery('p', team, 'new'), { engine_name: 'p' })
+  assert.deepEqual(modelQuery('p', {}, 'dev'), { engine_name: 'p' })
+})
+
+test('跨项目复制显式清除授权，副本不共享原定义', () => {
+  const source = { id: 'dev', engine: 'p', description: '开发', system_prompt: 'hello', tools: ['build'],
+    allow_delegate: true, skills: ['main/review'], add_dirs: { src: 'write' }, mcp: ['remote'],
+    memory_blocks: ['team:other'], options: { auth_home: '/local' }, cache_env: { HOME: 'tmp' } }
+  const role = projectRoles({ members: [source] })[1]
+  const same = newMember('test', 'x', role)
+  assert.deepEqual(same.add_dirs, { src: 'write' })
+  assert.notEqual(same.add_dirs, source.add_dirs)
+  assert.deepEqual(newMember('test', 'x', role, true), { id: 'test', display_name: 'test', engine: 'p',
+    description: '开发', system_prompt: 'hello', memory_blocks: [], allow_delegate: false })
+})
+
+test('撤销启用同时移除预加载，不能为未启用技能启用预加载', () => {
+  const role = projectRoles({ superagent: { skills: ['a/tool'], preload: ['a/tool'] } })[0]
+  assert.deepEqual(changeSkills(role, 'a/tool', 'skills', false).map(edit => edit.value), [[], []])
+  assert.deepEqual(changeSkills(role, 'b/tool', 'preload', true), [])
+  assert.equal(conflictingSkill(['a/tool'], 'b/tool'), 'a/tool')
+  assert.equal(conflictingSkill(['a/tool'], 'a/tool'), undefined)
+  assert.deepEqual(replaceSkill(role, 'a/tool', 'b/tool').map(e => e.value), [['b/tool'], []])
+  assert.deepEqual(replaceSkill(role, 'a/tool', 'a/tool'), [])
+  assert.deepEqual(replaceSkill(role, 'other/name', 'b/tool'), [])
 })
 
 test('未索引、读取失败和损坏的项目组不影响其他组的挂载和独立管理员', async () => {
@@ -132,4 +158,16 @@ test('勾选授权分类不丢手写值，不联动另一组或修改默认数�
   assert.deepEqual(setPolicyChecked(custom.allow, 'edit', false), ['custom'])
   assert.deepEqual(setPolicyChecked(custom.ask, 'edit', false), [])
   assert.deepEqual(custom, { allow: ['custom', 'edit'], ask: ['edit'] })
+})
+
+test('配置导航按登记的项目名返回同一文件，只允许打开目录清单内的独立模板', () => {
+  const template = 'teams/demo.templates.d/inspect.toml'
+  const catalog = { team_files: { demo: 'teams/different.toml' }, files: ['config.toml', 'teams/different.toml', template, 'teams/damaged.toml'] }
+  for (const file of catalog.files) {
+    assert.equal(configFile(configId(file,catalog),catalog), file)
+  }
+  assert.equal(configId('teams/different.toml',catalog),'demo')
+  assert.equal(configFile('@global',catalog),'config.toml')
+  assert.equal(configFile('@file:unknown.toml',catalog),'')
+  assert.equal(configFile('@file:../invalid.toml',catalog),'')
 })

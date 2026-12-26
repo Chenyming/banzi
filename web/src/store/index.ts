@@ -19,6 +19,7 @@ interface RemoteData {
   connection: ConnectionStatus
   generation: number
   configGeneration: number
+  pendingConfigFiles: string[]
   board?: Board
   boardSyncedAt?: number
   teams: Team[]
@@ -33,12 +34,17 @@ interface RemoteData {
 }
 
 const emptyData = {
-  board: undefined, boardSyncedAt: undefined, teams: [], attention: {}, visibleAttention: [], attentionLoaded: false, tasks: {}, sessions: {}, configGeneration: 0,
+  board: undefined, boardSyncedAt: undefined, teams: [], attention: {}, visibleAttention: [], attentionLoaded: false, tasks: {}, sessions: {}, configGeneration: 0, pendingConfigFiles: [],
   direct: {}, moreDirect: false, errors: {},
 }
 export const useData = create<RemoteData>(() => ({ ...emptyData, generation: 0, configGeneration: 0, connection: { phase: 'login' } }))
 const set = useData.setState
 const get = useData.getState
+
+// 「仅保存」跨页面保留提示。全局重读失败时，运行配置没有变化。
+export function configWritten(file: string) {
+  set(state => ({ pendingConfigFiles: [...new Set([...state.pendingConfigFiles, file])] }))
+}
 
 interface Subscription {
   version: number
@@ -126,7 +132,7 @@ function drainReads() {
   while (activeReads < 3 && readQueue.length) readQueue.shift()!()
 }
 
-export function readRemote<T>(method: 'workspace/browse' | 'files/read' | 'tasks/worktree_changes' | 'tasks/worktree_status', params: object, signal?: AbortSignal) {
+export function readRemote<T>(method: 'workspace/browse' | 'files/read' | 'tasks/worktree_changes' | 'tasks/worktree_status' | 'teams/worktrees', params: object, signal?: AbortSignal) {
   const current = epoch
   return new Promise<T>((resolve, reject) => {
     readQueue.push(() => {
@@ -418,8 +424,8 @@ export function watchCurator(team: string, session: string, cursor: number,
 function notice(method: string, params: unknown) {
   if (!params || typeof params !== 'object') return
   if (method === 'daemon/config_changed') {
-    const generation = (params as { generation?: unknown }).generation
-    if (typeof generation === 'number') set({ configGeneration: generation })
+    const { generation, ok } = params as { generation?: unknown; ok?: boolean }
+    if (typeof generation === 'number') set({ configGeneration: generation, ...(ok && { pendingConfigFiles: [] }) })
     void refreshTeams()
   } else if (method === 'attention/added' || method === 'attention/resolved') {
     const item = params as Attention & { cursor: number }

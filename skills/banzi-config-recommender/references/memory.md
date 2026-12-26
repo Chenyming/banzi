@@ -32,27 +32,30 @@ inject = "index"
 
 - 自定义块名只用小写 ASCII 字母、数字、`-` 和 `_`，保留名 `global`。省略 `inject` 或用 `search_only` 时默认给简介，`index` 可带入 `_index.md` 导航。全局 `[memory].isolate_native` 默认 `true`，它控制适配器的原生记忆隔离。
 - 目录块用绝对路径、`~/` 或相对配置目录的路径。省略 `path` 时使用 `<数据目录>/memory/blocks/<块名>`。目录块不能填 `url`、`branch` 或 `access = "propose"`。
-- 配置目录内只用显式相对路径登记独立的只读资料子目录。配置根及祖先、`teams/`、`team-templates/`、`prompts/`、`skills/` 和含已登记 `prompt_file` 的目录不可挂载。本地 Git 仓库、Git 管理目录和 `authority` 必须与配置目录分离。按真实路径排除受管私有数据和其他来源的重叠，检查父目录链接和 Git 工作树指向。
+- 配置目录内只用显式相对路径登记独立的只读资料子目录。配置根及祖先、`teams/`、`team-templates/`、`prompts/` 和 `skills/`不可挂载。本地 Git 仓库、Git 管理目录和 `authority` 必须与配置目录分离。按真实路径排除受管私有数据和其他来源的重叠，检查父目录链接和 Git 工作树指向。
 - Git 块必填 `url` 和短分支名 `branch`，不填 `path`。支持本地绝对路径、`file:///`、`ssh://`、`https://` 和 `git@host:path`。本地路径和解码后的文件 URL 不含 `..` 分量。远端地址避免空白、内嵌凭据、查询串和片段。一个仓库的同一分支只登记一次，跨组共用该块，不同分支分别命名。
 
 ## 计算实际范围
 
-下例合入 `teams/demo.toml`。假定全局已有 `developer` 和 `reviewer` 定义，且 `research` 分支已有示例条目。已有同名成员或模板时更新对应位置。按需选用管理员和模板，保留原来的仓库、工具与目录配置。
+下例合入 `teams/demo.toml`。假定全局已登记 `[engines.codex]`，且 `research` 分支已有示例条目。已有同名成员或模板时更新对应位置。按需选用管理员和模板，保留原来的仓库、工具与目录配置。
 
 ```toml
 [memory]
 blocks = ["team:demo", "tasks:demo", "global", "specs", "research"]
 
 [superagent]
+engine = "codex"
 memory_blocks = ["team:demo", "tasks:demo", "research"]
 
 [[members]]
 id = "developer"
-agent = "developer"
+description = "依据规格修改代码并报告结果"
+engine = "codex"
 memory_blocks = ["team:demo", "specs", "research"]
 
 [memory_curator]
-agent = "reviewer"
+engine = "codex"
+system_prompt = "按来源整理本组候选，明确证据和未核实项。"
 memory_blocks = ["team:demo", "specs", "research"]
 
 [[templates]]
@@ -66,7 +69,7 @@ memory = { blocks = ["team:demo", "research"], refs = [{ block = "research", key
 1. 省略项目组 `blocks` 时，默认依次挂载 `team:demo`、`tasks:demo`、`global`。显式清单整体替换，`[]` 全部禁用。不能引入别组的项目记忆或任务记录。
 2. 位置省略 `memory_blocks` 时继承本组范围，`[]` 禁用。直接对话取项目组和位置的交集。示例中开发成员能查规格，不能查全局记忆。显式挂载共享块会向未收窄的岗位开放该块，应说明影响。
 3. 普通任务再与建任务时的模板上限和任务选择取交集。示例模板中的开发成员只能看到 `team:demo` 和 `research`。模板 `memory.refs` 预选材料，文字引用和分派引用都不能扩权。只想预选条目时可省略模板 `blocks`。
-4. 每组最多一个 `[memory_curator]`，只填 `agent` 和可选的 `memory_blocks`。这个位置不进入成员、模板或派卡名单，不带外部 MCP、技能、命令工具或源码目录。带队人可查阅，不能调用 `memory_propose`。普通成员只在用户明确要求的当前对话或获授权分派中交稿。未配置管理员时用户仍可审稿和归档。
+4. 每组最多一个 `[memory_curator]`，填写 `engine` 和可选的通用角色参数，可用 `memory_blocks` 收窄范围。这个位置不进入成员、模板或派卡名单，不带外部 MCP、技能、命令工具或源码目录。带队人可查阅，不能调用 `memory_propose`。普通成员只在用户明确要求的当前对话或获授权分派中交稿。未配置管理员时用户仍可审稿和归档。
 
 ## 按需启用并验证
 

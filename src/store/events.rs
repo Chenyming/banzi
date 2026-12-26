@@ -85,7 +85,8 @@ event_kinds! {
     DaemonRecovered => "daemon_recovered",
     // 技能与记忆
     SkillLoaded => "skill_loaded",
-    SkillProposalDecided => "skill_proposal_decided",
+    SkillSourceRefreshed => "skill_source_refreshed",
+    RoleReloaded => "role_reloaded",
     MemoryProposed => "memory_proposed",
     MemoryDecided => "memory_decided",
     MemorySourceChanged => "memory_source_changed",

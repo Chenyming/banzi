@@ -334,10 +334,20 @@ impl Drop for PendingIndex {
 
 /// 写档前同步核对工作树指针，不解析 HEAD 提交。首次提交前分支引用还不存在。
 pub fn task_root(dirs: &Dirs, team: &TeamId, task: &TaskId) -> Result<PathBuf> {
-    let path = access::owned_dir(dirs, &dirs.task(team, task), false)?;
+    linked_root(dirs, team, &dirs.task(team, task), &task_branch(task))
+}
+
+/// 从工作树和公共目录两端核对登记关系，防止把另一个检出的 .git 指针当作自己的。
+pub(super) fn linked_root(
+    dirs: &Dirs,
+    team: &TeamId,
+    root: &Path,
+    branch: &str,
+) -> Result<PathBuf> {
+    let path = access::owned_dir(dirs, root, false)?;
     let pointer = path.join(".git");
     let mismatch =
-        || Error::InvalidState("任务的 Git 归属或分支不符，请先恢复并核对原工作树".into());
+        || Error::InvalidState("工作树的 Git 归属或分支不符，请先恢复并核对原工作树".into());
     if !pointer.symlink_metadata().is_ok_and(|m| m.is_file()) {
         return Err(mismatch());
     }
@@ -356,7 +366,7 @@ pub fn task_root(dirs: &Dirs, team: &TeamId, task: &TaskId) -> Result<PathBuf> {
             .canonicalize()?
             != pointer
         || std::fs::read_to_string(git_dir.join("HEAD"))?.trim()
-            != format!("ref: refs/heads/{}", task_branch(task))
+            != format!("ref: refs/heads/{branch}")
     {
         return Err(mismatch());
     }

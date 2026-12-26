@@ -147,6 +147,9 @@ async fn handle_frame(services: &Services, conn: &mut Conn, frame: &str) -> Opti
         | m::SESSIONS_PROMPT
         | m::SESSIONS_CANCEL
         | m::ATTENTION_ANSWER
+        | m::SKILLS_REFRESH
+        | m::ROLES_RELOAD
+        | m::TEAMS_WORKTREES
         | m::DAEMON_RELOAD
         | m::DAEMON_RESTART) => name,
         _ => "other",

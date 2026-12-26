@@ -103,7 +103,7 @@ pub(super) fn build_args(spec: &SessionSpec) -> Vec<String> {
     if !spec.allow_tools.is_empty() {
         push("--allowedTools", spec.allow_tools.join(","));
     }
-    // 禁用的工具 = agent 定义里写的 + 按位置禁用的动作对应的工具。
+    // 合并角色禁用的工具和按位置禁用的动作。
     let mut deny_tools = spec.deny_tools.clone();
     for tool in spec
         .deny_actions
@@ -198,7 +198,7 @@ impl EngineAdapter for ClaudeHeadless {
     }
 
     async fn capabilities(&self) -> Result<Capabilities> {
-        // 都是按官方接口的说明填的预期值,实测后逐项确认。
+        // 预留能力仅供适配器开发，未通过自检前不向角色预览作静态声明。
         Ok(Capabilities {
             permission_requests: true,
             questions: true,
@@ -262,6 +262,15 @@ impl EngineAdapter for ClaudeHeadless {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pending_adapter_does_not_advertise_unverified_preview_capabilities() {
+        let engine = ClaudeHeadless {
+            command: "claude".into(),
+            version: None,
+        };
+        assert!(engine.declared_capabilities().is_none());
+    }
     use crate::engine::Resume;
 
     /// 取出 `--mcp-config` 的值并解析(不依赖 JSON 键的顺序)。

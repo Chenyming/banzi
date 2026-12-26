@@ -24,7 +24,7 @@
 
 ### 2.1 项目组与成员（`R-TEAM-*`）
 
-[项目角色与实例重载](config-and-skills.md#roles)已定案，相关配置和操作待实现。
+[项目角色与实例重载](config-and-skills.md#roles)通过客户端协议 v40 提供。
 
 | 编号 | 要求 |
 |---|---|
@@ -143,7 +143,7 @@
 
 ### 2.8 只读技能库（`R-SKILL-*`）
 
-按[技能库设计](config-and-skills.md#skills)和[场景验收](roles-and-skills-review.md#acceptance)核对，以下为目标行为。
+按[技能库设计](config-and-skills.md#skills)和[场景验收](roles-and-skills-review.md#acceptance)核对。
 
 | 编号 | 验收要求 |
 |---|---|

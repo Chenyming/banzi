@@ -657,6 +657,7 @@ fn configure_tools(h: &Harness, grant: bool, limit: u32) {
             r#"
 name="demo"
 repo.url={repo:?}
+superagent.engine="fake"
 repo.commands.whereami="pwd"
 repo.commands.slow="printf starting > ready; sleep 30"
 repo.commands.external="pwd; printf ran > ran"
@@ -664,12 +665,14 @@ roots.src.path={repo:?}
 roots.src.max_access="write"
 [[members]]
 id="dev"
-agent="dev"
+engine="fake"
+description="测试"
 tools=['inside','sharing','slow'{external}]
 add_dirs.src="{access}"
 [[members]]
 id="tester"
-agent="dev"
+engine="fake"
+description="测试"
 tools=['inside']
 [[tools]]
 name="inside"
@@ -949,7 +952,7 @@ async fn continuation_across_cycles_links_cards_without_replaying_session_or_rep
         .clone();
     fs::write(
         config_file,
-        format!("name='demo'\nrepo.url={url:?}\n[[members]]\nid='dev'\nagent='dev'\n"),
+        format!("name='demo'\nrepo.url={url:?}\nsuperagent.engine='fake'\n[[members]]\nid='dev'\nengine='fake'\ndescription='测试'\n"),
     )
     .unwrap();
     assert!(o.reload_config().unwrap().broken_teams.is_empty());
@@ -1069,7 +1072,7 @@ async fn member_changes_update_active_entries_without_rewriting_past_roles() {
     assert_eq!(events().len(), n);
     fs::write(
         &cfg,
-        format!("{original}\n[[members]]\nid='qa'\nagent='dev'\ndescription='核查交付内容'\n"),
+        format!("{original}\n[[members]]\nid='qa'\nengine='fake'\ndescription='核查交付内容'\n"),
     )
     .unwrap();
     reload();
@@ -1675,4 +1678,82 @@ async fn shared_handoff_and_pending_card_follow_the_task_and_keep_private_files_
     );
     o.cancel_task(me(), task, 1).await.unwrap();
     o.cancel_task(me(), other, 1).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn project_worktrees_page_by_task_and_keep_independent_errors() {
+    let h = setup(json!([{"steps":[]}]), "worktree").await;
+    let o = &h.s.orchestrator;
+    let team = TeamId::from("demo");
+    let first = create(&h, Driver::Me).await;
+    o.finish(me(), finish(&first, 1)).await.unwrap();
+    let second = create(&h, Driver::Me).await;
+    let main = o.dirs.team_repo(&team);
+    let meta = o.dirs.team_meta(&team);
+    let public = o.dirs.public(&team);
+    fs::write(main.join("unrelated"), "不统计").unwrap();
+    fs::write(public.join("notice"), "统计").unwrap();
+    fs::write(meta.join("rules.md"), "统计").unwrap();
+    fs::create_dir_all(meta.join("memory")).unwrap();
+    fs::write(meta.join("memory/note"), "不统计").unwrap();
+    let page = o.team_worktrees(me(), team.clone(), 1, None).await.unwrap();
+    let items = page["items"].as_array().unwrap();
+    assert_eq!(items.len(), 3);
+    for (i, kind) in ["main", "meta"].iter().enumerate() {
+        assert_eq!(items[i]["kind"], *kind);
+        assert_eq!(items[i]["changed"], 1, "{page}");
+        assert_eq!(items[i]["unborn"], false);
+        assert!(
+            chrono::DateTime::parse_from_rfc3339(items[i]["committed_at"].as_str().unwrap())
+                .is_ok()
+        );
+    }
+    assert_eq!(items[2]["task"], second.as_str());
+    assert_eq!(items[2]["unborn"], true);
+    assert_eq!(items[2]["head"], "");
+    assert!(items[2].get("committed_at").is_none());
+    assert_eq!(page["next_before"], second.as_str());
+    let next = o
+        .team_worktrees(me(), team.clone(), 1, Some(2))
+        .await
+        .unwrap();
+    assert!(next.get("next_before").is_none());
+    assert_eq!(next["items"].as_array().unwrap().len(), 1);
+    let last = &next["items"][0];
+    assert_eq!(last["task"], first.as_str());
+    assert_eq!(last["status"], "done");
+    assert_eq!(
+        last["changed"],
+        o.worktree_status(me(), first.clone()).await.unwrap()["changed"]
+    );
+    assert!(last["changed"].as_u64().unwrap() > 0);
+    fs::rename(&public, main.join("missing")).unwrap();
+    fs::rename(root(&h, &first), root(&h, &first).with_extension("moved")).unwrap();
+    git::run_ok(
+        &root(&h, &second),
+        &["symbolic-ref", "HEAD", "refs/heads/other"],
+    )
+    .await
+    .unwrap();
+    let page = o
+        .team_worktrees(me(), team.clone(), 10, None)
+        .await
+        .unwrap();
+    for (i, code) in [
+        (0, "public_missing"),
+        (2, "worktree_mismatch"),
+        (3, "worktree_missing"),
+    ] {
+        assert_eq!(page["items"][i]["error"]["code"], code, "{page}");
+        assert!(page["items"][i].get("changed").is_none());
+    }
+    assert!(page["items"][0]["head"].is_string());
+    assert_eq!(page["items"][1]["changed"], 1);
+    assert!(!public.exists());
+    assert!(
+        o.team_worktrees(me(), team.clone(), 501, None)
+            .await
+            .is_err()
+    );
+    assert!(o.team_worktrees(me(), team, 10, Some(0)).await.is_err());
 }

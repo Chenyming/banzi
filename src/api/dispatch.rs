@@ -6,8 +6,8 @@
 use super::methods as m;
 use super::types::*;
 use super::{Outgoing, PROTOCOL_VERSION};
+use crate::config::TeamEntry;
 use crate::config::watch::ConfigHandle;
-use crate::config::{AdapterKind, EngineConfig, GlobalConfig, TeamEntry};
 use crate::error::{Error, Result};
 use crate::host::Host;
 use crate::ids::{MemberId, SessionId, TeamId};
@@ -19,7 +19,7 @@ use crate::tools::ToolService;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use tokio::sync::Notify;
 
@@ -164,6 +164,7 @@ async fn dispatch_request(
                 | m::MEMORY_INITIALIZE
                 | m::MEMORY_MERGE
                 | m::MEMORY_CURATOR_SEND
+                | m::ROLES_RELOAD
                 | m::MEMORY_CURATOR_NEW
                 | m::MEMORY_DREAMING
                 | m::MEMORY_PUSH
@@ -227,6 +228,16 @@ async fn dispatch_request(
                 .find(|team| team.name == params.team)
                 .ok_or_else(|| Error::NotFound(format!("项目组 {}", params.team)))
                 .and_then(json)
+        }
+        m::TEAMS_WORKTREES => {
+            let WorktreesParams {
+                team,
+                limit,
+                before,
+            } = parse(params)?;
+            let (limit, before) =
+                ListPageParams { limit, before }.bounds(crate::ids::TaskId::PREFIX)?;
+            orch.team_worktrees(me(), team, limit, before).await
         }
         m::TEAMS_CHECK => json(TeamsCheckResult {
             teams: team_summaries(services),
@@ -451,9 +462,24 @@ async fn dispatch_request(
         m::FILES_READ => super::files::read(services, parse(params)?),
 
         // ---- 记忆 ----
-        m::PROMPTS_PREVIEW => {
+        m::ROLES_INSTANCES => {
             let p: TeamMemberParams = parse(params)?;
-            json(orch.preview_prompt(&p.team, &p.member)?)
+            let orch = services.orchestrator.clone();
+            let caller = me();
+            tokio::task::spawn_blocking(move || orch.role_instances(caller, p.team, p.member))
+                .await
+                .map_err(anyhow::Error::from)?
+        }
+        m::ROLES_RELOAD => orch.reload_roles(me(), parse(params)?).await,
+        m::PROMPTS_PREVIEW => {
+            let caller = me();
+            let request = parse(params)?;
+            let orch = services.orchestrator.clone();
+            tokio::task::spawn_blocking(move || {
+                orch.preview_prompt(caller, request, crate::tools::catalog::tools_for)
+            })
+            .await
+            .map_err(anyhow::Error::from)?
         }
         m::PROMPTS_GET => {
             let p: PromptFileParams = parse(params)?;
@@ -470,51 +496,13 @@ async fn dispatch_request(
             json(())
         }
         m::SKILLS_CATALOG => {
-            let p: TeamMemberParams = parse(params)?;
-            json(orch.skill_catalog(&p.team, &p.member).await?)
+            let p: SkillCatalogParams = parse(params)?;
+            orch.skill_catalog(p.source, p.query).await
         }
-        m::SKILLS_SAVE => {
-            let p: SkillSaveParams = parse(params)?;
-            json(orch.save_skills(&p.target.team, &p.target.member, &p.previous, &p.selected)?)
-        }
-        m::SKILLS_SYNC => {
-            let params: SkillSyncParams = parse(params)?;
-            json(orch.sync_skills(me(), &params.team, params.member).await?)
-        }
-        m::SKILLS_PROPOSALS => {
-            let params: SkillProposalsParams = parse(params)?;
-            if let Some(id) = params.id {
-                let (Some(team), Some(member)) = (params.team, params.member) else {
-                    return Err(Error::InvalidParams(
-                        "查看提议差异需要 team 和 member".into(),
-                    ));
-                };
-                orch.skill_proposal_diff(me(), &team, &member, &id).await
-            } else {
-                json(orch.skill_proposals(me(), params.team.as_ref(), params.member.as_ref())?)
-            }
-        }
-        m::SKILLS_DECIDE => {
-            let params: SkillDecideParams = parse(params)?;
-            json(
-                orch.decide_skill(
-                    me(),
-                    &params.team,
-                    &params.member,
-                    &params.id,
-                    params.accept,
-                    params.reason.as_deref(),
-                    params.push,
-                )
-                .await?,
-            )
-        }
-        m::SKILLS_PUSH => {
-            let params: SkillPushParams = parse(params)?;
-            json(
-                orch.push_skill(me(), &params.team, &params.member, &params.id)
-                    .await?,
-            )
+        m::SKILLS_READ => orch.read_skill(parse(params)?).await,
+        m::SKILLS_REFRESH => {
+            let p: SkillRefreshParams = parse(params)?;
+            orch.refresh_skills(p.source).await
         }
         m::MEMORY_BLOCKS => orch.memory_blocks(parse(params)?).await,
         m::MEMORY_DESCRIBE => orch.memory_describe(parse(params)?).await,
@@ -585,9 +573,7 @@ async fn dispatch_request(
         // ---- 服务管理(本机)----
         m::DAEMON_RELOAD => {
             let orch = services.orchestrator.clone();
-            let result = tokio::task::spawn_blocking(move || orch.reload_config())
-                .await
-                .map_err(anyhow::Error::from)??;
+            let result = orch.reload_service().await?;
             if result.ok {
                 services.orchestrator.initialize_memory().await;
             }
@@ -617,18 +603,16 @@ async fn dispatch_request(
         }
         m::CONFIG_SAVE => {
             let params: ConfigSaveParams = parse(params)?;
-            let dirs = services.config.dirs();
-            tokio::task::spawn_blocking(move || {
-                crate::config::editor::save_rendered(
-                    &dirs,
-                    &params.file,
-                    params.previous.as_deref(),
-                    &params.text,
+            services
+                .orchestrator
+                .save_config(
+                    me(),
+                    params.file,
+                    params.previous,
+                    params.text,
                     params.changes,
                 )
-            })
-            .await
-            .map_err(anyhow::Error::from)?
+                .await
         }
         m::CONFIG_CHECK => {
             let dirs = services.config.dirs();
@@ -638,53 +622,13 @@ async fn dispatch_request(
         }
         m::CONFIG_MODELS => {
             let params: ConfigModelsParams = parse(params)?;
-            let name = params.engine_name.trim().to_owned();
-            if name.is_empty() {
-                return Err(Error::InvalidParams(
-                    "请先保存 config.toml 后再查询模型".into(),
-                ));
-            }
-            let dirs = services.config.dirs();
-            let read_dirs = dirs.clone();
-            let requested_auth_home = params.auth_home;
-            let name_for_error = name.clone();
-            let (engine, auth_home, discovery_options) = tokio::task::spawn_blocking(move || {
-                let _config_lock = crate::config::editor::lock(&read_dirs)?;
-                let global: GlobalConfig = crate::config::read_toml(&read_dirs.global_config())?;
-                global.validate()?;
-                let engine = global.engines.get(&name).ok_or_else(|| {
-                    Error::InvalidParams(format!(
-                        "未找到已保存的引擎 {name_for_error}，请先保存 config.toml"
-                    ))
-                })?;
-                let auth_home =
-                    saved_model_auth_home(&global, &name, engine, requested_auth_home.as_deref())?;
-                let discovery_options = global.model_discovery_options(&name);
-                Ok::<_, Error>((engine.clone(), auth_home, discovery_options))
-            })
+            crate::engine::saved_models(
+                services.config.dirs(),
+                params.engine_name,
+                params.team,
+                params.member,
+            )
             .await
-            .map_err(anyhow::Error::from)??;
-            let result = tokio::time::timeout(std::time::Duration::from_secs(30), async {
-                let mut supported = false;
-                let mut models = BTreeMap::new();
-                for options in discovery_options {
-                    let (available, entries) = crate::engine::query_models(
-                        &engine,
-                        Some(&dirs),
-                        auth_home.clone(),
-                        options,
-                    )
-                    .await?;
-                    supported |= available;
-                    for model in entries {
-                        models.entry(model.id.clone()).or_insert(model);
-                    }
-                }
-                Ok::<_, Error>((supported, models.into_values().collect::<Vec<_>>()))
-            })
-            .await
-            .map_err(|_| Error::InvalidState("模型查询超时，适配器已停止等待".into()))??;
-            Ok(serde_json::json!({"supported": result.0, "models": result.1}))
         }
         m::DAEMON_RESTART => {
             local_only()?;
@@ -699,51 +643,6 @@ async fn dispatch_request(
 
         m::MCP_MESSAGE => Err(Error::Denied("mcp/message 只给 banzi mcp 转接程序".into())),
         other => Err(Error::MethodNotFound(other.to_owned())),
-    }
-}
-
-fn saved_model_auth_home(
-    global: &GlobalConfig,
-    engine_name: &str,
-    engine: &EngineConfig,
-    requested: Option<&str>,
-) -> Result<Option<std::path::PathBuf>> {
-    let mut allowed = Vec::new();
-    match engine.adapter {
-        AdapterKind::CodexAppServer => {
-            allowed.push(crate::paths::expand_tilde(&global.auth.codex_home));
-        }
-        AdapterKind::ClaudeHeadless => {
-            allowed.push(crate::paths::expand_tilde(&global.auth.claude_home));
-        }
-        AdapterKind::Pi => {
-            for agent in global
-                .agents
-                .values()
-                .filter(|agent| agent.engine == engine_name)
-            {
-                if let Some(path) = agent.options.get("auth_home").and_then(Value::as_str) {
-                    allowed.push(crate::paths::expand_tilde(path));
-                }
-            }
-        }
-        AdapterKind::AgyHeadless | AdapterKind::External | AdapterKind::Fake => {}
-    }
-    allowed.sort();
-    allowed.dedup();
-    let requested = requested.map(str::trim).filter(|value| !value.is_empty());
-    match requested {
-        None => Ok(allowed.first().cloned()),
-        Some(value) => {
-            let path = crate::paths::expand_tilde(value);
-            if allowed.iter().any(|candidate| candidate == &path) {
-                Ok(Some(path))
-            } else {
-                Err(Error::InvalidParams(
-                    "auth_home 必须来自已保存配置中的认证目录".into(),
-                ))
-            }
-        }
     }
 }
 
@@ -794,6 +693,7 @@ fn hello(services: &Services, conn: &mut Conn, params: HelloParams) -> Result<Va
             "memory_reference",
             "files",
             "breakers",
+            "roles",
             "skills",
             "prompts",
         ]
@@ -813,25 +713,21 @@ fn team_summaries(services: &Services) -> Vec<TeamSummary> {
                 aliases: team.aliases.clone(),
                 ok: true,
                 errors: Vec::new(),
-                superagent: config
-                    .global
-                    .superagent_agent(team)
-                    .ok()
-                    .map(|(name, _)| name.to_owned()),
+                superagent: Some(SuperagentSummary {
+                    id: MemberId::superagent(),
+                    engine: team.superagent.role.engine.clone(),
+                    model: team.superagent.role.model.clone(),
+                }),
                 members: team
                     .members
                     .iter()
                     .map(|member| MemberSummary {
                         id: MemberId::from(member.id.as_str()),
-                        description: config.global.description_of(member).to_owned(),
-                        agent: member.agent.clone(),
-                        engine: config
-                            .global
-                            .agents
-                            .get(&member.agent)
-                            .map(|agent| agent.engine.clone())
-                            .unwrap_or_default(),
-                        add_dirs: member.external_access(team),
+                        description: member.description.as_str().to_owned(),
+                        display_name: member.display_name.clone(),
+                        engine: member.role.engine.clone(),
+                        model: member.role.model.clone(),
+                        add_dirs: member.add_dirs.clone(),
                         tools: member.tools.clone(),
                         allow_delegate: member.allow_delegate,
                     })

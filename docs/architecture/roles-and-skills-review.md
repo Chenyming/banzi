@@ -1,8 +1,8 @@
 # 项目角色、技能库与重载验收
 
-**设计已确认 · 2026-12-26**　本文保留原评审入口，作为决策索引和后续验收依据。当前客户端协议 v39 尚未实现下述完整流程。项目按新配置从头建立。
+本文记录项目角色与技能库的设计决策和验收条件，适用客户端协议 v40。各轮实际运行结果见[工作区验收记录](../ops/workspace-acceptance.md)。
 
-**评审状态**　当前范围内没有待裁决的产品决策。项目各视图的具体 URL 格式与诊断日志事件命名留到实现阶段确定。[文件深链与返回行为](../ui/web-guide.md#project-navigation)和[诊断所需信息](../ops/diagnostics.md#role-diagnostics)已明确。
+**评审状态**　当前范围内没有待裁决的产品决策。项目各视图的 URL 及日志事件名见[文件深链与返回行为](../ui/web-guide.md#project-navigation)和[诊断所需信息](../ops/diagnostics.md#role-diagnostics)。
 
 | 确认事项 | 正式约定 |
 |---|---|
@@ -19,7 +19,7 @@
 
 ## 验收场景
 
-按[需求编号](requirements.md#role-requirements)、[技能要求](requirements.md#skill-requirements)和[目标接口](../api/README.md#role-api)核对。以下均为待实现后的验收条件。
+按[需求编号](requirements.md#role-requirements)、[技能要求](requirements.md#skill-requirements)和[客户端接口](../api/README.md#role-api)核对。
 
 ### 1. 从项目创建角色并预览
 

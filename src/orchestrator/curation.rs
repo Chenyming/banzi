@@ -85,7 +85,7 @@ impl Orchestrator {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
-    async fn curator_guard(&self, team: &TeamId) -> tokio::sync::OwnedMutexGuard<()> {
+    pub(super) async fn curator_guard(&self, team: &TeamId) -> tokio::sync::OwnedMutexGuard<()> {
         self.memory
             .lock(format!("curator:{team}"))
             .lock_owned()
@@ -130,7 +130,7 @@ impl Orchestrator {
             .ok_or_else(turn_changed)
     }
 
-    fn curator_archive_error(&self, team: &TeamId) -> Result<Option<String>> {
+    pub(super) fn curator_archive_error(&self, team: &TeamId) -> Result<Option<String>> {
         Ok(self
             .store
             .conn()
@@ -206,13 +206,16 @@ impl Orchestrator {
         Ok(result)
     }
 
-    async fn new_curator(&self, team: &TeamId) -> Result<SessionId> {
+    pub(super) async fn new_curator(
+        &self,
+        config: &Arc<crate::config::Config>,
+        team: &TeamId,
+    ) -> Result<SessionId> {
         if self.curator_archive_error(team)?.is_some() {
             return Err(Error::InvalidState("请先核对本组管理员档案".into()));
         }
-        let config = self.config.current();
         let group = config.team(team)?;
-        let (_, agent) = config.global.agent_for(group, MemberId::CURATOR)?;
+        let agent = group.role(MemberId::CURATOR)?;
         let member = MemberId::from(MemberId::CURATOR);
         let instance = InstanceId {
             member: member.clone(),
@@ -244,21 +247,14 @@ impl Orchestrator {
             )?;
             self.router
                 .launch(LaunchRequest {
+                    config: config.clone(),
                     session: session.clone(),
                     team: team.clone(),
                     instance,
                     role: SessionRole::MemoryCurator,
                     task: None,
                     cwd,
-                    add_dirs: vec![],
-                    system_prompt: format!(
-                        "{}\n{}",
-                        prompts::MEMORY_CURATOR_PROMPT,
-                        prompts::MEMORY_GUIDE
-                    ),
-                    extra_deny_tools: vec![],
-                    mcp_servers: Default::default(),
-                    skills: Default::default(),
+                    system_prompt: prompts::curator_system_prompt(),
                     max_turns: None,
                     resume: None,
                 })
@@ -294,7 +290,7 @@ impl Orchestrator {
             self.end_curator(&s, true).await?;
         }
         let session = if new {
-            Some(self.new_curator(&p.team).await?)
+            Some(self.new_curator(&self.config.current(), &p.team).await?)
         } else {
             None
         };
@@ -347,7 +343,7 @@ impl Orchestrator {
         let plan = self.confirm_plan(&p, dreaming, token).await?;
         let s = match p.expected_session {
             Some(s) => s,
-            None => self.new_curator(team).await?,
+            None => self.new_curator(&self.config.current(), team).await?,
         };
         {
             let mut states = self.curators();
@@ -463,7 +459,7 @@ impl Orchestrator {
         }
         Ok(())
     }
-    async fn end_curator(&self, s: &SessionId, verify_first: bool) -> Result<()> {
+    pub(super) async fn end_curator(&self, s: &SessionId, verify_first: bool) -> Result<()> {
         let info = self.router.get_session(s)?;
         if verify_first {
             self.archive_conversation(s, false)?;

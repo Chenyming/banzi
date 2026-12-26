@@ -16,7 +16,6 @@ use crate::engine::EngineHealth;
 use crate::error::{Error, Result};
 use crate::event::PromptBlock;
 use crate::ids::{AttentionId, MemberId, SessionId, TaskId, TeamId};
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -125,8 +124,7 @@ pub struct TeamSummary {
     /// 配置出错时标红,`errors` 逐条说明(R-TEAM-4)。
     pub ok: bool,
     pub errors: Vec<String>,
-    /// superagent 位置上的 agent 定义名。配置出错时为 None。
-    pub superagent: Option<String>,
+    pub superagent: Option<SuperagentSummary>,
     pub members: Vec<MemberSummary>,
     pub templates: Vec<String>,
     pub roots: Vec<RootSummary>,
@@ -148,12 +146,18 @@ pub struct RootSummary {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SuperagentSummary {
+    pub id: MemberId,
+    pub engine: String,
+    pub model: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MemberSummary {
     pub id: MemberId,
     pub description: String,
-    /// 引用的 agent 定义名。
-    pub agent: String,
-    /// 该定义用的引擎(配置里的引擎名)。
+    pub display_name: Option<String>,
+    pub model: Option<String>,
     pub engine: String,
     pub add_dirs: std::collections::BTreeMap<String, crate::config::Access>,
     pub tools: Vec<String>,
@@ -175,47 +179,22 @@ pub struct PromptSaveParams {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TeamMemberParams {
     pub team: TeamId,
     pub member: MemberId,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SkillSaveParams {
-    #[serde(flatten)]
-    pub target: TeamMemberParams,
-    pub previous: Vec<String>,
-    pub selected: Vec<String>,
+#[serde(deny_unknown_fields)]
+pub struct SkillCatalogParams {
+    pub source: Option<String>,
+    pub query: Option<String>,
 }
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SkillSyncParams {
-    pub team: TeamId,
-    pub member: Option<MemberId>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct SkillProposalsParams {
-    pub id: Option<String>,
-    pub team: Option<TeamId>,
-    pub member: Option<MemberId>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct SkillDecideParams {
-    pub team: TeamId,
-    pub member: MemberId,
-    pub id: String,
-    pub accept: bool,
-    #[serde(default)]
-    pub reason: Option<String>,
-    #[serde(default)]
-    pub push: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct SkillPushParams {
-    pub team: TeamId,
-    pub member: MemberId,
-    pub id: String,
+#[serde(deny_unknown_fields)]
+pub struct SkillRefreshParams {
+    pub source: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -250,6 +229,14 @@ impl ListPageParams {
             .transpose()?;
         Ok((limit, before))
     }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorktreesParams {
+    pub team: TeamId,
+    pub limit: Option<u32>,
+    pub before: Option<String>,
 }
 
 // ---- 任务(零散方法)----
@@ -314,7 +301,7 @@ pub struct SessionsSetModeParams {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionsSetThinkingParams {
     pub session: SessionId,
-    /// 取值由引擎决定,与 agent 定义的 `thinking` 相同。
+    /// 取值由引擎决定,与角色配置的 `thinking` 相同。
     pub thinking: String,
 }
 
@@ -397,9 +384,11 @@ pub struct ConfigSaveParams {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ConfigModelsParams {
     pub engine_name: String,
-    pub auth_home: Option<String>,
+    pub team: Option<TeamId>,
+    pub member: Option<MemberId>,
 }
 
 #[cfg(test)]

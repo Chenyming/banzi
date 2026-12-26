@@ -18,11 +18,17 @@ Codex 使用官方 app-server JSON-RPC over stdio，由 `src/engine/codex.rs` �
 
 2026-12-25 用本机 Codex CLI 0.179.0 运行 `codex_default_permissions_and_per_session_settings`，在启用隔离的临时目录中验证 app-server 启动、设置切换和岗位权限。`native_memory_isolation_rejects_flat_and_nested_overrides` 验证点分键和嵌套表都不能重新打开原生记忆。这两项均不发送模型请求。真实模型在恢复会话和切换模式后的原生记忆行为需另行运行 `luna_native_memory_isolation_survives_options_resume_and_mode_change` 核对。
 
+## 原生技能
+
+宿主把本次选定的只读副本传给适配器。适配器准备实例目录时更新 `skills/` 下的链接，启动前通过 `skills/list` 核对包的真实路径，按本次清单设置启用状态。带队人保持原生读写和执行限制。取消授权后已经运行的实例仍可能保留原生目录，要使其换用新清单须主动重载。
+
+2026-12-26 使用 Codex CLI 0.179.0 的本机 app-server，在隔离目录中执行 `cargo test --test codex_live codex_native_skills_follow_the_pinned_directory_across_fresh_starts -- --ignored --exact`。同一带队人运行目录先后加载两份同名技能，再清空清单，三次 `skills/list` 返回的该技能路径分别指向第一份、第二份和无匹配项。同时复验了上面的权限与会话设置测试。两项均不调用模型。
+
 ## 模型目录
 
 模型目录使用 app-server 的 `model/list`。解析器保留模型 ID、展示名、`supportedReasoningEfforts` 和默认 reasoning effort。上下文长度和输出上限只有在 Codex 明确返回时才填，缺失表示未知。`thinking_levels` 采用[通用协议](protocol.md)的三态语义。
 
-`config/models` 与 `sessions/models` 共用 `ModelCatalog`。缓存键包含完整引擎配置指纹和解析后的 `auth_home`，daemon 重载配置后失效旧缓存。切换模型时，若当前 reasoning 不被新模型支持，适配器在 `session/set_model` 应答中返回默认 effort，或返回 `thinking: null`，确保 daemon 状态和界面一致。
+`config/models` 用磁盘上的引擎和已保存角色查询，`sessions/models` 用运行实例的启动快照查询。两者各自使用对应的 `auth_home` 和角色参数，遵循[模型查询范围](../api/README.md#role-models)。切换模型时，若当前 reasoning 不被新模型支持，适配器在 `session/set_model` 应答中返回默认 effort，或返回 `thinking: null`，确保 daemon 状态和界面一致。
 
 ## 对话界面
 

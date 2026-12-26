@@ -1,5 +1,5 @@
 //! 记忆来源在登记、重载和使用时共用真实路径检查。Git 的指针文件也属于绑定的一部分。
-use super::{GlobalConfig, MemoryBlock, MemoryConfig};
+use super::{MemoryBlock, MemoryConfig};
 use crate::error::{Error, Result};
 use crate::paths::{Dirs, canonicalize_planned_dir, expand_tilde, isolated_git};
 use std::path::{Path, PathBuf};
@@ -181,31 +181,6 @@ impl MemoryBlock {
         };
         if !self.resolved_sources.is_empty() && self.resolved_sources != actual {
             return Err(invalid());
-        }
-        Ok(())
-    }
-}
-
-impl GlobalConfig {
-    pub(crate) fn resolve_memory_sources(&mut self, dirs: &Dirs) -> Result<()> {
-        self.memory.resolve_sources(dirs)?;
-        // 自定义提示词也可能位于用户声明的相对资料目录中。
-        if !self.memory.blocks.is_empty() {
-            for file in self
-                .agents
-                .values()
-                .filter_map(|a| a.prompt_file.as_deref())
-            {
-                let path = dirs.config.join(expand_tilde(file)).canonicalize()?;
-                if self
-                    .memory
-                    .blocks
-                    .values()
-                    .any(|b| b.resolved_sources.iter().any(|root| path.starts_with(root)))
-                {
-                    return Err(Error::Config("记忆来源包含 Agent 的 prompt_file".into()));
-                }
-            }
         }
         Ok(())
     }

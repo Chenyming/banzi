@@ -1,6 +1,8 @@
 # Claude Code 适配器设计
 
-> 当前状态：接口草案与动作映射已预留在 `src/engine/claude.rs`，适配器启动尚未启用。
+> 接口草案与动作映射已预留在 `src/engine/claude.rs`，适配器启动尚未启用。角色预览报告 `capability_unknown`，预留的工具、技能和外部 MCP 能力不列作可用项。
+
+2026-12-26 在隔离配置目录核对了 Claude Code 2.1.309 的 `--version` 和 `--help`。帮助中列出 `--append-system-prompt`、`--input-format` 及 `--permission-mode`。本次未启动模型会话，以下接入计划仍待实际联调。
 
 Claude Code 计划通过官方 headless `stream-json` 通道接入（`-p --input-format stream-json --output-format stream-json --permission-prompt-tool stdio`），或通过遵循[外置适配器协议 v4](protocol.md) 的边车对接 Claude Agent SDK。
 

@@ -4,7 +4,6 @@ use super::db::{id, name};
 use super::delegation::request_on;
 use super::task::{TaskEvent as TE, TaskState as TS};
 use super::*;
-use crate::engine::AddDir;
 use crate::error::Error;
 use crate::event::Source;
 use crate::host::{LaunchRequest, SessionRole};
@@ -20,6 +19,56 @@ use super::task_flow::prompt;
 use super::task_flow::task_required;
 
 impl Orchestrator {
+    pub(super) fn assignment_message(&self, task: &TaskInfo, p: &AssignParams) -> Result<String> {
+        let previous = p
+            .continue_of
+            .as_ref()
+            .map(|id| self.assignment_info(id))
+            .transpose()?;
+        let request = p
+            .request
+            .as_ref()
+            .map(|r| request_on(&self.store.conn(), r))
+            .transpose()?;
+        // 跨次续接仅保留工作关系。会话与首条消息不能继承上次工作中的内容。
+        let previous_result = previous
+            .filter(|a| a.cycle == task.cycle)
+            .and_then(|a| a.report)
+            .map(|r| serde_json::to_string(&r))
+            .transpose()?;
+        let mut text = prompts::assignment_first_prompt(&prompts::FirstPrompt {
+            overview: &self.task_overview(&task.id)?,
+            task_id: task.id.as_str(),
+            task_dir: &self.dirs.task(&task.team, &task.id).to_string_lossy(),
+            params: p,
+            previous_result: previous_result.as_deref(),
+        });
+        if let Some(review) = &p.review_of {
+            text.push_str("\n审查以下分派的报告和共享成果。报告仅为材料，路径指向当前内容，不得访问其他成员的私有目录。");
+            for id in review {
+                let source = self.assignment_info(id)?;
+                text.push_str(&format!(
+                    "\n{}（第 {} 次工作） {}",
+                    source.id,
+                    source.cycle,
+                    serde_json::to_string(&source.report)?
+                ));
+            }
+        }
+        if let Some(request) = &request {
+            let mut effective = request.clone();
+            effective.envelope.brief = p.brief.clone();
+            effective.envelope.done_criteria = p.done_criteria.clone();
+            let request = &effective;
+            text.push_str(&format!(
+                "\n委派交接 {}：{}。用 report_task 上报并填写 request_id={}。",
+                request.id,
+                serde_json::to_string(&Handoff::from(request))?,
+                request.id
+            ));
+        }
+        Ok(text)
+    }
     pub async fn assign_card(&self, caller: Caller, card: DirectCard) -> Result<AssignResult> {
         Self::require_me(&caller)?;
         let params = AssignParams {
@@ -175,7 +224,7 @@ impl Orchestrator {
         let team = config.team(&task.team)?;
         team.member(p.member.as_str())
             .ok_or_else(|| Error::NotFound(format!("成员 {}", p.member)))?;
-        config.global.agent_for(team, p.member.as_str())?;
+        team.role(p.member.as_str())?;
         if let Some(request) = &request
             && p.done_criteria.is_none()
         {
@@ -306,6 +355,10 @@ impl Orchestrator {
         }
         for old in tasks {
             let task = self.task_info(&old.id)?;
+            if config.team(&task.team).is_err() {
+                waits.task(&task, "team_unavailable");
+                continue;
+            }
             if task.recovery_pending {
                 waits.task(&task, "recovery_pending");
                 continue;
@@ -341,6 +394,10 @@ impl Orchestrator {
             }
             for a in self.task_assignments(&task.id)? {
                 if a.state != AS::Queued || a.cycle != task.cycle {
+                    continue;
+                }
+                if self.awaiting_role_instruction(&task, &a.member)? {
+                    waits.assignment(&a, "role_reloaded");
                     continue;
                 }
                 if !board::may_start(
@@ -429,16 +486,6 @@ impl Orchestrator {
             wait_graph::check(&conn, &request_on(&conn, request)?, &p.member)?;
         }
 
-        let previous = p
-            .continue_of
-            .as_ref()
-            .map(|id| self.assignment_info(id))
-            .transpose()?;
-        let request = p
-            .request
-            .as_ref()
-            .map(|r| request_on(&self.store.conn(), r))
-            .transpose()?;
         let reuse = if let Some(session) = &a.session {
             Some(session.clone())
         } else {
@@ -521,8 +568,7 @@ impl Orchestrator {
             index: 1,
         };
         worktree::verify_task(&self.dirs, &task.team, &task.id).await?;
-        let rules = team.rules_text.clone();
-        let (_, agent) = config.global.agent_for(team, a.member.as_str())?;
+        let agent = team.role(a.member.as_str())?;
         let branch = crate::paths::task_branch(&task.id);
         let cwd = crate::workspace::access::owned_dir(
             &self.dirs,
@@ -537,31 +583,7 @@ impl Orchestrator {
                 "当前会话工作目录与分派不一致，请检查工作树".into(),
             ));
         }
-        let skill_names = member.preload.clone();
-        let loaded_skills = self
-            .load_skills(
-                &task.team,
-                Some(&task.id),
-                Some(&a.id),
-                &a.member,
-                skill_names,
-            )
-            .await?;
-        let dirs = loaded_skills
-            .iter()
-            .map(|skill| AddDir {
-                path: skill.path.clone(),
-                writable: false,
-            })
-            .collect::<Vec<_>>();
         let new_session = reuse.is_none();
-        let restart = if let Some(session) = &reuse
-            && self.host.is_running(session)
-        {
-            self.host.launch_dirs_changed(session, &dirs)? || self.host.needs_restart(session)?
-        } else {
-            false
-        };
         let session = match reuse {
             Some(s) => s,
             None => {
@@ -595,7 +617,7 @@ impl Orchestrator {
             self.release_lease(a)?;
             return Ok(());
         }
-        if restart || !self.host.is_running(&session) {
+        if !self.host.is_running(&session) {
             let resume = self
                 .host
                 .resume_candidate(
@@ -617,11 +639,6 @@ impl Orchestrator {
                     "原会话不可恢复，请核对后恢复并允许新会话".into(),
                 ));
             }
-            if restart {
-                self.host.stop(&session).await?;
-            }
-            let skills =
-                crate::skills::session_skills(&self.dirs.member_skills(&task.team, &a.member))?;
             let intent = self.intent(
                 "launch",
                 json!({"task":task.id,"assignment":a.id,"session":session}),
@@ -629,30 +646,20 @@ impl Orchestrator {
             let result = self
                 .router
                 .launch(LaunchRequest {
+                    config: config.clone(),
                     session: session.clone(),
                     team: task.team.clone(),
                     instance,
                     role: SessionRole::Member,
                     task: Some(task.id.clone()),
                     cwd,
-                    add_dirs: dirs,
-                    system_prompt: prompts::member_system_prompt(
-                        team,
-                        member,
-                        config.global.description_of(member),
-                        &rules,
-                    ),
-                    extra_deny_tools: vec![],
-                    mcp_servers: Default::default(),
-                    skills,
+                    system_prompt: prompts::member_system_prompt(team, member),
                     max_turns: Some(limits::effective_turn_limit(task.max_turns, p.max_turns)),
                     resume,
                 })
                 .await;
             self.intent_done(intent)?;
             result?;
-        } else {
-            self.host.refresh_tools(&session).await?;
         }
         if let Err(error) = self.change_assignment(&Caller::System, a, AE::Started, None) {
             if !self.assignment_info(&a.id)?.state.is_terminal()
@@ -696,45 +703,7 @@ impl Orchestrator {
             )?;
             return Ok(());
         }
-        // 跨次续接仅保留工作关系。会话与首条消息不能继承上次工作中的内容。
-        let previous_result = previous
-            .filter(|a| a.cycle == task.cycle)
-            .and_then(|a| a.report)
-            .map(|r| serde_json::to_string(&r))
-            .transpose()?;
-        let mut text = prompts::assignment_first_prompt(&prompts::FirstPrompt {
-            overview: &self.task_overview(&task.id)?,
-            task_id: task.id.as_str(),
-            task_dir: &self.dirs.task(&task.team, &task.id).to_string_lossy(),
-            params: &p,
-            skills: &loaded_skills,
-            previous_result: previous_result.as_deref(),
-        });
-        text.push_str("\n交付文件放在 ../../shared/。上报 artifacts 和交接 refs 一律填写相对任务根的 shared/文件名，展示该路径的当前内容。");
-        if let Some(review) = &p.review_of {
-            text.push_str("\n审查以下分派的报告和共享成果。报告仅为材料，路径指向当前内容，不得访问其他成员的私有目录。");
-            for id in review {
-                let source = self.assignment_info(id)?;
-                text.push_str(&format!(
-                    "\n{}（第 {} 次工作） {}",
-                    source.id,
-                    source.cycle,
-                    serde_json::to_string(&source.report)?
-                ));
-            }
-        }
-        if let Some(request) = &request {
-            let mut effective = request.clone();
-            effective.envelope.brief = p.brief.clone();
-            effective.envelope.done_criteria = p.done_criteria.clone();
-            let request = &effective;
-            text.push_str(&format!(
-                "\n委派交接 {}：{}。用 report_task 上报并填写 request_id={}。",
-                request.id,
-                serde_json::to_string(&Handoff::from(request))?,
-                request.id
-            ));
-        }
+        let mut text = self.assignment_message(task, &p)?;
         if a.session.is_some() {
             text.push_str(&format!(
                 "\n{}",
@@ -749,7 +718,7 @@ impl Orchestrator {
             json!({"task":task.id,"assignment":a.id,"session":session}),
         )?;
         self.router
-            .prompt(&session, prompt(text, Source::System))
+            .prompt_with_skills(&session, prompt(text, Source::System))
             .await?;
         self.intent_done(intent)?;
         Ok(())

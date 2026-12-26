@@ -10,6 +10,9 @@ pub const UNSUBSCRIBE: &str = "unsubscribe";
 // ---- 项目组 ----
 pub const TEAMS_LIST: &str = "teams/list";
 pub const TEAMS_GET: &str = "teams/get";
+pub const TEAMS_WORKTREES: &str = "teams/worktrees";
+pub const ROLES_INSTANCES: &str = "roles/instances";
+pub const ROLES_RELOAD: &str = "roles/reload";
 /// [补] `banzi teams check` 在 daemon 运行时用它拿引擎自检结果;daemon 没运行时 CLI 本地校验。
 pub const TEAMS_CHECK: &str = "teams/check";
 
@@ -102,11 +105,8 @@ pub const PROMPTS_PREVIEW: &str = "prompts/preview";
 pub const PROMPTS_GET: &str = "prompts/get";
 pub const PROMPTS_SAVE: &str = "prompts/save";
 pub const SKILLS_CATALOG: &str = "skills/catalog";
-pub const SKILLS_SAVE: &str = "skills/save";
-pub const SKILLS_SYNC: &str = "skills/sync";
-pub const SKILLS_PROPOSALS: &str = "skills/proposals";
-pub const SKILLS_DECIDE: &str = "skills/decide";
-pub const SKILLS_PUSH: &str = "skills/push";
+pub const SKILLS_REFRESH: &str = "skills/refresh";
+pub const SKILLS_READ: &str = "skills/read";
 
 // ---- 熔断 ----
 pub const BREAKERS_LIST: &str = "breakers/list";

@@ -1,18 +1,17 @@
-import { CommitDialog } from '../components/changes'
-import { ReloadConfig, PromptFiles, SkillPicker, SkillProposals } from '../components/team-settings'
+import { ReloadConfig } from '../components/team-settings'
+import { ProjectWorkspace } from './project-workspace'
+import type { ProjectLocation, ProjectTab } from '../protocol/workspace'
 import {
-  Activity, ArrowLeft, BookOpen, Bot, ChevronRight, FolderCode, GitBranch, LayoutGrid,
-  Crown, Inbox, ListTodo, Plus, Puzzle, Settings, ShieldCheck, ShieldAlert, Users, Wrench,
+  Activity, ArrowLeft, BookOpen, Bot, ChevronRight, FolderCode, LayoutGrid,
+  Crown, Inbox, ListTodo, Plus, Settings, ShieldCheck, ShieldAlert, Users,
 } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AttentionList } from '../components/attention'
 import type { AttentionActions } from '../components/attention'
-import { Blank, Button, dollars, elapsed, explain, Modal, PageHeader, TeamPicker, Problem, Status } from '../components/ui'
-import type { EngineHealth, Session, Task, TaskTree, Team } from '../protocol/types'
-import { pendingPermission, openResource, refreshTeams, reloadResource, rpc, useData } from '../store'
-import { WorkspaceFiles } from '../components/files'
+import { Blank, Button, dollars, elapsed, explain, Modal, PageHeader, Problem, Status } from '../components/ui'
+import type { Task, TaskTree, Team } from '../protocol/types'
+import { pendingPermission, refreshTeams, reloadResource, rpc, useData } from '../store'
 import { projectTasks } from '../protocol/task-desk'
-import { resolveFile, teamRoots } from '../protocol/workspace'
 
 export function Pulse({ tree, open }: { tree: TaskTree; open: (session: string) => void }) {
   const { task, assignments } = tree
@@ -127,9 +126,11 @@ export function BoardPage({ memory, actions, teamPage, taskPage, create, nav }: 
                   {team.ok && (draftCount
                     ? <Button variant="ghost" className="draft-link" onClick={() => memory(team.name, 'inbox')}><Inbox size={15} />待审草稿 {draftCount}</Button>
                     : <Button variant="ghost" onClick={() => memory(team.name)}><BookOpen size={15} />记忆</Button>)}
+                  {!team.ok && <Button onClick={() => actions.editConfig(team.name)}>修复配置</Button>}
                   <Button variant="ghost" onClick={() => teamPage(team.name)}>项目组面板 <ChevronRight size={15} /></Button>
                 </div>
               </div>
+              {!team.ok && <div className="project-error"><Problem message={team.errors.join('、')}/></div>}
               <div className="team-metrics row wrap">
                 <span><b>{active.length}</b> 运行任务</span>
                 <span><b>{new Set(active.flatMap(t => t.assignments.filter(a => a.session && !a.ended_at).map(a => a.member))).size}</b> 名成员执行中</span>
@@ -147,16 +148,22 @@ export function BoardPage({ memory, actions, teamPage, taskPage, create, nav }: 
             </section>
           })}
         </div>
-        {!teams.length && <Blank>{board ? <span>在服务器运行 <code>banzi config</code> 新建项目组，保存后点击「重载配置」。</span> : '正在读取看板…'}</Blank>}
+        {!teams.length && <Blank>{board ? <span>在服务器运行 <code>banzi config</code> 新建项目组，保存后点击「重读配置」。</span> : '正在读取看板…'}</Blank>}
       </section>
     </div>
   </>
 }
 
-export function TeamPage({ memory, team, nav, back, actions, taskPage, create, files, editConfig }: {
+const projectTabs = [
+  ['members', '任务与成员', Users], ['workspace', '工作区', FolderCode], ['roles', '角色管理', Bot],
+] as const
+
+export function TeamPage({ memory, team, nav, back, actions, taskPage, create, location, choose, changes, editConfig, rules }: {
+  location: ProjectLocation; choose: (next: ProjectLocation, replace?: boolean) => void
+  changes: (task: string) => void; rules: () => void
   memory: (team: string, tab?: string) => void
   team: Team; nav: React.ReactNode; back: () => void; actions: AttentionActions
-  taskPage: (task: string, session?: string) => void; create: () => void; files: () => void; editConfig: () => void
+  taskPage: (task: string, session?: string) => void; create: () => void; editConfig: () => void
 }) {
   const drafts = useDraftCounts()
   const [history, setHistory] = useState<Task[]>([])
@@ -165,8 +172,14 @@ export function TeamPage({ memory, team, nav, back, actions, taskPage, create, f
   const [error, setError] = useState<string>()
   const [busy, setBusy] = useState(false)
   const [allTasks, setAllTasks] = useState(false)
-  const [moreOpen, showMore] = useState(false)
-  const [operations, setOperations] = useState(false)
+  const tab = location.project ?? 'members'
+  const [workspace, remember] = useState<ProjectLocation>()
+  useEffect(() => {
+    if (tab === 'workspace') remember(location)
+  }, [tab, location])
+  function show(next: ProjectTab) {
+    if (next !== tab) choose(next === 'workspace' && workspace ? workspace : { project: next })
+  }
   const board = useData(s => s.board)
   const ready = useData(s => s.connection.phase === 'ready')
   const running = board?.running.filter(tree => tree.task.team === team.name) ?? []
@@ -216,35 +229,34 @@ export function TeamPage({ memory, team, nav, back, actions, taskPage, create, f
     <PageHeader className="team-header">
       <div className="row wrap min-zero">{nav}<Button className="desktop-back" variant="ghost" onClick={back}><ArrowLeft size={16} />总览</Button>
         <h1>{team.name}</h1><Status state={team.ok ? 'ok' : 'error'} /></div>
-      <div className="row team-secondary">
-        <Button onClick={() => memory(team.name)}><BookOpen size={15} />记忆工作台</Button>
-        {!!drafts?.[team.name] && <Button onClick={() => memory(team.name, 'inbox')}>待审 {drafts[team.name]}</Button>}
-        <Button onClick={editConfig}><Settings size={16} />编辑配置</Button>
-        <Button onClick={files}><FolderCode size={16} /><span>工作区文件</span></Button>
-      </div>
-      <div className="row">
-        {team.ok && <Button disabled={!ready} variant="primary" onClick={create}><Plus size={15} />新建任务</Button>}
-        <Button className="team-more" onClick={() => showMore(true)}>更多</Button>
-        {moreOpen && <Modal close={() => showMore(false)} title="项目组操作"><div className="stack">
-          <Button onClick={() => memory(team.name)}>记忆工作台</Button>
-          {!!drafts?.[team.name] && <Button onClick={() => memory(team.name,'inbox')}>待审草稿 {drafts[team.name]}</Button>}
-          <Button onClick={files}>工作区文件</Button><Button onClick={editConfig}>编辑配置</Button>
-        </div></Modal>}
+      <div className="row wrap team-secondary">
+        <div className="row project-memory">
+          <Button onClick={() => memory(team.name)}><BookOpen size={15} />记忆工作台</Button>
+          {!!drafts?.[team.name] && <Button className="draft-count" aria-label={'待审 ' + drafts[team.name]}
+            onClick={() => memory(team.name, 'inbox')}>{drafts[team.name]}</Button>}
+        </div>
+        <Button onClick={editConfig}><Settings size={16} />{team.ok ? '项目设置' : '修复配置'}</Button>
+        <Button disabled={!ready || !team.ok} variant="primary" onClick={create}><Plus size={15} />新建任务</Button>
       </div>
     </PageHeader>
     <div className="team-tabs">
-      <div role="tablist" className="tabs-list" aria-label="项目组视图" onKeyDown={e => {
-        if (!['ArrowLeft','ArrowRight','Home','End'].includes(e.key)) return
-        e.preventDefault()
-        const next = e.key === 'Home' ? false : e.key === 'End' ? true : !operations
-        setOperations(next)
-        document.getElementById(next ? 'ops-tab' : 'members-tab')?.focus()
-      }}>
-        <button role="tab" id="members-tab" aria-controls="members-panel" tabIndex={operations ? -1 : 0} data-state={!operations ? 'active' : 'inactive'} aria-selected={!operations} onClick={() => setOperations(false)}><Users size={16} />任务与成员</button>
-        <button role="tab" id="ops-tab" aria-controls="ops-panel" tabIndex={!operations ? -1 : 0} data-state={operations ? 'active' : 'inactive'} aria-selected={operations} onClick={() => setOperations(true)}><Wrench size={16} />项目运维</button>
+      <div role="tablist" className="tabs-list" aria-label="项目组视图">
+        {projectTabs.map(([key, title, Icon], index) => <button type="button" key={key} role="tab"
+          id={key + '-tab'} aria-controls={key + '-panel'} tabIndex={tab === key ? 0 : -1}
+          data-state={tab === key ? 'active' : 'inactive'} aria-selected={tab === key}
+          onClick={() => show(key)} onKeyDown={event => {
+            const count = projectTabs.length
+            const i = { ArrowRight: (index + 1) % count, ArrowLeft: (index + count - 1) % count, Home: 0, End: count - 1 }[event.key]
+            if (i === undefined) return
+            event.preventDefault()
+            const next = projectTabs[i][0]
+            show(next)
+            document.getElementById(next + '-tab')?.focus()
+          }}><Icon size={16} />{title}</button>)}
       </div>
     </div>
-    <div className="page-body stack team-panel" role="tabpanel" id="members-panel" aria-labelledby="members-tab" hidden={operations}>
+    {!team.ok && tab !== 'workspace' && <div className="project-error"><Problem message={team.errors.join('、') || '项目配置异常，请先修复配置。'}/></div>}
+    <div className="page-body stack team-panel" role="tabpanel" id="members-panel" aria-labelledby="members-tab" hidden={tab !== 'members'}>
       {!!items.length && <section className="stack"><h2 className="section-title">权限审批 <span className="count">{items.length}</span></h2>
         <AttentionList items={items} actions={actions} /></section>}
       <AttentionList empty={false} items={visibleAttention.filter(i => i.team === team.name && i.kind === 'breaker_opened' && !i.resolution)} actions={actions}/>
@@ -276,24 +288,20 @@ export function TeamPage({ memory, team, nav, back, actions, taskPage, create, f
           <span className="muted small">执行成员 {sessions.size}</span>
         </div>
         {memberCount > 0 ? <ul className="card team-agents">
-          {team.superagent && <li>
-            <Crown size={16} aria-hidden />
-            <div className="row wrap"><strong className="mono">superagent</strong>
-              <span className="badge brand">带队人</span><span className="muted small">Agent · {team.superagent}</span>
-            </div>
-          </li>}
-          {team.members.map(member => {
-            const active = sessions.get(member.id)
+          {[...(team.superagent ? [team.superagent] : []), ...team.members].map(member => {
+            const lead = !('description' in member)
+            const active = lead ? running.flatMap(({ task }) => task.superagent_session ? [{ task, session: task.superagent_session }] : [])
+              : sessions.get(member.id)
             return <li key={member.id}>
-              <Bot size={16} aria-hidden />
+              {lead ? <Crown size={16} aria-hidden /> : <Bot size={16} aria-hidden />}
               <div className="row wrap">
-                <strong className="mono">{member.id}</strong>
-                <span className="row wrap muted small">
-                  <span>Agent · {member.agent}</span>
-                  <span>引擎 · {member.engine}</span>
-                </span>
+                <strong>{lead ? '带队人' : member.display_name || member.id}</strong>
+                {!lead && member.display_name && <code className="small muted">{member.id}</code>}
+                <span className="muted small">{member.engine} · {member.model || '引擎默认'}</span>
+                <Button variant="ghost" aria-label={member.id + ' 角色设置'} className="right"
+                  onClick={() => choose({ project: 'roles', detail: member.id })}><Settings size={14}/>角色设置</Button>
               </div>
-              {member.description && <p>{member.description}</p>}
+              {!lead && member.description && <p>{member.description}</p>}
               {active?.map(({task, session}) => <Button key={session} variant="ghost" onClick={() => taskPage(task.id, session)}>
                 <Activity size={14} />{task.title}<ChevronRight size={14} />
               </Button>)}
@@ -302,145 +310,11 @@ export function TeamPage({ memory, team, nav, back, actions, taskPage, create, f
         </ul> : <Blank>尚未配置成员</Blank>}
       </section>
     </div>
-    <div className="page-body stack team-panel" role="tabpanel" id="ops-panel" aria-labelledby="ops-tab" hidden={!operations}>
-      <TeamOperations team={team} ready={ready} visible={operations} editConfig={editConfig} />
-    </div>
-  </>
-}
-
-function TeamOperations({ team, ready, visible, editConfig }: {
-  team: Team; ready: boolean; visible: boolean; editConfig: () => void
-}) {
-  const [feedback, setFeedback] = useState('')
-  const [revision, setRevision] = useState(0)
-  const [health, setHealth] = useState<Record<string, EngineHealth>>()
-  const [checking, setChecking] = useState(false)
-  const [checkError, setCheckError] = useState<string>()
-  async function checkConfig() {
-    setChecking(true)
-    setHealth(undefined)
-    setCheckError(undefined)
-    try {
-      const data = await rpc<{ engines: Record<string, EngineHealth> }>('teams/check')
-      setHealth(data.engines)
-      await refreshTeams()
-    } catch (error) { setCheckError(explain(error)) }
-    finally { setChecking(false) }
-  }
-  const [metaCommit, setMetaCommit] = useState(false)
-  const [syncing, setSyncing] = useState(false)
-  const [syncResult, setSyncResult] = useState<string[]>([])
-  async function syncSkills() {
-    setSyncing(true)
-    setSyncResult([])
-    try {
-      const results = await rpc<{ member: string; status: string; changes?: { added: string[]; updated: string[]; removed: string[] }; error?: string; active?: { task?: string; session: string }[] }[]>('skills/sync', { team: team.name })
-      setSyncResult(results.map(item => {
-        if (item.status === 'skipped') return item.member + '：有活跃会话，已跳过 ' + item.active?.map(s => s.task ?? s.session).join('、')
-        if (item.status === 'failed') return item.member + '：' + item.error
-        const changes = item.changes
-        const details = changes && [
-          changes.added.length && '新增 ' + changes.added.join('、'),
-          changes.updated.length && '更新 ' + changes.updated.join('、'),
-          changes.removed.length && '移除 ' + changes.removed.join('、'),
-        ].filter(Boolean).join('，')
-        return item.member + '：已同步' + (details ? '（' + details + '）' : '')
-      }))
-    } catch (error) { setSyncResult([explain(error)]) }
-    finally { setSyncing(false) }
-  }
-
-  return <>
-    <section className="card ops-section" aria-labelledby="ops-config-title">
-      <div className="ops-head row spread wrap">
-        <div>
-          <h2 id="ops-config-title" className="section-title"><Wrench size={17} />配置与引擎</h2>
-          <p>检查服务已加载的引擎。重载配置会应用所有项目组已保存的修改。</p>
-        </div>
-        <div className="row wrap ops-actions">
-          <Button disabled={!ready || checking} onClick={checkConfig}>{checking ? '正在检查…' : '检查配置与引擎'}</Button>
-          <ReloadConfig feedback={setFeedback} onReload={() => {
-            setRevision(value => value + 1)
-            setHealth(undefined)
-            setCheckError(undefined)
-            setSyncResult([])
-          }} />
-        </div>
-      </div>
-      {feedback && <p role="status">{feedback}</p>}
-      {team.errors.map((error, index) => <Problem key={index} message={error} />)}
-      {!team.ok && <Button onClick={editConfig}>修复项目组配置</Button>}
-      <Problem message={checkError} />
-      {health && <section className="ops-results stack" aria-label="引擎检查结果">
-        <h3>服务已加载的引擎</h3>
-        {!Object.keys(health).length && <span className="muted">当前没有已登记的引擎。</span>}
-        {Object.entries(health).map(([name, result]) => <div key={name} className="row wrap">
-          <span className={`badge ${result.ok ? 'success' : 'danger'}`}>{result.ok ? '通过' : '异常'}</span>
-          <code>{name}</code><small className="muted">{result.version}</small>
-          {result.problems.map((issue, i) => <span className="text-danger" key={i}>{issue}</span>)}
-        </div>)}
-      </section>}
+    <section className="project-workspace" role="tabpanel" id="workspace-panel" aria-labelledby="workspace-tab" hidden={tab !== 'workspace'}>
+      {/* 项目损坏或修复后丢弃旧路径、分页和提交预览。 */}
+      {(tab === 'workspace' || workspace) && <ProjectWorkspace key={team.ok ? 'ready' : 'broken'} team={team} active={tab === 'workspace'}
+        location={tab === 'workspace' ? location : workspace!} choose={choose}
+        taskPage={(task, diff) => diff ? changes(task) : taskPage(task)} repair={editConfig} rules={rules} />}
     </section>
-    {team.ok && <>
-      <section className="card ops-section" aria-labelledby="ops-skills-title">
-        <div className="ops-head row spread wrap">
-          <div>
-            <h2 id="ops-skills-title" className="section-title"><Puzzle size={17} />成员技能</h2>
-            <p>保存技能选择后，先重载配置，再同步到成员。同步会跳过有活跃会话的成员。</p>
-          </div>
-          <Button disabled={!ready || syncing} onClick={syncSkills}>{syncing ? '正在同步…' : '同步技能'}</Button>
-        </div>
-        {!!syncResult.length && <div role="status">{syncResult.map((message, index) => <p key={index}>{message}</p>)}</div>}
-        <SkillPicker team={team} ready={ready} revision={revision} />
-        <SkillProposals team={team.name} ready={ready && visible} />
-      </section>
-      <section className="card ops-section" aria-labelledby="ops-meta-title">
-        <div className="ops-head row spread wrap">
-          <div>
-            <h2 id="ops-meta-title" className="section-title"><GitBranch size={17} />项目资料</h2>
-            <p>编辑规则、预览提示词。提交时只包含资料分支中选中的文件。</p>
-          </div>
-          <Button disabled={!ready} onClick={() => setMetaCommit(true)}>提交项目资料</Button>
-        </div>
-        {metaCommit && <CommitDialog key={team.name} scope={{ team: team.name }} close={() => setMetaCommit(false)} />}
-        <PromptFiles team={team} ready={ready} revision={revision} />
-      </section>
-    </>}
-  </>
-}
-
-export function FilesPage({ teams, current, choose, nav, openFile, task, root, relative }: {
-  task?: string; root?: string; relative?: string
-  teams: Team[]; current?: string; choose: (team: string) => void; nav: React.ReactNode; openFile: (path: string) => void
-}) {
-  const team = current ? teams.find(item => item.name === current) : teams.find(item => item.ok) ?? teams[0]
-  const tree = useData(s => task ? s.tasks[task] : undefined)
-  const error = useData(s => s.errors['task:' + task])
-  useEffect(() => task ? openResource('task:' + task) : undefined, [task])
-  const sid = root?.startsWith('direct:') ? root.slice(7) : undefined
-  const [direct, setDirect] = useState<Session>()
-  const [problem, setProblem] = useState<string>()
-  const ready = useData(s => s.connection.phase === 'ready')
-  useEffect(() => {
-    if (!sid || !ready) return
-    let active = true
-    setProblem(undefined)
-    void rpc<Session>('sessions/get',{session:sid}).then(session => {
-      if (active) setDirect(session)
-    }, e => { if (active) setProblem(explain(e)) })
-    return () => { active = false }
-  },[sid,ready])
-  const roots = teamRoots(team, tree, sid && direct?.id === sid ? direct : undefined)
-  const target = root && resolveFile(roots, root, relative ?? '')
-  const invalid = task && tree && tree.task.team !== current || root && !target
-  return <>
-    <PageHeader className="files-header">
-      <div className="row">{nav}<h1>工作区文件</h1>
-      {team && <TeamPicker label="选择项目组" value={team.name} options={teams.map(item => ({ value: item.name, label: item.name }))} change={choose} />}
-      </div>
-    </PageHeader>
-    <div className="page-body files-page">{(task && !tree || sid && direct?.id !== sid) ? <Blank>{problem || error || '正在读取工作目录…'}</Blank>
-      : invalid ? <Blank>任务或根目录已失效，无法定位此文件。</Blank>
-      : team ? <WorkspaceFiles key={JSON.stringify([team.name, task, root, relative])} roots={roots} initial={target || undefined} openFile={openFile} /> : <Blank>尚无可用项目组。</Blank>}</div>
   </>
 }

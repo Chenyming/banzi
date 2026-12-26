@@ -80,36 +80,44 @@ impl ToolService {
         caller: Result<Caller>,
         request: ToolCallRequest,
     ) {
-        let outcome = match (request.name.as_str(), caller) {
-            (catalog::REPORT, Ok(caller)) => match parse(request.arguments) {
-                Ok(params) => self
-                    .orchestrator
-                    .report_at(caller, generation, params)
+        let outcome = if !self
+            .router
+            .get_session(session)
+            .is_ok_and(|s| self.config.current().team(&s.team).is_ok())
+        {
+            Err(Error::Denied("当前项目配置不可用".into()))
+        } else {
+            match (request.name.as_str(), caller) {
+                (catalog::REPORT, Ok(caller)) => match parse(request.arguments) {
+                    Ok(params) => self
+                        .orchestrator
+                        .report_at(caller, generation, params)
+                        .await
+                        .and_then(json_of),
+                    Err(error) => Err(error),
+                },
+                (catalog::REQUEST_DELEGATE, Ok(caller)) => match parse(request.arguments) {
+                    Ok(params) => self
+                        .orchestrator
+                        .request_delegate_at(caller, generation, params)
+                        .await
+                        .map(|request| json!({"request_id": request.id})),
+                    Err(error) => Err(error),
+                },
+                (catalog::REPORT | catalog::REQUEST_DELEGATE, Err(error)) => Err(error),
+                _ if !self.router.is_current_generation(session, generation) => {
+                    Err(Error::Denied("会话代次已失效".into()))
+                }
+                _ => {
+                    Box::pin(self.call_observed(
+                        session,
+                        &request.name,
+                        request.arguments,
+                        generation,
+                        turn,
+                    ))
                     .await
-                    .and_then(json_of),
-                Err(error) => Err(error),
-            },
-            (catalog::REQUEST_DELEGATE, Ok(caller)) => match parse(request.arguments) {
-                Ok(params) => self
-                    .orchestrator
-                    .request_delegate_at(caller, generation, params)
-                    .await
-                    .map(|request| json!({"request_id": request.id})),
-                Err(error) => Err(error),
-            },
-            (catalog::REPORT | catalog::REQUEST_DELEGATE, Err(error)) => Err(error),
-            _ if !self.router.is_current_generation(session, generation) => {
-                Err(Error::Denied("会话代次已失效".into()))
-            }
-            _ => {
-                Box::pin(self.call_observed(
-                    session,
-                    &request.name,
-                    request.arguments,
-                    generation,
-                    turn,
-                ))
-                .await
+                }
             }
         };
         let result = match outcome {
@@ -226,16 +234,13 @@ impl ToolService {
     /// 同一成员跨卡复用会话。工具目录由岗位决定，具体资源访问由当前分派授权。
     pub fn tools(&self, session: &SessionId) -> Result<Vec<ToolSpec>> {
         let info = self.router.get_session(session)?;
-        if info.role == crate::host::SessionRole::Direct {
-            return Ok(catalog::memory_tools());
-        }
         let config = self.config.current();
         let team = config.team(&info.team)?;
-        Ok(catalog::tools_for(
-            info.role,
-            team,
-            team.member(info.member.as_str()),
-        ))
+        let mut tools = catalog::tools_for(info.role, team, team.member(info.member.as_str()));
+        if let Some(launched) = self.orchestrator.host.launched_tools(session) {
+            tools.retain(|tool| launched.iter().any(|old| old.name == tool.name));
+        }
+        Ok(tools)
     }
 
     /// 工具名 → 编排操作。返回值序列化后作为工具结果的文本。两条投递路径都到这里。
@@ -267,172 +272,10 @@ impl ToolService {
         if !self.tools(session)?.iter().any(|tool| tool.name == name) {
             return Err(Error::Denied(format!("工具 {name} 不在当前会话工具表中")));
         }
-        if matches!(name, c::SKILL_READ | c::SKILL_PROPOSE | c::SKILL_PROPOSALS) {
-            let info = self.router.get_session(session)?;
-            let config = self.config.current();
-            let team = config.team(&info.team)?;
-            let member = team.member(info.member.as_str());
-            let selected_skills = if info.member == crate::ids::MemberId::superagent() {
-                &team.superagent.skills
-            } else {
-                &member
-                    .ok_or_else(|| Error::Denied("当前会话不是成员岗位".into()))?
-                    .skills
-            };
-            if name == c::SKILL_READ {
-                let skill = arguments["skill"]
-                    .as_str()
-                    .ok_or_else(|| Error::InvalidParams("缺少 skill".into()))?;
-                if !selected_skills.iter().any(|selected| selected == skill) {
-                    return Err(Error::Denied("只能读取当前岗位已暴露的 Skill".into()));
-                }
-                let relative = arguments["path"].as_str().unwrap_or("SKILL.md");
-                let (relative, loaded) = crate::skills::read_resource(
-                    &self
-                        .orchestrator
-                        .dirs
-                        .member_skills(&info.team, &info.member),
-                    skill,
-                    relative,
-                )?;
-                return Ok(
-                    json!({"skill":skill,"path":relative,"content":loaded.content,"digest":loaded.digest,"commit":loaded.commit}),
-                );
-            }
-            if name == c::SKILL_PROPOSALS {
-                let root = self
-                    .orchestrator
-                    .dirs
-                    .skill_proposals(&info.team, &info.member);
-                let mut result = Vec::new();
-                if let Ok(entries) = std::fs::read_dir(root) {
-                    for entry in entries {
-                        let entry = entry?;
-                        if entry.path().extension().is_some_and(|ext| ext == "json") {
-                            match std::fs::read(entry.path())
-                                .ok()
-                                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-                            {
-                                Some(record) => result.push(record),
-                                None => {
-                                    tracing::warn!(path = %entry.path().display(), "跳过损坏的 Skill 提议记录")
-                                }
-                            }
-                        }
-                    }
-                }
-                result.sort_by(|a, b| a["created_at"].as_str().cmp(&b["created_at"].as_str()));
-                return Ok(Value::Array(result));
-            }
-            let member = member.ok_or_else(|| Error::Denied("当前会话不是普通成员".into()))?;
-            if !member.allow_skill_propose {
-                return Err(Error::Denied("当前成员未开启 Skill 提议".into()));
-            }
-            let kind = arguments["kind"]
-                .as_str()
-                .ok_or_else(|| Error::InvalidParams("缺少 kind".into()))?;
-            if !matches!(kind, "create" | "update" | "delete" | "rename") {
-                return Err(Error::InvalidParams("无效 Skill 提议类型".into()));
-            }
-            let skill = arguments["skill"]
-                .as_str()
-                .ok_or_else(|| Error::InvalidParams("缺少 skill".into()))?;
-            let (source, old_name) = crate::skills::parse_skill_ref(skill)?;
-            let selected = member.skills.iter().any(|item| item == skill);
-            if kind == "create" {
-                if !member.skill_sources.iter().any(|item| item == source) {
-                    return Err(Error::Denied("新 Skill 目标来源未授权".into()));
-                }
-                if selected {
-                    return Err(Error::InvalidState("Skill 已在当前岗位清单中".into()));
-                }
-            } else if !selected {
-                return Err(Error::Denied(
-                    "更新、删除和重命名只能操作已暴露 Skill".into(),
-                ));
-            }
-            let target_name = if kind == "rename" {
-                arguments["new_name"]
-                    .as_str()
-                    .ok_or_else(|| Error::InvalidParams("重命名缺少 new_name".into()))?
-            } else {
-                old_name
-            };
-            if !crate::skills::valid_skill_name(target_name) {
-                return Err(Error::InvalidParams("无效 Skill 名称".into()));
-            }
-            let bundle = arguments["bundle_path"].as_str();
-            let proposal_root = self
+        if name == c::SKILL_READ {
+            return self
                 .orchestrator
-                .dirs
-                .skill_proposals(&info.team, &info.member);
-            std::fs::create_dir_all(&proposal_root)?;
-            let mut id;
-            loop {
-                id = format!("p_{}", crate::store::devices::random_token()?);
-                if !proposal_root.join(&id).exists()
-                    && !proposal_root.join(format!("{id}.json")).exists()
-                {
-                    break;
-                }
-            }
-            let skill_root = self
-                .orchestrator
-                .dirs
-                .member_skills(&info.team, &info.member);
-            let baseline = crate::skills::read_manifest(&skill_root)?
-                .and_then(|manifest| {
-                    manifest
-                        .skills
-                        .into_iter()
-                        .find(|item| item.source == source && item.name == old_name)
-                })
-                .map(|item| json!({"commit":item.commit,"digest":item.digest}));
-            if kind != "create" && baseline.is_none() {
-                return Err(Error::InvalidState(
-                    "当前 Skill 没有同步基线，请先同步后再提交提议".into(),
-                ));
-            }
-            let mut bundle_digest = None;
-            if kind != "delete" {
-                let bundle =
-                    bundle.ok_or_else(|| Error::InvalidParams("提议缺少 bundle_path".into()))?;
-                let source_path = std::path::PathBuf::from(bundle);
-                let source_path = if source_path.is_relative() {
-                    info.cwd.join(source_path)
-                } else {
-                    source_path
-                };
-                let source_path = source_path.canonicalize().map_err(|error| {
-                    Error::InvalidParams(format!("技能 bundle_path 无法读取: {error}"))
-                })?;
-                let workdir = info.cwd.canonicalize()?;
-                if !source_path.starts_with(&workdir) {
-                    return Err(Error::Denied("技能 bundle_path 不在当前工作区内".into()));
-                }
-                let stage = tempfile::tempdir_in(&proposal_root)?;
-                let staged_bundle = stage.path().join("bundle");
-                crate::skills::copy_package(&source_path, &staged_bundle, &config.global.skills)?;
-                let stage_root = stage.path().to_path_buf();
-                let digest = crate::skills::validate_bundle_path(
-                    &staged_bundle,
-                    std::slice::from_ref(&stage_root),
-                    target_name,
-                    &config.global.skills,
-                )?;
-                std::fs::rename(&staged_bundle, proposal_root.join(&id))?;
-                bundle_digest = Some(digest);
-            }
-            let record = json!({"id":id,"kind":kind,"skill":skill,"target":format!("{source}/{target_name}"),"created_at":chrono::Utc::now().to_rfc3339(),"status":"pending","team":info.team,"member":info.member,"session":info.id,"baseline":baseline,"bundle_digest":bundle_digest});
-            let record_path = proposal_root.join(format!("{id}.json"));
-            let mut record_file = tempfile::NamedTempFile::new_in(&proposal_root)?;
-            use std::io::Write;
-            record_file.write_all(&serde_json::to_vec_pretty(&record)?)?;
-            record_file.as_file().sync_all()?;
-            record_file
-                .persist_noclobber(record_path)
-                .map_err(|error| error.error)?;
-            return Ok(record);
+                .read_instance_skill(session, generation, parse(arguments)?);
         }
         use crate::orchestrator::ops::MemoryTool as M;
         let memory_tool = match name {

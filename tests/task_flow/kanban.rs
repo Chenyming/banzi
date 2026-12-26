@@ -236,7 +236,15 @@ async fn disabling_delegation_hides_tool_and_denies_even_direct_calls() {
     )
     .unwrap();
     h.s.config.reload().unwrap();
-    let prompt = o.preview_prompt(&"demo".into(), &"builder".into()).unwrap();
+    let view = o
+        .preview_prompt(
+            me(),
+            serde_json::from_value(json!({"team":"demo","member":"builder","scenario":"member"}))
+                .unwrap(),
+            banzi::tools::catalog::tools_for,
+        )
+        .unwrap();
+    let prompt = view["system_prompt"].as_str().unwrap();
     assert!(!prompt.contains("request_delegate"));
     assert!(!prompt.contains(".bb"));
     let task = create(&h, Driver::Me).await;
@@ -680,7 +688,7 @@ async fn desk_dormant_member_requires_explicit_fresh_context() {
 async fn desk_external_adapter_restores_native_session_once() {
     let h = setup(json!([]), "worktree").await;
     let o = &h.s.orchestrator;
-    std::fs::write(o.dirs.global_config(),format!("[engines.fake]\nadapter='external'\ncommand={:?}\nargs=['fake-agent']\nversion='0.x'\n[agents.dev]\nengine='fake'\ndescription='测试'\n[superagent]\nagent='dev'\n",env!("CARGO_BIN_EXE_banzi"))).unwrap();
+    std::fs::write(o.dirs.global_config(),format!("[engines.fake]\nadapter='external'\ncommand={:?}\nargs=['fake-agent']\nversion='0.x'\n",env!("CARGO_BIN_EXE_banzi"))).unwrap();
     h.s.config.reload().unwrap();
     let task = create(&h, Driver::Me).await;
     let a = o.assign(me(), assign(&task)).await.unwrap().assignment;

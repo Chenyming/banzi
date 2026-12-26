@@ -95,8 +95,8 @@ impl crate::router::DeliveryContext for Orchestrator {
                 select(&mut input, Origin::Template, &s.refs)
             }
         }
-        let (_, agent) = config.global.agent_for(group, info.member.as_str())?;
-        if let Some(system) = &agent.prompt_text {
+        let agent = group.role(info.member.as_str())?;
+        if let Some(system) = &agent.system_prompt {
             input.texts.push((Origin::SystemPrompt, system.clone()))
         }
         input

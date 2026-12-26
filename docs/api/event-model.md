@@ -2,7 +2,7 @@
 
 本文定义 banzi 自研的统一会话事件模型，供 `banzi` 客户端协议、引擎适配器（内置与外置）、SQLite 会话快照共用。
 
-> 客户端使用 v39，适配器使用 v4。第 7 节说明 [Memory 参考事件和草稿工具的写档规则](#memory-reference)。
+> 客户端使用 v40，适配器使用 v4。第 7 节说明 [Memory 参考事件和草稿工具的写档规则](#memory-reference)。
 
 ---
 
@@ -51,13 +51,13 @@
 
 <a id="role-reload-events"></a>
 
-**主动重载的事件归属（目标设计）**　[重载角色](README.md#role-instances)成功后改用新的 `session` 和独立的事件序号。普通会话订阅 `session:<session>`，管理员仅订阅 `memory_curator:<team>:<session>`。按[资源订阅规则](README.md#订阅与断线续传)从新会话的游标 0 开始读取，不沿用原游标、对话快照、临时设置或待回答项。`rejected` 不因本次操作切换订阅，`start_failed` 时旧实例已停止且没有可订阅的新会话。旧轮次的迟到事件仍归原会话，不能凭同一 `member` 拼到新会话中。预览、保存角色和更新来源不会产生模型输入，也不能登记为记忆已送达。
+**主动重载的事件归属**　[重载角色](README.md#role-instances)成功后改用新的 `session` 和独立的事件序号。普通会话订阅 `session:<session>`，管理员仅订阅 `memory_curator:<team>:<session>`。按[资源订阅规则](README.md#订阅与断线续传)从新会话的游标 0 开始读取，不沿用原游标、对话快照、临时设置或待回答项。`rejected` 不因本次操作切换订阅，`start_failed` 时旧实例已停止且没有可订阅的新会话。旧轮次的迟到事件仍归原会话，不能凭同一 `member` 拼到新会话中。预览、保存角色和更新来源不会产生模型输入，也不能登记为记忆已送达。
 
 ### 任务对话档案与线上信封的对应关系
 
 在[独立任务工作区](../architecture/workspace-and-records.md)中，banzi 将任务会话的统一事件经检查和脱敏后，按写入顺序追加到 `.banzi/conversations/<member>.ndjson`。普通成员各一份，带队人使用 `superagent.ndjson`。普通直接对话和管理员对话单独写档。
 
-每行保存一个事件。档案顶层的 `session_id` 取自线上信封的 `session`，其余字段沿用上表，保留 `event.type` 和脱敏后的载荷。线上协议 v39、适配器输出与 SQLite 快照的字段名不变。下例展示同一成员的两个 banzi 会话如何共用一份文件。
+每行保存一个事件。档案顶层的 `session_id` 取自线上信封的 `session`，其余字段沿用上表，保留 `event.type` 和脱敏后的载荷。线上协议 v40、适配器输出与 SQLite 快照的字段名不变。下例展示同一成员的两个 banzi 会话如何共用一份文件。
 
 ```jsonl
 {"session_id":"s_2","seq":38,"ts":"2026-12-24T02:30:00.000Z","source":"agent","assignment":"a_7","turn_id":"t_19","event":{"type":"turn_completed","reason":"completed"}}
@@ -66,7 +66,7 @@
 
 - 读取时按 `(session_id, seq)` 识别事件。切换模型、分派或原生上下文不自行分配新的 banzi 会话 ID。出现新 ID 时仍向同一个文件追加，不能按 `seq` 对整份文件重新排序。
 - 逐条事件以 SQLite `session_events` 为准。`snapshot_entries` 和 `sessions/history` 已经合并文本与工具更新，不能据此反推增量。引擎原生帧用于诊断，任务业务事件另写入 `.banzi/events.ndjson`。
-- 文件由系统维护，写入档案不触发 Git 提交。客户端在线读取会话仍遵循 [v39 订阅与断线续传](README.md#订阅与断线续传)，不能将档案行号当成订阅游标。
+- 文件由系统维护，写入档案不触发 Git 提交。客户端在线读取会话仍遵循 [v40 订阅与断线续传](README.md#订阅与断线续传)，不能将档案行号当成订阅游标。
 
 <a id="archive-redaction"></a>
 
@@ -153,7 +153,7 @@
 | `attention_ref` | daemon | `attention_id`: string、`kind`: CardKind、`summary`: string、`status`: `pending` \| `resolved`、`resolution?`: `{ "by": string, "at": string, "choice": string }` | 在会话流中定位待处理项及其处理结果，详细载荷由 `attention/list` 提供 |
 
 - `CardKind` 包括 `permission`、`question`、`merge_proposal`、`delegation_dispatch`、`access_request`、`task_waiting`、`assignment_ended`、`breaker_opened` 和历史 `plan_approval`、`plan_modified`。仅有关联会话的待办生成 `attention_ref`，映射见[待办处理](../../src/router/attention.rs)。草稿收件箱独立于待办。
-- **重载停止原实例后（目标设计）**，只使原会话尚未解决的审批与提问失效。对应 `attention_ref` 记为 `resolved`，`resolution.by="system"`，`resolution.choice` 仅展示系统失效说明，不能用来判定用户答复。关闭原因取自 [`attention/resolved`](README.md#待处理项) 中的 `resolution.reason="session_ended"`，`attention_ref` 本身不增加 `reason`。其他实例与独立的任务待办保留原状态。
+- **重载停止原实例后**，只使原会话尚未解决的审批与提问失效。对应 `attention_ref` 记为 `resolved`，`resolution.by="system"`，`resolution.choice` 仅展示系统失效说明，不能用来判定用户答复。关闭原因取自 [`attention/resolved`](README.md#待处理项) 中的 `resolution.reason="session_ended"`，`attention_ref` 本身不增加 `reason`。其他实例与独立的任务待办保留原状态。
 
 ### 3.5 任务看板与投递事件
 
@@ -164,7 +164,7 @@
 | `delegate_envelope_updated` | daemon | `request_id`: string、`from_member`: string、`from_assignment`: string、`kind`: `assist` \| `handoff`、`summary?`: string、`status`: `open` \| `awaiting_dispatch` \| `dispatched` \| `completed` \| `failed` \| `cancelled` \| `interrupted`、`executor_member?`: string、`executor_assignment?`: string、`refs?`: string[]、`artifacts?`: string[]、`log_path?`: string | 成员调用 `request_delegate` 生成与更新的委派信封 |
 | `delivery_state_changed` | daemon | `delivery_id`: string、`session_id`: string、`assignment_id?`: string、`generation`: uint64、`turn_id?`: string、`state`: `pending` \| `queued` \| `in_flight` \| `acknowledged` \| `uncertain` \| `fenced`、`reason?`: string | 投递账本状态机变化；进入 `in_flight` 起携带目标 `turn_id` |
 
-**重载停止原实例后（目标设计）**，因本次停止而改变状态的投递携带 `reason="role_reloaded"`。尚未送出的 `pending`、`queued` 转为 `fenced`，已在途且无法确认结果的 `in_flight` 转为 `uncertain`。已经确认的结果和既有待核查项保持原记录。所有投递仍归原会话及原代次，不能重发给新会话。任务投递按[历史核查规则](../architecture/task-reopen.md#历史投递只核查不重发)处理。
+**重载停止原实例后**，因本次停止而改变状态的投递携带 `reason="role_reloaded"`。尚未送出的 `pending`、`queued` 转为 `fenced`，已在途且无法确认结果的 `in_flight` 转为 `uncertain`。已经确认的结果和既有待核查项保持原记录。所有投递仍归原会话及原代次，不能重发给新会话。任务投递按[历史核查规则](../architecture/task-reopen.md#历史投递只核查不重发)处理。
 
 ---
 

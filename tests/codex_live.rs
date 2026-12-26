@@ -462,3 +462,88 @@ async fn luna_native_memory_isolation_survives_options_resume_and_mode_change() 
         .unwrap();
     assert_eq!(count, 2, "恢复应复用旧线程");
 }
+
+#[tokio::test]
+#[ignore = "需要本机 Codex app-server，只核对每次启动的技能清单，不调用模型"]
+async fn codex_native_skills_follow_the_pinned_directory_across_fresh_starts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cwd = tmp.path().join("work");
+    std::fs::create_dir(&cwd).unwrap();
+    let home = tmp.path().join("role");
+    let adapter = engine::build_adapter(&toml::from_str("adapter='codex-app-server'").unwrap());
+    // 同一运行目录先后使用两个同名包，再移除授权。上一个包一直保留，以便发现串版。
+    for revision in [Some("v1"), Some("v2"), None] {
+        let mut selected = Vec::new();
+        if let Some(version) = revision {
+            let package = tmp.path().join(version).join("banzi-check");
+            std::fs::create_dir_all(&package).unwrap();
+            std::fs::write(
+                package.join("SKILL.md"),
+                format!(
+                    "---\nname: banzi-check\ndescription: 独立测试 {version}\n---\n阅读项目资料。\n"
+                ),
+            )
+            .unwrap();
+            selected.push(package);
+        }
+        adapter
+            .prepare_home(&HomeSpec {
+                home: home.clone(),
+                auth_home: tmp.path().into(),
+                skill_dirs: selected.clone(),
+                isolate_native_memory: true,
+            })
+            .unwrap();
+        let (sender, mut frames) = mpsc::unbounded_channel();
+        let mut session = adapter
+            .start(
+                SessionSpec {
+                    cwd: cwd.clone(),
+                    home: home.clone(),
+                    skills: engine::SkillsSpec {
+                        dirs: selected.clone(),
+                    },
+                    deny_actions: vec![
+                        engine::ActionKind::Read,
+                        engine::ActionKind::Edit,
+                        engine::ActionKind::Execute,
+                        engine::ActionKind::Delegate,
+                    ],
+                    ..Default::default()
+                },
+                sender,
+            )
+            .await
+            .unwrap();
+        let mut packages = Vec::new();
+        let mut seen = false;
+        while let Ok(event) = frames.try_recv() {
+            if let EngineEvent::Raw {
+                dir: banzi::event::RawDir::In,
+                message,
+            } = event
+            {
+                let frame: serde_json::Value = serde_json::from_str(&message).unwrap();
+                if let Some(groups) = frame["result"]["data"].as_array() {
+                    for group in groups {
+                        if let Some(skills) = group["skills"].as_array() {
+                            seen = true;
+                            for skill in skills.iter().filter(|s| s["name"] == "banzi-check") {
+                                packages.push(
+                                    std::fs::canonicalize(skill["path"].as_str().unwrap()).unwrap(),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        session.shutdown().await.unwrap();
+        assert!(seen, "缺少 skills/list 应答");
+        let expected: Vec<_> = selected
+            .into_iter()
+            .map(|dir| dir.join("SKILL.md").canonicalize().unwrap())
+            .collect();
+        assert_eq!(packages, expected);
+    }
+}

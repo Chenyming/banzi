@@ -4,7 +4,7 @@
 use crate::error::{Error, Result};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -13,18 +13,12 @@ pub struct GlobalConfig {
     pub gateway: GatewayConfig,
     #[serde(default)]
     pub engines: BTreeMap<String, EngineConfig>,
-    /// 可被 agent 定义引用的外部 MCP 服务。密钥只写环境变量名(R-TEAM-5)。
+    /// 可被普通角色引用的外部 MCP 服务。密钥只写环境变量名(R-TEAM-5)。
     #[serde(default)]
     pub mcp: BTreeMap<String, McpServerConfig>,
-    /// agent 定义:独立于项目组、可复用(R-TEAM-8)。项目组的成员和 superagent 都引用它。
-    #[serde(default)]
-    pub agents: BTreeMap<String, AgentConfig>,
     /// 具名 Git 技能源。Skill 的身份是 `source/name`。
     #[serde(default)]
     pub skill_sources: BTreeMap<String, SkillSourceConfig>,
-    /// 项目组没有自己指定时,superagent 位置用哪个 agent 定义。
-    #[serde(default)]
-    pub superagent: SuperagentDefaults,
     #[serde(default)]
     pub skills: SkillsConfig,
     #[serde(default)]
@@ -46,33 +40,6 @@ pub struct GlobalConfig {
 }
 
 impl GlobalConfig {
-    /// 返回引用某个引擎的 agent 模型发现选项。相同选项只保留一次，未被 agent
-    /// 引用时仍返回一个空选项，确保普通引擎的模型查询行为不变。
-    pub fn model_discovery_options(
-        &self,
-        engine_name: &str,
-    ) -> Vec<BTreeMap<String, serde_json::Value>> {
-        let mut seen = BTreeSet::new();
-        let mut result = Vec::new();
-        for agent in self
-            .agents
-            .values()
-            .filter(|agent| agent.engine == engine_name)
-        {
-            let Ok(key) = serde_json::to_string(&agent.options) else {
-                continue;
-            };
-            if seen.insert(key) {
-                result.push(agent.options.clone());
-            }
-        }
-        if result.is_empty() {
-            result.push(BTreeMap::new());
-        }
-        result
-    }
-
-    /// 全局层面的引用校验:agent 定义引用的引擎和 MCP 必须存在,默认的 superagent 必须存在。
     pub fn validate(&self) -> Result<()> {
         for (name, source) in &self.skill_sources {
             if name.is_empty()
@@ -82,10 +49,18 @@ impl GlobalConfig {
             {
                 return Err(Error::Config(format!("技能来源名称无效: {name}")));
             }
-            if source.url.trim().is_empty() || source.branch.trim().is_empty() {
-                return Err(Error::Config(format!("技能来源 {name} 缺少 url 或 branch")));
+            if !super::sources::valid_git_url(&source.url) || !valid_branch(&source.branch) {
+                return Err(Error::Config(format!(
+                    "技能来源 {name} 的 Git 地址或分支无效"
+                )));
             }
-            if source.root.is_empty() || source.root.starts_with('/') || source.root.contains("..")
+            if source.root.contains('\\')
+                || source.root.chars().any(char::is_control)
+                || source.root != "."
+                    && source
+                        .root
+                        .split('/')
+                        .any(|p| p.is_empty() || p.starts_with('.'))
             {
                 return Err(Error::Config(format!("技能来源 {name} 的 root 无效")));
             }
@@ -114,32 +89,11 @@ impl GlobalConfig {
         if let Some(url) = &self.gateway.public_url {
             GatewayConfig::connection_url(url).map_err(|e| Error::Config(e.to_string()))?;
         }
-        for (name, agent) in &self.agents {
-            if name == crate::ids::MemberId::SUPERAGENT {
-                return Err(Error::Config(
-                    "agent 定义不能叫 superagent:谁是 superagent 由它在项目组里的位置决定".into(),
-                ));
-            }
-            if !self.engines.contains_key(&agent.engine) {
-                return Err(Error::Config(format!(
-                    "agent 定义 {name} 引用了不存在的引擎 {}",
-                    agent.engine
-                )));
-            }
-            for mcp in &agent.mcp {
-                if !self.mcp.contains_key(mcp) {
-                    return Err(Error::Config(format!(
-                        "agent 定义 {name} 引用了不存在的 MCP 服务 {mcp}"
-                    )));
-                }
-            }
+        if self.mcp.contains_key("banzi") {
+            return Err(Error::Config("banzi 是内部工具转接服务的保留名".into()));
         }
-        if let Some(agent) = &self.superagent.agent
-            && !self.agents.contains_key(agent)
-        {
-            return Err(Error::Config(format!(
-                "[superagent] 引用了不存在的 agent 定义 {agent}"
-            )));
+        if self.skills.max_file_bytes == 0 || self.skills.max_bundle_bytes == 0 {
+            return Err(Error::Config("技能文件及整包上限须大于零".into()));
         }
         Ok(())
     }
@@ -229,7 +183,7 @@ pub enum AdapterKind {
     Fake,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EngineConfig {
     pub adapter: AdapterKind,
@@ -254,68 +208,9 @@ pub struct McpServerConfig {
     pub env: BTreeMap<String, String>,
 }
 
-/// agent 定义(`[agents.<名>]`):一个可以独立描述、到处复用的 agent ——
-/// 用哪个引擎(经适配器封装)、什么模型、什么 system prompt、带哪些技能。
-///
-/// 它不含任何项目相关的东西(外部目录权限、命令工具),那些在项目组的成员条目里。
-/// 同一个定义可以被多个项目组、同一项目组的多个成员引用,也可以放在 superagent 的位置上:
-/// **superagent 和成员用的是同一种定义**,差别由位置决定(系统按位置发编排工具、禁写),
-/// 不由定义里的任何字段决定。
-#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct AgentConfig {
-    pub engine: String,
-    /// 职责说明的默认值;成员条目可以写自己的。superagent 靠它选人。
-    pub description: Option<String>,
-    pub model: Option<String>,
-    /// 引擎的权限模式,原样传给适配器(Claude Code:`acceptEdits` 等;Codex:`read-only` 等)。
-    pub mode: Option<String>,
-    /// 思考深度,原样传给适配器(Claude Code:`--effort` 的取值;Codex:推理强度;
-    /// pi:thinking level)。取值由引擎决定,banzi 不解释。
-    pub thinking: Option<String>,
-    /// 其余引擎特有的配置,键值原样传给适配器。认识哪些键由各适配器决定;
-    /// 外置适配器把它整个放进 `session/start`。
-    #[serde(default)]
-    pub options: BTreeMap<String, serde_json::Value>,
-    #[serde(default)]
-    pub mcp: Vec<String>,
-    /// system prompt 文件,相对配置目录。
-    pub prompt_file: Option<String>,
-    #[serde(skip)]
-    pub prompt_text: Option<String>,
-    /// 引擎自带工具的白名单 / 黑名单,名字是引擎自己的工具名。
-    /// superagent 的禁写不靠这里:系统按位置加(`SessionSpec::deny_actions`)。
-    #[serde(default)]
-    pub allow_tools: Vec<String>,
-    #[serde(default)]
-    pub deny_tools: Vec<String>,
-}
-
-impl AgentConfig {
-    pub fn system_prompt(&self, instructions: &str) -> Option<String> {
-        let text = match &self.prompt_text {
-            Some(role) => format!("{role}\n\n{instructions}"),
-            None => instructions.to_owned(),
-        };
-        (!text.trim().is_empty()).then_some(text)
-    }
-}
-
-/// 全局 `[superagent]`:只有一项,默认的 agent 定义。
-#[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct SuperagentDefaults {
-    pub agent: Option<String>,
-}
-
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SkillsConfig {
-    /// 兼容旧配置的字段仅用于反序列化，不再作为运行时来源。
-    #[serde(default = "default_skit")]
-    pub skit: String,
-    #[serde(default = "default_skit_cache")]
-    pub cache: String,
     #[serde(default = "default_skill_file_limit")]
     pub max_file_bytes: u64,
     #[serde(default = "default_skill_bundle_limit")]
@@ -325,8 +220,6 @@ pub struct SkillsConfig {
 impl Default for SkillsConfig {
     fn default() -> Self {
         Self {
-            skit: default_skit(),
-            cache: default_skit_cache(),
             max_file_bytes: default_skill_file_limit(),
             max_bundle_bytes: default_skill_bundle_limit(),
         }
@@ -355,13 +248,6 @@ fn default_skill_file_limit() -> u64 {
 }
 fn default_skill_bundle_limit() -> u64 {
     16 * 1024 * 1024
-}
-
-fn default_skit() -> String {
-    "skit".into()
-}
-fn default_skit_cache() -> String {
-    "~/.cache/skit".into()
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
@@ -562,17 +448,7 @@ impl MemoryBlock {
                     "请填写不含凭据的 Git URL 或绝对路径，不能同时填写 path",
                 ));
             }
-            if branch.is_empty()
-                || branch.starts_with('-')
-                || branch == "HEAD"
-                || branch.contains("..")
-                || branch.contains("@{")
-                || branch.contains([' ', ':', '~', '^', '?', '*', '[', '\\'])
-                || branch.chars().any(char::is_control)
-                || branch.split('/').any(|p| {
-                    p.is_empty() || p.starts_with('.') || p.ends_with(".lock") || p.ends_with('.')
-                })
-            {
+            if !valid_branch(branch) {
                 return Err(bad("Git 分支名无效"));
             }
         } else if !matches!(self.source.as_deref(), None | Some("directory"))
@@ -598,4 +474,17 @@ impl MemoryBlock {
         }
         Ok(())
     }
+}
+
+fn valid_branch(branch: &str) -> bool {
+    !(branch.is_empty()
+        || branch.starts_with('-')
+        || branch == "HEAD"
+        || branch.contains("..")
+        || branch.contains("@{")
+        || branch.contains([' ', ':', '~', '^', '?', '*', '[', '\\'])
+        || branch.chars().any(char::is_control)
+        || branch.split('/').any(|p| {
+            p.is_empty() || p.starts_with('.') || p.ends_with(".lock") || p.ends_with('.')
+        }))
 }

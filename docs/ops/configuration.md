@@ -2,7 +2,7 @@
 
 在全局 `config.toml` 登记引擎、MCP 服务、Git 技能源和记忆块。在 `teams/<项目组>.toml` 为每个角色直接选择引擎、模型、提示词及资源。一个普通角色对应一个成员，多个角色可以选择同一引擎并独立配置。
 
-> **版本范围**　角色字段、技能库和实例重载按[项目角色正式设计](../architecture/config-and-skills.md#roles)编写，待实现。Web 的项目设置和资料提交入口按[项目工作区设计](../ui/web-guide.md#project-workspace)说明。下列 TOML 示例供新设计使用，现有 v39 客户端和 daemon 尚不能直接运行这些角色配置。
+> **版本范围**　客户端协议 v40 使用[项目角色](../architecture/config-and-skills.md#roles)、只读技能库和按实例重载。请按下列示例编写新配置，旧项目的全局 Agent 引用不会自动转换。项目设置和资料提交入口见[项目工作区](../ui/web-guide.md#project-workspace)。
 
 [独立配置编辑器](#独立配置编辑器) · [最小示例](#最小示例) · [目录与启动参数](#目录与启动参数) · [全局配置](#全局配置) · [技能库](#skills-library) · [项目组配置](#项目组配置) · [角色管理](#role-settings) · [任务模板](#任务模板) · [检查与重载](#检查与重载) · [部署前检查](#部署前检查)
 
@@ -240,7 +240,7 @@ Banzi 按实例准备已启用技能的[只读副本](../architecture/workspace-
 | --- | --- | --- |
 | `engine` | 必填 | 引用已登记的引擎名，例如 `"demo"`。带队人也须在本组指定引擎 |
 | `model` | 引擎默认值 | 新会话的模型 ID。Pi 可写 `"provider/model-id"` |
-| `mode` | 普通执行成员为 `"full-access"`。带队人和管理员使用引擎默认模式（`permission_mode = null`） | Codex 另支持 `"danger-full-access"`（同义）、`"workspace-write"`、`"read-only"`。agy 可显式选 `"accept-edits"`、`"auto"`、`"plan"`。Pi 可显式选 `"default"`、`"strict"`、`"read-only"`。任何模式均不能解除带队人和管理员的原生读、写、执行及委派禁令 |
+| `mode` | 普通成员的任务会话和直接对话均为 `"full-access"`。带队人和管理员使用引擎默认模式（`permission_mode = null`） | Codex 另支持 `"danger-full-access"`（同义）、`"workspace-write"`、`"read-only"`。agy 可显式选 `"accept-edits"`、`"auto"`、`"plan"`。Pi 可显式选 `"default"`、`"strict"`、`"read-only"`。任何模式均不能解除带队人和管理员的原生读、写、执行及委派禁令 |
 | `thinking` | 引擎默认值 | 新会话的思考强度。Codex 接受当前模型支持的推理强度。agy 接受 `low / medium / high / xhigh / max`。Pi 接受 `off / minimal / low / medium / high / xhigh`，实际等级取决于所选模型 |
 | `options` | `{}` | 适配器专属设置，可用内联表，例如 `options = { auto_retry = false }` |
 | `system_prompt` | 省略 | 本角色自定义系统提示词正文。可用 TOML 多行字符串。平台强制约束和项目统一规则由 Banzi 另行组装 |
@@ -290,7 +290,7 @@ system_prompt = """
 
 ### 修改当前会话的模型或思考强度
 
-按[目标接口](../api/README.md#role-api)，角色页面查询模型时，只有已保存角色的 `engine` 与所选 `engine_name` 匹配，才传入 `team` 和 `member`，使用该角色已保存的选项。新角色或切换引擎中的草稿只按引擎默认选项查询。运行中会话采用实例启动时的受信选项，避免混用不同角色的凭据目录和服务地址。
+按[角色接口](../api/README.md#role-api)，角色页面查询模型时，只有已保存角色的 `engine` 与所选 `engine_name` 匹配，才传入 `team` 和 `member`，使用该角色已保存的选项。新角色或切换引擎中的草稿只按引擎默认选项查询。运行中会话采用实例启动时的受信选项，避免混用不同角色的凭据目录和服务地址。
 
 在 Web 会话页点击当前模型或思考强度，输入该引擎支持的值并保存。也可以用 CLI 修改同一个会话。
 
@@ -465,7 +465,7 @@ Web 全局「配置 → 检查配置」调用 `config/check` 校验磁盘文件�
 
 1. 使用独立的配置目录、数据目录、端口和 socket。受管数据仓库主分支须有提交，Git 须支持 `worktree add --orphan -b`。源码经 `roots` 授权，核对 `main/public/` 中可公开的内容及命令执行目录。
 2. 核对引擎、带队人、各角色的运行参数及资源选择。使用带技能的角色前，确认来源已导入、所选技能可用。检查[管理员](#memory-target)及本组记忆挂载。
-3. 运行 `banzi config check`。启动 daemon 后运行 `banzi teams check`，确认客户端与服务端协议版本一致。现行实现基线为客户端协议 v39、外置适配器协议 v4、SQLite v25。
+3. 运行 `banzi config check`。启动 daemon 后运行 `banzi teams check`，确认客户端与服务端协议版本一致。现行实现基线为客户端协议 v40、外置适配器协议 v4、SQLite v26。
 
 ## 命令工具示例
 

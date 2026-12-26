@@ -21,8 +21,6 @@ import {
   hasOwnPath,
   isRecord,
   POLICY_CATEGORIES,
-  skillChoices,
-  teamRoles,
   tomlLiteral,
 } from './model'
 import type { BatchChangeFn, ChangeFn } from './model'
@@ -35,29 +33,8 @@ const ACCESS_OPTIONS = [
   { value: 'read', label: '仅允许只读访问' },
 ]
 
-type DirAccess = 'read' | 'write'
-const legacyDirectoryFields = ['mode', 'workdir', 'workdirs', 'read']
-
-function memberDirectories(member: Record<string, unknown>, roots: Record<string, unknown>) {
-  const access: Record<string, DirAccess> = Object.create(null)
-  if (isRecord(member.add_dirs)) {
-    for (const [name, value] of Object.entries(member.add_dirs)) {
-      if (value === 'read' || value === 'write') access[name] = value
-    }
-    return access
-  }
-  for (const name of asStringArray(member.read)) access[name] = 'read'
-  for (const name of [asString(member.workdir), ...asStringArray(member.workdirs)].filter(Boolean)) {
-    const root = asRecord(roots[name])
-    access[name] = member.mode === 'direct' && root.max_access === 'write'
-      && root.direct_write === 'exclusive' ? 'write' : 'read'
-  }
-  return access
-}
-
-
 export function TeamForm({
-  memoryLink,
+  memoryLink, roles,
   tab,
   navigate,
   data,
@@ -65,6 +42,7 @@ export function TeamForm({
   onChange,
   onBatchChange,
 }: {
+  roles: React.ReactNode
   memoryLink?: React.ReactNode
   tab: TeamTab
   navigate: (tab: TeamTab) => void
@@ -77,25 +55,13 @@ export function TeamForm({
 
   const teamName = asString(data.name)
   const memory = asRecord(data.memory)
-  const curator = asRecord(data.memory_curator)
   const repo = asRecord(data.repo)
   const workspace = asRecord(data.workspace)
-  const superagent = asRecord(data.superagent)
   const roots = asRecord(data.roots)
   const members = Array.isArray(data.members) ? data.members : []
   const tools = Array.isArray(data.tools) ? data.tools : []
   const templates = Array.isArray(data.templates) ? data.templates : []
 
-  const agents = asRecord(global.agents)
-  const globalAgents = Object.keys(agents)
-  const roles = teamRoles(data, global)
-  const sourceNames = Object.keys(asRecord(global.skill_sources))
-  function roleHelp(name: string) {
-    if (!name) return '请在本组选择 Agent，或先在全局配置中设置默认带队人。'
-    if (!Object.hasOwn(agents, name)) return `全局配置中找不到 Agent「${name}」。`
-    const agent = asRecord(agents[name])
-    return [asString(agent.engine), asString(agent.model)].filter(Boolean).join(' · ')
-  }
   const globalMemoryBlocks = Object.keys(asRecord(asRecord(global.memory).blocks))
   const rootNames = Object.keys(roots)
   const memberIds = members
@@ -142,7 +108,7 @@ export function TeamForm({
           </button>
           <button type="button" onClick={() => navigate('members')}>
             <Users size={17} />
-            <span><strong>项目组成员</strong>
+            <span><strong>角色管理</strong>
               <span>{members.length ? `${members.length} 名执行成员` : '添加执行成员'}</span>
             </span>
             <ChevronRight size={16} />
@@ -187,47 +153,7 @@ export function TeamForm({
           </div>
         </SectionCard>
 
-        <SectionCard
-          title="带队人"
-          subtitle="带队人为看板上的任务选择执行成员。"
-        >
-          <div className="form-grid">
-            <SelectField
-              label="Agent 定义"
-              value={typeof superagent.agent === 'string' ? superagent.agent : undefined}
-              unsetLabel={roles.defaultLead ? `继承全局 · ${roles.defaultLead}` : '全局未指定'}
-              help={roleHelp(roles.lead)}
-              options={globalAgents.map((n) => ({ value: n, label: n }))}
-              onChange={(v) =>
-                onChange(['superagent', 'agent'], v, v === undefined ? null : tomlLiteral(v))
-              }
-            />
-          </div>
-          <StringListField label="带队人记忆范围" values={asStringArray(superagent.memory_blocks)}
-            suggestions={blocks} help="未设置时沿用项目组挂载"
-            onChange={(next, remove) => onChange(['superagent', 'memory_blocks'], remove ? undefined : next, remove ? null : tomlLiteral(next))} />
-          <TextareaField
-            label="追加规则文本"
-            value={typeof superagent.extra_rules === 'string' ? superagent.extra_rules : undefined}
-            rows={3}
-            placeholder="直接写正文，追加到带队人系统提示词末尾"
-            onChange={(v) =>
-              onChange(['superagent', 'extra_rules'], v, v === undefined ? null : tomlLiteral(v))
-            }
-          />
-          <PositionSkills position={superagent} prefix={['superagent']} sources={sourceNames} onChange={onChange} />
-        </SectionCard>
-        <SectionCard title="记忆管理员" actions={memoryLink}
-          subtitle="按需在记忆工作台查阅资料、协助整理草稿。管理员不占用执行成员名额，归档由你确认。">
-          <SelectField label="管理员 Agent" value={asString(curator.agent) || undefined}
-            unsetLabel="不启用" options={globalAgents.map(name => ({ value: name, label: name }))}
-            help={curator.agent ? roleHelp(asString(curator.agent)) : '留空仍可查阅、投稿和审阅草稿。'}
-            onChange={value => value ? onChange(['memory_curator', 'agent'], value, tomlLiteral(value))
-              : onChange(['memory_curator'], undefined, null)} />
-          {!!curator.agent && <StringListField label="管理员记忆范围" values={asStringArray(curator.memory_blocks)}
-            suggestions={blocks} help="未设置时沿用本组挂载。指定范围只能收窄管理员可见的块。"
-            onChange={(next, remove) => onChange(['memory_curator', 'memory_blocks'], remove ? undefined : next, remove ? null : tomlLiteral(next))} />}
-        </SectionCard>
+        {memoryLink}
         <SectionCard
           title="记忆挂载"
           subtitle="按下方顺序挂载。任务记录只读，派发历史独立保留。移除全部挂载会写入空列表。"
@@ -276,10 +202,6 @@ export function TeamForm({
           </div>
           {(repo.branch ?? 'main') === (repo.meta_branch ?? 'banzi/meta') &&
             <p className="field-error" role="alert">数据分支和项目资料分支必须不同。</p>}
-          {Object.hasOwn(repo, 'setup_hook') && <div className="notice warning">
-            工作树初始化命令已停用。请先将需要的操作登记为命令工具。
-            <Button onClick={() => onChange(['repo','setup_hook'], undefined, null)}>移除 setup_hook</Button>
-          </div>}
           <KeyValueField label="仓库命令" entries={asRecord(repo.commands) as Record<string,string>}
             help="仅供显式调用的命令工具引用。check 不会自动运行。"
             onSet={(k,v) => onChange(['repo','commands',k], v, tomlLiteral(v))}
@@ -304,7 +226,6 @@ export function TeamForm({
           {!rootNames.length && <Blank>暂未登记任何项目路径。</Blank>}
           {rootNames.map((name) => {
             const root = asRecord(roots[name])
-            const oldCommands = Object.keys(asRecord(root.commands))
             const key = `root:${name}`
             const isCollapsed = !!collapsed[key]
             return (
@@ -338,13 +259,6 @@ export function TeamForm({
                 {!isCollapsed && (
                   <div className="stack config-item-body">
                     <div className="form-grid">
-                      {!!oldCommands.length && <div className="notice warning">
-                        <p>roots.{name}.commands 已停用。请先将需要的命令移入仓库命令，并为工具选择工作目录。</p>
-                        <div className="row wrap">
-                          {oldCommands.map(command => <code key={command}>{command}</code>)}
-                          <Button onClick={() => onChange(['roots', name, 'commands'], undefined, null)}>移除 {name} 旧命令</Button>
-                        </div>
-                      </div>}
                       <TextField
                         label="宿主机目录路径"
                         value={asString(root.path)}
@@ -374,271 +288,7 @@ export function TeamForm({
     )
   }
 
-  if (tab === 'members') {
-    return (
-      <div className="stack">
-        <SectionCard
-          title="项目组成员"
-          items={members.map((_, name) => 'member:' + name)} setCollapsed={setCollapsed}
-          itemNames={members.map((item, i) => asString(asRecord(item).id) || `成员 #${i+1}`)}
-          subtitle="普通成员在任务内各有私有工作目录，可共同读写 shared/。在这里配置可访问的外部目录和命令工具。"
-          badge={<span className="badge muted mono">{members.length} 名成员</span>}
-          actions={
-            <Button
-              variant="primary"
-              onClick={() => {
-                const init: Record<string, unknown> = {
-                  id: '',
-                  agent: globalAgents[0] ?? '',
-                }
-                onChange(['members', members.length], init, tomlLiteral(init))
-                setCollapsed((prev) => ({ ...prev, [`member:${members.length}`]: false }))
-                requestAnimationFrame(() => document.querySelector<HTMLInputElement>(`#member-${members.length} input`)?.focus())
-              }}
-            >
-              <Plus size={15} /> 添加成员
-            </Button>
-          }
-        >
-          {!members.length && <Blank>暂未配置项目组成员。</Blank>}
-          {members.map((rawMember, idx) => {
-            const member = asRecord(rawMember)
-            const id = asString(member.id)
-            const addDirs = memberDirectories(member, roots)
-            const agent = asRecord(agents[asString(member.agent)])
-            const description = asString(member.description) || asString(agent.description)
-            const issues: string[] = []
-            if (!id || !/^[\p{L}\p{N}_-]+$/u.test(id)) issues.push('请填写有效成员 ID')
-            else if (id === 'superagent') issues.push('成员 ID 为系统保留名')
-            else if (memberIds.filter(name => name === id).length > 1) issues.push('成员 ID 重复')
-            if (!globalAgents.includes(asString(member.agent))) issues.push('找不到 Agent 定义')
-            if (!description) issues.push('请补充职责说明')
-            const choices = skillChoices(member)
-            const missing = asStringArray(member.preload).filter(name => !choices.includes(name))
-            if (missing.length) issues.push(`预加载技能未选配：${missing.join('、')}`)
-            function changeDirectory(name: string, access: DirAccess | undefined) {
-              const next = { ...addDirs }
-              if (access) next[name] = access
-              else delete next[name]
-              onBatchChange([
-                { path: ['members', idx, 'add_dirs'], value: next, literal: tomlLiteral(next) },
-                ...legacyDirectoryFields.filter(key => Object.hasOwn(member, key)).map(key => ({
-                  path: ['members', idx, key], value: undefined, literal: null,
-                })),
-              ])
-            }
-            const cacheEnvObj = asRecord(member.cache_env)
-            const cacheEnv: Record<string, string> = {}
-            for (const [k, v] of Object.entries(cacheEnvObj)) {
-              if (typeof v === 'string') cacheEnv[k] = v
-            }
-            const key = `member:${idx}`
-            const isCollapsed = collapsed[key] ?? !!id
-            const hasAdvanced =
-              member.allow_skill_propose === true ||
-              asStringArray(member.skill_sources).length > 0 ||
-              asStringArray(member.skills).length > 0 ||
-              asStringArray(member.preload).length > 0 ||
-              Object.keys(cacheEnv).length > 0 ||
-              asStringArray(member.auto_approve).length > 0 ||
-              asStringArray(member.auto_approve_commands).length > 0
-
-            return (
-              <div key={idx} id={`member-${idx}`} data-config-index={idx} data-config-name={id}
-                className={`config-item-card ${isCollapsed ? 'collapsed' : ''}`}>
-                <div className="row spread config-item-head">
-                  <button
-                    type="button"
-                    className="config-item-summary"
-                    aria-expanded={!isCollapsed}
-                    onClick={() => setCollapsed(prev => ({ ...prev, [key]: !isCollapsed }))}
-                  >
-                    {isCollapsed ? <ChevronRight size={16} /> : <ChevronDown size={16} />}
-                    <span className="member-summary min-zero">
-                      <span className="row wrap">
-                        <strong className="mono">{id || `成员 #${idx + 1}`}</strong>
-                        {typeof member.agent === 'string' && member.agent && (
-                          <span className="badge brand mono">{member.agent}</span>
-                        )}
-                        <small className="mono muted">{[asString(agent.engine), asString(agent.model)].filter(Boolean).join(' · ')}</small>
-                      </span>
-                      {isCollapsed && description && <span className="muted ellipsis">{description}</span>}
-                      {!!issues.length && <small className="field-error">{issues.join('，')}</small>}
-                    </span>
-                  </button>
-                  <IconButton
-                    label={`删除成员 ${id || idx + 1}`}
-                    variant="danger"
-                    onClick={() => {
-                      if (id && !window.confirm(`从当前草稿移除成员「${id}」？请同步核对模板引用。`)) return
-                      onChange(['members', idx], undefined, null)
-                      setCollapsed({})
-                    }}
-                  >
-                    <Trash2 size={15} />
-                  </IconButton>
-                </div>
-                {!isCollapsed && (
-                  <div className="stack config-item-body">
-                    <div className="form-grid-3">
-                      <TextField
-                        label="成员 ID"
-                        value={id}
-                        required
-                        optional={false}
-                        monospace
-                        placeholder="项目组内唯一，如 server-dev"
-                        onChange={(v) => onChange(['members', idx, 'id'], v ?? '', tomlLiteral(v ?? ''))}
-                      />
-                      {globalAgents.length > 0 ? (
-                        <SelectField
-                          label="Agent 定义"
-                          value={asString(member.agent) || undefined}
-                          required
-                          options={globalAgents.map((n) => ({ value: n, label: n }))}
-                          onChange={(v) =>
-                            onChange(['members', idx, 'agent'], v ?? '', tomlLiteral(v ?? ''))
-                          }
-                        />
-                      ) : (
-                        <TextField
-                          label="Agent 定义"
-                          value={asString(member.agent)}
-                          required
-                          optional={false}
-                          monospace
-                          placeholder="引用全局 [agents.*]"
-                          onChange={(v) =>
-                            onChange(['members', idx, 'agent'], v ?? '', tomlLiteral(v ?? ''))
-                          }
-                        />
-                      )}
-                    </div>
-                    <StringListField label="成员记忆范围" values={asStringArray(member.memory_blocks)}
-                      suggestions={(memory.blocks == null ? defaultMemoryBlocks(teamName) : asStringArray(memory.blocks)).concat(globalMemoryBlocks)} help="未设置时沿用项目组挂载"
-                      onChange={(next, remove) => onChange(['members', idx, 'memory_blocks'], remove ? undefined : next, remove ? null : tomlLiteral(next))} />
-                    <TextareaField
-                      label="职责说明"
-                      value={typeof member.description === 'string' ? member.description : undefined}
-                      rows={2}
-                      placeholder={asString(agent.description) || '填写职责，供带队人派发时参考'}
-                      help={agent.description ? '留空时沿用 Agent 的职责说明。' : undefined}
-                      onChange={(v) =>
-                        onChange(
-                          ['members', idx, 'description'],
-                          v,
-                          v === undefined ? null : tomlLiteral(v),
-                        )
-                      }
-                    />
-                        <fieldset className="member-dirs">
-                          <legend>外部目录</legend>
-                          {rootNames.length === 0 && <p className="muted small">请先在「仓库与外部目录」登记路径。</p>}
-                          {[...new Set([...rootNames, ...Object.keys(addDirs)])].map(name => {
-                            const root = asRecord(roots[name])
-                            const access = addDirs[name]
-                            return (
-                              <div className="member-dir-row" key={name}>
-                                <label>
-                                  <input
-                                    type="checkbox"
-                                    checked={access !== undefined}
-                                    onChange={event => changeDirectory(name, event.target.checked ? 'read' : undefined)}
-                                  />
-                                  <span>
-                                    <strong>{name}</strong>
-                                    {!rootNames.includes(name) && <small className="field-error">目录已移除，请取消勾选或重新登记。</small>}
-                                    {rootNames.includes(name) && access === 'write' && root.max_access !== 'write' &&
-                                      <small className="field-error">超过只读上限，请改为只读。</small>}
-                                    {typeof root.path === 'string' && <code className="muted small">{root.path}</code>}
-                                  </span>
-                                </label>
-                                <Picker
-                                  label={`${name} 权限`}
-                                  disabled={access === undefined}
-                                  value={access ?? 'read'}
-                                  options={[
-                                    { value: 'read', label: '只读' },
-                                    { value: 'write', label: '读写', disabled: root.max_access !== 'write' },
-                                  ]}
-                                  change={value => changeDirectory(name, value === 'write' ? 'write' : 'read')}
-                                />
-                              </div>
-                            )
-                          })}
-                        </fieldset>
-                        <div className="form-grid">
-                          <StringListField
-                            label="可用命令工具"
-                            values={asStringArray(member.tools)}
-                            suggestions={toolNames}
-                            help="工作目录由工具指定。使用外部目录时，成员必须拥有该目录的写权限。"
-                            onChange={(next, remove) =>
-                              onChange(
-                                ['members', idx, 'tools'],
-                                remove ? undefined : next,
-                                remove ? null : tomlLiteral(next),
-                              )
-                            }
-                          />
-                          <label className="row">
-                            <input type="checkbox" checked={member.allow_delegate !== false}
-                              onChange={e => onChange(['members', idx, 'allow_delegate'], e.target.checked, tomlLiteral(e.target.checked))} />
-                            允许投递任务
-                          </label>
-                          <small className="muted">关闭后，成员仍可接单、使用工具和上报结果。</small>
-                        </div>
-                    <details className="detail" open={hasAdvanced}>
-                      <summary>技能与高级授权</summary>
-                      <div className="stack">
-                        <PositionSkills position={member} prefix={['members', idx]} sources={sourceNames} onChange={onChange} />
-                        <ToggleField label="允许提议技能" checked={member.allow_skill_propose === true}
-                          onChange={value => onChange(['members', idx, 'allow_skill_propose'], value, tomlLiteral(value))} />
-                        <KeyValueField
-                          label="成员环境变量"
-                          entries={cacheEnv}
-                          keyPlaceholder="变量名（如 CARGO_TARGET_DIR）"
-                          valuePlaceholder="支持 {cache} 占位（如 {cache}/target）"
-                          onSet={(k, v) => onChange(['members', idx, 'cache_env', k], v, tomlLiteral(v))}
-                          onRemove={(k) => onChange(['members', idx, 'cache_env', k], undefined, null)}
-                        />
-                        <div className="form-grid">
-                          <StringListField
-                            label="额外放行类别"
-                            values={asStringArray(member.auto_approve)}
-                            suggestions={POLICY_CATEGORIES}
-                            onChange={(next, remove) =>
-                              onChange(
-                                ['members', idx, 'auto_approve'],
-                                remove ? undefined : next,
-                                remove ? null : tomlLiteral(next),
-                              )
-                            }
-                          />
-                          <StringListField
-                            label="额外放行命令前缀"
-                            values={asStringArray(member.auto_approve_commands)}
-                            placeholder="例如 cargo check"
-                            onChange={(next, remove) =>
-                              onChange(
-                                ['members', idx, 'auto_approve_commands'],
-                                remove ? undefined : next,
-                                remove ? null : tomlLiteral(next),
-                              )
-                            }
-                          />
-                        </div>
-                      </div>
-                    </details>
-                  </div>
-                )}
-              </div>
-            )
-          })}
-        </SectionCard>
-      </div>
-    )
-  }
+  if (tab === 'members') return roles
 
   if (tab === 'tools') {
     return (
@@ -868,22 +518,4 @@ export function TeamForm({
       </SectionCard>
     </div>
   )
-}
-
-function PositionSkills({ position, prefix, sources, onChange }: {
-  position: Record<string, unknown>; prefix: (string | number)[]; sources: string[]; onChange: ChangeFn
-}) {
-  function update(key: string) {
-    return (next: string[], remove?: boolean) =>
-      onChange([...prefix, key], remove ? undefined : next, remove ? null : tomlLiteral(next))
-  }
-  return <div className="form-grid-3">
-    <StringListField label="授权技能源" values={asStringArray(position.skill_sources)} suggestions={sources}
-      placeholder="具名 Git 技能源" onChange={update('skill_sources')} />
-    <StringListField label="启用技能" values={asStringArray(position.skills)}
-      placeholder="source/name" onChange={update('skills')} />
-    <StringListField label="预加载技能" values={asStringArray(position.preload)}
-      suggestions={skillChoices(position)} allowCustom={false} help="从已启用的技能中选择。"
-      onChange={update('preload')} />
-  </div>
 }

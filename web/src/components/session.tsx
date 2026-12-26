@@ -11,6 +11,7 @@ import { memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState
 import { toast } from 'sonner'
 import type { Row } from '../protocol/transcript'
 import type { Assignment, Attention, ModelInfo, Session, Settings, Task } from '../protocol/types'
+import { SessionReload } from './role-instances'
 import { openResource, olderHistory, refreshSession, reloadResource, rpc, useData } from '../store'
 import { AttentionCard } from './attention'
 import type { AttentionActions } from './attention'
@@ -454,6 +455,8 @@ export const SessionPanel = memo(function SessionPanel({ id, title, assignment, 
             <span role="tooltip">{percent === undefined ? '暂无上下文统计' : `上下文 ${usageFormat.format(used!)} / ${usageFormat.format(windowSize!)} · ${percent}%`}</span>
           </span>
           {info && !collapsed && <SessionMaterials session={info} rows={rows} older={view?.before != null && !paging ? () => void historyPage() : undefined} />}
+          {info && onReopen && !readOnly && info.status === 'active' && <SessionReload key={info.id} team={info.team}
+            member={info.member} session={info.id} turn={turn} replaced={onReopen} />}
           {info && onReopen && <MemberSessionActions session={info} onReopen={onReopen} />}
           {direct && !readOnly && <IconButton label="重命名对话" disabled={!connected} onClick={() => { setValue(info.title); setRenaming(true) }}><Pencil size={15} /></IconButton>}
           {focus && <IconButton label={expanded ? '返回总览' : '放大会话'} onClick={focus}>{expanded ? <Minimize2 size={16} /> : <Maximize2 size={16} />}</IconButton>}
@@ -571,11 +574,15 @@ export function Agents({ tree, selected, select, start, actions, sidebar, divide
         const base = latest.get(name)
         const info = base && (views[base.id]?.info ?? base)
         const attention = tree.attention.filter(item => !item.resolution && ['permission','question'].includes(item.kind) && item.session === info?.id).length
-        return <Button key={name} variant="ghost" title={name} aria-current={chosen?.member === name || selected === name} onClick={() => select(info?.id ?? name)}>
+        return <div className="member-actions" key={name}>
+          <Button variant="ghost" title={name} aria-current={chosen?.member === name || selected === name} onClick={() => select(info?.id ?? name)}>
           <span className={`agent-dot ${attention ? 'waiting' : info?.turn === 'running' ? 'live' : ''}`} />
           <span className="ellipsis">{name}</span>
           <small className="right">{attention ? `${attention} 待处理` : info?.status === 'dormant' ? '休眠' : info?.status === 'closed' ? '已关闭' : info ? info.turn === 'idle' ? '空闲' : info.turn === 'running' ? '执行中' : '等待应答' : '待启动'}</small>
-        </Button>
+          </Button>
+          {info?.status === 'active' && !task.ended_at && <SessionReload menu team={task.team} session={info.id}
+            member={name} turn={info.turn} replaced={select} />}
+        </div>
       })}
     </nav>}
     {sidebar && divider}

@@ -6,7 +6,7 @@
 
 ## 配置与复测
 
-以下为[项目角色设计](../architecture/config-and-skills.md#roles)的配置片段，待实现。两个文件分别编辑，脚本格式仍为 v2。
+以下为[项目角色设计](../architecture/config-and-skills.md#roles)的配置片段。两个文件分别编辑，脚本格式仍为 v2。
 
 ```toml
 # config.toml

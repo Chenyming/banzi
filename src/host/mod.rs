@@ -1,6 +1,6 @@
 //! agent 托管(方案第 2 节、6.1;迁移来源:acp-mux `agent.rs`)。
 //!
-//! 负责:实例进程的生命周期(每个成员实例一个进程)、把 agent 定义 + 成员配置 + 调用方给的
+//! 负责:实例进程的生命周期(每个成员实例一个进程)、把 项目角色 + 调用方给的
 //! 任务级参数组装成 `engine::SessionSpec`、成员运行目录、进程级环境变量、空闲回收、
 //! 重启后清理残留进程。
 //!
@@ -10,14 +10,15 @@
 //!
 //! host 不认识具体引擎:只通过 `engine` 的 trait 调用,按 [`Capabilities`] 决定怎么降级。
 
-mod spec;
+pub(crate) mod snapshot;
+pub(crate) mod spec;
+use snapshot::{Startup, definition, signature};
 
-pub use spec::{instance_env, port_base};
+pub use spec::{PromptSection, instance_env, port_base};
 
 use crate::config::watch::ConfigHandle;
 use crate::engine::{
-    self, AddDir, Capabilities, EngineHealth, EngineSession, McpServerSpec, Resume, SkillsSpec,
-    ToolDelivery, ToolSpec,
+    self, Capabilities, EngineHealth, EngineSession, McpServerSpec, Resume, ToolDelivery, ToolSpec,
 };
 use crate::error::{Error, Result};
 use crate::event::{EngineEvent, Prompt, Settings};
@@ -67,7 +68,7 @@ pub trait ToolProvider: Send + Sync + 'static {
     fn relay(&self, session: &SessionId) -> Result<McpServerSpec>;
 }
 
-/// 启动一个会话所需的、host 自己不知道的部分。agent 定义、运行目录、环境变量由 host 补齐。
+/// 启动一个会话所需的、host 自己不知道的部分。角色配置、运行目录、环境变量由 host 补齐。
 #[derive(Debug, Clone)]
 pub struct LaunchRequest {
     pub session: SessionId,
@@ -77,17 +78,9 @@ pub struct LaunchRequest {
     pub task: Option<TaskId>,
     /// 普通成员使用系统分配的 worktree，superagent 和记忆管理员使用各自的专用目录。
     pub cwd: PathBuf,
-    pub add_dirs: Vec<AddDir>,
-    /// 追加在 agent 定义提示词之后:角色说明、项目组规则、superagent 的 extra_rules。
-    pub system_prompt: String,
-    /// 位置附加的引擎工具禁用列表(只能在 agent 定义基础上增加)。
-    pub extra_deny_tools: Vec<String>,
-    /// 除 agent 定义引用的 MCP 之外要注入的外部 MCP。
-    /// banzi 自己的工具不用调用方管,host 在启动时向 [`ToolProvider`] 取;技能走 `skills`。
-    pub mcp_servers: BTreeMap<String, McpServerSpec>,
-    /// 这个位置能用的技能(agent 定义的 + 成员追加的),由 `skills::session_skills` 算出;
-    /// 怎么送达由适配器决定。
-    pub skills: SkillsSpec,
+    /// 用于组装指令的同一配置。重读后不允许混用两代配置。
+    pub config: Arc<crate::config::Config>,
+    pub system_prompt: Vec<PromptSection>,
     pub max_turns: Option<u32>,
     pub resume: Option<Resume>,
 }
@@ -104,7 +97,8 @@ pub struct InstanceInfo {
 
 struct Running {
     task: Option<TaskId>,
-    launch_dirs: Vec<crate::engine::AddDir>,
+    role: SessionRole,
+    startup: Arc<Startup>,
     generation: i64,
     team: TeamId,
     instance: InstanceId,
@@ -115,8 +109,6 @@ struct Running {
     permission_modes: Option<Vec<String>>,
     slot: u32,
     tools: Vec<ToolSpec>,
-    definition: String,
-    restart: bool,
 }
 
 pub struct Host {
@@ -297,13 +289,26 @@ impl Host {
             running.values().map(|r| r.slot).collect::<Vec<_>>()
         };
         let slot = self.port_for_launch(&request, |slot| occupied_slots.contains(&slot))?;
-        let definition = definition(
+        if !Arc::ptr_eq(&config, &request.config) {
+            return Err(Error::InvalidState("准备期间配置已变化，请重新核对".into()));
+        }
+        let member = &request.instance.member;
+        let selected = crate::skills::Selection::resolve(
             &self.dirs,
             &config,
-            &request.team,
-            request.instance.member.as_str(),
+            config.team(&request.team)?,
+            member.as_str(),
         )?;
-        let (engine_name, mut spec) = spec::build(&self.dirs, &config, &request)?;
+        let fields = definition(
+            &config,
+            &request.team,
+            member.as_str(),
+            request.role,
+            &selected,
+        )?;
+        let definition = signature(&fields)?;
+        let skills = selected.pin(&self.dirs, &request.team, member)?;
+        let (engine_name, mut spec) = spec::build(&self.dirs, &config, &request, &skills)?;
         spec.env
             .insert("BANZI_PORT_BASE".into(), port_base(slot).to_string());
         let adapter = engine::build_adapter_in(
@@ -346,7 +351,7 @@ impl Host {
                 ToolDelivery::None => spec.banzi_tools.tools.clear(),
             }
         }
-        // 会话只接收已同步的私有技能目录。
+        // 原生技能目录仅下发本次启动选中的只读副本。
         if !capabilities.native_skills {
             spec.skills.dirs.clear();
         }
@@ -375,6 +380,9 @@ impl Host {
         };
         // 新上下文的适配器可能不返回原生标识，不能回退到上一代。
         let fresh = spec.resume.is_none();
+        if !Arc::ptr_eq(&config, &self.config.current()) {
+            return Err(Error::InvalidState("启动前配置已变化，请重新核对".into()));
+        }
         let mut session = adapter.start(spec, sender).await?;
         let mode_reason = session.effective_mode().and_then(|(mode, reason)| {
             settings.mode = Some(mode);
@@ -415,7 +423,13 @@ impl Host {
             .insert(
                 request.session.clone(),
                 Running {
-                    launch_dirs: request.add_dirs.clone(),
+                    role: request.role,
+                    startup: Arc::new(Startup {
+                        config,
+                        fields,
+                        skills,
+                        generation,
+                    }),
                     generation,
                     team: request.team.clone(),
                     task: request.task.clone(),
@@ -430,8 +444,6 @@ impl Host {
                     capabilities,
                     slot,
                     tools,
-                    definition,
-                    restart: false,
                 },
             );
 
@@ -502,17 +514,62 @@ impl Host {
         &self,
         session: &SessionId,
         generation: i64,
-        prompt: Prompt,
+        mut prompt: Prompt,
+        preload: bool,
+        dynamic: String,
     ) -> Result<()> {
-        let handle = self
-            .running
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(session)
-            .filter(|entry| entry.generation == generation)
-            .map(|entry| entry.session.clone())
-            .ok_or_else(|| Error::InvalidState("投递目标会话代次已失效".into()))?;
-        handle.lock().await.prompt(prompt).await
+        let handle = self.session(session)?;
+        let mut engine = handle.lock().await;
+        let (team, member, startup) = {
+            let running = self
+                .running
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let entry = running
+                .get(session)
+                .filter(|e| e.generation == generation && Arc::ptr_eq(&e.session, &handle))
+                .ok_or_else(|| Error::InvalidState("投递目标会话代次已失效".into()))?;
+            (
+                entry.team.clone(),
+                entry.instance.member.clone(),
+                entry.startup.clone(),
+            )
+        };
+        let config = self.config.current();
+        let team = config.team(&team)?;
+        team.role(member.as_str())?;
+        if preload {
+            for skill in startup.skills.preload(&config, team, member.as_str())? {
+                if let Some(crate::event::PromptBlock::Text { text }) = prompt.content.last_mut() {
+                    text.push_str(&skill.prompt());
+                } else {
+                    prompt.content.push(crate::event::PromptBlock::Text {
+                        text: skill.prompt(),
+                    });
+                }
+            }
+        }
+        if !dynamic.is_empty() {
+            prompt
+                .content
+                .push(crate::event::PromptBlock::Text { text: dynamic });
+        }
+        engine.prompt(prompt).await
+    }
+
+    pub(crate) fn check_authority(&self, session: &SessionId) -> Result<()> {
+        let (team, member) = {
+            let running = self
+                .running
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let entry = running
+                .get(session)
+                .ok_or_else(|| Error::InvalidState("实例已结束".into()))?;
+            (entry.team.clone(), entry.instance.member.clone())
+        };
+        self.config.current().team(&team)?.role(member.as_str())?;
+        Ok(())
     }
 
     pub async fn cancel(&self, session: &SessionId) -> Result<()> {
@@ -583,27 +640,13 @@ impl Host {
         Ok(confirmed)
     }
 
-    /// 重新取该会话的 banzi 工具表并交给引擎。分派开始（如审查类分派）和
-    /// 分派结束时由 orchestrator 调用。
-    pub async fn refresh_tools(&self, session: &SessionId) -> Result<()> {
-        let Some(provider) = self.tools.get() else {
-            return Ok(());
-        };
-        let tools = provider.tools(session)?;
-        self.session(session)?
-            .lock()
-            .await
-            .set_tools(tools.clone())
-            .await?;
-        if let Some(running) = self
-            .running
+    /// 既有实例不会因配置重读被补授新工具。当前配置可以立即收窄授权。
+    pub(crate) fn launched_tools(&self, session: &SessionId) -> Option<Vec<ToolSpec>> {
+        self.running
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get_mut(session)
-        {
-            running.tools = tools;
-        }
-        Ok(())
+            .get(session)
+            .map(|r| r.tools.clone())
     }
 
     /// 结束实例进程(任务结束、空闲回收、取消分派且不再续接时)。
@@ -658,61 +701,6 @@ impl Host {
         Ok(())
     }
 
-    /// 空闲边界由编排器判断;运行中的轮次不受新配置影响。
-    pub async fn restart_when_idle(&self, team: &TeamId, member: &str) -> Result<()> {
-        for entry in self
-            .running
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .values_mut()
-        {
-            if entry.team == *team && entry.instance.member.as_str() == member {
-                entry.restart = true;
-            }
-        }
-        Ok(())
-    }
-
-    pub fn launch_dirs_changed(
-        &self,
-        session: &SessionId,
-        dirs: &[crate::engine::AddDir],
-    ) -> Result<bool> {
-        let running = self
-            .running
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let entry = running
-            .get(session)
-            .ok_or_else(|| Error::NotFound("实例不存在".into()))?;
-        Ok(entry.launch_dirs.len() != dirs.len()
-            || entry
-                .launch_dirs
-                .iter()
-                .zip(dirs)
-                .any(|(a, b)| a.path != b.path || a.writable != b.writable))
-    }
-
-    pub fn needs_restart(&self, session: &SessionId) -> Result<bool> {
-        let tools = self.tools.get().map(|p| p.tools(session)).transpose()?;
-        let running = self
-            .running
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let entry = running
-            .get(session)
-            .ok_or_else(|| Error::NotFound("实例不存在".into()))?;
-        Ok(entry.restart
-            || definition(
-                &self.dirs,
-                &self.config.current(),
-                &entry.team,
-                entry.instance.member.as_str(),
-            )
-            .map_or(true, |d| d != entry.definition)
-            || (!entry.capabilities.live_tool_update && tools.is_some_and(|t| t != entry.tools)))
-    }
-
     /// 仅在引擎、进程配置和工具表都一致时恢复旧线程。
     pub async fn resume_candidate(
         &self,
@@ -726,24 +714,30 @@ impl Host {
             return Ok(None);
         };
         use rusqlite::OptionalExtension;
-        let row: Option<(Option<String>, Option<String>, Option<String>)> = store
+        type RecordedSession = (Option<String>, Option<String>, Option<String>, String);
+        let row: Option<RecordedSession> = store
             .conn()
             .query_row(
-                "SELECT engine_session_id,launch_signature,tool_schema FROM sessions WHERE id=? AND user_closed=0",
+                "SELECT engine_session_id,launch_signature,tool_schema,role FROM sessions WHERE id=? AND user_closed=0",
                 [crate::store::seq_of(old.as_str())],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()?;
-        let Some((Some(engine_id), Some(signature), Some(schema))) = row else {
+        let Some((Some(engine_id), Some(previous), Some(schema), role)) = row else {
             return Ok(None);
         };
         let config = self.config.current();
-        if definition(&self.dirs, &config, team, member)? != signature
+        let role = serde_json::from_value(serde_json::Value::String(role))?;
+        let selected =
+            crate::skills::Selection::resolve(&self.dirs, &config, config.team(team)?, member)?;
+        selected.check()?;
+        if signature(&definition(&config, team, member, role, &selected)?)? != previous
             || serde_json::to_string(&provider.tools(new)?)? != schema
         {
             return Ok(None);
         }
-        let (_, agent) = config.global.agent_for(config.team(team)?, member)?;
+        drop(selected);
+        let agent = config.team(team)?.role(member)?;
         let engine = config
             .global
             .engines
@@ -808,47 +802,6 @@ impl Host {
     }
 }
 
-fn definition(
-    dirs: &Dirs,
-    config: &crate::config::Config,
-    team: &TeamId,
-    member: &str,
-) -> Result<String> {
-    let installed = crate::skills::read_manifest(
-        &dirs.member_skills(team, &crate::ids::MemberId::from(member)),
-    )?
-    .map(|m| m.skills);
-    let team = config.team(team)?;
-    let (_, agent) = config.global.agent_for(team, member)?;
-    use sha2::{Digest, Sha256};
-    let member = team.member(member);
-    let bindings = member.map(|m| {
-        let paths = m
-            .external_access(team)
-            .into_iter()
-            .map(|(name, access)| {
-                let root = team.roots.get(&name).map(|r| (&r.path, r.max_access));
-                (name, (access, root))
-            })
-            .collect::<BTreeMap<_, _>>();
-        serde_json::json!({"add_dirs":paths,"env":m.cache_env,"allow_delegate":m.allow_delegate})
-    });
-    let servers = agent
-        .mcp
-        .iter()
-        .map(|n| (n, config.global.mcp.get(n)))
-        .collect::<BTreeMap<_, _>>();
-    let definition = serde_json::json!({
-        "engine":agent.engine,"adapter":config.global.engines.get(&agent.engine),"model":agent.model,"mode":agent.mode,"thinking":agent.thinking,
-        "options":agent.options,"allow_tools":agent.allow_tools,"deny_tools":agent.deny_tools,"mcp":servers,"installed_skills":installed,
-        "bindings":bindings,"prompt":agent.prompt_text,"rules":team.rules_text,"extra_rules":member.is_none().then_some(&team.superagent.extra_rules),
-        "auth":config.global.auth,"isolate_native":config.global.memory.isolate_native
-    });
-    Ok(format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(&definition)?)
-    ))
-}
 #[cfg(target_os = "linux")]
 async fn process_identity(pid: u32) -> Result<Option<String>> {
     let stat = match tokio::fs::read_to_string(format!("/proc/{pid}/stat")).await {

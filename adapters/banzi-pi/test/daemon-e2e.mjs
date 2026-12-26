@@ -80,36 +80,30 @@ adapter = "external"
 command = ${q(process.execPath)}
 args = [${q(join(repo, 'adapters/banzi-pi/test/mock-agent.mjs'))}]
 version = "0.76.0"
-[agents.manager]
-engine = "mock"
-model = "offline/local"
-options = { auth_home = ${q(auth)} }
-[agents.developer]
-engine = "mock"
-description = "测试工作树"
-model = "offline/local"
-mode = "default"
-options = { auth_home = ${q(auth)} }
-[agents.bundled]
-engine = "pi"
-description = "验证内置运行环境"
-model = "localtest/packaged"
-options = { auth_home = ${q(auth)} }
-[superagent]
-agent = "manager"
 `)
   await writeFile(join(config, 'teams/demo.toml'), `
 name = "demo"
 repo.url = ${q(root)}
+[superagent]
+engine = "mock"
+model = "offline/local"
+options = { auth_home = ${q(auth)} }
 [roots.src]
 path = ${q(root)}
 max_access = "read"
 [[members]]
 id = "dev"
-agent = "developer"
+engine = "mock"
+description = "测试工作树"
+model = "offline/local"
+mode = "default"
+options = { auth_home = ${q(auth)} }
 [[members]]
 id = "packaged"
-agent = "bundled"
+engine = "pi"
+description = "验证内置运行环境"
+model = "localtest/packaged"
+options = { auth_home = ${q(auth)} }
 add_dirs = { src = "read" }
 `)
   const base = ['--config-dir', config, '--data-dir', join(tmp, 'data')]
@@ -157,7 +151,7 @@ add_dirs = { src = "read" }
   }
   const prompt = (session, text) => rpc('sessions/prompt', { session, content: [{ type: 'text', text }] })
   const history = async session => (await rpc('sessions/history', { session })).entries.map(item => item.event)
-  await rpc('hello', { protocol: 39, client: { name: 'pi-daemon-test', version: '1' } })
+  await rpc('hello', { protocol: 40, client: { name: 'pi-daemon-test', version: '1' } })
   const health = await rpc('teams/check')
   assert.equal(health.engines.pi.version, '0.76.0')
   assert.equal(health.engines.pi.ok, true)

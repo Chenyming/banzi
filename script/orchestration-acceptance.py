@@ -98,22 +98,22 @@ def initialize(engine, model, binary):
                f'[engines.test]\nadapter="{ADAPTERS[engine]}"\n')
     if engine in ("codex", "agy"):
         content += f'command="{engine}"\n'
-    for role, description in ROLES.items():
-        content += f'[agents.{role}]\nengine="test"\ndescription="{description}"\n'
-        if model:
-            content += f'model={json.dumps(model)}\n'
-    (config / "config.toml").write_text(content + '[superagent]\nagent="lead"\n')
+    (config / "config.toml").write_text(content)
+    common = 'engine="test"\n'
+    if model:
+        common += f'model={json.dumps(model)}\n'
     team = ('name="acceptance"\n'
             f'[repo]\nurl={json.dumps(str(repo))}\nbranch="main"\n'
             '[repo.commands]\ncheck="python3 -B -m unittest"\n'
             f'[roots.source]\npath={json.dumps(str(source))}\nmax_access="write"\n')
-    for member in ROLES:
+    team += '[superagent]\n' + common
+    for member, description in ROLES.items():
         if member == "lead":
             continue
         if member == "curator":
-            team += '[memory_curator]\nagent="curator"\n'
+            team += '[memory_curator]\n' + common
             continue
-        team += f'[[members]]\nid="{member}"\nagent="{member}"\n'
+        team += f'[[members]]\nid="{member}"\ndescription={json.dumps(description, ensure_ascii=False)}\n' + common
         if member == "review":
             team += 'add_dirs={source="read"}\n'
         else:

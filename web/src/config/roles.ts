@@ -1,0 +1,107 @@
+import { asRecord, asString, asStringArray, tomlLiteral, type DraftEdit, type PathPart } from './model'
+
+export type EditorRequest = <T>(operation: string, params?: Record<string, unknown>) => Promise<T>
+export type Fields = Record<string, unknown>
+export type Position = 'superagent' | 'member' | 'memory_curator'
+export interface RoleEntry {
+  position: Position
+  id: string
+  label: string
+  path: PathPart[]
+  data: Fields
+}
+
+export function projectRoles(data: Fields): RoleEntry[] {
+  const roles: RoleEntry[] = [{
+    position: 'superagent', id: 'superagent', label: '带队人', path: ['superagent'], data: asRecord(data.superagent),
+  }]
+  if (Array.isArray(data.members)) data.members.forEach((raw, index) => {
+    const member = asRecord(raw)
+    const id = asString(member.id)
+    roles.push({ position: 'member', id, label: asString(member.display_name) || id || '成员 #' + (index + 1),
+      path: ['members', index], data: member })
+  })
+  if (data.memory_curator) roles.push({
+    position: 'memory_curator', id: 'memory_curator', label: '记忆管理员', path: ['memory_curator'], data: asRecord(data.memory_curator),
+  })
+  return roles
+}
+
+export function modelQuery(engine_name: string, saved: Fields, member: string) {
+  const team = asString(saved.name)
+  const role = projectRoles(saved).find(role => role.id === member)
+  return team && member && role?.data.engine === engine_name ? { engine_name, team, member } : { engine_name }
+}
+
+export function newMember(id: string, engine: string, from?: RoleEntry, otherProject = false): Fields {
+  if (!from) return { id, engine, description: '' }
+  // 跨项目只复制通用定义。空列表显式关闭记忆，避免在目标项目继承默认挂载。
+  const role = otherProject ? {
+    ...Object.fromEntries(Object.entries(from.data).filter(([key]) =>
+      ['engine', 'model', 'mode', 'thinking', 'system_prompt', 'description', 'deny_tools'].includes(key))),
+    memory_blocks: [], allow_delegate: false,
+  } : structuredClone(from.data)
+  return { ...role, id, display_name: id, description: asString(from.data.description) }
+}
+
+export function changeSkills(role: RoleEntry, skill: string, kind: 'skills' | 'preload', checked: boolean): DraftEdit[] {
+  const selected = asStringArray(role.data.skills)
+  const preload = asStringArray(role.data.preload)
+  const edit = (field: string, value: string[]) => ({ path: [...role.path, field], value, literal: tomlLiteral(value) })
+  if (kind === 'preload' && checked && !selected.includes(skill)) return []
+  const list = kind === 'skills' ? selected : preload
+  const changes = [edit(kind, checked ? [...new Set([...list, skill])] : list.filter(item => item !== skill))]
+  if (kind === 'skills' && !checked && preload.includes(skill)) {
+    changes.push(edit('preload', preload.filter(item => item !== skill)))
+  }
+  return changes
+}
+
+// 改选只转移启用状态。新的包必须由用户单独选择是否预加载。
+export function replaceSkill(role: RoleEntry, previous: string, next: string): DraftEdit[] {
+  const selected = asStringArray(role.data.skills)
+  const remaining = selected.filter(id => id !== previous)
+  if (!next || next === previous || remaining.includes(next) || conflictingSkill(remaining, next)) return []
+  const remove = changeSkills(role, previous, 'skills', false)
+  const values = selected.includes(previous) ? selected.map(id => id === previous ? next : id) : [...remaining, next]
+  return [{ path: [...role.path, 'skills'], value: values, literal: tomlLiteral(values) }, ...remove.slice(1)]
+}
+
+export function conflictingSkill(selected: string[], id: string) {
+  return selected.find(item => item !== id && item.split('/').at(-1) === id.split('/').at(-1))
+}
+
+export type Scenario = Position | 'direct'
+export const scenarios = { superagent: '带队人任务', member: '成员任务', direct: '直接对话', memory_curator: '记忆管理员' }
+export interface RoleIssue { code: string; message: string; field?: string }
+export interface RolePreview {
+  system_prompt: string
+  sections: { source: string; text: string }[]
+  first_message: { text: string } | null
+  capabilities: {
+    engine: string; model: string | null; mode: string | null; thinking: string | null
+    options: Fields; tools: string[]; deny_actions: string[]; mcp: string[]
+    skills: { skill: string; digest: string | null; channels: string[] }[]
+    add_dirs: { path: string; access: string }[]; memory_blocks: string[]
+  }
+  issues: RoleIssue[]
+  placeholders: { name: string; token: string }[]
+}
+export interface Instance {
+  session: string
+  scenario: Scenario
+  task: string | null
+  cycle: number | null
+  turn: string | null
+  assignment: string | null
+  needs_reload: boolean | null
+  changes: { field: string; before: string | null; after: string | null }[]
+  issues: RoleIssue[]
+  expected: string | null
+}
+export interface ReloadResult {
+  session: string
+  status: 'reloaded' | 'rejected' | 'start_failed'
+  new_session?: string
+  error?: { code: string; message: string }
+}

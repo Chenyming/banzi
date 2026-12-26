@@ -1,5 +1,3 @@
-import type { ModelInfo } from '../protocol/types'
-
 export type PathPart = string | number
 
 export interface ConfigChange {
@@ -20,30 +18,6 @@ export interface CheckResult {
   ok: boolean
   errors: string[]
 }
-
-export interface ModelCacheEntry {
-  status: 'idle' | 'loading' | 'ready' | 'error'
-  supported: boolean
-  models: ModelInfo[]
-  error?: string
-}
-
-export function modelCacheKey(engine: Record<string, unknown>, authHome?: string): string {
-  return JSON.stringify({
-    adapter: typeof engine.adapter === 'string' ? engine.adapter : '',
-    command: typeof engine.command === 'string' ? engine.command : null,
-    args: Array.isArray(engine.args) ? engine.args : [],
-    version: typeof engine.version === 'string' ? engine.version : null,
-    authHome: authHome?.trim() || null,
-  })
-}
-
-export const ADAPTERS_WITH_MODEL_QUERY = new Set([
-  'pi',
-  'codex-app-server',
-  'agy-headless',
-  'external',
-])
 
 export interface DocResponse {
   text: string
@@ -284,27 +258,25 @@ export function copiedMemoryChanges(source: Record<string, unknown>, name: strin
   })
 }
 
-export function teamRoles(team: Record<string, unknown>, global: Record<string, unknown>) {
-  const defaultLead = asString(asRecord(global.superagent).agent)
-  const lead = asString(asRecord(team.superagent).agent) || defaultLead
-  return { defaultLead, lead }
+// 工作台项目地址使用组名。模板、蓝图和损坏的项目文件只能通过目录清单定位。
+export function configFile(id?: string, catalog?: Pick<Catalog, 'team_files' | 'files'>) {
+  if (!id || id === '@global') return 'config.toml'
+  if (id.startsWith('@file:')) return catalog?.files.find(file => file === id.slice(6)) ?? ''
+  if (catalog && Object.hasOwn(catalog.team_files, id)) return catalog.team_files[id]
+  return `teams/${id}.toml`
 }
 
-export function skillChoices(position: Record<string, unknown>) {
-  return [...new Set(asStringArray(position.skills))]
-}
-
-export function configFile(id?: string) {
-  return id && id !== '@global' ? `teams/${id}.toml` : 'config.toml'
+export function configId(file: string, catalog: Pick<Catalog, 'team_files'>) {
+  if (file === 'config.toml') return '@global'
+  return Object.entries(catalog.team_files).find(([, path]) => path === file)?.[0] ?? '@file:' + file
 }
 
 export const globalPages = {
-  basic: '基础与服务', engines: '引擎', agents: 'Agent',
-  skills: '技能', mcp: 'MCP', memory: '记忆', limits: '限额与策略',
+  basic: '基础与服务', engines: '引擎',
+  skills: '技能库', mcp: 'MCP', memory: '记忆', limits: '限额与策略',
 }
 export type GlobalTab = keyof typeof globalPages
 export function pageFor(section: string): GlobalTab {
-  if (['agents','superagent'].includes(section)) return 'agents'
   if (['skills','skill_sources'].includes(section)) return 'skills'
   if (['limits','policies','breakers'].includes(section)) return 'limits'
   if (section === 'engines' || section === 'mcp' || section === 'memory') return section

@@ -6,10 +6,10 @@
 //! ├─ config.toml
 //! ├─ teams/<项目组>.toml
 //! ├─ teams/<项目组>.templates.d/<模板>.toml   tasks save-template 生成(方案 4.9)
-//! ├─ prompts/                    配置里 prompt_file 的相对根
-//! └─ skills/                             native 模式的本地技能库
+//! └─ team-templates/                    项目组模板
 //!
 //! <数据目录>  ~/.local/share/banzi/
+//! ├─ skill-sources/<来源>/             已导入的只读技能库
 //! ├─ state.sqlite
 //! ├─ memory/                             全局记忆(Git 仓库)
 //! ├─ sessions/<会话>/                    不属于任何任务的会话记录
@@ -156,11 +156,6 @@ impl Dirs {
     pub fn member_skills(&self, team: &TeamId, member: &MemberId) -> PathBuf {
         self.member_home(team, member).join("synced-skills")
     }
-    pub fn skill_proposals(&self, team: &TeamId, member: &MemberId) -> PathBuf {
-        self.team(team)
-            .join("skill-proposals")
-            .join(member.as_str())
-    }
     pub fn instance_cache(
         &self,
         team: &TeamId,
@@ -205,7 +200,7 @@ pub fn task_branch(task: &TaskId) -> String {
     format!("task/{task}")
 }
 
-/// 展开配置里的 `~/`。配置中的相对路径(prompt_file)相对配置目录,由调用方拼接。
+/// 展开配置里的 `~/`。配置中的相对路径相对配置目录,由调用方拼接。
 pub fn expand_tilde(path: &str) -> PathBuf {
     match path.strip_prefix("~/") {
         Some(rest) => home_dir().join(rest),

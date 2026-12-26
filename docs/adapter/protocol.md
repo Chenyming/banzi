@@ -3,7 +3,7 @@
 > 协议版本号 `4`（对应 `src/engine/external.rs`），参考实现为 `banzi fake-agent`。
 > 相关设计：[适配器总览](README.md) · [会话事件模型](../api/event-model.md) · [会话与提示词注入](../architecture/sessions-and-prompts.md)
 >
-> [记忆参考与管理员会话边界](#memory-target)见第 5.2 节。客户端实现基线 v39。[项目角色与重载](../api/README.md#role-api)为待实现的上游设计，沿用适配器 v4 的字段。
+> [记忆参考与管理员会话边界](#memory-target)见第 5.2 节。客户端协议 v40。[项目角色与重载](../api/README.md#role-api)沿用适配器 v4 的字段。
 
 ## 1. 定位
 
@@ -141,7 +141,7 @@ agent 程序不支持 banzi 给的版本时,返回错误 `-32001`，在 `data.ag
 - `models` 数组中每项含必填 `id`，以及可选 `label`、`thinking_levels`、`default_thinking`、`context_window` 和 `max_output_tokens`。
 - `thinking_levels` 使用三态语义。省略或 `null` 表示未提供目录，空数组表示明确不支持推理级别，非空数组表示可选级别。banzi 转发时省略未知字段，保留空数组和非空数组。客户端不得把这三种情况混为一谈。
 - 上下文或输出上限缺失时保持省略或 `null`，客户端不得根据模型名称猜测数值。
-- 按[项目角色目标接口](../api/README.md#role-api)，banzi 对 `config/models` 仅在 `team`、`member` 成对提供且已保存角色的引擎与 `engine_name` 匹配时传入该角色的选项。省略角色时采用引擎默认值。`sessions/models` 使用实例启动时的受信配置。两者的 `auth_home` 均由 banzi 推导，适配器不得把客户端提供的任意目录当作授权凭据来源。
+- 按[项目角色接口](../api/README.md#role-api)，banzi 对 `config/models` 仅在 `team`、`member` 成对提供且已保存角色的引擎与 `engine_name` 匹配时传入该角色的选项。省略角色时采用引擎默认值。`sessions/models` 使用实例启动时的受信配置。两者的 `auth_home` 均由 banzi 推导，适配器不得把客户端提供的任意目录当作授权凭据来源。
 
 ### 5.2 `session/start`
 
@@ -194,7 +194,7 @@ banzi 主动读取任务入口，将路径和岗位约束写入 `system_prompt`�
 | `tools` | banzi 提供给这个会话的工具,见 5.9。没有内带能力时总是空的 |
 | `resume` | `{"session_id":"…","fork":false}`:接着之前的会话;`fork` 为真表示从它分叉出新会话 |
 
-**[技能读取通道](../architecture/sessions-and-prompts.md#skill-access)的目标约束。** 宿主核对实例、授权、版本及目录归属，准备只读副本并限制文件权限。适配器仅按传入清单加载，不得修改包内文件、扫描或暴露父目录及相邻包，也不得将技能目录加入 `add_dirs` 或放宽 `deny_actions`。带队人即使加载原生技能，仍禁用原生文件读取工具。只读约定适用于宿主和适配器管理的访问，全权限 Shell 等进程的隔离依赖引擎沙箱与宿主机权限。
+**[技能读取通道](../architecture/sessions-and-prompts.md#skill-access)的约束。** 宿主核对实例、授权、版本及目录归属，准备只读副本并限制文件权限。适配器仅按传入清单加载，不得修改包内文件、扫描或暴露父目录及相邻包，也不得将技能目录加入 `add_dirs` 或放宽 `deny_actions`。带队人即使加载原生技能，仍禁用原生文件读取工具。只读约定适用于宿主和适配器管理的访问，全权限 Shell 等进程的隔离依赖引擎沙箱与宿主机权限。
 
 `session/start` 应答的可选字段 `permission_modes` 是本次会话可选的权限模式名称数组，考虑本实例启动参数和岗位限制。只有声明 `set_mode=true` 的适配器可提供。每个值须能直接作为 `session/set_mode` 的 `mode`，同义名称只列一种。未提供表示未知，空数组表示实例禁止切换，客户端在这两种情况下都只读显示当前值。候选在实例启动时确定，实际切换仍由适配器校验。此字段为 v4 可选扩展，旧适配器无需修改握手。
 
@@ -345,7 +345,7 @@ daemon 根据应答发布一次 `settings_changed`，并在同一事务中保存
 
 banzi 按岗位提供工具。superagent 用 `status`、`list_members` 查阅看板与成员，用 `assign_card` 选人。执行成员使用 `team_info`、`report_task` 和配置授权的命令工具。仅允许投卡的成员可用 `request_delegate`。项目组管理员只使用本组授权的记忆工具，见[会话边界](#memory-target)。工具参数由会话的工具表提供，协议封装不随任务卡变化。
 
-按[技能目标设计](../architecture/sessions-and-prompts.md#skill-access)，带队人、任务成员以及有内带或转接能力的普通直接对话可以使用 `skill_read`。服务端逐次核对实例固定版本和当前授权。管理员不提供该工具。仅支持直接对话且不能投递工具的引擎若也没有原生技能能力，只能使用预加载正文。
+按[技能读取通道](../architecture/sessions-and-prompts.md#skill-access)，带队人、任务成员以及有内带或转接能力的普通直接对话可以使用 `skill_read`。服务端逐次核对实例固定版本和当前授权。管理员不提供该工具。仅支持直接对话且不能投递工具的引擎若也没有原生技能能力，只能使用预加载正文。
 
 **命令工具的目标授权规则。** `[[tools]]` 仅允许当前轮次绑定 `running` 分派且获授权的普通成员调用。无活动分派的任务内对话、任务外直接对话、带队人和记忆管理员均不得调用。会话可能跨卡复用，即使适配器仍展示工具名，banzi 也要按[调用身份和本轮分派](../architecture/sessions-and-prompts.md#27-命令工具的调用资格)重新校验。内带投递与转接采用同一规则，不依赖模型传入身份，也不新增 v4 字段。引擎原生 Shell 和文件工具仍按引擎能力及授权策略处理。
 

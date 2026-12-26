@@ -1,6 +1,6 @@
 ---
 name: banzi-config-recommender
-description: 根据项目或工作流设计、调整 banzi TOML。适用于配置全局 Agent、项目组岗位、工具与技能、记忆块挂载、记忆管理员或任务模板。给出可合并的配置草案、权限影响与校验步骤。
+description: 根据项目或工作流设计、调整 banzi TOML。适用于配置全局引擎、项目角色、工具与技能、记忆块挂载、记忆管理员或任务模板。给出可合并的配置草案、权限影响与校验步骤。
 ---
 
 # 生成 banzi 配置推荐
@@ -17,7 +17,7 @@ description: 根据项目或工作流设计、调整 banzi TOML。适用于配�
 
 当用户描述一个项目或工作流，并希望得到 banzi 配置、项目组设计、成员分工或 TOML 草案时使用本 skill。它可以处理从零配置、已有配置的增量建议和把单人流程拆成可协作岗位。
 
-输出推荐配置和理由即可。除非用户明确要求写入文件、重载 daemon、同步技能或运行命令，不要修改用户配置，也不要启动 agent 或创建任务。
+输出推荐配置和理由即可。除非用户明确要求写入文件、重载 daemon、更新技能来源或运行命令，不要修改用户配置，也不要启动 agent 或创建任务。
 
 ## 工作流程
 
@@ -39,28 +39,28 @@ description: 根据项目或工作流设计、调整 banzi TOML。适用于配�
 
 遵循“定义”和“位置”分开：
 
-- 全局 `config.toml` 放可复用的 `[engines.<name>]`、`[agents.<name>]`、`[mcp.<name>]`、默认 `[superagent]`、`[skill_sources.<name>]`、`[memory.blocks.<name>]`、网关、策略、限额和记录设置。
+- 全局 `config.toml` 放可复用的 `[engines.<name>]`、`[mcp.<name>]`、`[skill_sources.<name>]`、`[memory.blocks.<name>]`、网关、策略、限额和记录设置。
 - `teams/<team>.toml` 放一个项目组的 `name`、`repo`、`roots`、`workspace`、`[superagent]` 位置、`[[members]]`、登记的 `[[tools]]`、岗位技能、`[memory]` 挂载、可选的 `[memory_curator]` 和任务模板。
-- agent 定义描述引擎、模型、思考强度、提示词、MCP 和职责。不要把项目组专属路径、命令工具、项目技能或 superagent 权限写进 agent 定义。
-- 项目组必须有且只有一个可解析的 superagent 位置。每个稳定职责对应一个成员位置。只有运行参数和提示词都相同的岗位才复用同一个 agent 定义。
-- 一次性任务中的临时参与者不创建全局 agent。把一次性变化放在任务的卡片说明或任务模板中。
+- 每个角色独立填写 `engine`，按需选用 `model`、`mode`、`thinking`、`options`、`system_prompt` 和 `memory_blocks`。位置决定工具与授权边界。
+- 每组必填一位带队人。普通成员各有唯一 `id` 和必填的 `description`。跨项目复制时仅复用通用运行参数，重新核对目录、MCP、工具、技能和记忆范围。
+- 一次性任务中的临时参与者无需创建长期岗位。把一次性变化放在任务的卡片说明或任务模板中。
 
 ### 3. 将职责映射为岗位和工具
 
-先做岗位表，再写 TOML。岗位表至少说明成员 ID、职责边界、agent 定义、任务私有目录与共享交付范围、附加目录、命令工具、技能和是否允许投卡。
+先做岗位表，再写 TOML。岗位表至少说明成员 ID、职责边界、引擎与模型、任务私有目录与共享交付范围、附加目录、命令工具、技能和是否允许投卡。
 
 - 修改外部源码的岗位须获对应 `add_dirs` 写授权。只在命令确需从该源码目录运行时指定 `workdir = "root:<名>"`。成员私有目录用 `home`，任务共享交付目录用 `shared`。
 - 审查、调查和资料读取岗位按引擎支持的模式选择只读或计划模式，并使用只读 `add_dirs`，不配置写入型命令工具。Codex 和 Pi 可使用 `mode = "read-only"`，agy 使用 `mode = "plan"`。
 - 构建、测试、格式化和部署等确定性步骤优先登记为 `[[tools]]`，由 `repo.commands` 中的键引用。不要把未提供的 shell 命令、脚本路径或参数凭空写入配置。
 - `tools` 只列成员实际需要的工具。有参数时用 `input_schema` 校验，通过 `args_template` 传入。按需调整 `tail_lines` 和 `max_calls_per_task`。
 - 成员之间不直接通信。需要协作时由成员投递协助请求，由用户或 superagent 选人，结果沿原请求回送。
-- `allow_delegate` 默认开启。只有确实不应继续拆卡的岗位才设置为 `false`。superagent 和 `memory_curator` 不配置 Skill 提议权限。
+- `allow_delegate` 默认开启。只有确实不应继续拆卡的岗位才设置为 `false`。带队人和管理员的工具范围由系统固定。
 
 ### 4. 选择权限、目录和技能
 
 - 同一任务共用一个从空树开始的工作树。成员在 `homes/<成员>/` 工作，经 `shared/` 交付，只读访问 `main/public/`。审查其他成员的报告不会获得其私有目录。外部目录先在 `[roots.<name>]` 登记 `max_access`，再由成员用 `add_dirs` 选择 `read` 或 `write`，不能越过根目录上限。
 - 外部目录不要与配置目录或数据目录重叠。涉及推送、网络写入、删除越界路径的操作保留人工确认，除非用户明确说明并承担该风险。
-- 当前 Skill 模型使用具名 Git 技能源。岗位的 `skill_sources` 只授权浏览来源，`skills` 才决定暴露给成员的 `source/name`，`preload` 只能引用已选择的技能。不要把 Skill 清单写入 `[agents.<name>]`。
+- 在全局登记具名 Git 技能来源。带队人和普通成员用 `skills` 选择 `source/name`，`preload` 只能引用已选技能。管理员不挂技能。
 - 只有用户给出真实来源和 Skill 身份时才写具体 `source/name`。未知 Skill 使用待确认项，不伪造来源、版本或路径。
 - 先保留现有记忆范围。项目组省略 `memory.blocks` 时默认挂载 `team:<本组>`、`tasks:<本组>` 和 `global`。显式列表会替换全部默认项，`[]` 禁用。新增来源时说明保留和移除了哪些块。
 - 用户需要辅助审稿或手动 Dreaming 时才建议 `[memory_curator]`。没有管理员也可查阅、按要求投稿和由用户审阅归档。管理员位置不能放进成员或派卡名单。
@@ -82,13 +82,13 @@ description: 根据项目或工作流设计、调整 banzi TOML。适用于配�
 4. **项目组 TOML 草案**，包含仓库、目录、成员、工具和必要的模板。
 5. **配置决策**，解释引擎、模型、权限、技能、工具和模板的选择。
 6. **假设与待确认项**，逐项标明会影响可运行性或安全边界的未知信息。
-7. **校验与启用步骤**，先用 `banzi config check` 检查磁盘配置，按需用 `banzi teams check` 核对引擎。经授权重载后用 `banzi memory blocks <team>` 及目标岗位的 `memory_list` 核实记忆范围。发布岗位技能另用 `banzi skills sync <team> [member]`。独立配置编辑器入口为 `banzi config`。
+7. **校验与启用步骤**，先用 `banzi config check` 检查磁盘配置，按需用 `banzi teams check` 核对引擎。经授权重载后用 `banzi memory blocks <team>` 及目标岗位的 `memory_list` 核实记忆范围。需要导入已提交的技能包时使用 `banzi skills refresh <source>`。通过 `banzi roles instances <team> <member>` 核对运行实例。重载角色会中断当前工作并新建会话，须由用户确认。独立配置编辑器入口为 `banzi config`。
 
 已有配置时，先说明合并目标和会保留的内容，再给增量 TOML 或完整替换片段。对每个未确认的路径、命令、引擎能力、技能来源和模型 ID 使用占位符或省略字段，并明确说明不能直接运行。不要用“看起来合理”的默认值掩盖未知信息。
 
 ## 关键约束
 
-- banzi 是单用户、自托管的协作系统。它负责 daemon、会话、任务看板、分派、工作区、记录、记忆和技能同步，不负责调用模型或发明工作流语言。
+- banzi 是单用户、自托管的协作系统。它负责 daemon、会话、任务看板、分派、工作区、记录、记忆和只读技能库，不负责调用模型或发明工作流语言。
 - 编排逻辑按 `engine::Capabilities` 降级，不按引擎名称分支。没有权限请求、恢复、外部 MCP 或中途换模型能力的引擎，配置推荐必须如实标明限制。
 - `claude-headless` 在当前文档中仍属预留或未完成适配器。除非用户明确要求实验配置，否则不要把它写成已验证的可运行方案。
 - `fake` 适合演示和集成测试，不应作为生产项目的默认执行引擎。

@@ -42,8 +42,8 @@ impl EngineAdapter for FakeAdapter {
     fn kind(&self) -> AdapterKind {
         AdapterKind::Fake
     }
-    async fn capabilities(&self) -> Result<Capabilities> {
-        Ok(Capabilities {
+    fn declared_capabilities(&self) -> Option<Capabilities> {
+        Some(Capabilities {
             permission_requests: true,
             questions: true,
             cancel: true,

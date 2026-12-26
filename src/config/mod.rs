@@ -13,8 +13,8 @@ pub mod watch;
 
 pub use global::*;
 pub use team::*;
-pub(crate) use validate::valid_name;
 pub use validate::validate_team;
+pub(crate) use validate::{valid_name, valid_skill_name};
 
 use crate::error::{Error, Result};
 use crate::ids::TeamId;
@@ -42,8 +42,29 @@ pub enum TeamEntry {
 #[derive(Debug, Copy, Clone, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PromptScope {
-    Agent,
     Team,
+}
+
+impl GlobalConfig {
+    pub(crate) fn resolve_paths(&mut self, dirs: &Dirs) -> Result<()> {
+        // 脚本相对配置目录解析,不随 daemon 的工作目录或成员 cwd 改变。
+        for engine in self.engines.values_mut() {
+            if let Some(script) = &mut engine.script {
+                let path = dirs.config.join(crate::paths::expand_tilde(script));
+                *script = std::path::absolute(path)?.to_string_lossy().into_owned();
+            }
+        }
+        for source in self.skill_sources.values_mut() {
+            if source.url.starts_with("~/")
+                || source.url.starts_with("./")
+                || source.url.starts_with("../")
+            {
+                let path = dirs.config.join(crate::paths::expand_tilde(&source.url));
+                source.url = std::path::absolute(path)?.to_string_lossy().into_owned();
+            }
+        }
+        Ok(())
+    }
 }
 
 impl Config {
@@ -74,15 +95,6 @@ impl Config {
                 let id = TeamId::from(target);
                 self.team(&id)?.rule_path(dirs, &id)
             }
-            PromptScope::Agent => {
-                let file = self
-                    .global
-                    .agent(target)?
-                    .prompt_file
-                    .as_ref()
-                    .ok_or_else(|| Error::Config(format!("{target} 未登记规则文件")))?;
-                Ok(dirs.config.join(crate::paths::expand_tilde(file)))
-            }
         }
     }
 
@@ -105,27 +117,10 @@ impl Config {
         if global.limits.max_turns == 0 || global.limits.max_cards == 0 {
             return Err(Error::Config("max_turns 和 max_cards 必须大于零".into()));
         }
-        // 脚本相对配置目录解析,不随 daemon 的工作目录或成员 cwd 改变。
-        for engine in global.engines.values_mut() {
-            if let Some(script) = &mut engine.script {
-                let path = dirs.config.join(crate::paths::expand_tilde(script));
-                *script = std::path::absolute(path)?.to_string_lossy().into_owned();
-            }
-        }
+        global.resolve_paths(dirs)?;
         global.validate()?;
         if check_fs {
-            global.resolve_memory_sources(dirs)?;
-            for (name, agent) in &mut global.agents {
-                if let Some(file) = &agent.prompt_file {
-                    let path = dirs.config.join(crate::paths::expand_tilde(file));
-                    agent.prompt_text = Some(read_rule_text(&path).map_err(|error| {
-                        Error::Config(format!(
-                            "agent {name} 的 prompt_file {}: {error}",
-                            path.display()
-                        ))
-                    })?);
-                }
-            }
+            global.memory.resolve_sources(dirs)?;
         }
 
         let mut teams = BTreeMap::new();
@@ -296,76 +291,20 @@ impl TeamConfig {
     }
 }
 
-impl GlobalConfig {
-    /// 项目组的 superagent 位置上放的是哪个 agent 定义:项目组指定的优先,否则用全局默认。
-    /// 每个项目组有且只有一个 superagent(R-TEAM-9),两处都没写是配置错误。
-    pub fn superagent_agent<'a>(
-        &'a self,
-        team: &'a TeamConfig,
-    ) -> Result<(&'a str, &'a AgentConfig)> {
-        let name = team
-            .superagent
-            .agent
-            .as_deref()
-            .or(self.superagent.agent.as_deref())
-            .ok_or_else(|| {
-                Error::Config(format!(
-                    "项目组 {} 没有 superagent:在它的 [superagent] agent 或全局 [superagent] agent 里指定一个 agent 定义",
-                    team.name
-                ))
-            })?;
-        self.agent(name).map(|agent| (name, agent))
-    }
-
-    /// 一个位置(成员 ID,或 `superagent`)用的 agent 定义:(定义名, 定义)。
-    pub fn agent_for<'a>(
-        &'a self,
-        team: &'a TeamConfig,
-        member: &str,
-    ) -> Result<(&'a str, &'a AgentConfig)> {
-        if member == crate::ids::MemberId::SUPERAGENT {
-            return self.superagent_agent(team);
-        }
-        if member == crate::ids::MemberId::CURATOR {
-            let name = &team
-                .memory_curator
-                .as_ref()
-                .ok_or_else(|| Error::Config("本组未配置记忆管理员".into()))?
-                .agent;
-            return self.agent(name).map(|agent| (name.as_str(), agent));
-        }
-        let member = team
-            .member(member)
-            .ok_or_else(|| Error::NotFound(format!("成员 {member}")))?;
-        self.agent(&member.agent)
-            .map(|agent| (member.agent.as_str(), agent))
-    }
-
-    fn agent(&self, name: &str) -> Result<&AgentConfig> {
-        self.agents
-            .get(name)
-            .ok_or_else(|| Error::Config(format!("agent 定义 {name} 不存在")))
-    }
-
-    /// 成员的职责说明:成员条目里写了就用它,否则用 agent 定义的。校验保证两处至少有一处。
-    pub fn description_of<'a>(&'a self, member: &'a MemberConfig) -> &'a str {
-        member
-            .description
-            .as_deref()
-            .or_else(|| {
-                self.agents
-                    .get(&member.agent)
-                    .and_then(|agent| agent.description.as_deref())
-            })
-            .unwrap_or_default()
-    }
-}
-
-fn read_rule_text(path: &Path) -> std::io::Result<String> {
-    if !std::fs::metadata(path)?.is_file() {
+pub(crate) fn read_rule_text(path: &Path) -> std::io::Result<String> {
+    use std::io::Read;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.nlink() != 1 {
         return Err(std::io::Error::other("规则路径必须是普通文件"));
     }
-    std::fs::read_to_string(path)
+    let mut text = String::new();
+    file.read_to_string(&mut text)?;
+    Ok(text)
 }
 
 fn load_templates(dir: &Path, team: &mut TeamConfig, errors: &mut Vec<String>) -> Result<()> {
@@ -443,7 +382,7 @@ mod tests {
         let config = Config::load(&example_dirs(), false).unwrap();
         let team = config.team(&TeamId::from("zed")).unwrap();
         assert_eq!(team.members.len(), 6);
-        assert_eq!(team.memory_curator.as_ref().unwrap().agent, "assistant");
+        assert_eq!(team.role("memory_curator").unwrap().engine, "codex");
         assert!(!team.member("server-build").unwrap().allow_delegate);
         assert!(team.member("server-dev").unwrap().allow_delegate);
     }

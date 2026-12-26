@@ -204,7 +204,7 @@ impl Orchestrator {
             "revision":Memory::file_version(&group.config_path).ok(),
             "global_revision":Memory::file_version(&self.dirs.global_config()).ok(),
             "drafts":self.memory.inbox_list(&s.team,&InboxFilter::default())?["total"],
-            "curator":group.memory_curator,"unresolved":self.memory.unresolved(&s.team)?}),
+            "curator":group.memory_curator.as_ref().map(|c|json!({"id":"memory_curator","engine":c.engine,"model":c.model,"memory_blocks":c.memory_blocks})),"unresolved":self.memory.unresolved(&s.team)?}),
         )
     }
     pub async fn memory_search(&self, p: Search) -> Result<Value> {
@@ -669,8 +669,9 @@ impl Orchestrator {
             if global {
                 let mut updated: crate::config::GlobalConfig =
                     toml::from_str(&doc.to_string()).map_err(|e| Error::Config(e.to_string()))?;
+                updated.resolve_paths(&self.dirs)?;
                 updated.validate()?;
-                updated.resolve_memory_sources(&self.dirs)?;
+                updated.memory.resolve_sources(&self.dirs)?;
                 for entry in config.teams.values() {
                     if let crate::config::TeamEntry::Ok(t) = entry {
                         let errors = crate::config::validate_team(&updated, t, false);
@@ -698,9 +699,7 @@ impl Orchestrator {
             .get()
             .and_then(|o| o.upgrade())
             .ok_or_else(|| Error::InvalidState("daemon 已停止".into()))?;
-        let result = tokio::task::spawn_blocking(move || orch.reload_config())
-            .await
-            .map_err(anyhow::Error::from)??;
+        let result = orch.reload_service().await?;
         if let Some(e) = result.error {
             return Err(Error::Config(e));
         }

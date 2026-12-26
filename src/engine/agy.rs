@@ -39,7 +39,7 @@ pub(super) fn build_settings(spec: &SessionSpec, mcp_names: &[String]) -> Result
     let mut root = Map::new();
     root.insert("toolPermission".into(), json!("request-review"));
 
-    // 透传 agent 定义中的引擎特有选项(例如 modelProvider / enableTerminalSandbox / permissions)。
+    // 透传角色配置中的引擎特有选项(例如 modelProvider / enableTerminalSandbox / permissions)。
     for (key, value) in &spec.options {
         root.insert(key.clone(), value.clone());
     }
@@ -78,7 +78,7 @@ pub(super) fn build_settings(spec: &SessionSpec, mcp_names: &[String]) -> Result
         }
     }
 
-    // agent 定义里的 deny_tools 映射到对应的 agy 权限规则。
+    // 角色配置里的 deny_tools 映射到对应的 agy 权限规则。
     for tool in &spec.deny_tools {
         match tool.as_str() {
             "run_command" | "shell" | "bash" | "exec_command" => {
@@ -213,8 +213,8 @@ impl EngineAdapter for AgyHeadless {
         AdapterKind::AgyHeadless
     }
 
-    async fn capabilities(&self) -> Result<Capabilities> {
-        Ok(Capabilities {
+    fn declared_capabilities(&self) -> Option<Capabilities> {
+        Some(Capabilities {
             permission_requests: false,
             questions: false,
             cancel: false,

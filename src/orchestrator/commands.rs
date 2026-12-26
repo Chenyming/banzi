@@ -243,7 +243,7 @@ impl Orchestrator {
                     .get(name)
                     .ok_or_else(|| Error::Config("外部目录未登记".into()))?;
                 let path = crate::paths::expand_tilde(&root.path).canonicalize()?;
-                if member.external_access(team).get(name) != Some(&crate::config::Access::Write)
+                if member.add_dirs.get(name) != Some(&crate::config::Access::Write)
                     || !access::external_dirs(&self.dirs, team, member)?
                         .iter()
                         .any(|d| d.path == path && d.writable)

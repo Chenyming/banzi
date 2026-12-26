@@ -24,6 +24,37 @@ pub async fn run(dir: &Path, args: &[&str]) -> Result<GitOutput> {
     })
 }
 
+/// 只在已确认符号分支且引用确实不存在时报告尚无提交。
+pub(crate) async fn branch_commit(dir: &Path, branch: &str) -> Result<Option<(String, String)>> {
+    let reference = format!("refs/heads/{branch}");
+    let out = command(dir, &["show-ref", "--verify", "--quiet", &reference])
+        .output()
+        .await?;
+    if out.status.code() == Some(1) && out.stderr.is_empty() {
+        return Ok(None);
+    }
+    if !out.status.success() {
+        return Err(Error::InvalidState("无法核对分支引用".into()));
+    }
+    let raw = read_utf8(
+        dir,
+        &[
+            "log",
+            "-1",
+            "--no-show-signature",
+            "--format=%H %cI",
+            &reference,
+            "--",
+        ],
+    )
+    .await?;
+    let (head, date) = raw
+        .trim()
+        .split_once(' ')
+        .ok_or_else(|| Error::InvalidState("无法读取提交信息".into()))?;
+    Ok(Some((head.into(), date.into())))
+}
+
 /// 同 [`run`],非零退出转成错误。
 pub async fn run_ok(dir: &Path, args: &[&str]) -> Result<String> {
     let output = run(dir, args).await?;

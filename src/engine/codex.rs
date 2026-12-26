@@ -26,8 +26,8 @@ impl EngineAdapter for CodexAppServer {
     fn kind(&self) -> AdapterKind {
         AdapterKind::CodexAppServer
     }
-    async fn capabilities(&self) -> Result<Capabilities> {
-        Ok(Capabilities {
+    fn declared_capabilities(&self) -> Option<Capabilities> {
+        Some(Capabilities {
             permission_requests: true,
             questions: true,
             cancel: true,

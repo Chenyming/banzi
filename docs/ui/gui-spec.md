@@ -2,7 +2,7 @@
 
 banzi 面向一位同时指挥多个 Agent 的开发者。打开界面时，用户首先要知道**有没有真正等我拍板的权限审批、各成员正在做什么、交付产物在哪里**。处理一次权限或查看一份产物后，应当能准确回到原来的任务、卡片和会话位置。
 
-> **设计状态**　[项目工作区与工作树总览](#project-workspace)、[项目角色](#role-management)、[只读技能库](#skill-library)与[主动重载](#role-reload)为已确定的目标设计，当前版本尚未实现。下文给出交互和验收标准。
+> **项目入口**　[项目工作区与工作树总览](#project-workspace)、[项目角色](#role-management)、[只读技能库](#skill-library)与[主动重载](#role-reload)共用工作台的项目导航。下文给出交互和验收标准。
 
 | 使用场景 | 设计入口 |
 |---|---|
@@ -20,7 +20,7 @@ banzi 面向一位同时指挥多个 Agent 的开发者。打开界面时，用�
 | 切换项目组、查阅记忆、审核草稿、管理员对话与 Dreaming | [7. 记忆与任务记录](#7-记忆与任务记录) |
 | 确认按钮边界、对比度、键盘无障碍与性能准则 | [8. 通用界面规范与组件体系](#8-通用界面规范与组件体系) · [9. 验收场景](#9-验收场景) |
 
-[Web 使用与后端接入](web-guide.md) · [客户端协议 v39](../api/README.md) · [任务看板与编排](../architecture/orchestration.md) · [任务工作台原型](prototypes/task-desk.html)
+[Web 使用与后端接入](web-guide.md) · [客户端协议 v40](../api/README.md) · [任务看板与编排](../architecture/orchestration.md) · [任务工作台原型](prototypes/task-desk.html)
 
 > [记忆工作台使用手册](web-guide.md#memory-workbench)给出操作路径。权限、版本、留存和投递规则见 [Memory 设计](../memory/design.md)及[服务端协议](../api/README.md#memory-target)。
 

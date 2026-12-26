@@ -176,6 +176,7 @@ function Workspace({ team, nav, choose, teams, tasks, task, home, settings, orig
   useEffect(() => {
     if (!active) return
     if (tab === 'inbox') { switchInbox(true); goPanel('list'); openEditor(false) }
+    if (tab === 'curator') chatOpen()
     if (!handoff || processed.current === handoff) return
     processed.current = handoff
     if (handoff.target) {

@@ -101,7 +101,7 @@ impl Orchestrator {
         task.check_cycle(p.expected_cycle)?;
         let next = task::transition(task.state, TaskEvent::Reopened)?;
         let config = self.config.current();
-        let members = archive::roster(&config, config.team(&task.team)?);
+        let members = archive::roster(config.team(&task.team)?);
         if let Some(reason) = blocker(&self.store.conn(), &task)? {
             return Err(Error::InvalidState(reason));
         }

@@ -2,9 +2,9 @@
 
 Web 前端位于同仓 `web/`（React 19 + TypeScript + Zustand），构建产物由 Cargo 嵌入 `banzi` 二进制中，由 daemon 直接提供静态页面与同源 `/ws` WebSocket 接口。
 
-[GUI 设计规范](gui-spec.md) · [客户端协议 v39](../api/README.md) · [会话事件模型](../api/event-model.md)
+[GUI 设计规范](gui-spec.md) · [客户端协议 v40](../api/README.md) · [会话事件模型](../api/event-model.md)
 
-> **设计状态**　[项目工作区](#project-workspace)、[项目角色](#role-management)、[只读技能库](#skill-library)和[重载角色](#role-reload)为目标操作流程，当前 v39 尚未实现。参见[工作树查询](../api/README.md#project-worktrees)与[角色接口](../api/README.md#role-api)。
+> **项目入口**　[项目工作区](#project-workspace)、[项目角色](#role-management)、[只读技能库](#skill-library)和[重载角色](#role-reload)都可从项目页进入。参见[工作树查询](../api/README.md#project-worktrees)与[角色接口](../api/README.md#role-api)。
 
 升级时同步更新 daemon、前端资源和其他客户端。[记忆工作台](#memory-workbench)说明如何查阅、整理、归档与推送，[第 5 节](#memory-target)说明其协议接入。
 
@@ -98,7 +98,7 @@ banzi.example.com {
 
 - `sessions/history` 返回已合并快照（含 `tool_call_updated.origin`），不得作为增量二次追加。
 - 增量事件通过 `requestAnimationFrame`（约 16ms）批量提交 Zustand store，控制高频流式输出的渲染开销。
-- `workspace/browse`、`files/read`、`tasks/worktree_changes`、`tasks/worktree_status` 与目标接口 `teams/worktrees` 共用同页并发上限 3，避免阻塞高优先级审批与发送。
+- `workspace/browse`、`files/read`、`tasks/worktree_changes`、`tasks/worktree_status` 与 `teams/worktrees` 共用同页并发上限 3，避免阻塞高优先级审批与发送。
 
 ---
 
@@ -199,8 +199,8 @@ banzi.example.com {
 
 ### 3.6 页面定位与返回
 
-- 快速切换、书签和浏览器前进后退须能定位项目、工作树或文件浏览视图、选定角色和项目规则。返回时恢复来源视图与选择，跨项目不得沿用另一组的草稿。项目级视图的具体 hash 格式在 Web 实现时确定。已有文件深链和全局配置地址继续保留。
-- 内嵌全局配置使用 `#/config/%40global/<section>`，子页标识为 `basic`、`engines`、`skills`、`mcp`、`memory`、`limits`。独立编辑器使用查询参数 `section`，保留原有连接片段。未完成的控件输入会阻止切页，离开有改动的文件时需要确认放弃。
+- 快速切换、书签和浏览器前进后退须能定位项目、工作树或文件浏览视图、选定角色和项目规则。返回时恢复来源视图与选择，跨项目不得沿用另一组的草稿。项目首页使用 `#/team/<team>`。工作树总览和文件浏览分别使用 `#/team/<team>/workspace/trees` 和 `#/team/<team>/workspace/files`，角色使用 `#/team/<team>/roles/<member>`，项目规则使用 `#/team/<team>/rules`。各名称独立编码。
+- 内嵌全局配置使用 `#/config/%40global/<section>`，子页标识为 `basic`、`engines`、`skills`、`mcp`、`memory`、`limits`。项目设置使用 `#/config/<team>/<section>`，子页为 `basic`、`roots`、`members`、`tools` 或 `templates`。独立编辑器使用查询参数 `section`，保留原有连接片段。未完成的控件输入会阻止切页，离开有改动的文件时需要确认放弃。
 - 会话、任务、审批与交接材料中的文件链接直接打开所属「项目 → 工作区 → 文件浏览」。文件定位使用 `#/files/<team>/<task 或 ->/<root>/<relative>`，各段独立编码，URL 不含主机绝对路径或凭据。根标识为 `public`、`root:<名称>`、`task` 或 `direct:<会话>`。直接对话从 `sessions/get` 取 `cwd`，任务从 `tasks/get` 取 `task_dir`。刷新时重新核对项目与根的归属，失效时说明原因，不切换到同名文件。返回时恢复来源页、筛选与滚动位置。
 
 ### 3.7 配置与会话异常处理

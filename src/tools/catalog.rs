@@ -72,23 +72,12 @@ pub const MEMORY_DREAMING_LIST: &str = "memory_dreaming_list";
 pub const MEMORY_DREAMING_CHECK: &str = "memory_dreaming_check";
 pub const MEMORY_SUGGEST_TASK: &str = "memory_suggest_task";
 pub const SKILL_READ: &str = "skill_read";
-pub const SKILL_PROPOSE: &str = "skill_propose";
-pub const SKILL_PROPOSALS: &str = "skill_proposals";
-
 fn skill_read_tool() -> ToolSpec {
     ToolSpec {
         name: SKILL_READ.into(),
-        description:
-            "读取当前岗位已暴露 Skill 的正文或包内资源。只能读取位置 skills 清单中的完整 source/name，path 是包内相对路径。"
-                .into(),
-        input_schema: json!({"type":"object","properties":{"skill":{"type":"string"},"path":{"type":"string"}},"required":["skill"],"additionalProperties":false}),
+        description: "读取本实例已启用的技能入口或包内资源。skill 用 source/name，path 为包内相对路径，按 next_offset 续读。".into(),
+        input_schema: json!({"type":"object","properties":{"skill":{"type":"string"},"path":{"type":"string"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":0}},"required":["skill"],"additionalProperties":false}),
     }
-}
-fn skill_propose_tool() -> ToolSpec {
-    ToolSpec { name: SKILL_PROPOSE.into(), description: "提交 Skill 创建、更新、删除或重命名提议。bundle_path 必须位于当前工作区内，系统会校验包格式并扫描疑似密钥。".into(), input_schema: json!({"type":"object","properties":{"kind":{"enum":["create","update","delete","rename"]},"skill":{"type":"string"},"new_name":{"type":"string"},"bundle_path":{"type":"string"}},"required":["kind","skill"],"additionalProperties":false}) }
-}
-fn skill_proposals_tool() -> ToolSpec {
-    no_args(SKILL_PROPOSALS, "查看自己提交的 Skill 提议状态。")
 }
 
 pub fn superagent_tools() -> Vec<ToolSpec> {
@@ -167,10 +156,6 @@ pub fn member_tools(team: &TeamConfig, member: &MemberConfig) -> Vec<ToolSpec> {
     }
     tools.extend(memory_tools());
     tools.push(skill_read_tool());
-    if member.allow_skill_propose {
-        tools.push(skill_propose_tool());
-        tools.push(skill_proposals_tool());
-    }
     tools
 }
 
@@ -182,7 +167,10 @@ pub fn tools_for(
     match (role, member) {
         (SessionRole::Superagent, _) => superagent_tools(),
         (SessionRole::Member, Some(member)) => member_tools(team, member),
-        (SessionRole::Direct, _) => memory_tools(),
+        (SessionRole::Direct, Some(_)) => memory_tools()
+            .into_iter()
+            .chain([skill_read_tool()])
+            .collect(),
         (SessionRole::MemoryCurator, _) if team.memory_curator.is_some() => curator_tools(),
         // 没有岗位配置时不暴露工具。
         _ => Vec::new(),
@@ -272,6 +260,7 @@ mod tests {
             r#"
             name = "t"
             repo.url = "./fixture"
+            superagent.engine = "fake"
             [[tools]]
             name = "check"
             description = "检查"
@@ -282,7 +271,7 @@ mod tests {
             command = "test"
             [[members]]
             id = "dev"
-            agent = "p"
+            engine = "fake"
             description = "开发"
             tools = ["check", "test"]
             "#,
@@ -321,16 +310,16 @@ mod tests {
     }
 
     #[test]
-    fn skill_tools_follow_member_proposal_permission() {
+    fn skill_access_is_read_only_including_direct() {
         let team: TeamConfig = toml::from_str(
             r#"
             name = "t"
             repo.url = "./fixture"
+            superagent.engine = "fake"
             [[members]]
             id = "dev"
-            agent = "p"
+            engine = "fake"
             description = "开发"
-            allow_skill_propose = true
             "#,
         )
         .unwrap();
@@ -340,7 +329,12 @@ mod tests {
             .map(|tool| tool.name)
             .collect();
         assert!(names.contains(&SKILL_READ.to_owned()));
-        assert!(names.contains(&SKILL_PROPOSE.to_owned()));
-        assert!(names.contains(&SKILL_PROPOSALS.to_owned()));
+        assert!(!names.iter().any(|name| name.starts_with("skill_propos")));
+        assert!(
+            tools_for(SessionRole::Direct, &team, Some(member))
+                .iter()
+                .any(|t| t.name == SKILL_READ)
+        );
+        assert!(!curator_tools().iter().any(|t| t.name == SKILL_READ));
     }
 }

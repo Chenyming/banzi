@@ -457,3 +457,26 @@
   .config-shell .config-reload-state { flex-shrink: 0; }
   .config-shell .page-body { overflow: visible; flex: 1 0 auto; }
 }
+
+.config-workspace[data-compact=true] .config-shell { grid-template-columns: minmax(0, 1fr); }
+.config-workspace[hidden], .project-workspace[hidden], .project-file-view[hidden] { display: none; }
+.role-actions { padding: 10px var(--pad); border-bottom: 1px solid var(--border); }
+.role-line { padding-block: 10px; overflow-wrap: anywhere; border-top: 1px solid var(--border); }
+.role-line .button, .skill-detail .button { overflow-wrap: anywhere; white-space: normal; text-align: start; }
+.role-text, .role-summary dd, .role-diff { overflow-wrap: anywhere; word-break: break-word; }
+.role-text { overflow: auto; padding: 12px; background: var(--canvas); border-radius: 8px; }
+pre.role-text, .role-summary dd { white-space: pre-wrap; font-size: 13px; }
+.role-summary dd { margin: 4px 0 0; }
+.role-diff { display: grid; gap: 4px; }
+.instance-list, .project-roles .member-summary { min-width: 0; }
+.instance-list { border-radius: 8px; background: var(--canvas); padding: 12px; }
+.instance-list .role-line { padding-bottom: 0; }
+.instance-list code, .instance-list .notice, .project-roles .config-item-head { overflow-wrap: anywhere; }
+.project-roles .config-item-summary .row { min-height: 24px; }
+.project-roles .config-item-head .icon-button { flex: none; }
+@container editor (max-width: 520px) {
+  .role-actions { padding: 6px 10px; }
+  .project-roles .config-item-head { gap: 2px; }
+  .project-roles .config-item-summary { gap: 4px; }
+  .project-roles .config-item-summary .row { gap: 2px 6px; }
+}

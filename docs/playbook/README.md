@@ -11,7 +11,7 @@
 
 ## 1. 从项目配置角色
 
-> 以下角色与技能流程为[正式设计](../architecture/config-and-skills.md#roles)，待实现。手写示例见[配置手册](../ops/configuration.md#最小示例)。
+> 角色与技能的配置范围见[项目角色](../architecture/config-and-skills.md#roles)。手写示例见[配置手册](../ops/configuration.md#最小示例)。
 
 1. 在全局 `[engines.<名>]` 登记引擎，按需登记 MCP 服务和 Git 技能源。先在[技能库](../ops/configuration.md#skills-library)导入所需技能。
 2. 在「项目 → 角色管理」配置本组带队人，并为每名成员新建或复制独立角色。普通成员填写 `id`、`description` 和 `engine`，直接选择模型、权限模式和参数。按需增加[记忆管理员](../ops/configuration.md#memory-target)。
