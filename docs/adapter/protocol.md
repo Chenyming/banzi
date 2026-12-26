@@ -3,7 +3,7 @@
 > 协议版本号 `4`（对应 `src/engine/external.rs`），参考实现为 `banzi fake-agent`。
 > 相关设计：[适配器总览](README.md) · [会话事件模型](../api/event-model.md) · [会话与提示词注入](../architecture/sessions-and-prompts.md)
 >
-> [记忆参考与管理员会话边界](#memory-target)见第 5.2 节。客户端协议 v42。[项目角色与重载](../api/README.md#role-api)沿用适配器 v4 的字段。
+> [记忆参考与管理员会话边界](#memory-target)见第 5.2 节。客户端协议 v44。[项目角色与重载](../api/README.md#role-api)沿用适配器 v4 的字段。
 
 ## 1. 定位
 
@@ -137,6 +137,8 @@ agent 程序不支持 banzi 给的版本时,返回错误 `-32001`，在 `data.ag
 
 - 可在 `initialize` 之后直接调用（不需要先建立会话），用于配置编辑器或客户端获取可用模型下拉候选。
 - `params.auth_home` 可选，表示此次查询参考的凭据/模型目录。
+- 角色环境在实例启动时传给引擎进程，工具与 Hook 的分派变量只传给各自子进程，均不增加协议字段。详见[环境变量](../architecture/tools-and-hooks.md#31-变量来源)。
+
 - `params.options` 可选，由 banzi 提供适配器专属的模型发现选项，具体示例见 [Pi 模型目录](pi.md#23-自动获取模型与-openai-兼容服务配置)。客户端不能借此传入未保存的引擎命令、明文密钥或任意凭据路径。
 - `models` 数组中每项含必填 `id`，以及可选 `label`、`thinking_levels`、`default_thinking`、`context_window` 和 `max_output_tokens`。
 - `thinking_levels` 使用三态语义。省略或 `null` 表示未提供目录，空数组表示明确不支持推理级别，非空数组表示可选级别。banzi 转发时省略未知字段，保留空数组和非空数组。客户端不得把这三种情况混为一谈。
@@ -191,7 +193,7 @@ banzi 主动读取任务入口，将路径和岗位约束写入 `system_prompt`�
 | `home` | 成员运行目录，存放引擎设置与凭据链接 |
 | `mcp_servers` | 普通角色选择并获准的外部 stdio MCP 服务，以及 `banzi_tools = "relay"` 时由宿主注入的内部 `banzi` 转接服务。`external_mcp` 只约束外部服务，未声明支持时选择外部服务会报错。带队人和管理员禁止外部服务，仍可使用内部转接 |
 | `skill_dirs` | 本实例固定版本的只读技能目录，每项对应一个已选包，含 `SKILL.md`。只有 `native_skills = true` 时才可下发，带队人可用，管理员始终为 `[]` |
-| `tools` | banzi 提供给这个会话的工具,见 5.9。没有内带能力时总是空的 |
+| `tools` | banzi 提供给这个会话的工具，包括按成员选用的自定义命令工具，见 5.9。分派 Hook 在宿主执行，不出现在这张表中。没有内带能力时总是空的 |
 | `resume` | `{"session_id":"…","fork":false}`:接着之前的会话;`fork` 为真表示从它分叉出新会话 |
 
 **[技能读取通道](../architecture/sessions-and-prompts.md#skill-access)的约束。** 宿主核对实例、授权、版本及目录归属，准备只读副本并限制文件权限。适配器仅按传入清单加载，不得修改包内文件、扫描或暴露父目录及相邻包，也不得将技能目录加入 `add_dirs` 或放宽 `deny_actions`。带队人即使加载原生技能，仍禁用原生文件读取工具。只读约定适用于宿主和适配器管理的访问，全权限 Shell 等进程的隔离依赖引擎沙箱与宿主机权限。

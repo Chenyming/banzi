@@ -2,7 +2,7 @@
 
 本文定义 banzi 自研的统一会话事件模型，供 `banzi` 客户端协议、引擎适配器（内置与外置）、SQLite 会话快照共用。
 
-> 客户端使用 v42，适配器使用 v4。第 7 节说明 [Memory 参考事件和草稿工具的写档规则](#memory-reference)。
+> 客户端使用 v44，适配器使用 v4。第 7 节说明 [Memory 参考事件和草稿工具的写档规则](#memory-reference)。
 
 ---
 
@@ -57,16 +57,16 @@
 
 在[独立任务工作区](../architecture/workspace-and-records.md)中，banzi 将任务会话的统一事件经检查和脱敏后，按写入顺序追加到 `.banzi/conversations/<member>.ndjson`。普通成员各一份，带队人使用 `superagent.ndjson`。普通直接对话和管理员对话单独写档。
 
-每行保存一个事件。档案顶层的 `session_id` 取自线上信封的 `session`，其余字段沿用上表，保留 `event.type` 和脱敏后的载荷。线上协议 v42、适配器输出与 SQLite 快照的字段名不变。下例展示同一成员的两个 banzi 会话如何共用一份文件。
+每行保存一个事件。档案顶层的 `session_id` 取自线上信封的 `session`，其余字段沿用上表，保留 `event.type` 和脱敏后的载荷。线上协议 v44、适配器输出与 SQLite 快照的字段名不变。下例展示同一成员的两个 banzi 会话如何共用一份文件。
 
 ```jsonl
 {"session_id":"s_2","seq":38,"ts":"2026-12-24T02:30:00.000Z","source":"agent","assignment":"a_7","turn_id":"t_19","event":{"type":"turn_completed","reason":"completed"}}
 {"session_id":"s_4","seq":1,"ts":"2026-12-24T03:00:00.000Z","source":"me","event":{"type":"user_message","text":"继续检查报告中的引用。"}}
 ```
 
-- 读取时按 `(session_id, seq)` 识别事件。切换模型、分派或原生上下文不自行分配新的 banzi 会话 ID。出现新 ID 时仍向同一个文件追加，不能按 `seq` 对整份文件重新排序。
+- 读取时按 `(session_id, seq)` 识别事件。切换模型不改变会话 ID。同一任务内的成员默认复用当前会话。启用[按分派新建](../architecture/sessions-and-prompts.md#session-policy)后，每次新分派都有独立的会话 ID。出现新 ID 时仍向同一个文件追加，不能按 `seq` 对整份文件重新排序。
 - 逐条事件以 SQLite `session_events` 为准。`snapshot_entries` 和 `sessions/history` 已经合并文本与工具更新，不能据此反推增量。引擎原生帧用于诊断，任务业务事件另写入 `.banzi/events.ndjson`。
-- 文件由系统维护，写入档案不触发 Git 提交。客户端在线读取会话仍遵循 [v42 订阅与断线续传](README.md#订阅与断线续传)，不能将档案行号当成订阅游标。
+- 文件由系统维护，写入档案不触发 Git 提交。客户端在线读取会话仍遵循 [v44 订阅与断线续传](README.md#订阅与断线续传)，不能将档案行号当成订阅游标。
 
 <a id="archive-redaction"></a>
 
@@ -180,6 +180,10 @@
 | `member_report` | daemon | `assignment_id`: string、`request_id?`: string、`generation`: uint64、`status`: `progress` \| `blocked` \| `done` \| `failed`、`summary`: string、`result?`: any、`artifacts?`: string[] | 成员调用 `report_task` 并通过归属/代次/交付路径校验后生成的结构化结果卡片 |
 | `delegate_envelope_updated` | daemon | `request_id`: string、`from_member`: string、`from_assignment`: string、`kind`: `assist` \| `handoff`、`summary?`: string、`status`: `open` \| `awaiting_dispatch` \| `dispatched` \| `completed` \| `failed` \| `cancelled` \| `interrupted`、`executor_member?`: string、`executor_assignment?`: string、`refs?`: string[]、`artifacts?`: string[]、`log_path?`: string | 成员调用 `request_delegate` 生成与更新的委派信封 |
 | `delivery_state_changed` | daemon | `delivery_id`: string、`session_id`: string、`assignment_id?`: string、`generation`: uint64、`turn_id?`: string、`state`: `pending` \| `queued` \| `in_flight` \| `acknowledged` \| `uncertain` \| `fenced`、`reason?`: string | 投递账本状态机变化；进入 `in_flight` 起携带目标 `turn_id` |
+
+**命令与钩子。** `tool_requested`、`tool_state_changed` 为任务业务事件。`trigger` 区分命令与钩子，只有模型显式调用的命令产生原会话的工具结果唤醒。钩子不伪造 Agent 的原生调用卡片。接受 `done` 时才写 `member_report`，其中包含通过检查的钩子交付清单。检查失败的上报记为 `report_rejected`。核对状态、日志和结果见 [TaskTree](README.md#项目组任务与看板)。
+
+**按分派新建会话时**，最后一轮结算后封存会话。任务业务事件 `session_closed` 的 `actor` 为 `system`，`data.reason` 为 `assignment_finished`。若新分派首次启用该策略时还有旧的可复用会话，封存旧会话的原因为 `session_policy`。已结束的会话只读。
 
 **重载停止原实例后**，因本次停止而改变状态的投递携带 `reason="role_reloaded"`。尚未送出的 `pending`、`queued` 转为 `fenced`，已在途且无法确认结果的 `in_flight` 转为 `uncertain`。已经确认的结果和既有待核查项保持原记录。所有投递仍归原会话及原代次，不能重发给新会话。任务投递按[历史核查规则](../architecture/task-reopen.md#历史投递只核查不重发)处理。
 

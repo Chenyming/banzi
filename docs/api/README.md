@@ -1,7 +1,11 @@
 # banzi 协议接口文档
 
-协议版本 **42**（`src/api/mod.rs::PROTOCOL_VERSION`）。客户端与服务端使用相同版本。相关设计：[会话事件模型](event-model.md) · [任务看板与编排](../architecture/orchestration.md) · [适配器文档](../adapter/README.md) · [fake 测试环境](06-fake.md)。
+协议版本 **44**（`src/api/mod.rs::PROTOCOL_VERSION`）。客户端与服务端使用相同版本。相关设计：[会话事件模型](event-model.md) · [任务看板与编排](../architecture/orchestration.md) · [适配器文档](../adapter/README.md) · [fake 测试环境](06-fake.md)。
 
+> v44 增加[项目工具文件管理](#project-programs)、分派钩子、角色环境和命令结果。项目命令使用 `program` 和参数数组，`repo` 不再返回命令表。客户端与 daemon 同步升级，外置适配器仍用 v4。
+
+> v43 在 `TeamSummary.members[]` 增加[分派会话策略](../architecture/sessions-and-prompts.md#session-policy)字段 `session_policy`。客户端与 daemon 同步升级，外置适配器仍用 v4。
+>
 > v42 支持按[统一参考价](event-model.md#33-计划设置与用量)统计本轮、会话与任务的 Token 用量。`reference_cost_usd` 用于跨模型比较用量，`cost_usd` 单独记录引擎上报的金额。客户端与 daemon 需同时升级，外置适配器仍用 v4。
 >
 > v40 加入[项目角色、只读技能库和主动重载](#role-api)及[项目工作树总览](#project-worktrees)。[记忆工作台](#memory-target)继续使用专用管理员订阅和[逐轮记忆参考](event-model.md#memory-reference)。
@@ -15,13 +19,13 @@
 连接后先调用 `hello`。以下两行分别是请求和响应。
 
 ```jsonl
-{"jsonrpc":"2.0","id":1,"method":"hello","params":{"protocol":42,"client":{"name":"banzi-android","version":"0.1.0"},"token":"设备令牌"}}
-{"jsonrpc":"2.0","id":1,"result":{"server_id":"服务端持久ID","version":"0.1.0","protocol":42,"device":"phone","capabilities":["teams","sessions","attention","tasks","board","memory","memory_blocks","memory_curator","memory_reference","files","breakers","roles","skills","prompts"]}}
+{"jsonrpc":"2.0","id":1,"method":"hello","params":{"protocol":44,"client":{"name":"banzi-android","version":"0.1.0"},"token":"设备令牌"}}
+{"jsonrpc":"2.0","id":1,"result":{"server_id":"服务端持久ID","version":"0.1.0","protocol":44,"device":"phone","capabilities":["teams","sessions","attention","tasks","board","memory","memory_blocks","memory_curator","memory_reference","files","breakers","roles","skills","prompts"]}}
 ```
 
 本机不需要 `token`,身份为 `local`;WebSocket 必填设备令牌。设备令牌只在创建时返回一次,服务端保存哈希。`server_id` 变更时客户端不能沿用旧游标。服务能力表示接口已接线,运行中会话的引擎能力见 `SessionInfo.capabilities`。转接程序在本机通过 `mcp:{session,token}` 握手,随后只能调用 `mcp/message`。
 
-[角色接口](#role-api)在 `hello.capabilities` 中声明 `roles`，技能和提示词分别使用 `skills`、`prompts`。[工作树总览](#project-worktrees)归入 `teams`。客户端须使用 v42 的方法与字段。
+[角色接口](#role-api)在 `hello.capabilities` 中声明 `roles`，技能和提示词分别使用 `skills`、`prompts`。[工作树总览](#project-worktrees)归入 `teams`。客户端须使用 v44 的方法与字段。
 
 错误统一为 `{"jsonrpc":"2.0","id":1,"error":{"code":-32004,"message":"当前状态不允许:…"}}`。下表适用于所有方法;引擎不支持的控制也明确返回错误。
 
@@ -72,7 +76,7 @@
 | `sessions/prompt` | `{session,content:[PromptBlock],allow_fresh?,expected_assignment?}`(文本/附件块见[会话事件模型](event-model.md)) | `null`;接收/排队成功,不是模型完成 |
 | `sessions/cancel` | `{session}` | `null`;取消当前轮次 |
 | `sessions/close` | `{session}` | `SessionInfo`。仅直接对话可手动关闭。关闭后归档只读历史、推进 `generation` 并围栏旧投递。 |
-| `sessions/reopen` | `{session}` | `SessionInfo`。仅直接对话支持空闲时新开。任务成员默认按任务复用会话。[重载角色](#role-api)是独立操作。 |
+| `sessions/reopen` | `{session}` | `SessionInfo`。仅直接对话支持空闲时新开。任务成员默认按任务复用会话，`per_assignment` 每个新分派单独建会话。[重载角色](#role-api)是独立操作。 |
 | `sessions/set_model` | `{session,model}` | `null` |
 | `sessions/set_mode` | `{session,mode}` | `null`;系统强制的角色限制仍有效 |
 | `sessions/set_thinking` | `{session,thinking}` | `null` |
@@ -143,7 +147,7 @@ SessionInfo 字段 `id,team,member,task,cycle,assignment,role,status,input_block
 | `tasks/fail` | `{task,expected_cycle,reason}` | TaskInfo |
 | `board/get` | `{}` | `{agents_running,running,queued,recent,teams,direct_sessions,cursor}` |
 
-`TeamSummary.roots` 的每项包含 `name,path,max_access`。`repo` 返回 `url,branch,meta_branch,commands` 与公共资料的规范路径 `path`，只指向 `main/public/`。配置损坏时 `repo=null`，`roots=[]`。带队人和普通成员的身份、显示名、模型及授权目录见[角色摘要](#role-summary)。
+`TeamSummary.roots` 的每项包含 `name,path,max_access`。`repo` 返回 `url,branch,meta_branch` 与公共资料的规范路径 `path`，只指向 `main/public/`。配置损坏时 `repo=null`，`roots=[]`。带队人和普通成员的身份、显示名、模型及授权目录见[角色摘要](#role-summary)。
 
 `BoardPlan` 含 `revision,published,history,hold,reason,edit_blocked,paused,controls,preparing,phases`。`published` 是已派发的普通卡片。待分派委派从 `TaskTree.delegations` 的 `pending` 项读取。修改排队卡时须提供读取时的版本。
 
@@ -173,6 +177,8 @@ daemon 重启后所有未结束任务进入 `waiting_for_me` 并置 `recovery_pe
 `TaskInfo.cost_usd` 和 `TaskTrace.cost_usd` 分别保留同一任务已上报的美元金额小计。未知时返回 `null`，明确上报零费用时返回 `0`。`task_usage_recorded` 事件记录 `member`、`turn_usage` 和 `turn_cost_usd`，后两项可分别为空。事件只更新统计，不改变任务状态。
 
 `TaskInfo` 返回 `id,team,task_dir,title,driver,state,wait_reason,recovery_pending,recovery_available,superagent_session,max_turns,max_cards,hint_dispatch,memory,card_count,usage,cost_usd,wakeups,created_at,updated_at,ended_at,summary,workspace_mode,cycle,cycle_started_at,archive`。`archive` 含 `pending,error,warning`。待写入、正在等待流终态或写入出错时 `pending=true`。`error` 非空需人工核对。`warning` 用于提示不完整或已遮盖的输出。查看详情不会修复文件。
+
+`AssignmentInfo.tool_requests[]` 按请求顺序返回命令与钩子。原有 `id,tool,args,state,exit_code,log_path,started_at,ended_at` 保留。新增可空字段 `trigger,program,program_sha256,error,result`。`trigger` 为 `null` 表示 Agent 调用，否则为[触发名称](../architecture/tools-and-hooks.md#4-分派生命周期)。`program` 是实际入口的绝对路径，`program_sha256` 为其文件内容摘要。执行前失败可能没有这两项。`result` 为核对后的 `{message?,artifacts?,data?}`。失败显示 `error`，不用退出码为零推断 JSON 有效。`tasks/cancel_tool` 仅操作成员显式调用的命令。取消分派同时结束其在途前置检查。任务工具用量不含自动钩子。`report_task(done)` 的回执和最终报告均包含完成钩子提供的有效交付文件。`members[].hooks` 是有序名称列表。配置读写以外的角色预览与实例差异不得暴露环境值。
 
 `AssignmentInfo.unreported` 标识空闲且没有上报终态或登记等待事项的分派。`AssignmentInfo.cwd` 是该分派会话的实际工作目录，未创建会话时为 null。成员通过 `report_task` 上报 `done` 后分派完成。每次分派（含续接）产生独立 ID，例如 `a_1`。
 
@@ -281,7 +287,7 @@ daemon 重启后所有未结束任务进入 `waiting_for_me` 并置 `recovery_pe
 
 ## 项目角色、技能库和实例重载
 
-客户端使用 v42 的[握手](#连接身份和错误)。角色配置与技能副本由宿主解析，适配器仍接收 [v4 `session/start`](../adapter/protocol.md) 的字段。
+客户端使用 v44 的[握手](#连接身份和错误)。角色配置与技能副本由宿主解析，适配器仍接收 [v4 `session/start`](../adapter/protocol.md) 的字段。
 
 [项目角色](../architecture/config-and-skills.md#roles) · [提示词预览](../architecture/sessions-and-prompts.md#prompt-preview) · [技能版本](../architecture/config-and-skills.md#skills) · [界面入口](../ui/gui-spec.md#role-reload)
 
@@ -291,7 +297,7 @@ daemon 重启后所有未结束任务进入 `waiting_for_me` 并置 `recovery_pe
 
 仅用户可管理配置、技能库和运行实例。`team` 是项目组 ID。`member` 取本组普通成员的 `id` 或[保留标识](../../src/ids.rs) `superagent`、`memory_curator`。普通成员不得占用这两个值。管理员标识只用于支持该位置的操作，不能用于派卡或普通对话。
 
-`teams/list`、`teams/get` 和 `teams/check` 共用新版 `TeamSummary`。`members[]` 保留普通成员的 `id,description,engine,allow_delegate,add_dirs,tools`，移除 `agent`，增加 `display_name` 和 `model`，两者都是可空字符串。`superagent` 改为 `{id:"superagent",engine,model}`，`model` 同样可空。项目配置损坏时 `superagent=null`、`members=[]`。其余字段沿用[项目组摘要](#项目组任务与看板)。摘要的 `add_dirs` 只列已授权的外部目录。所有位置的 `SessionSpec.add_dirs` 均不含技能目录，原生目录通过[独立的 `skill_dirs`](../architecture/sessions-and-prompts.md#skill-access) 提供。完整角色配置由 `config/read` 读取，管理员状态仍走 `memory/curator_get`。
+`teams/list`、`teams/get` 和 `teams/check` 共用新版 `TeamSummary`。`members[].session_policy` 返回当前生效的 `persistent`（默认）或 `per_assignment`。它是项目成员级的分派策略。已启动的分派保持原策略。客户端可通过 `config/read`、`config/save` 和 `daemon/reload` 修改并生效。`members[]` 保留普通成员的 `id,description,engine,allow_delegate,add_dirs,tools,hooks`，移除 `agent`，增加 `display_name` 和 `model`，两者都是可空字符串。`superagent` 改为 `{id:"superagent",engine,model}`，`model` 同样可空。项目配置损坏时 `superagent=null`、`members=[]`。其余字段沿用[项目组摘要](#项目组任务与看板)。摘要的 `add_dirs` 只列已授权的外部目录。所有位置的 `SessionSpec.add_dirs` 均不含技能目录，原生目录通过[独立的 `skill_dirs`](../architecture/sessions-and-prompts.md#skill-access) 提供。完整角色配置由 `config/read` 读取，管理员状态仍走 `memory/curator_get`。
 
 下文 `?` 表示可省略，`null` 表示字段在响应中存在但无值。ID 和版本摘要均为字符串，时间为带时区的 RFC 3339 字符串。请求级错误使用[通用 JSON-RPC 数字错误码](#连接身份和错误)。结果内的逐项 `error` 为 `{code:string,message:string}`，`code` 是稳定标识，`message` 为脱敏说明。
 
@@ -331,7 +337,7 @@ daemon 重启后所有未结束任务进入 `waiting_for_me` 并置 `recovery_pe
 | `system_prompt` | 字符串，同输入下与 `SessionSpec.system_prompt` 一致 |
 | `sections` | `[{source:string,text:string}]`。`source` 标识该段的平台规则、角色字段或材料来源。`text` 按顺序直接拼接得到全文，包含分隔符 |
 | `first_message` | `{text:string}` 或 `null`，单列首次任务消息，不拼入系统提示词 |
-| `capabilities` | `{engine,model,mode,thinking,options,tools,deny_actions,mcp,skills,add_dirs,memory_blocks}`。引擎名为字符串，模型、模式和思考强度为可空字符串，`options` 是脱敏参数对象。技能为 `[{skill,digest,channels}]`，`digest` 缺失时为 `null`，`channels` 是实际可用的 `skill_dirs`、`skill_read`、`preload` 字符串数组。目录为 `[{path,access}]`，`access` 取 `read` 或 `write`，其余各清单为名称数组 |
+| `capabilities` | `{engine,model,mode,thinking,options,env_keys,tools,hooks,deny_actions,mcp,skills,add_dirs,memory_blocks}`。引擎名为字符串，模型、模式和思考强度为可空字符串，`options` 是脱敏参数对象。`env_keys` 仅列出角色环境变量名，`hooks` 仅在任务成员场景返回有序的钩子名，其他场景为空数组。技能为 `[{skill,digest,channels}]`，`digest` 缺失时为 `null`，`channels` 是实际可用的 `skill_dirs`、`skill_read`、`preload` 字符串数组。目录为 `[{path,access}]`，`access` 取 `read` 或 `write`，其余各清单为名称数组 |
 | `placeholders` | `[{name:string,token:string}]`，给出每个未确定的动态字段与对应的占位文本 |
 | `issues` | `[{code:string,message:string,field?:string}]`，`field` 为相关配置路径。能力冲突、缺失技能或未确认能力分别用 `capability_conflict`、`skill_missing`、`capability_unknown`。未知能力不列作已启用。没有按需读取通道的技能用 `skill_on_demand_unavailable` 标明限制，预加载仅可提供入口正文 |
 
@@ -394,10 +400,26 @@ daemon 重启后所有未结束任务进入 `waiting_for_me` 并置 `recovery_pe
 每项为 `{kind,path?,branch?,head?,committed_at?,unborn?,changed?,task?,title?,status?,error?}`。`kind` 取 `main`、`meta` 或 `task`。只有任务行携带 `task,title,status`，三者均为必填字符串。`status` 复用 `TaskInfo.state` 的 `new`、`running`、`waiting_for_me`、`done`、`failed`、`cancelled`。已结束的任务仍保留，重开后只占一行。查询按[项目归属](../architecture/workspace-and-records.md#project-worktrees)核对登记路径、Git 公共目录和分支，不接受客户端指定目录，不扫描外部 `roots` 或直接对话。
 
 - `path` 是核验后的实际工作树路径，仅供展示和复制。`branch` 为实际分支名，按 `repo.branch`、`repo.meta_branch` 或 `task/<任务>` 核对，不能从目录名推导。`path,branch,head` 均为字符串。已有提交时 `unborn=false`，`head` 为完整提交 ID，`committed_at` 为该提交带时区的 RFC 3339 时间字符串。三类工作树均按实际状态判断，只有确认分支尚无首次提交时才返回 `unborn=true`、`head=""`，省略时间并继续统计文件。正常初始化后主分支和资料分支已有提交，尚无首次提交通常只见于任务分支。读取失败不能推断为 `unborn=true`。
-- `changed` 是非负整数，统计含未跟踪文件的未提交路径数，排除忽略项，同一路径只计一次。主工作树只统计 `public/`，与 `public_changes` 一致。资料工作树按 `teams/meta_changes` 的范围排除 `memory/`。任务工作树与 `tasks/worktree_status.changed` 一致，包括任务档案。列表不返回文件内容、提交说明或差异。
+- `changed` 是非负整数，统计含未跟踪文件的未提交路径数，排除忽略项，同一路径只计一次。主工作树 `changed` 统计 `public/`，与 `public_changes` 一致。另用 `tools_changed` 单列 `tools/` 的路径数，`tools_path` 为实际工具目录。运行期间工具目录不可用时改为 `tools_error` 文本，公共区独立展示。资料工作树按 `teams/meta_changes` 的范围排除 `memory/`。任务工作树与 `tasks/worktree_status.changed` 一致，包括任务档案。列表不返回文件内容、提交说明或差异。
 - 单行失败保留该行和已核实字段，`error` 为 `{code:string,message:string}`。工作树缺失、归属不符、状态读取失败时，`error.code` 分别用 `worktree_missing`、`worktree_mismatch`、`status_failed`。运行期间 `main/public/` 缺失时主行返回 `public_missing`，不影响其他行。变更数未知时省略 `changed`，只有确认无变更才填 0。
 - 「已结束仍有改动」统计 `done`、`failed`、`cancelled` 中 `changed>0` 的任务数。未读完全部页或有终态任务状态读取失败时，总数标为未知，可另报已确认数和已加载范围。筛选不改变统计。
 - 查询不改变仓库或任务状态。文件跳转沿用[文件读取边界](#workspace-file-boundary)。规则编辑使用[项目规则接口](#role-api)，资料提交仍经 `teams/meta_changes` 与 `teams/commit_meta`。任务差异、提交及发布走原[任务接口](#设置与提交)，总览不提供额外写操作。
+
+<a id="project-programs"></a>
+
+## 项目工具文件
+
+仅用户可用。均要求有效项目并复核 `main/` 归属。通用文件接口与 Agent 工具不因此获得任何读取权限。
+
+| 方法 | params | result |
+|---|---|---|
+| `teams/tools` | `{team}` | `{path,files:[{path,size,executable,shadows}],truncated}`。根路径为目录绝对路径，文件路径相对于 `main/tools/`。最多列 2000 个文件。`shadows` 标记与系统可执行程序重名 |
+| `teams/tool_read` | `{team,path}` | `{path,size,executable,revision,text?}`。`revision` 绑定内容与执行位。二进制或超过 1 MiB 的文件不返回正文 |
+| `teams/tool_write` | `{team,path,previous,text?,base64?,executable?,remove?}` | `{path,removed}`。创建用空 `previous`，修改和删除需原 `revision`。`text` 与 `base64` 二选一，解码后最多 1 MiB。可只改执行位。`remove=true` 不传正文或执行位 |
+| `teams/tool_changes` | `{team,paths?}` | 与资料预览同形，仅 `tools/`，提交预览和确认的路径均相对 `main/`，带 `tools/` 前缀 |
+| `teams/commit_tools` | `{team,paths,preview,message}` | `{commit}`，只提交核对过的本机工具文件，写 `tools_committed`，不推送 |
+
+目录仅接受普通文件和目录，拒绝点号目录分量、绝对路径、越界、链接和特殊文件。修改前复核版本冲突。提交确认包含分支、父提交、所选路径、内容与可执行位，保留其他暂存内容。命令行入口为 `banzi teams tools <team>`、`banzi teams tool-changes <team> [--path tools/...]` 和 `banzi teams commit-tools <team> --path tools/... --preview <值> --message <说明>`。配置登记和文件落盘独立，文件存在不会赋予调用资格。
 
 ## 文件读取与目录边界
 

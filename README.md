@@ -149,8 +149,10 @@ codex_home = "~/.codex"       # 已登录账号的凭据来源
 | [项目角色](docs/architecture/config-and-skills.md#roles) | 本组必填 `[superagent]`，各 `[[members]]` 必填 `id`、`description`。各位置直接指定 `engine`，按需填写 `model`、`mode`、`thinking`、`options`、`system_prompt`。 |
 | 项目路径和规则 | `[roots.<名称>].path` 使用存在的绝对路径或 `~/`。项目规则只读取资料分支的 `rules.md`，在项目组页面编辑。角色提示词随项目 TOML 保存。 |
 | 成员工作目录与外部目录 | 每个任务共用一个独立 Git worktree。普通成员从各自的 `homes/<成员>/` 启动，交付引用统一写作 `shared/<文件>`，只读公共资料在 `main/public/`。可在 `banzi config` 的成员页勾选已登记的外部目录，并逐项选只读或读写。TOML 用 `add_dirs = { source = "read" }`。 |
-| 命令工具和委派 | 在 `[repo.commands]` 登记命令，由 `[[tools]]` 引用。命令的 `workdir` 默认是 `home`，也可选择 `shared` 或获准写入的 `root:<名称>`。成员用 `tools = ["check"]` 声明工具。设置 `allow_delegate = false` 可禁止该成员投卡，仍可接单和上报。 |
+| 命令工具和委派 | 用 `[[tools]]` 声明程序与参数，`[[hooks]]` 声明分派钩子。命令的 `workdir` 默认是 `home`，也可选择 `shared` 或获准写入的 `root:<名称>`。成员用 `tools = ["check"]` 声明工具。设置 `allow_delegate = false` 可禁止该成员投卡，仍可接单和上报。 |
 | 技能、记忆和运行策略 | 在 `[skill_sources.<源>]` 登记 Git 技能源，在全局技能库手动导入。带队人和成员通过 `skills` 选择包，`preload` 选其中需要预加载的入口。`[memory.blocks.<名称>]` 登记记忆块，项目组 `[memory].blocks` 选择挂载项。并发与运行上限在 `[limits]`，授权在 `[policies.*]`，中断恢复在 `[recovery]`。 |
+
+**[项目工具与分派钩子](docs/architecture/tools-and-hooks.md)**　在「项目 → 工作区 → 主工作树 → 管理工具」维护 `main/tools/` 下的脚本和程序。通过角色选择可由 Agent 调用的工具，以及自动执行的准备、验收或收尾钩子。例如[下载角色](docs/ops/configuration.md#download-hook)可在每次分派中自主处理网站，再由程序验证并登记成果。
 
 打开[记忆工作台](docs/ui/web-guide.md#memory-workbench)，按项目组查阅知识和任务摘要。用 `@memory:块名/条目` 引用，或明确要求成员生成草稿。审核后先归档到本机，外部 Git 来源另行确认推送。可选的[项目组记忆管理员](docs/ops/configuration.md#memory-target)在独立会话内整理草稿，按用户选择执行手动 Dreaming。
 
@@ -212,13 +214,13 @@ banzi devices add web --url ws://127.0.0.1:8765/ws
 | `BANZI_DATA_DIR` | `~/.local/share/banzi` | 覆盖数据目录；同一数据目录只运行一个 daemon |
 | `BANZI_LOG` | `info` | 写标准错误的日志级别，可选 `error`、`warn`、`info`、`debug`、`trace` |
 | `BANZI_WS_TARGET` | `ws://127.0.0.1:8765` | Vite 开发及预览服务器的 `/ws` 代理目标 |
-| `BANZI_TEAM`、`BANZI_MEMBER`、`BANZI_INSTANCE`、`BANZI_PORT_BASE` | banzi 在启动成员实例时注入 | 实例可读取项目组、成员、实例标识和分配的端口段起点。成员的 `cache_env` 可用 `{cache}` 引用该实例的缓存目录 |
+| `BANZI_TEAM`、`BANZI_MEMBER`、`BANZI_INSTANCE`、`BANZI_PORT_BASE` | banzi 在启动成员实例时注入 | 实例可读取项目组、成员、实例标识和分配的端口段起点。各位置的 `env` 可用 `{ctx.cache}` 引用缓存目录。[完整变量表](docs/architecture/tools-and-hooks.md#31-变量来源) |
 
 外部 MCP 服务的环境变量在全局配置的 `[mcp.<名称>.env]` 中映射。例如 `API_KEY = "MY_SERVICE_TOKEN"` 表示从 daemon 环境里的 `MY_SERVICE_TOKEN` 取值，作为 `API_KEY` 传给该服务。
 
 例如，`banzi --config-dir /srv/banzi/config --data-dir /srv/banzi/data --json status` 会连接使用这套目录的本机 daemon。同时运行多个 daemon 时，为每个实例分别指定数据目录、`gateway.socket` 和 `gateway.listen`。
 
-| 常用命令（现行 v42） | 用途 |
+| 常用命令（现行 v44） | 用途 |
 | --- | --- |
 | `banzi status --watch` | 持续查看运行中的任务和待处理项 |
 | `banzi tasks create --team demo --driver collab "任务说明"` | 选择驱动方，可用 `me`、`collab`、`superagent` |
@@ -266,6 +268,6 @@ python3 script/check-layers.py
 
 运行 `cargo build --locked` 后，可用 `python3 -B script/workspace-acceptance.py -v` 在隔离目录中验收上述示例、跨重启的任务重开和导出。详见[工作区验收](docs/ops/workspace-acceptance.md)。
 
-远程客户端使用 banzi 协议 v42。外置适配器可用 `banzi adapter-check -- <程序> [参数…]` 自检。[系统总览](docs/README.md) · [客户端协议](docs/api/README.md) · [适配器协议](docs/adapter/protocol.md) · [源码说明](docs/ops/source-guide.md)
+远程客户端使用 banzi 协议 v44。外置适配器可用 `banzi adapter-check -- <程序> [参数…]` 自检。[系统总览](docs/README.md) · [客户端协议](docs/api/README.md) · [适配器协议](docs/adapter/protocol.md) · [源码说明](docs/ops/source-guide.md)
 
 许可证为 [GPL-3.0-or-later](LICENSE)。

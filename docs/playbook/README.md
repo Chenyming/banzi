@@ -27,7 +27,7 @@
 
 ## 2. 命令工具 `[[tools]]` 执行路径与工作树交接
 
-1. **执行位置。** `[[tools]].workdir` 默认为实际执行成员的 `homes/<成员>/`，也可以选 `shared` 或获准写入的 `root:<名>`。切换命令工作目录不会改变会话工作目录。登记命令从 `[repo.commands]` 查找，检查后的日志在 `.banzi/tools/<请求 ID>.log`。
+1. **执行位置。** `[[tools]].workdir` 默认为实际执行成员的 `homes/<成员>/`，也可以选 `shared` 或获准写入的 `root:<名>`。切换命令工作目录不会改变会话工作目录。[项目工具与钩子](../architecture/tools-and-hooks.md)使用 `program` 和 `args`，优先查找 `main/tools/`，检查后的日志在 `.banzi/tools/<请求 ID>.log`。
 2. **调用资格。** 只有绑定当前运行中分派的普通成员才能请求命令。无卡对话、直接对话、带队人和记忆管理员均不可调用。启动前重新核对身份、工具和目录。
 3. **交接文件。** 从普通成员目录把文件写到 `../../shared/report.md`。上报 `artifacts` 和委派 `refs` 都填写 `shared/report.md`。对方读取同一份文件。历史报告也打开当前内容。
 

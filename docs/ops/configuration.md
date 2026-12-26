@@ -2,7 +2,7 @@
 
 在全局 `config.toml` 登记引擎、MCP 服务、Git 技能源和记忆块。在 `teams/<项目组>.toml` 为每个角色直接选择引擎、模型、提示词及资源。一个普通角色对应一个成员，多个角色可以选择同一引擎并独立配置。
 
-> **版本范围**　客户端协议 v42 使用[项目角色](../architecture/config-and-skills.md#roles)、只读技能库和按实例重载。请按下列示例编写新配置，旧项目的全局 Agent 引用不会自动转换。项目设置和资料提交入口见[项目工作区](../ui/web-guide.md#project-workspace)。
+> **版本范围**　客户端协议 v44 使用[项目角色](../architecture/config-and-skills.md#roles)、只读技能库和按实例重载。请按下列示例编写新配置，旧项目的全局 Agent 引用不会自动转换。项目设置和资料提交入口见[项目工作区](../ui/web-guide.md#project-workspace)。
 
 [独立配置编辑器](#独立配置编辑器) · [最小示例](#最小示例) · [目录与启动参数](#目录与启动参数) · [全局配置](#全局配置) · [技能库](#skills-library) · [项目组配置](#项目组配置) · [角色管理](#role-settings) · [任务模板](#任务模板) · [检查与重载](#检查与重载) · [部署前检查](#部署前检查)
 
@@ -80,7 +80,7 @@ Linux 和 macOS 使用相同的默认目录。全局选项可放在子命令前�
 
 `banzi serve` 拿到单实例锁后同时写入标准错误和 `<数据目录>/logs/banzi.log`。文件为 JSON Lines，单份 20 MiB，另保留四份备份，权限 `0600`。请勿将 stderr 重定向到这个文件。查询启动、自检、投递、轮次和调度等待原因见[运行诊断](diagnostics.md)。
 
-文件字段的默认值见下表。“必填”指声明该条目时必须填写。“省略”表示程序没有为该字段配置值。动态表名如 `<引擎>` 由你命名，引用处使用同一名称。普通配置表拒绝未知字段。`options`、`env`、`commands` 和 JSON Schema 各有自己的键空间。
+文件字段的默认值见下表。“必填”指声明该条目时必须填写。“省略”表示程序没有为该字段配置值。动态表名如 `<引擎>` 由你命名，引用处使用同一名称。普通配置表拒绝未知字段。`options`、`env` 和 JSON Schema 各有自己的键空间。
 
 ## 全局配置
 
@@ -176,7 +176,7 @@ Banzi 按实例准备已启用技能的[只读副本](../architecture/workspace-
 | --- | --- | --- |
 | `[policies.worktree]` | `["read", "search", "edit", "registered_commands"]` | `["git push", "network_write", "delete_outside_workdir"]` |
 
-这些策略处理引擎实际提交的权限请求。普通执行成员的全权限模式直接执行原生工具。只读附加目录不会触发全权限自动收紧，原生命令遵守目录约定需要依赖执行成员。显式写出 `[policies.worktree]` 时，表中省略的数组取 `[]`。要保留原有放行项，应把它们一并列出。例如只给 worktree 增加一种自动放行类别时，写出完整的 `allow`。类别包括读取 `read`、搜索 `search`、工作目录内编辑 `edit`、保守只读命令子集 `registered_commands`（`repo.commands` 只用于显式工具）、推送 `git push`、网络写操作 `network_write`、越界文件操作 `delete_outside_workdir` 和其他操作 `other`。类别 `banzi` 由编排工具自身校验，策略层始终放行。
+这些策略处理引擎实际提交的权限请求。普通执行成员的全权限模式直接执行原生工具。只读附加目录不会触发全权限自动收紧，原生命令遵守目录约定需要依赖执行成员。显式写出 `[policies.worktree]` 时，表中省略的数组取 `[]`。要保留原有放行项，应把它们一并列出。例如只给 worktree 增加一种自动放行类别时，写出完整的 `allow`。类别包括读取 `read`、搜索 `search`、工作目录内编辑 `edit`、保守只读命令子集 `registered_commands`、推送 `git push`、网络写操作 `network_write`、越界文件操作 `delete_outside_workdir` 和其他操作 `other`。类别 `banzi` 由编排工具自身校验，策略层始终放行。
 
 | 表与字段 | 默认值 | 用法与示例 |
 | --- | --- | --- |
@@ -208,9 +208,9 @@ Banzi 按实例准备已启用技能的[只读副本](../architecture/workspace-
 
 ## 项目组配置
 
-从项目页眉进入「项目设置」，自动定位到本组的配置文件。仓库、外部目录、命令工具、记忆和任务模板在这里调整。角色使用与「角色管理」相同的编辑器。无法加载项目时，可从总览或项目页的「修复配置」直接打开出错文件。
+从项目页眉进入「项目设置」，自动定位到本组的配置文件。仓库、外部目录、命令工具、分派钩子、记忆和任务模板在这里调整。角色使用与「角色管理」相同的编辑器。无法加载项目时，可从总览或项目页的「修复配置」直接打开出错文件。
 
-在 `teams/<项目组>.toml` 中，先写顶层字段，再写各个表。`[roots.source]` 声明一个名为 `source` 的目录。`[[members]]`、`[[tools]]`、`[[templates]]` 是可重复的数组条目，每次双中括号开始一个新条目。这三个数组默认都为空。
+在 `teams/<项目组>.toml` 中，先写顶层字段，再写各个表。`[roots.source]` 声明一个名为 `source` 的目录。`[[members]]`、`[[tools]]`、`[[hooks]]`、`[[templates]]` 是可重复的数组条目，每次双中括号开始一个新条目。这些数组默认都为空。
 
 ### 项目组、记忆和缓存
 
@@ -246,6 +246,7 @@ Banzi 按实例准备已启用技能的[只读副本](../architecture/workspace-
 | `mode` | 普通成员的任务会话和直接对话均为 `"full-access"`。带队人和管理员使用引擎默认模式（`permission_mode = null`） | Codex 另支持 `"danger-full-access"`（同义）、`"workspace-write"`、`"read-only"`。agy 可显式选 `"accept-edits"`、`"auto"`、`"plan"`。Pi 可显式选 `"default"`、`"strict"`、`"read-only"`。任何模式均不能解除带队人和管理员的原生读、写、执行及委派禁令 |
 | `thinking` | 引擎默认值 | 新会话的思考强度。Codex 接受当前模型支持的推理强度。agy 接受 `low / medium / high / xhigh / max`。Pi 接受 `off / minimal / low / medium / high / xhigh`，实际等级取决于所选模型 |
 | `options` | `{}` | 适配器专属设置，可用内联表，例如 `options = { auto_retry = false }` |
+| `env` | `{}` | 角色环境，支持 `{ctx.cache}` 等[会话变量](../architecture/tools-and-hooks.md#31-变量来源)和宿主变量引用 `{env.NAME}`。例如 `env = { LANG = "zh_CN.UTF-8" }` |
 | `system_prompt` | 省略 | 本角色自定义系统提示词正文。可用 TOML 多行字符串。平台强制约束和项目统一规则由 Banzi 另行组装 |
 | `memory_blocks` | 继承本组挂载 | 只可收窄记忆范围。例如 `["team:demo", "global"]`，空数组禁用 |
 
@@ -356,6 +357,16 @@ add_dirs = { source = "read" }
 
 ### 成员 `[[members]]`
 
+下载、独立翻译等任务可以设置[按分派新建会话](../architecture/sessions-and-prompts.md#session-policy)。例如，两个下载链接各派一张卡。每张卡内的命令完成通知和结果上报仍在该卡的会话中处理。下载工具和访问权限由项目另行配置。
+
+```toml
+[[members]]
+id = "downloader"
+engine = "codex"
+description = "按链接下载文件，保存到 shared/ 下以分派 ID 命名的目录并上报路径"
+session_policy = "per_assignment"
+```
+
 每个条目须填写 `engine`、`id` 和 `description`。模型、系统提示词、记忆和技能等见[角色管理](#role-settings)，下表列出普通成员专用字段。
 
 | 字段 | 默认值 | 用法与可选值 |
@@ -366,9 +377,10 @@ add_dirs = { source = "read" }
 | `mcp` | `[]` | 可用的外部 MCP 服务名，例如 `["docs"]`。每项须在全局 `[mcp.<名称>]` 登记，且适配器支持外部 MCP |
 | `allow_tools`、`deny_tools` | 各为 `[]` | 引擎原生工具名列表。Pi 可写 `deny_tools = ["bash"]`。Codex 和 agy 会拒绝非空 `allow_tools`。Codex 的 `deny_tools` 支持 `shell`、`exec_command`、`shell_command`。项目命令工具在 `tools` 中选择 |
 | `add_dirs` | `{}` | 外部目录名到权限的映射，例如 `{ spec = "read", notes = "write" }`。只附加选中的目录。权限受该目录的 `max_access` 限制。 |
-| `tools` | `[]` | 本成员可用的项目命令工具名，例如 `["list_files"]`。命令键统一在 `repo.commands` 登记。卡片和分派不能覆盖该列表。 |
+| `tools` | `[]` | 本成员可用的项目命令工具名，例如 `["list_files"]`。卡片和分派不能覆盖该列表。 |
+| `hooks` | `[]` | 有序的分派钩子名称，例如 `["verify_downloads"]`。只执行本角色选定的钩子。 |
+| `session_policy` | `"persistent"` | 默认在同一任务的同一次工作中复用会话。`"per_assignment"` 每次新分派都用新会话，不延续上一张卡的对话，结束后释放实例。仅普通成员可配置。 |
 | `allow_delegate` | `true` | 普通成员能否调用 `request_delegate`。设为 `false` 时隐藏接口并拒绝调用，同时禁用协助和独立移交。接单、授权命令和上报不受影响。 |
-| `cache_env` | `{}` | 给该成员配置环境变量，值中的 `{cache}` 替换为该成员缓存目录（`cache/<成员>/<任务 ID 或 direct>/`）。例如 `{ CARGO_TARGET_DIR = "{cache}/target" }`。 |
 | `auto_approve` | `[]` | 在模式策略之外自动放行的类别名，例如 `["registered_commands"]`。可选类别见“限额、授权、熔断和恢复”。 |
 | `auto_approve_commands` | `[]` | 在模式策略之外放行的命令前缀，如 `["cargo check"]`。按整条命令或带参数边界的前缀匹配，追加的复杂 shell 表达式不能靠普通前缀放行。 |
 
@@ -380,41 +392,89 @@ add_dirs = { source = "read" }
 
 ### 命令工具 `[[tools]]`
 
-命令从 `[repo.commands]` 查找，只有发起本轮时已绑定运行中分派的普通成员可调用。执行前再次核对会话、分派、授权和目录。外部项目可参考[命令工具示例](#命令工具示例)。
+在 `[[tools]]` 直接声明命令，用 `[[members]].tools` 授权给普通成员。只有本轮已绑定运行中分派时才可调用。Tool 和 Hook 的公用字段如下。
 
-| `[[tools]]` 字段 | 默认值 | 用法与示例 |
+| 字段 | 默认值 | 用法与示例 |
 | --- | --- | --- |
-| `name` | 必填 | 工具唯一名称，如 `"list_files"`。所有内置编排工具名（如 `report_task`、`request_delegate`、`team_info`、`memory_*`、`assign_card` 等）均为保留字，配置校验禁止自定义命令工具重名覆盖。 |
-| `description` | 必填 | 给调用方的用途说明，如 `"检查共享目录中的一个文件"`。 |
-| `command` | 必填 | `repo.commands` 中的键，例如 `"list"`。 |
-| `workdir` | `"home"` | `"home"` 跟随实际执行成员，`"shared"` 指本任务共享目录，`"root:source"` 指该成员获准写入的具名外部目录。 |
-| `input_schema` | `{ type = "object", properties = {} }` | 用 TOML 表表达 JSON Schema，顶层须为 `object`。`required` 指定必填参数，`additionalProperties = false` 拒绝多余参数。 |
-| `args_template` | 省略 | 在命令末尾追加参数。例如 `"-- {path}"`。占位符须单独成词并在 `properties` 声明。值逐个做 shell 转义，支持字符串、数字、布尔值。缺失或为 null 的项会跳过。 |
-| `tail_lines` | `200` | 返回给调用方的输出尾部行数。命令的合并输出关闭后整体检查。无法完整检查、含疑似凭据或超过 1 MiB 时，日志仅存遮盖标记。 |
-| `max_calls_per_task` | `20` | 按任务 ID 和工具名跨成员累计，重开不清零。入队后失败或取消也计入。 |
-| `timeout_minutes` | 省略，不限时 | 单次命令执行的超时分钟数，例如 `5`。 |
+| `name` | 必填 | 同一项目中唯一，不能覆盖内置工具 |
+| `description` | Tool 必填 | 给 Agent 的工具说明。Hook 可选 |
+| `program` | 必填 | 固定程序名（先在 `main/tools/` 查找）或绝对路径，不能在这里拼参数 |
+| `args` | `[]` | 每个元素对应一个参数，如 `["--", "{args.path}"]`。不做 Shell 展开 |
+| `env` | `{}` | 本次子进程专用的环境覆盖，如 `{ OUTPUT_DIR = "{ctx.shared}/{ctx.assignment_id}" }` |
+| `workdir` | `"home"` | `"home"` 跟随实际执行成员，`"shared"` 指本任务共享目录，`"root:source"` 指该成员获准写入的外部目录 |
+| `output_format` | `"text"` | 可选 `"json"`，标准输出只写一个 `{message?,artifacts?,data?}` 对象 |
+| `tail_lines` | `200` | 返回的诊断输出尾部行数。完整日志经检查后存入任务档案 |
+| `timeout_seconds` | Tool 不限时，Hook 60 秒 | 正整数，超时后结束本次进程组 |
 
-**给示例项目增加文件检查工具**
-
-保留最小项目组的 `reviewer`，在 `teams/demo.toml` 顶部添加 `repo.commands.list = "ls -l"`，再追加下段。`inspector` 接单后可以在本任务的 `shared/` 检查指定文件。命令参数由用户配置的程序解释，`cwd` 本身不限制进程访问其他位置。此例只接收简单文件名。
+Tool 专用字段为 `input_schema`（默认空属性的对象 Schema）和 `max_calls_per_task`（默认 20，按任务 ID 和工具名跨成员、跨工作序号累计）。`input_schema.properties` 中声明的字段可在参数和环境中以 `{args.<名>}` 引用。权限、变量和输出校验见[运行规则](../architecture/tools-and-hooks.md)。
 
 ```toml
-[[members]]
-id = "inspector"
-engine = "demo"
-description = "检查本任务共享目录中的文件"
-tools = ["list_files"]
-allow_delegate = false
-
 [[tools]]
 name = "list_files"
 description = "检查共享目录中的一个文件"
-command = "list"
+program = "ls"
 workdir = "shared"
 input_schema = { type = "object", properties = { path = { type = "string", pattern = "^[A-Za-z0-9][A-Za-z0-9._-]*$" } }, required = ["path"], additionalProperties = false }
-args_template = "-- {path}"
-timeout_minutes = 5
+args = ["-l", "--", "{args.path}"]
+timeout_seconds = 30
 ```
+
+### 分派钩子 `[[hooks]]`
+
+必填 `trigger` 可选 `before_assignment_start`、`before_assignment_done`、`after_assignment_done`、`after_assignment_failed` 和 `after_assignment_cancelled`。按角色 `hooks` 顺序触发，无 Agent 参数。前置钩子可阻止启动或完成。后置钩子记录执行结果，不逆转终态。详见[触发条件](../architecture/tools-and-hooks.md#4-分派生命周期)。
+
+<a id="download-hook"></a>
+
+**示例：在 Agent 自行下载后检查交付**
+
+在「工作区 → 主工作树 → 管理工具」新建 `verify-downloads`，勾选可执行并保存。宿主需要 `python3`。脚本只检查交付结果，不负责访问网站。以下例子要求至少一个非空 PDF，仅按扩展名和大小检查。
+
+```python
+#!/usr/bin/env python3
+import json
+import os
+from pathlib import Path
+
+folder = Path(os.environ["OUTPUT_DIR"])
+shared = Path(os.environ["BANZI_SHARED"])
+if folder.is_symlink() or folder.parent.is_symlink() or not folder.is_dir():
+    raise SystemExit("请将文件保存到本分派的交付目录")
+files = sorted(folder.glob("*.pdf"))
+if not files or any(p.is_symlink() or not p.is_file() or not p.stat().st_size for p in files):
+    raise SystemExit("缺少有效的 PDF，请补全后重新上报")
+print(json.dumps({"artifacts": [str(p.relative_to(shared.parent)) for p in files]}))
+```
+
+在项目配置中选择实际可用的引擎。下载和浏览能力仍按引擎、角色及项目配置提供。工具目录只存受信任程序，下载物放在 `shared/`。
+
+```toml
+[[members]]
+id = "pdf_worker"
+engine = "demo"
+description = "按链接收集 PDF"
+session_policy = "per_assignment"
+env = { DOWNLOAD_LANG = "zh-CN", APP_CACHE = "{ctx.cache}/pdf" }
+hooks = ["prepare_downloads", "verify_downloads"]
+system_prompt = "自主选择下载方式。文件保存到 ../../shared/downloads/<分派 ID>/，再上报完成。分派 ID 可从 team_info 读取。"
+
+[[hooks]]
+name = "prepare_downloads"
+trigger = "before_assignment_start"
+program = "mkdir"
+workdir = "shared"
+args = ["-p", "downloads/{ctx.assignment_id}"]
+
+[[hooks]]
+name = "verify_downloads"
+trigger = "before_assignment_done"
+program = "verify-downloads"
+workdir = "shared"
+env = { OUTPUT_DIR = "{ctx.shared}/downloads/{ctx.assignment_id}" }
+output_format = "json"
+timeout_seconds = 15
+```
+
+派两张卡，每次都先准备独立目录。没有文件时 `report_task(done)` 返回错误，分派保留。文件补齐后再次明确上报，检查结果中的 `shared/downloads/a_1/example.pdf` 等路径进入最终报告。可以按项目需要用脚本进一步核对格式、文件数量和内容。
 
 ## 任务模板
 
@@ -468,11 +528,11 @@ Web 全局「配置 → 检查配置」调用 `config/check` 校验磁盘文件�
 
 1. 使用独立的配置目录、数据目录、端口和 socket。受管数据仓库主分支须有提交，Git 须支持 `worktree add --orphan -b`。源码经 `roots` 授权，核对 `main/public/` 中可公开的内容及命令执行目录。
 2. 核对引擎、带队人、各角色的运行参数及资源选择。使用带技能的角色前，确认来源已导入、所选技能可用。检查[管理员](#memory-target)及本组记忆挂载。
-3. 运行 `banzi config check`。启动 daemon 后运行 `banzi teams check`，确认客户端与服务端协议版本一致。现行实现基线为客户端协议 v42、外置适配器协议 v4、SQLite v27。
+3. 运行 `banzi config check`。启动 daemon 后运行 `banzi teams check`，确认客户端与服务端协议版本一致。现行实现基线为客户端协议 v44、外置适配器协议 v4、SQLite v29。
 
 ## 命令工具示例
 
-将命令写入 `[repo.commands]`，逐项核对相对路径、写入位置及 `workdir`。以下两个工具仅由获授权的 `dev` 显式调用，均在可写外部目录执行。
+逐项核对相对路径、写入位置及 `workdir`。以下两个工具仅由获授权的 `dev` 显式调用，均在可写外部目录执行。
 
 ```toml
 name = "demo"
@@ -485,10 +545,6 @@ engine = "demo"
 path = "~/src/my-app"
 max_access = "write"
 
-[repo.commands]
-prepare = "cargo fetch --locked"
-check = "cargo check --locked"
-
 [[members]]
 id = "dev"
 engine = "demo"
@@ -499,13 +555,15 @@ tools = ["prepare_source", "check_source"]
 [[tools]]
 name = "prepare_source"
 description = "为外部项目准备依赖"
-command = "prepare"
+program = "cargo"
+args = ["fetch", "--locked"]
 workdir = "root:source"
 
 [[tools]]
 name = "check_source"
 description = "检查外部项目"
-command = "check"
+program = "cargo"
+args = ["check", "--locked"]
 workdir = "root:source"
 ```
 
