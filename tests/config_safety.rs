@@ -430,8 +430,16 @@ async fn rule_creation_and_updates_require_the_team_metadata_checkout() {
     git::run_ok(&meta, &["switch", "banzi/meta"]).await.unwrap();
     std::fs::remove_file(&file).unwrap();
     save("", "项目规则").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o640)).unwrap();
     save("项目规则", "更新").unwrap();
+    assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o640);
     assert!(save("项目规则", "过期编辑").is_err());
+    let other = meta.join("other.md");
+    std::fs::rename(&file, &other).unwrap();
+    symlink(&other, &file).unwrap();
+    assert!(save("更新", "不应写入").is_err());
+    assert_eq!(std::fs::read_to_string(other).unwrap(), "更新");
 }
 #[tokio::test]
 async fn published_memory_blocks_preserve_external_directories_and_summarize_the_body() {
@@ -656,4 +664,83 @@ async fn reloading_rules_never_changes_task_exclusions_or_creates_missing_public
     std::fs::remove_dir(dirs.public(&team)).unwrap();
     assert!(managed::load(&dirs).unwrap().team(&team).is_err());
     assert!(!dirs.public(&team).exists());
+}
+
+#[test]
+fn global_save_checks_memory_and_local_skill_sources_before_writing() {
+    use banzi::config::editor;
+    let (temp, dirs) = files();
+    let original = std::fs::read_to_string(dirs.global_config()).unwrap();
+    let alias = temp.path().join("alias");
+    std::fs::create_dir_all(&dirs.data).unwrap();
+    symlink(&dirs.data, &alias).unwrap();
+    let private = dirs.team_repo(&"demo".into());
+    support::init_repo(&private);
+    let linked = temp.path().join("linked");
+    let status = std::process::Command::new("git")
+        .current_dir(&private)
+        .args(["worktree", "add", "--quiet", "--detach"])
+        .arg(&linked)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let save = |extra: &str| {
+        editor::save(
+            &dirs,
+            "config.toml",
+            Some(&original),
+            &format!("{original}{extra}"),
+        )
+    };
+    for path in [
+        dirs.data.clone(),
+        dirs.config.clone(),
+        dirs.config.join("fixture"),
+        dirs.global_memory(),
+        dirs.team_meta(&"demo".into()),
+        private,
+        dirs.data.join("logs"),
+        dirs.data.join("runtime"),
+        dirs.data.join("sessions"),
+        dirs.skill_source("shared"),
+        alias.join("teams/demo/main"),
+        linked,
+        temp.path().to_owned(),
+    ] {
+        for url in [
+            path.display().to_string(),
+            format!("file://{}", path.display()),
+        ] {
+            let extra = format!("[skill_sources.lib]\nurl={url:?}\n");
+            assert!(save(&extra).is_err(), "{url}");
+            assert_eq!(
+                std::fs::read_to_string(dirs.global_config()).unwrap(),
+                original
+            );
+            std::fs::write(dirs.global_config(), format!("{original}{extra}")).unwrap();
+            assert!(Config::load(&dirs, true).is_err(), "{url}");
+            std::fs::write(dirs.global_config(), &original).unwrap();
+        }
+    }
+    for extra in [
+        "[skill_sources.lib]\nurl='./fixture'\n".to_owned(),
+        "[memory.blocks.lib]\npath='teams'\n".to_owned(),
+        format!("[memory.blocks.lib]\npath={:?}\n", alias.join("sessions")),
+    ] {
+        assert!(save(&extra).is_err());
+        assert_eq!(
+            std::fs::read_to_string(dirs.global_config()).unwrap(),
+            original
+        );
+    }
+
+    let valid = temp.path().join("library with space");
+    support::init_repo(&valid);
+    let url = format!("file://{}", valid.display()).replace(' ', "%20");
+    let missing = temp.path().join("unavailable");
+    save(&format!(
+        "[skill_sources.lib]\nurl={url:?}\n[skill_sources.offline]\nurl={missing:?}\n"
+    ))
+    .unwrap();
+    Config::load(&dirs, true).unwrap();
 }

@@ -133,6 +133,14 @@ async fn codex_default_permissions_and_per_session_settings() {
                     },
                     home,
                     deny_actions: restrictions,
+                    options: if role == "superagent" {
+                        std::collections::BTreeMap::from([(
+                            "features".into(),
+                            json!({"shell_tool":false,"multi_agent":false}),
+                        )])
+                    } else {
+                        Default::default()
+                    },
                     ..Default::default()
                 },
                 sender,

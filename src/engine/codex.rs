@@ -176,15 +176,6 @@ impl EngineAdapter for CodexAppServer {
                 "此版 Codex 未验证引擎工具白名单;请使用 deny_actions 或权限策略".into(),
             ));
         }
-        if spec
-            .deny_tools
-            .iter()
-            .any(|s| !matches!(s.as_str(), "shell" | "exec_command" | "shell_command"))
-        {
-            return Err(Error::Config(
-                "此版 Codex 只验证了 shell 类工具禁用;其余 deny_tools 不能默默忽略".into(),
-            ));
-        }
         if spec.resume.as_ref().is_some_and(|r| r.fork) {
             return Err(Error::InvalidParams("Codex fork 未验证".into()));
         }
@@ -197,6 +188,8 @@ impl EngineAdapter for CodexAppServer {
             .map_err(|e| Error::Config(e.to_string()))?;
         let mut overrides = serde_json::Map::from_iter(spec.options.clone());
         enforce_memory_isolation(&mut overrides, &config)?;
+        enforce_role_restrictions(&mut overrides, &spec)?;
+        let forced_read = spec.deny_actions.contains(&ActionKind::Edit);
         let root = config
             .as_table_mut()
             .ok_or_else(|| Error::Config("Codex 配置应为 TOML 表".into()))?;
@@ -256,12 +249,6 @@ impl EngineAdapter for CodexAppServer {
                 }
             }
         }
-        let forced_read = spec.deny_actions.contains(&ActionKind::Edit);
-        let no_shell = spec.deny_actions.contains(&ActionKind::Execute)
-            || spec
-                .deny_tools
-                .iter()
-                .any(|s| matches!(s.as_str(), "shell" | "exec_command" | "shell_command"));
         let mode = spec
             .permission_mode
             .clone()
@@ -279,19 +266,6 @@ impl EngineAdapter for CodexAppServer {
                 _ => return Err(Error::Config(format!("不支持的 Codex 权限模式 {mode}"))),
             }
         };
-        if spec.deny_actions.contains(&ActionKind::Delegate) {
-            overrides.insert("features.multi_agent".into(), json!(false));
-        }
-        if forced_read || no_shell {
-            overrides.insert("features.code_mode".into(), json!(false));
-            overrides.insert("features.plugins".into(), json!(false));
-        }
-        if no_shell {
-            overrides.insert("features.shell_tool".into(), json!(false));
-        }
-        if spec.deny_actions.contains(&ActionKind::Read) {
-            overrides.insert("web_search".into(), json!("disabled"));
-        }
         let tools:Vec<_>=spec.banzi_tools.tools.iter().map(|t|json!({"type":"function","name":t.name,"description":t.description,"inputSchema":t.input_schema})).collect();
         let mut params = json!({"cwd":spec.cwd,"model":spec.model,"approvalPolicy":approval_policy(sandbox),"approvalsReviewer":"user","sandbox":sandbox,"developerInstructions":spec.system_prompt,"config":overrides});
         let method = if let Some(resume) = &spec.resume {
@@ -348,7 +322,60 @@ impl EngineAdapter for CodexAppServer {
     }
 }
 
-/// prepare_home 的系统隔离约束优先于 agent 的任意配置,同时覆盖 start 和 resume。
+/// 启动与恢复使用相同约束。两种表示都核对，避免依赖上游合并整张表与点分键的顺序。
+fn require_option(
+    options: &mut serde_json::Map<String, Value>,
+    path: &str,
+    required: Value,
+) -> Result<()> {
+    let conflict = || Error::Config(format!("options.{path} 不能覆盖系统约束"));
+    if options.get(path).is_some_and(|v| v != &required) {
+        return Err(conflict());
+    }
+    if let Some((table, key)) = path.split_once('.')
+        && let Some(value) = options.get_mut(table)
+    {
+        let nested = value.as_object_mut().ok_or_else(conflict)?;
+        if nested.get(key).is_some_and(|v| v != &required) {
+            return Err(conflict());
+        }
+        nested.insert(key.to_owned(), required.clone());
+    }
+    options.insert(path.into(), required);
+    Ok(())
+}
+
+fn enforce_role_restrictions(
+    options: &mut serde_json::Map<String, Value>,
+    spec: &SessionSpec,
+) -> Result<()> {
+    let denied = |kind| spec.deny_actions.contains(&kind);
+    if spec
+        .deny_tools
+        .iter()
+        .any(|s| !matches!(s.as_str(), "shell" | "exec_command" | "shell_command"))
+    {
+        return Err(Error::Config(
+            "此版 Codex 只支持禁用 Shell 工具，请核对 deny_tools".into(),
+        ));
+    }
+    let no_shell = denied(ActionKind::Execute) || !spec.deny_tools.is_empty();
+    if denied(ActionKind::Delegate) {
+        require_option(options, "features.multi_agent", json!(false))?;
+    }
+    if denied(ActionKind::Edit) || no_shell {
+        require_option(options, "features.code_mode", json!(false))?;
+        require_option(options, "features.plugins", json!(false))?;
+    }
+    if no_shell {
+        require_option(options, "features.shell_tool", json!(false))?;
+    }
+    if denied(ActionKind::Read) {
+        require_option(options, "web_search", json!("disabled"))?;
+    }
+    Ok(())
+}
+
 fn enforce_memory_isolation(
     options: &mut serde_json::Map<String, Value>,
     config: &toml::Value,
@@ -357,33 +384,19 @@ fn enforce_memory_isolation(
         .get("features")
         .and_then(|v| v.get("memories"))
         .and_then(toml::Value::as_bool)
-        != Some(false)
+        == Some(false)
     {
-        return Ok(());
-    }
-    for (table, key) in [
-        ("features", "memories"),
-        ("memories", "use_memories"),
-        ("memories", "generate_memories"),
-    ] {
-        let dotted = format!("{table}.{key}");
-        for value in [
-            options.get(&dotted),
-            options.get(table).and_then(|v| v.get(key)),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            if value != &json!(false) {
-                return Err(Error::Config(format!(
-                    "原生记忆隔离已启用,options.{dotted} 不能覆盖系统约束"
-                )));
-            }
+        for key in [
+            "features.memories",
+            "memories.use_memories",
+            "memories.generate_memories",
+        ] {
+            require_option(options, key, json!(false))?;
         }
-        options.insert(dotted, json!(false));
     }
     Ok(())
 }
+
 fn approval_policy(mode: &str) -> &'static str {
     if mode == "danger-full-access" {
         "never"
@@ -654,6 +667,66 @@ mod version_tests {
         assert_eq!(options["features.memories"], false);
         assert_eq!(options["memories.use_memories"], false);
         assert_eq!(options["memories.generate_memories"], false);
+    }
+
+    #[test]
+    fn restricted_options_are_unambiguous_in_both_forms() {
+        for (kind, key) in [
+            (ActionKind::Edit, "code_mode"),
+            (ActionKind::Edit, "plugins"),
+            (ActionKind::Delegate, "multi_agent"),
+            (ActionKind::Execute, "shell_tool"),
+        ] {
+            let spec = SessionSpec {
+                deny_actions: vec![kind],
+                ..Default::default()
+            };
+            let flat = format!("features.{key}");
+            for value in [
+                json!({(flat.clone()):true}),
+                json!({"features":{(key):true}}),
+                json!({"features":{(key):true},(flat.clone()):false}),
+                json!({"features":"无效的表"}),
+            ] {
+                let mut options = value.as_object().unwrap().clone();
+                assert!(
+                    enforce_role_restrictions(&mut options, &spec).is_err(),
+                    "{value}"
+                );
+            }
+            let mut options = json!({"features":{"other":true}})
+                .as_object()
+                .unwrap()
+                .clone();
+            enforce_role_restrictions(&mut options, &spec).unwrap();
+            assert_eq!(options[&flat], false);
+            assert_eq!(options["features"][key], false);
+            assert_eq!(options["features"]["other"], true);
+        }
+        let mut options = json!({"web_search":"live"}).as_object().unwrap().clone();
+        let spec = SessionSpec {
+            deny_actions: vec![ActionKind::Read],
+            ..Default::default()
+        };
+        assert!(enforce_role_restrictions(&mut options, &spec).is_err());
+        let unsupported = SessionSpec {
+            deny_tools: vec!["unknown".into()],
+            ..Default::default()
+        };
+        assert!(enforce_role_restrictions(&mut serde_json::Map::new(), &unsupported).is_err());
+        for tool in ["shell", "shell_command", "exec_command"] {
+            let spec = SessionSpec {
+                deny_tools: vec![tool.into()],
+                ..Default::default()
+            };
+            let mut options = json!({"features":{"shell_tool":true}})
+                .as_object()
+                .unwrap()
+                .clone();
+            assert!(enforce_role_restrictions(&mut options, &spec).is_err());
+            enforce_role_restrictions(&mut options, &SessionSpec::default()).unwrap();
+            assert_eq!(options["features"]["shell_tool"], true);
+        }
     }
 
     #[test]

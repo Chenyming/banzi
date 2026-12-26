@@ -154,19 +154,16 @@ fn rejected(session: &SessionId, code: &str) -> Value {
     json!({"session":session,"status":"rejected","error":{"code":code,"message":message}})
 }
 
-fn failed(session: &SessionId, archive: bool) -> Value {
-    let (code, message) = if archive {
-        (
-            "archive_error",
-            "原管理员已停止，档案核对失败，请先核对档案",
-        )
-    } else {
-        (
-            "launch_failed",
-            "原实例已停止，未能启动新会话，请检查配置与工作目录",
-        )
-    };
+fn failed(session: &SessionId, code: &str, message: &str) -> Value {
     json!({"session":session,"status":"start_failed","error":{"code":code,"message":message}})
+}
+
+fn launch_failed(session: &SessionId) -> Value {
+    failed(
+        session,
+        "launch_failed",
+        "原实例已停止，未能启动新会话，请检查配置与工作目录",
+    )
 }
 
 impl Orchestrator {
@@ -681,7 +678,7 @@ impl Orchestrator {
             Ok(result) => result,
             Err(error) => {
                 tracing::warn!(event="role.launch_failed",session_id=%sid,error_code=error.code());
-                failed(sid, false)
+                launch_failed(sid)
             }
         };
         let mut event = BusinessEvent::new(EK::RoleReloaded, Actor::Me);
@@ -701,7 +698,7 @@ impl Orchestrator {
         let sid = &info.id;
         let stopped = self.host.stop(sid).await;
         if stopped.is_err() && self.host.is_running(sid) {
-            return Ok(failed(sid, false));
+            return Ok(launch_failed(sid));
         }
         self.cancel_commands(sid).await?;
         self.store.conn().execute(
@@ -711,15 +708,19 @@ impl Orchestrator {
         if let Some(task) = &info.task {
             self.archive_changed(task);
         }
-        match info.role {
-            SessionRole::MemoryCurator => {
-                if let Err(error) = self.end_curator(sid, false).await {
-                    tracing::warn!(event="role.archive_failed",session_id=%sid,error_code=error.code());
-                    return Ok(failed(sid, true));
-                }
-            }
-            SessionRole::Direct => self.archive_conversation(sid, false)?,
-            _ => (),
+        let archive = match info.role {
+            SessionRole::MemoryCurator => self.end_curator(sid, false).await,
+            SessionRole::Direct => self.archive_conversation(sid, false),
+            _ => Ok(()),
+        };
+        if let Err(error) = archive {
+            tracing::warn!(event="role.archive_failed",session_id=%sid,error_code=error.code());
+            let message = if info.role == SessionRole::MemoryCurator {
+                "原管理员已停止，请核对档案与临时目录"
+            } else {
+                "原直接对话已停止，档案核对失败，请检查会话档案和工作目录"
+            };
+            return Ok(failed(sid, "archive_error", message));
         }
         let next = self.replacement(info, config).await?;
         Ok(json!({"session":sid,"status":"reloaded","new_session":next}))

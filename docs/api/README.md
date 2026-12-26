@@ -369,7 +369,7 @@ daemon 重启后所有未结束任务进入 `waiting_for_me` 并置 `recovery_pe
 |---|---|
 | `reloaded` | 返回 `new_session`，省略 `error`。原实例已停止，新会话已启动 |
 | `rejected` | 返回 `error`，省略 `new_session`。本次操作未停止该目标。`error.code` 为 `stale_target`（旧确认、目标已替换或版本变化）、`broken_team`（本组配置无效）或 `precheck_failed`（其余归属、能力、技能或目录校验失败） |
-| `start_failed` | 返回 `error`，省略 `new_session`。原实例已停止，新实例未启动。`error.code` 为 `launch_failed` 或 `archive_error`。管理员核对旧档案失败时返回后者，保留唯一数据及原临时目录，不创建新会话。此时 `memory/curator_get` 返回 `session=null` 和 `archive_error`。在 `memory/reconcile` 核对成功后才能手动启动管理员 |
+| `start_failed` | 返回 `error`，省略 `new_session`。原实例已停止，新实例未启动。`error.code` 为 `launch_failed` 或 `archive_error`。直接对话或管理员核对旧档案失败时返回 `archive_error`，保留原始记录及工作目录。管理员档案已封存但临时目录清理中断时也返回 `archive_error`，此时保留已封存的档案和待清理状态。以上管理员错误通过 `memory/curator_get` 返回 `session=null` 和 `archive_error`，须经 `memory/reconcile` 核对成功后才能手动启动管理员 |
 
 通过校验后立即按[中断规则](../architecture/orchestration.md#role-interruption)停止目标，保留记录和工作文件。成功后按[事件归属](event-model.md#role-reload-events)订阅新会话。新会话不继承原生线程、历史、临时设置、审批或排队消息，不重开任务、不自动继续。管理员仍走[专用会话入口](#管理员会话与普通任务)。断线后重新查询状态，不自动重试。`sessions/reopen`、`tasks/reopen` 和 `daemon/reload` 均不承担实例重载。旧记录按[各类会话的档案规则](../architecture/workspace-and-records.md#conversation-archives)保留，ACP 等客户端不能用旧 ID 续接或代发。
 

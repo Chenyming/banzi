@@ -167,7 +167,7 @@ agent 程序不支持 banzi 给的版本时,返回错误 `-32001`，在 `data.ag
      "skill_dirs":[],
      "tools":[{"name":"report_task","description":"上报进展或结果……","input_schema":{"type":"object","properties":{}}}],
      "resume":null}}
-← {"id":2,"result":{"session_id":"7f3c…","permission_modes":["default","strict","plan"]}}
+← {"id":2,"result":{"session_id":"7f3c…","permission_modes":["default","strict","plan"],"settings":{"model":"provider/actual","thinking":"medium"}}}
 ```
 
 `cwd` 是会话进程的工作目录，`home` 是工作树外的引擎运行环境。banzi 传入规范化的绝对路径，按[会话位置](../architecture/sessions-and-prompts.md#21-位置与工作目录)和[附加目录规则](../architecture/sessions-and-prompts.md#26-启动时组装附加目录)生成 `add_dirs`。`writable: false` 表达只读要求，具体执行能力取决于引擎。适配器不得自行扩大目录范围。
@@ -195,6 +195,8 @@ banzi 主动读取任务入口，将路径和岗位约束写入 `system_prompt`�
 | `resume` | `{"session_id":"…","fork":false}`:接着之前的会话;`fork` 为真表示从它分叉出新会话 |
 
 **[技能读取通道](../architecture/sessions-and-prompts.md#skill-access)的约束。** 宿主核对实例、授权、版本及目录归属，准备只读副本并限制文件权限。适配器仅按传入清单加载，不得修改包内文件、扫描或暴露父目录及相邻包，也不得将技能目录加入 `add_dirs` 或放宽 `deny_actions`。带队人即使加载原生技能，仍禁用原生文件读取工具。只读约定适用于宿主和适配器管理的访问，全权限 Shell 等进程的隔离依赖引擎沙箱与宿主机权限。
+
+`session/start` 应答的可选字段 `settings` 表示启动后实际采用的设置，字段语义与 `session/set_*` 的应答相同。`model`、`mode` 和 `thinking` 可以省略，省略时沿用请求值，`thinking: null` 表示清除。daemon 在登记会话代次的同一事务中保存当前设置，不写入用户覆盖记录。适配器应在启动应答中报告已知的校正值，不再为同一初值另发通知，避免迟到的启动通知覆盖用户已确认的手动切换。这是 v4 的可选扩展。
 
 `session/start` 应答的可选字段 `permission_modes` 是本次会话可选的权限模式名称数组，考虑本实例启动参数和岗位限制。只有声明 `set_mode=true` 的适配器可提供。每个值须能直接作为 `session/set_mode` 的 `mode`，同义名称只列一种。未提供表示未知，空数组表示实例禁止切换，客户端在这两种情况下都只读显示当前值。候选在实例启动时确定，实际切换仍由适配器校验。此字段为 v4 可选扩展，旧适配器无需修改握手。
 
@@ -335,7 +337,7 @@ agent 准备执行一个需要许可的工具时发出,**然后等待**。
 
 从下一轮开始生效。成功应答的 `result` 含 `model`、`mode` 或 `thinking` 中与请求相关的最终字段。`session/set_model` 必须返回最终 `model` 和 `thinking`。如果模型切换触发推理级别回退，`thinking` 返回回退后的值。明确不支持推理级别时返回 `"thinking": null`。名字不认识时返回 `-32602`。
 
-daemon 根据应答发布一次 `settings_changed`，并在同一事务中保存会话覆盖。连带变化会反映在当前会话，只有用户已覆盖的字段才随会话恢复。启动时及引擎自主产生的 `settings_changed` 通知用于更新当前状态。
+daemon 根据应答发布一次 `settings_changed`，并在同一事务中保存会话覆盖。连带变化会反映在当前会话，只有用户已覆盖的字段才随会话恢复。启动校正值随 `session/start` 的 `settings` 返回。运行中引擎自主产生的 `settings_changed` 通知只更新当前状态。
 
 切换模型时，适配器必须校验旧的 `thinking`。如果新模型不支持旧值，应在本次 `session/set_model` 应答中返回新模型的 `default_thinking`，或者在明确不支持推理时返回 `"thinking": null`。daemon 和客户端都以该应答为权威，不能只清空界面而继续向下一轮携带旧值。
 

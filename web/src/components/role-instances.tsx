@@ -25,23 +25,23 @@ function listInstances(team: string, member: string) {
 export function useInstances(team: string, member: string, enabled: boolean, turn?: string) {
   const ready = useData(s => s.connection.phase === 'ready')
   const generation = useData(s => s.configGeneration)
-  const [result, show] = useState<{ team: string; member: string; rows: Instance[] }>()
-  const [error, fail] = useState<string>()
-  const [loading, setLoading] = useState(false)
+  const [result, show] = useState<{
+    team: string; member: string; query: string; rows?: Instance[]; error?: string
+  }>()
   const [revision, bump] = useState(0)
   const refresh = useCallback(() => bump(n => n + 1), [])
+  const query = JSON.stringify([generation, turn, revision])
+  const available = ready && enabled && !!team && !!member
   useEffect(() => {
-    if (!ready || !enabled || !team || !member) return
+    if (!available) { show(undefined); return }
     let active = true
-    const load = () => {
-      if (document.hidden) return
-      setLoading(true)
+    if (!document.hidden) {
       void listInstances(team, member).then(rows => {
-        if (active) { show({ team, member, rows }); fail(undefined) }
-      }).catch(err => { if (active) fail(explain(err)) })
-        .finally(() => { if (active) setLoading(false) })
+        if (active) show({ team, member, query, rows })
+      }).catch(err => {
+        if (active) show({ team, member, query, error: explain(err) })
+      })
     }
-    load()
     window.addEventListener('focus', refresh)
     window.addEventListener('banzi:roles-changed', refresh)
     document.addEventListener('visibilitychange', refresh)
@@ -51,8 +51,12 @@ export function useInstances(team: string, member: string, enabled: boolean, tur
       window.removeEventListener('banzi:roles-changed', refresh)
       document.removeEventListener('visibilitychange', refresh)
     }
-  }, [team, member, ready, generation, enabled, turn, revision, refresh])
-  const rows = enabled && result?.team === team && result.member === member ? result.rows : undefined
+  }, [team, member, available, query, refresh])
+  // 同一角色刷新时保留列表，跨角色和新一轮查询均不继承旧错误。
+  const current = available && result?.team === team && result.member === member ? result : undefined
+  const rows = current?.rows
+  const error = current?.query === query ? current.error : undefined
+  const loading = available && current?.query !== query
   return { team, member, ready, rows, error, refresh, loading, count: rows?.filter(row => row.needs_reload).length ?? 0 }
 }
 
@@ -176,10 +180,10 @@ export function Instances({ listing, session, replaced, changed, close }: {
     {outcomes.map(({ row, result }) => <div className={'notice stack ' + (result.status === 'reloaded' ? '' : 'warning')}
       role="status" key={row.session}>
       <strong>{row.session} · {{ reloaded: '已重载', rejected: '本次未停止原实例', start_failed: '原实例已停止，未能启动新会话' }[result.status]}</strong>
-      {result.status === 'start_failed' && <p>当前没有新会话，档案和工作文件已保留。请核对现场后手动启动。</p>}
+      {result.status === 'start_failed' && result.error?.code !== 'archive_error' && <p>当前没有新会话，档案和工作文件已保留。请核对现场后手动启动。</p>}
       {result.status !== 'rejected' && row.assignment && <p>分派 {row.assignment} 因角色重载中断。</p>}
       {result.error && <p>{result.error.message}{result.error.code === 'stale_target' && ' 请重新查看差异并确认。'}</p>}
-      {result.error?.code === 'archive_error' && <Button disabled={busy || !ready} onClick={reconcile}>重新核对档案</Button>}
+      {row.scenario === 'memory_curator' && result.error?.code === 'archive_error' && <Button disabled={busy || !ready} onClick={reconcile}>重新核对档案</Button>}
       {!session && result.new_session && <Button onClick={() => navigation.open(team, { ...row, session: result.new_session! })}>
         打开新会话 {result.new_session}</Button>}
     </div>)}

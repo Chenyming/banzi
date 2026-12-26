@@ -1,4 +1,4 @@
-import { changeSkills, conflictingSkill, replaceSkill, modelQuery, newMember, projectRoles } from '../src/config/roles'
+import { changeSkills, conflictingSkill, replaceSkill, modelQuery, listModels, newMember, projectRoles } from '../src/config/roles'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
@@ -88,10 +88,10 @@ test('项目组复制仅改写本组记忆与任务记录，保留顺序和显�
 test('项目按位置定义角色，只有已保存且匹配的角色可传模型查询上下文', () => {
   const team = { name: 't', superagent: { engine: 'x' }, members: [{ id: 'dev', engine: 'p', options: { auth_home: '/local' } }], memory_curator: { engine: 'y' } }
   assert.deepEqual(projectRoles(team).map(r => r.id), ['superagent', 'dev', 'memory_curator'])
-  assert.deepEqual(modelQuery('p', team, 'dev'), { engine_name: 'p', team: 't', member: 'dev' })
-  assert.deepEqual(modelQuery('x', team, 'dev'), { engine_name: 'x' })
-  assert.deepEqual(modelQuery('p', team, 'new'), { engine_name: 'p' })
-  assert.deepEqual(modelQuery('p', {}, 'dev'), { engine_name: 'p' })
+  assert.deepEqual(modelQuery('p', team, 'dev', {}).params, { engine_name: 'p', team: 't', member: 'dev' })
+  assert.deepEqual(modelQuery('x', team, 'dev', {}).params, { engine_name: 'x' })
+  assert.deepEqual(modelQuery('p', team, 'new', {}).params, { engine_name: 'p' })
+  assert.deepEqual(modelQuery('p', {}, 'dev', {}).params, { engine_name: 'p' })
 })
 
 test('跨项目复制显式清除授权，副本不共享原定义', () => {
@@ -170,4 +170,38 @@ test('配置导航按登记的项目名返回同一文件，只允许打开目�
   assert.equal(configFile('@global',catalog),'config.toml')
   assert.equal(configFile('@file:unknown.toml',catalog),'')
   assert.equal(configFile('@file:../invalid.toml',catalog),'')
+})
+
+test('模型目录只跟随查询所需的已保存配置，合并并发请求并保留手动刷新', async () => {
+  const team = { name: 't', members: [{ id: 'dev', engine: 'p', options: { catalog: 'first' } }] }
+  const global = { engines: { p: { adapter: 'external', command: 'tool' }, x: { adapter: 'fake' } } }
+  const current = modelQuery('p', team, 'dev', global)
+  const other = modelQuery('p', {
+    ...team, members: [{ ...team.members[0], system_prompt: '另一份提示词' }, { id: 'other', engine: 'x' }],
+  }, 'dev', { ...structuredClone(global), records: { raw_retention_days: 10 } })
+  assert.equal(current.key, other.key)
+  assert.notEqual(current.key, modelQuery('p', team, 'dev', global, 1).key)
+  const changed = structuredClone(team)
+  changed.members[0].options.catalog = 'second'
+  assert.notEqual(current.key, modelQuery('p', changed, 'dev', global).key)
+  assert.equal(modelQuery('p', team, 'new', global).key, modelQuery('p', changed, 'new', global).key)
+  const engines = structuredClone(global)
+  engines.engines.p.command = 'other'
+  assert.notEqual(current.key, modelQuery('p', team, 'dev', engines).key)
+  const auth = (codex_home: string, claude_home?: string) => modelQuery('p', team, 'dev', {
+    engines: { p: { adapter: 'codex-app-server' } }, auth: { codex_home, claude_home },
+  })
+  assert.notEqual(auth('/a').key, auth('/b').key)
+  assert.equal(auth('/a').key, auth('/a', '/b').key)
+  let calls = 0
+  const request = async <T>(op: string, params?: Record<string, unknown>) => {
+    calls++
+    assert.equal(op, 'models')
+    assert.deepEqual(params, { engine_name: 'p', team: 't', member: 'dev' })
+    return { models: [], supported: true } as T
+  }
+  await Promise.all([listModels(request, current), listModels(request, other)])
+  assert.equal(calls, 1)
+  await listModels(request, current)
+  assert.equal(calls, 2)
 })

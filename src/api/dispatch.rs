@@ -483,7 +483,11 @@ async fn dispatch_request(
         }
         m::PROMPTS_GET => {
             let p: PromptFileParams = parse(params)?;
-            json(orch.prompt_file(p.scope, &p.target)?)
+            let orch = services.orchestrator.clone();
+            let content = tokio::task::spawn_blocking(move || orch.prompt_file(p.scope, &p.target))
+                .await
+                .map_err(anyhow::Error::from)??;
+            json(content)
         }
         m::PROMPTS_SAVE => {
             let p: PromptSaveParams = parse(params)?;

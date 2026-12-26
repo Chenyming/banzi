@@ -1,7 +1,9 @@
 //! 任务外的会话各自核对原始序号和脱敏后的连续前缀。确认档案后才能清理管理员上下文。
 use super::db::id;
 use super::*;
-use crate::{error::Error, host::SessionRole, records::redact, workspace::access};
+use crate::{
+    error::Error, host::SessionRole, records::redact, router::SessionInfo, workspace::access,
+};
 use rusqlite::params;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -52,11 +54,22 @@ impl Orchestrator {
                 "SELECT a.saved,a.fingerprint,a.retired,s.last_seq,s.closed_at IS NOT NULL FROM conversation_archives a
                     JOIN sessions s ON s.id=a.session_id WHERE s.id=?",[seq],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)))?;
             let (saved, last) = (saved as usize, last as usize);
-            if retired {
-                return Ok(());
-            }
             if retire && !closed {
                 return Err(damaged());
+            }
+            if retired {
+                drop(conn);
+                if !retire || info.cwd.as_os_str().is_empty() {
+                    return Ok(());
+                }
+                // 上次已提交档案，原事件已清理。用户再次核对时只验证档案并完成待清理目录。
+                if saved != last
+                    || !path.symlink_metadata()?.is_file()
+                    || prior != Some(fingerprint(&fs::read(&path)?))
+                {
+                    return Err(damaged());
+                }
+                return self.finish_retirement(&info, seq);
             }
             let mut boundaries = HashSet::new();
             if closed {
@@ -129,27 +142,20 @@ impl Orchestrator {
         if fs::read(&path)? != bytes {
             return Err(damaged());
         }
-        if retire {
-            let cwd = self.dirs.curation_work(&info.team, &info.member, s);
-            if let Some(root) = cwd.parent()
-                && root.try_exists()?
-                && !info.cwd.as_os_str().is_empty()
-            {
-                let dir = access::owned_dir(&self.dirs, root, false)?;
-                if dir.join("work") != info.cwd {
-                    return Err(damaged());
-                }
-                fs::remove_dir_all(dir)?;
-            }
+        // 事务提交前只核对目录。已封存但仍有 cwd 的会话需要完成清理，期间阻止新建管理员。
+        let cleanup = retire && !info.cwd.as_os_str().is_empty();
+        if cleanup {
+            self.curator_directory(&info)?;
         }
         let conn = self.store.conn();
         let tx = conn.unchecked_transaction()?;
         if tx.execute(
-            "UPDATE conversation_archives SET saved=?,fingerprint=?,error=NULL,retired=?
-            WHERE session_id=? AND (?=0 OR (SELECT last_seq FROM sessions WHERE id=?)=?)",
+            "UPDATE conversation_archives SET saved=?,fingerprint=?,error=?,retired=?
+            WHERE session_id=? AND retired=0 AND (?=0 OR (SELECT last_seq FROM sessions WHERE id=? AND closed_at IS NOT NULL)=?)",
             params![
                 projected.rows.len() as i64,
                 fingerprint(&bytes),
+                cleanup.then_some("管理员档案已核对，临时目录待清理"),
                 retire,
                 seq,
                 retire,
@@ -167,8 +173,42 @@ impl Orchestrator {
             tx.execute("DELETE FROM session_prompts WHERE session_id=?", [seq])?;
             tx.execute("DELETE FROM instances WHERE session_id=?", [seq])?;
             tx.execute("UPDATE sessions SET engine_session_id=NULL,mcp_token_hash=NULL,activity=NULL,turn_error=NULL,
-                turn_id=NULL,turn_source=NULL,settings='{}',setting_overrides='{}',cwd='',user_closed=1 WHERE id=?",[seq])?;
+                turn_id=NULL,turn_source=NULL,settings='{}',setting_overrides='{}',user_closed=1 WHERE id=?",[seq])?;
         }
+        tx.commit()?;
+        drop(conn);
+        if cleanup {
+            self.finish_retirement(&info, seq)?;
+        }
+        Ok(())
+    }
+
+    fn curator_directory(&self, info: &SessionInfo) -> Result<Option<std::path::PathBuf>> {
+        let cwd = self.dirs.curation_work(&info.team, &info.member, &info.id);
+        let root = cwd.parent().ok_or_else(damaged)?;
+        match root.symlink_metadata() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+            Ok(_) => (),
+        }
+        let dir = access::owned_dir(&self.dirs, root, false)?;
+        if dir.join("work") != info.cwd {
+            return Err(damaged());
+        }
+        Ok(Some(dir))
+    }
+
+    fn finish_retirement(&self, info: &SessionInfo, seq: i64) -> Result<()> {
+        if let Some(dir) = self.curator_directory(info)? {
+            fs::remove_dir_all(dir)?;
+        }
+        let conn = self.store.conn();
+        let tx = conn.unchecked_transaction()?;
+        tx.execute("UPDATE sessions SET cwd='' WHERE id=?", [seq])?;
+        tx.execute(
+            "UPDATE conversation_archives SET error=NULL WHERE session_id=? AND retired=1",
+            [seq],
+        )?;
         tx.commit()?;
         Ok(())
     }

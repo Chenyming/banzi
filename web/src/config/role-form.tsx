@@ -202,7 +202,8 @@ function RoleFields({ role, form, saved, library }: {
         {['外部目录','外部 MCP 服务','项目命令工具', ...(position === 'memory_curator' ? ['技能'] : [])].map(name =>
           <label key={name} className="row muted"><input type="checkbox" checked={false} disabled />{name} · {role.label}禁用</label>)}
       </div>}
-    {preview && <PreviewDialog context={context} close={() => show(false)} />}
+    {preview && <PreviewDialog key={JSON.stringify([team, role.id, position, online])}
+      context={context} close={() => show(false)} />}
   </>
 }
 
@@ -215,7 +216,8 @@ function RoleCard({ form, role, index, library, copy }: {
   const duplicates = projectRoles(form.data).filter(role => role.id === id)
   const saved = projectRoles(form.saved).find(entry => entry.position === position && entry.id === id
     && (duplicates.length < 2 || entry.path[1] === path[1]))
-  const listing = useInstances(team, id, !!saved && online)
+  const lookupRequired = !!team && online && !!saved
+  const listing = useInstances(team, id, lookupRequired)
   const ordinary = position === 'member'
   const key = 'role:' + index
   const closed = collapsed[key] ?? true
@@ -230,7 +232,8 @@ function RoleCard({ form, role, index, library, copy }: {
   if (asStringArray(data.preload).some(name => !skills.includes(name))) issues.push('预加载技能未启用')
   if (library.sources && skills.some(id => !library.sources!.some(row => row.skills.some(item => item.skill === id)))) issues.push('有技能缺失')
   const previous = asStringArray(saved?.data.skills).filter(name => !skills.includes(name))
-  const removingActive = !!listing.rows?.length
+  const unconfirmed = lookupRequired && (!listing.ready || listing.loading || !listing.rows || !!listing.error)
+  const removingActive = unconfirmed || !!listing.rows?.length
   return <div className={'config-item-card' + (closed ? ' collapsed' : '')}
     data-config-index={ordinary ? path[1] : undefined} data-config-name={id}>
     <div className="row spread config-item-head">
@@ -252,7 +255,7 @@ function RoleCard({ form, role, index, library, copy }: {
       {position !== 'superagent' && <IconButton label={'移除角色 ' + id} variant="danger" onClick={() => remove(true)}><Trash2 size={15}/></IconButton>}
     </div>
     {!closed && <div className="stack config-item-body">
-      {online && team && saved && <Instances listing={listing} />}
+      {lookupRequired && <Instances listing={listing} />}
       <RoleFields role={role} form={form} saved={saved} library={library}/>
       {!!previous.length && !!listing.rows?.length && <small>涉及 {listing.rows.length} 个运行实例。</small>}
     </div>}
@@ -261,6 +264,10 @@ function RoleCard({ form, role, index, library, copy }: {
         <p>移除后无法再分派此角色，原工作文件和档案将保留。重新使用相同 ID 会恢复原身份。</p>
         {position === 'memory_curator' && <p>请先在记忆工作台结束管理员会话，并核对写档。</p>}
         <p>保存时将核对模板引用{online ? '、活动会话、分派与卡片' : '。运行中的引用需要在线核对'}。</p>
+        {unconfirmed && (listing.error ? <div className="row wrap">
+          <Problem message={listing.error} />
+          <Button onClick={listing.refresh} disabled={!listing.ready}>重新核对实例</Button>
+        </div> : <p className="muted small" role="status">{listing.ready ? '正在核对运行实例…' : '连接恢复后才能核对运行实例。'}</p>)}
         {listing.rows?.map(row => <p key={row.session} className="notice warning">运行中　{row.task} / {row.session} {row.assignment}</p>)}
         <div className="row actions"><Button data-return="true" onClick={() => remove(false)}>取消</Button>
           <Button variant="danger" disabled={removingActive} onClick={() => {

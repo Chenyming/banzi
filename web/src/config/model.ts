@@ -36,11 +36,11 @@ export const FILE_TYPE_NAMES: Record<FileKind, string> = {
 
 export const ADAPTER_OPTIONS = [
   { value: 'pi', label: '内置 Pi 运行环境' },
-  { value: 'codex-app-server', label: 'Codex' },
+  { value: 'codex-app-server', label: 'Codex', authField: 'codex_home' },
   { value: 'agy-headless', label: 'Antigravity CLI' },
   { value: 'fake', label: '内置演示/测试引擎' },
   { value: 'external', label: '自定义外置适配器' },
-  { value: 'claude-headless', label: 'Claude（预留）' },
+  { value: 'claude-headless', label: 'Claude（预留）', authField: 'claude_home' },
 ]
 
 export const MODE_SUGGESTIONS: Record<string, string[]> = {

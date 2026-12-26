@@ -1,11 +1,12 @@
-use crate::config::{Config, GlobalConfig, TeamConfig, TeamEntry, TemplateConfig, valid_name};
+use crate::config::{
+    Config, GlobalConfig, TeamConfig, TeamEntry, TemplateConfig, text, valid_name,
+};
 use crate::{Error, Result, paths::Dirs};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
-    fs,
-    io::Write,
+    fs, io,
     path::{Component, Path, PathBuf},
 };
 
@@ -44,26 +45,30 @@ impl Kind {
     }
 }
 
-// 逐级检查，避免文件选择器跟随指向配置目录外部的链接。
-fn location(dirs: &Dirs, name: &str) -> Result<(PathBuf, Kind)> {
-    let relative = Path::new(name);
-    let kind = Kind::from_path(relative)?;
-    let mut path = dirs.config.clone();
-    for part in relative.components() {
-        path.push(part);
-        match fs::symlink_metadata(&path) {
-            Ok(meta) if meta.is_symlink() => {
-                return Err(Error::InvalidParams(format!(
-                    "配置编辑器不跟随符号链接 {}",
-                    path.display()
-                )));
+/// 只在通过 Kind 校验后调用。读写从同一配置根逐级打开，保存时该根已加锁。
+fn location<'a>(
+    directory: &fs::File,
+    relative: &'a Path,
+    create: bool,
+) -> io::Result<(fs::File, &'a std::ffi::OsStr)> {
+    use rustix::fs::{Mode, OFlags, mkdirat, openat};
+    let invalid = || io::Error::other("配置文件路径无效");
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let mut parent = directory.try_clone()?;
+    for component in relative.parent().ok_or_else(invalid)?.components() {
+        let Component::Normal(dir) = component else {
+            return Err(invalid());
+        };
+        let opened = match openat(&parent, dir, flags, Mode::empty()) {
+            Err(rustix::io::Errno::NOENT) if create => {
+                mkdirat(&parent, dir, Mode::RWXU)?;
+                openat(&parent, dir, flags, Mode::empty())
             }
-            Ok(_) => (),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-            Err(e) => return Err(e.into()),
-        }
+            other => other,
+        };
+        parent = fs::File::from(opened?);
     }
-    Ok((path, kind))
+    Ok((parent, relative.file_name().ok_or_else(invalid)?))
 }
 
 fn entries(dir: &Path) -> Result<Vec<fs::DirEntry>> {
@@ -133,17 +138,28 @@ pub fn index(dirs: &Dirs) -> Result<Catalog> {
     })
 }
 
-fn current(path: &Path) -> Result<Option<String>> {
-    match fs::read_to_string(path) {
-        Ok(text) => Ok(Some(text)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+fn current(directory: &fs::File, relative: &Path) -> Result<Option<text::Original>> {
+    match location(directory, relative, false).and_then(|(dir, name)| text::read(&dir, name)) {
+        Ok(original) => Ok(Some(original)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) if matches!(e.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR)) => {
+            Err(Error::InvalidParams(format!(
+                "配置路径包含符号链接或无效目录 {}",
+                relative.display()
+            )))
+        }
         Err(e) => Err(e.into()),
     }
 }
 
 pub fn read(dirs: &Dirs, file: &str) -> Result<Value> {
-    let (path, _) = location(dirs, file)?;
-    let previous = current(&path)?;
+    let relative = Path::new(file);
+    Kind::from_path(relative)?;
+    let previous = match fs::File::open(&dirs.config) {
+        Ok(directory) => current(&directory, relative)?.map(|v| v.text),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.into()),
+    };
     let mut result = super::document::preview(previous.clone().unwrap_or_default());
     result["exists"] = json!(previous.is_some());
     Ok(result)
@@ -167,13 +183,15 @@ pub(super) fn save_checked(
     text: &str,
     check_team: impl FnOnce(Option<&TeamConfig>, &TeamConfig) -> Result<()>,
 ) -> Result<()> {
-    let (path, kind) = location(dirs, file)?;
+    // 先串行化在线、离线编辑，再检查目录和当前文件。
+    let directory = lock(dirs)?;
+    let relative = Path::new(file);
+    let kind = Kind::from_path(relative)?;
     let invalid = |e: toml::de::Error| Error::Config(format!("{file}: {e}"));
     let identity = match kind {
         Kind::Global => {
             let mut global = toml::from_str::<GlobalConfig>(text).map_err(invalid)?;
-            global.resolve_paths(dirs)?;
-            global.validate()?;
+            global.resolve_and_validate(dirs, true)?;
             None
         }
         Kind::Team | Kind::Blueprint => {
@@ -187,12 +205,10 @@ pub(super) fn save_checked(
         }
         Kind::Template => Some(toml::from_str::<TemplateConfig>(text).map_err(invalid)?.id),
     };
-    // 目录锁串行化多个配置编辑器的比较和写入。首次创建使用排他的发布操作。
-    let _directory = lock(dirs)?;
-    if current(&path)?.as_deref() != previous {
-        return Err(Error::InvalidState(format!(
-            "{file} 已被修改或已存在，请重新读取后再保存"
-        )));
+    let original = current(&directory, relative)?;
+    let conflict = || Error::InvalidState(format!("{file} 已被修改或已存在，请重新读取后再保存"));
+    if original.as_ref().map(|v| v.text.as_str()) != previous {
+        return Err(conflict());
     }
     if let Some(id) = identity
         && matches!(kind, Kind::Team | Kind::Template)
@@ -269,24 +285,11 @@ pub(super) fn save_checked(
             }
         }
     }
-    let parent = path
-        .parent()
-        .ok_or_else(|| Error::InvalidParams("文件缺少父目录".into()))?;
-    fs::create_dir_all(parent)?;
-    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
-    if previous.is_some() {
-        temp.as_file()
-            .set_permissions(fs::metadata(&path)?.permissions())?;
-    }
-    temp.write_all(text.as_bytes())?;
-    temp.as_file().sync_all()?;
-    if previous.is_none() {
-        temp.persist_noclobber(path)
-    } else {
-        temp.persist(path)
-    }
-    .map_err(|e| e.error)?;
-    Ok(())
+    let (parent, name) = location(&directory, relative, original.is_none())?;
+    text::publish(&parent, name, original.as_ref(), text).map_err(|e| match e.kind() {
+        std::io::ErrorKind::AlreadyExists | std::io::ErrorKind::NotFound => conflict(),
+        _ => e.into(),
+    })
 }
 
 pub fn check(dirs: &Dirs) -> Value {
@@ -302,4 +305,40 @@ pub fn check(dirs: &Dirs) -> Value {
         Err(e) => errors.push(e.to_string()),
     }
     json!({"ok":errors.is_empty(),"errors":errors})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn save_rechecks_the_parent_directory_after_team_validation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = Dirs {
+            config: tmp.path().join("config"),
+            data: tmp.path().join("data"),
+        };
+        fs::create_dir_all(&dirs.config).unwrap();
+        fs::write(dirs.global_config(), "[engines.fake]\nadapter='fake'\n").unwrap();
+        let file = "teams/demo.toml";
+        let original = "name='demo'\nrepo.url='./fixture'\nsuperagent.engine='fake'\n";
+        save(&dirs, file, None, original).unwrap();
+        let teams = dirs.teams_config_dir();
+        let moved = tmp.path().join("moved");
+        let edited = format!("{original}# 更新\n");
+        let result = save_checked(&dirs, file, Some(original), &edited, |_, _| {
+            // 新链接仍指向原文件，单靠内容或文件标识核对无法发现目录项已被替换。
+            fs::rename(&teams, &moved)?;
+            symlink(&moved, &teams)?;
+            Ok(())
+        });
+        assert!(teams.is_symlink());
+        assert!(result.is_err());
+        assert!(read(&dirs, file).is_err());
+        assert_eq!(
+            fs::read_to_string(moved.join("demo.toml")).unwrap(),
+            original
+        );
+    }
 }

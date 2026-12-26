@@ -316,6 +316,10 @@ pub trait EngineSession: Send {
     fn permission_modes(&self) -> Option<Vec<String>> {
         None
     }
+    /// 启动应答中引擎校正的设置。与会话代次一起登记，不改变用户保存的覆盖值。
+    fn initial_settings(&self) -> Settings {
+        Settings::default()
+    }
     /// 引擎实际启用的权限模式及收紧原因。
     fn effective_mode(&self) -> Option<(String, Option<String>)> {
         None

@@ -82,9 +82,8 @@ export async function serve(permissions: boolean, configureRegistry?: ConfigureR
       try { session = await opening }
       finally { opening = undefined }
       if (closing) return
-      peer.result(id, { session_id: session.id, permission_modes: PERMISSION_MODES })
-      const actual = session.initialSettings()
-      if (actual) peer.update(actual)
+      // 启动值随应答登记，避免异步通知晚于首次手动切换到达。
+      peer.result(id, { session_id: session.id, permission_modes: PERMISSION_MODES, settings: session.initialSettings() })
       return
     }
     if (method === 'session/cancel') {

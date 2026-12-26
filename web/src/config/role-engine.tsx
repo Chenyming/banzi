@@ -3,8 +3,7 @@ import { RefreshCw, Trash2 } from 'lucide-react'
 import { Button, namedOptions } from '../components/ui'
 import { JsonField, SelectField, StringListField, TextField, ToggleField } from './controls'
 import { asRecord, asString, asStringArray, MODE_SUGGESTIONS, PI_BUILTIN_TOOLS, tomlLiteral, type ChangeFn, type PathPart } from './model'
-import type { ModelInfo } from '../protocol/types'
-import { modelQuery, type RoleEntry, type EditorRequest } from './roles'
+import { listModels, modelQuery, type ModelList, type RoleEntry, type EditorRequest } from './roles'
 
 export function RoleOptions({
   prefix,
@@ -169,9 +168,6 @@ export function RoleOptions({
   )
 }
 
-
-interface ModelList { models: ModelInfo[]; supported: boolean }
-
 export function RoleEngine({ role, saved, global, request, onChange }: {
   role: RoleEntry; saved: Record<string, unknown>; global: Record<string, unknown>
   request: EditorRequest; onChange: ChangeFn
@@ -185,17 +181,16 @@ export function RoleEngine({ role, saved, global, request, onChange }: {
   const thinking = asString(data.thinking)
   const [revision, refresh] = useState(0)
   const [result, setResult] = useState<{ key: string; value?: ModelList; error?: string }>()
-  const params = modelQuery(name, saved, role.id)
-  const key = JSON.stringify([params, revision])
+  const { params, key } = modelQuery(name, saved, role.id, global, revision)
   const listed = result?.key === key ? result : undefined
   useEffect(() => {
     if (!name || !adapter) return
     let active = true
-    request<ModelList>('models', params)
+    listModels(request, { params, key })
       .then(value => { if (active) setResult({ key, value }) })
       .catch(error => { if (active) setResult({ key, error: String(error) }) })
     return () => { active = false }
-  }, [request, key, name, adapter, saved, global])
+  }, [request, key, name, adapter])
   const models = listed?.value?.models ?? []
   const selected = models.find(item => item.id === model)
   const levels = selected?.thinking_levels

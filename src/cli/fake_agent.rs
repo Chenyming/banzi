@@ -258,6 +258,13 @@ impl Agent {
                 params.get(key).cloned().unwrap_or(Value::Null),
             );
         }
+        let settings: serde_json::Map<_, _> = ["model", "mode", "thinking"]
+            .into_iter()
+            .filter_map(|key| {
+                let value = state.config.get(key)?.as_str()?;
+                Some((key.to_owned(), Value::String(value.to_owned())))
+            })
+            .collect();
         drop(state);
         // 续接时沿用原来的会话标识。
         let session_id = params
@@ -267,7 +274,7 @@ impl Agent {
             .unwrap_or_else(|| format!("fake-{}", std::process::id()));
         self.reply(
             id,
-            json!({"session_id":session_id,"permission_modes":["default","strict","plan"]}),
+            json!({"session_id":session_id,"permission_modes":["default","strict","plan"],"settings":settings}),
         );
     }
 

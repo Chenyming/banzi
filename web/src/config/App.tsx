@@ -538,13 +538,13 @@ export default function ConfigApp({ nav, memory, embedded = false, route, transp
     })
   }
 
-  async function saveCurrentFile(): Promise<boolean> {
-    if (!doc.raw && !formInputsValid()) return false
+  async function saveCurrentFile(): Promise<EditorDoc['data'] | undefined> {
+    if (!doc.raw && !formInputsValid()) return
     if (!doc.raw && (kind === 'team' || kind === 'blueprint') && !String(asRecord(doc.data.repo).url ?? '').trim()) {
       if (!compact) setTeamTab('roots')
       setError('请在项目设置中填写受管仓库地址。')
       requestAnimationFrame(() => formRef.current?.querySelector<HTMLInputElement>('input')?.focus())
-      return false
+      return
     }
     const res = await request<DocResponse>('save', {
       file: doc.file,
@@ -552,14 +552,15 @@ export default function ConfigApp({ nav, memory, embedded = false, route, transp
       text: doc.text,
       changes: doc.changes,
     })
-    setSaved(asRecord(res.data))
+    const savedData = asRecord(res.data)
+    setSaved(savedData)
     setApplied(undefined)
     const keepRaw = doc.raw
     setDoc({
       file: doc.file,
       previous: res.text,
       text: res.text,
-      data: asRecord(res.data),
+      data: savedData,
       changes: [],
       raw: keepRaw,
       dirty: false,
@@ -571,25 +572,25 @@ export default function ConfigApp({ nav, memory, embedded = false, route, transp
     if (res.check && !res.check.ok) toast.warning('文件已写入，磁盘配置仍有错误')
     else if (!rolePage) toast.success('已保存 ' + doc.file)
     await loadIndex()
-    return true
+    return savedData
   }
 
   function handleSave() {
     void run(async () => { await saveCurrentFile() })
   }
 
-  async function reloadSaved() {
+  async function reloadSaved(data: EditorDoc['data']) {
     const result = await reload()
     setReloadOutcome(result)
     await loadIndex()
-    const name = kind === 'team' ? asString(doc.data.name) : ''
+    const name = kind === 'team' ? asString(data.name) : ''
     const broken = result.broken_teams.find(item => item.team === name)
     if (!result.ok || broken) {
       toast.error(broken ? '文件已保存，本组配置异常' : result.error ?? '配置重载失败')
       return
     }
     if (name && teamTab === 'members') {
-      const results = await Promise.allSettled(projectRoles(doc.data).map(role =>
+      const results = await Promise.allSettled(projectRoles(data).map(role =>
         request<Instance[]>('instances', { team: name, member: role.id })))
       const pending = results.reduce((n, item) => n + (item.status === 'fulfilled' ? item.value.filter(row => row.needs_reload).length : 0), 0)
       setApplied('已写盘并重读，新会话将使用最新配置。' + pending + ' 个实例待重载。' +
@@ -603,7 +604,7 @@ export default function ConfigApp({ nav, memory, embedded = false, route, transp
       toast.warning('请先保存当前文件，再重载已保存配置。')
       return
     }
-    void run(reloadSaved)
+    void run(() => reloadSaved(doc.data))
   }
 
   function handleSaveAndReload() {
@@ -614,8 +615,9 @@ export default function ConfigApp({ nav, memory, embedded = false, route, transp
       if (!doc.changes.length && !window.confirm('本次将保存包含源码编辑的完整项目文件，是否继续？')) return
     }
     void run(async () => {
-      if (await saveCurrentFile()) {
-        try { await reloadSaved() }
+      const savedData = await saveCurrentFile()
+      if (savedData) {
+        try { await reloadSaved(savedData) }
         catch (err) { setError('文件已写盘，未能确认服务重读结果。' + String(err)) }
       }
     })

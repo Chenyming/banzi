@@ -619,31 +619,22 @@ fn edit_file(
     revision: &str,
     edit: impl FnOnce(&mut toml_edit::DocumentMut) -> Result<()>,
 ) -> Result<()> {
-    use std::io::Write;
-    let original = std::fs::read_to_string(path)?;
-    if path.is_symlink() || Memory::file_version(path)? != revision {
-        return Err(Error::conflict(
-            "revision_changed",
-            "配置已变化，请重载并刷新",
-        ));
+    use crate::config::text;
+    let (dir, name) = text::parent(path)?;
+    let original = text::read(&dir, name)?;
+    let conflict = || Error::conflict("revision_changed", "配置已变化，请重载并刷新");
+    if Memory::text_version(&original.text) != revision {
+        return Err(conflict());
     }
     let mut doc = original
+        .text
         .parse::<toml_edit::DocumentMut>()
         .map_err(|e| Error::Config(e.to_string()))?;
     edit(&mut doc)?;
-    let mut file = tempfile::NamedTempFile::new_in(
-        path.parent()
-            .ok_or_else(|| Error::Config("配置目录无效".into()))?,
-    )?;
-    file.as_file()
-        .set_permissions(path.metadata()?.permissions())?;
-    file.write_all(doc.to_string().as_bytes())?;
-    file.as_file().sync_all()?;
-    if std::fs::read_to_string(path)? != original {
-        return Err(Error::conflict("revision_changed", "配置已被修改"));
-    }
-    file.persist(path).map_err(|e| e.error)?;
-    Ok(())
+    text::publish(&dir, name, Some(&original), &doc.to_string()).map_err(|e| match e.kind() {
+        std::io::ErrorKind::AlreadyExists | std::io::ErrorKind::NotFound => conflict(),
+        _ => e.into(),
+    })
 }
 impl Orchestrator {
     fn save_memory_config(
@@ -664,14 +655,13 @@ impl Orchestrator {
         } else {
             group.config_path.clone()
         };
+        let _directory = crate::config::editor::lock(&self.dirs)?;
         edit_file(&path, revision, |doc| {
             edit(doc)?;
             if global {
                 let mut updated: crate::config::GlobalConfig =
                     toml::from_str(&doc.to_string()).map_err(|e| Error::Config(e.to_string()))?;
-                updated.resolve_paths(&self.dirs)?;
-                updated.validate()?;
-                updated.memory.resolve_sources(&self.dirs)?;
+                updated.resolve_and_validate(&self.dirs, true)?;
                 for entry in config.teams.values() {
                     if let crate::config::TeamEntry::Ok(t) = entry {
                         let errors = crate::config::validate_team(&updated, t, false);

@@ -1,5 +1,5 @@
-//! 记忆来源在登记、重载和使用时共用真实路径检查。Git 的指针文件也属于绑定的一部分。
-use super::{MemoryBlock, MemoryConfig};
+//! 记忆和技能来源在登记、重载和使用时共用真实路径检查。Git 的指针文件也属于绑定的一部分。
+use super::{MemoryBlock, MemoryConfig, SkillSourceConfig};
 use crate::error::{Error, Result};
 use crate::paths::{Dirs, canonicalize_planned_dir, expand_tilde, isolated_git};
 use std::path::{Path, PathBuf};
@@ -100,6 +100,120 @@ pub(super) fn valid_git_url(url: &str) -> bool {
         .is_ok_and(|parsed| parsed.host().is_some() && parsed.password().is_none())
 }
 
+/// 工作树、裸库和链接工作树都要核对实际管理目录。尚未挂载的仓库只登记预期根。
+fn local_git_roots(root: PathBuf) -> Result<Vec<PathBuf>> {
+    if !root.try_exists()? {
+        return Ok(vec![root]);
+    }
+    // 不允许在任意子目录向上搜索到宿主仓库。
+    if !root.join(".git").try_exists()? && !root.join("HEAD").is_file() {
+        return Err(invalid());
+    }
+    let result = isolated_git(
+        &root,
+        &[
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-dir",
+            "--git-common-dir",
+        ],
+    )
+    .output()?;
+    if !result.status.success() {
+        return Err(invalid());
+    }
+    let text = String::from_utf8(result.stdout).map_err(|_| invalid())?;
+    let lines: Vec<_> = text.lines().collect();
+    if lines.len() != 2 {
+        return Err(invalid());
+    }
+    let mut roots = vec![root];
+    for line in lines {
+        let dir = Path::new(line);
+        if !dir.is_absolute() || !dir.is_dir() {
+            return Err(invalid());
+        }
+        roots.push(checked(dir)?);
+    }
+    Ok(roots)
+}
+
+fn private_subdirs(config: &Path, data: &Path) -> Result<(Vec<PathBuf>, Vec<PathBuf>)> {
+    let private_config = ["teams", "team-templates", "prompts", "skills"]
+        .into_iter()
+        .map(|name| canonicalize_planned_dir(&config.join(name)))
+        .collect::<std::io::Result<Vec<_>>>()?;
+    let protected = [
+        "teams",
+        "memory",
+        "memory-sources",
+        "sessions",
+        "logs",
+        "runtime",
+        "skill-sources",
+    ]
+    .into_iter()
+    .map(|n| canonicalize_planned_dir(&data.join(n)))
+    .collect::<std::io::Result<Vec<_>>>()?;
+    Ok((private_config, protected))
+}
+
+impl SkillSourceConfig {
+    fn local_paths(&self, dirs: &Dirs) -> Result<Vec<PathBuf>> {
+        let Some(local) = local_repo(&self.url)? else {
+            return Ok(vec![]);
+        };
+        let config = canonicalize_planned_dir(&dirs.config)?;
+        let data = canonicalize_planned_dir(&dirs.data)?;
+        let (mut private, protected) = private_subdirs(&config, &data)?;
+        private.extend(protected);
+        private.extend([
+            config,
+            data,
+            std::path::absolute(&dirs.config)?,
+            std::path::absolute(&dirs.data)?,
+        ]);
+        let overlaps = |p: &Path| private.iter().any(|d| overlap(p, d));
+        // 即使保留目录本身是链接，声明路径和解析后的目标也都不可用作技能源。
+        let root = checked(&local)?;
+        if overlaps(&local) || overlaps(&root) {
+            return Err(invalid());
+        }
+        let roots = local_git_roots(root)?;
+        if roots.iter().skip(1).any(|p| overlaps(p)) {
+            return Err(invalid());
+        }
+        Ok(roots)
+    }
+
+    pub(super) fn resolve_source(&mut self, dirs: &Dirs, name: &str) -> Result<()> {
+        self.resolved_sources = self.local_paths(dirs).map_err(|_| {
+            Error::Config(format!(
+                "技能来源 {name} 必须是配置和数据目录以外的独立 Git 仓库，请核对路径和链接"
+            ))
+        })?;
+        Ok(())
+    }
+
+    /// 拉取时只使用核对过的本地 Git 管理目录，不把可重定向的原始 URL 再交给 Git。
+    pub(crate) fn verified_repo(&self, dirs: &Dirs) -> Result<Option<PathBuf>> {
+        let roots = self
+            .local_paths(dirs)
+            .map_err(|_| Error::Config("技能源实际路径无效".into()))?;
+        if roots.is_empty() {
+            return Ok(None);
+        }
+        if let [_, git, _] = roots.as_slice()
+            && roots.starts_with(&self.resolved_sources)
+        {
+            return Ok(Some(git.clone()));
+        }
+        Err(Error::InvalidState(
+            "技能源不可用或实际路径已变化，请核对并重读配置".into(),
+        ))
+    }
+}
+
 impl MemoryBlock {
     pub(crate) fn directory(&self, dirs: &Dirs, name: &str) -> PathBuf {
         self.path
@@ -117,39 +231,7 @@ impl MemoryBlock {
                 return Err(Error::Config(format!("记忆块 {id} 的分支名无效")));
             }
             if let Some(local) = local_repo(self.url.as_deref().ok_or_else(invalid)?)? {
-                let root = checked(&local)?;
-                roots.push(root.clone());
-                if root.exists() {
-                    // 不允许在任意子目录向上搜索到宿主仓库。
-                    if !root.join(".git").try_exists()? && !root.join("HEAD").is_file() {
-                        return Err(invalid());
-                    }
-                    let result = isolated_git(
-                        &root,
-                        &[
-                            "rev-parse",
-                            "--path-format=absolute",
-                            "--git-dir",
-                            "--git-common-dir",
-                        ],
-                    )
-                    .output()?;
-                    if !result.status.success() {
-                        return Err(invalid());
-                    }
-                    let text = String::from_utf8(result.stdout).map_err(|_| invalid())?;
-                    let lines: Vec<_> = text.lines().collect();
-                    if lines.len() != 2 {
-                        return Err(invalid());
-                    }
-                    for line in lines {
-                        let dir = Path::new(line);
-                        if !dir.is_absolute() || !dir.is_dir() {
-                            return Err(invalid());
-                        }
-                        roots.push(checked(dir)?);
-                    }
-                }
+                roots = local_git_roots(checked(&local)?)?;
             }
         } else {
             roots.push(checked(&self.directory(dirs, id))?);
@@ -193,22 +275,7 @@ impl MemoryConfig {
         }
         let data = canonicalize_planned_dir(&dirs.data)?;
         let config = canonicalize_planned_dir(&dirs.config)?;
-        let private_config = ["teams", "team-templates", "prompts", "skills"]
-            .into_iter()
-            .map(|name| canonicalize_planned_dir(&config.join(name)))
-            .collect::<std::io::Result<Vec<_>>>()?;
-        let protected = [
-            "teams",
-            "memory",
-            "memory-sources",
-            "sessions",
-            "logs",
-            "runtime",
-            "skill-sources",
-        ]
-        .into_iter()
-        .map(|n| canonicalize_planned_dir(&data.join(n)))
-        .collect::<std::io::Result<Vec<_>>>()?;
+        let (private_config, protected) = private_subdirs(&config, &data)?;
         let mut seen: Vec<(Vec<PathBuf>, Option<String>)> = vec![];
         for (name, block) in &mut self.blocks {
             let actual = block.sources(dirs, name)?;

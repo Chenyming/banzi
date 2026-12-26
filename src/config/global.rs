@@ -41,13 +41,14 @@ pub struct GlobalConfig {
 
 impl GlobalConfig {
     pub fn validate(&self) -> Result<()> {
+        if self.limits.max_turns == 0 || self.limits.max_cards == 0 {
+            return Err(Error::Config("max_turns 和 max_cards 必须大于零".into()));
+        }
         for (name, source) in &self.skill_sources {
-            if name.is_empty()
-                || !name.bytes().all(|b| {
-                    b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_')
-                })
-            {
-                return Err(Error::Config(format!("技能来源名称无效: {name}")));
+            if !super::valid_skill_source(name) {
+                return Err(Error::Config(format!(
+                    "技能来源名称无效: {name}，仅允许小写字母、数字、下划线和短横线，不能以短横线开头"
+                )));
             }
             if !super::sources::valid_git_url(&source.url) || !valid_branch(&source.branch) {
                 return Err(Error::Config(format!(
@@ -235,6 +236,9 @@ pub struct SkillSourceConfig {
     pub branch: String,
     #[serde(default = "default_skill_root")]
     pub root: String,
+    /// 加载时核对的本地仓库根、Git 管理目录与共享目录，不写入用户配置。
+    #[serde(skip)]
+    pub(crate) resolved_sources: Vec<std::path::PathBuf>,
 }
 
 fn default_skill_branch() -> String {

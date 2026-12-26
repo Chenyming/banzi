@@ -10,7 +10,7 @@ import { parseTools, mode, resolvePiPath, stringField, thinking } from './normal
 import { Peer } from './protocol.js'
 import { translate, usage } from './translate.js'
 import { codes, requireRecord, RpcError } from './types.js'
-import type { Options, PromptBlock, PromptResult, SessionEvent, StartSpec, Thinking } from './types.js'
+import type { Options, PromptBlock, PromptResult, StartSpec, Thinking } from './types.js'
 
 type Sdk = typeof import('@earendil-works/pi-coding-agent')
 export type ConfigureRegistry = (registry: ModelRegistry) => void
@@ -320,11 +320,11 @@ export class PiSession {
 
   get id() { return this.session.sessionManager.getSessionId() }
 
-  initialSettings(): SessionEvent | undefined {
+  initialSettings(): SettingResult | undefined {
     const actual = this.session.model && registryName(this.session.model)
     const model = actual !== this.spec.model ? actual : undefined
     const thinking = this.session.thinkingLevel !== this.spec.thinking ? this.session.thinkingLevel : undefined
-    return model || thinking ? { type: 'settings_changed', model, thinking } : undefined
+    return model || thinking ? { model, thinking } : undefined
   }
 
   async control(method: string, value: unknown): Promise<SettingResult | void> {

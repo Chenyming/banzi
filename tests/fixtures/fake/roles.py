@@ -1,5 +1,6 @@
 """只在临时测试目录记录角色投递的必要字段，模拟预检成功、启动失败及不同技能通道。"""
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -10,7 +11,7 @@ for line in sys.stdin:
     params = request.get('params', {})
     result = {}
     error = None
-    record = {'method': method}
+    record = {'method': method, 'pid': os.getpid()}
     if method == 'initialize':
         result = {
             'protocol_version': params['protocol_version'],

@@ -123,7 +123,8 @@ adapter = "pi"
 | `[mcp.<名称>].command` | 必填 | 外部 MCP 服务的可执行程序，例如 `"/opt/tools/docs-mcp"`。 |
 | `[mcp.<名称>].args` | `[]` | 逐个传给程序的参数，例如 `["--stdio"]`。 |
 | `[mcp.<名称>].env` | `{}` | 键是子进程变量名，值是 daemon 环境中的变量名。例如 `{ API_KEY = "DOCS_API_TOKEN" }`。源变量未设置时跳过该项。 |
-| `[skill_sources.<名称>].url` | 必填 | 远端 Git 仓库地址（SSH、HTTPS）或本地 Git 仓库路径。普通目录不能作为技能源。 |
+| `[skill_sources.<名称>]` | 必填名称 | 名称只能包含小写英文字母、数字、下划线和短横线，不能以短横线开头。 |
+| `[skill_sources.<名称>].url` | 必填 | 远端 Git 仓库地址（SSH、HTTPS）或配置和数据目录以外的本地 Git 仓库路径（含 `file:///`）。普通目录和指向私有仓库的链接工作树均不可用。 |
 | `[skill_sources.<名称>].branch` | `"main"` | 技能源所使用的 Git 分支。 |
 | `[skill_sources.<名称>].root` | `"skills"` | 仓库内存放各技能包直接子目录的相对路径。 |
 | `[skills].max_file_bytes` | `4194304`（4 MiB） | Skill 包内单文件最大字节数。 |
@@ -148,6 +149,8 @@ command = "/opt/tools/docs-mcp"
 args = ["--stdio"]
 env = { API_KEY = "DOCS_API_TOKEN" }
 ```
+
+编辑器在写入全局配置前检查记忆块和本地技能源的路径。目录重叠、链接越界或 Git 管理目录无效时，保留原文件。暂未挂载的外部路径可以先登记，导入前须使其可用。实际位置改变时，请先核对来源并重读配置。
 
 1. 让全局登记生效。在[全局技能库](../ui/web-guide.md#skill-library)选择 `common` 并点击「导入」。`skills/rust-review/SKILL.md` 的 `name` 应为 `rust-review`，导入后的标识为 `common/rust-review`。
 2. 在技能详情查看正文、原文、包内文件、版本和使用此技能的角色。在「项目 → 角色管理」中选用，可额外勾选预加载正文。

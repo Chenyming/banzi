@@ -1,13 +1,12 @@
 //! 保存时检查磁盘候选，发布时再按真实运行记录检查，不能靠上次有效配置推断移除清单。
 use super::{Caller, MemberId, Orchestrator, TeamId};
 use crate::{
-    config::{Config, PromptScope, TeamConfig, TeamEntry, editor, watch::ReloadOutcome},
+    config::{Config, PromptScope, TeamConfig, TeamEntry, editor, text, watch::ReloadOutcome},
     error::{Error, Result},
     workspace::managed,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Write;
 use std::sync::Arc;
 
 type References = BTreeMap<TeamId, BTreeSet<(String, String)>>;
@@ -51,9 +50,9 @@ impl Orchestrator {
                 .insert((row.get(1)?, format!("{phase} t_{task} / a_{id}")));
         }
         let mut curators = conn.prepare(
-            "SELECT s.team,s.id,s.closed_at IS NULL,a.error IS NOT NULL AND a.retired=0 FROM sessions s
+            "SELECT s.team,s.id,s.closed_at IS NULL,a.error IS NOT NULL FROM sessions s
              LEFT JOIN conversation_archives a ON a.session_id=s.id
-             WHERE s.role='memory_curator' AND (s.closed_at IS NULL OR (a.error IS NOT NULL AND a.retired=0))"
+             WHERE s.role='memory_curator' AND (s.closed_at IS NULL OR a.error IS NOT NULL)",
         )?;
         let mut rows = curators.query([])?;
         while let Some(row) = rows.next()? {
@@ -196,32 +195,17 @@ impl Orchestrator {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let path = self.rule_file(scope, target)?;
-        let mut file = tempfile::NamedTempFile::new_in(
-            path.parent()
-                .ok_or_else(|| Error::Config("缺少规则目录".into()))?,
-        )?;
-        file.write_all(content.as_bytes())?;
+        let (dir, name) = text::parent(&path)?;
         let conflict = || Error::InvalidState("规则已被修改，请重新读取后保存".into());
-        match crate::config::read_rule_text(&path) {
-            Ok(text) if text == previous => {
-                file.as_file()
-                    .set_permissions(path.metadata()?.permissions())?;
-                file.as_file().sync_all()?;
-                file.persist(path).map_err(|e| e.error)?;
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound && previous.is_empty() => {
-                file.as_file().sync_all()?;
-                file.persist_noclobber(path).map_err(|e| {
-                    if e.error.kind() == std::io::ErrorKind::AlreadyExists {
-                        conflict()
-                    } else {
-                        e.error.into()
-                    }
-                })?;
-            }
+        let original = match text::read(&dir, name) {
+            Ok(file) if file.text == previous => Some(file),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && previous.is_empty() => None,
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
             _ => return Err(conflict()),
-        }
-        Ok(())
+        };
+        text::publish(&dir, name, original.as_ref(), content).map_err(|e| match e.kind() {
+            std::io::ErrorKind::AlreadyExists | std::io::ErrorKind::NotFound => conflict(),
+            _ => e.into(),
+        })
     }
 }

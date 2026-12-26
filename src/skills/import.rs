@@ -6,7 +6,7 @@ use std::process::Stdio;
 
 fn git(repo: &Path, args: &[&str]) -> std::process::Command {
     let mut cmd = isolated_git(repo, args);
-    cmd.env("GIT_ALLOW_PROTOCOL", "file:https:ssh")
+    cmd.env("GIT_ALLOW_PROTOCOL", "https:ssh")
         .env("GIT_CONFIG_COUNT", "3")
         .env("GIT_CONFIG_KEY_0", "core.hooksPath")
         .env("GIT_CONFIG_VALUE_0", "/dev/null")
@@ -27,10 +27,11 @@ fn run(repo: &Path, args: &[&str]) -> Result<Vec<u8>> {
     Ok(out.stdout)
 }
 
-fn fetch(repo: &Path, source: &SkillSourceConfig) -> Result<String> {
+fn fetch(dirs: &Dirs, repo: &Path, source: &SkillSourceConfig) -> Result<String> {
     run(repo, &["init", "--bare", "--template="])?;
     let branch = format!("refs/heads/{}", source.branch);
-    run(
+    let local = source.verified_repo(dirs)?;
+    let mut cmd = git(
         repo,
         &[
             "fetch",
@@ -38,10 +39,19 @@ fn fetch(repo: &Path, source: &SkillSourceConfig) -> Result<String> {
             "--no-recurse-submodules",
             "--depth=1",
             "--",
-            &source.url,
-            &branch,
         ],
-    )?;
+    );
+    if let Some(path) = &local {
+        cmd.env("GIT_ALLOW_PROTOCOL", "file")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .arg(path);
+    } else {
+        cmd.arg(&source.url);
+    }
+    if !cmd.arg(branch).output()?.status.success() || source.verified_repo(dirs)? != local {
+        return Err(Error::InvalidState("无法核对技能源 Git 分支".into()));
+    }
     let commit = String::from_utf8(run(
         repo,
         &["rev-parse", "--verify", "FETCH_HEAD^{commit}"],
@@ -240,6 +250,7 @@ fn failure(code: &str, message: &str) -> Value {
 }
 
 fn prepare(
+    dirs: &Dirs,
     base: &Path,
     cfg: &SkillSourceConfig,
     config: &Config,
@@ -250,7 +261,7 @@ fn prepare(
         .prefix("git-")
         .tempdir_in(base)
         .map_err(storage)?;
-    let commit = fetch(repo.path(), cfg).map_err(|_| {
+    let commit = fetch(dirs, repo.path(), cfg).map_err(|_| {
         failure(
             "fetch_failed",
             "无法获取已登记的 Git 分支，请检查仓库、分支和访问权限",
@@ -323,7 +334,7 @@ pub fn refresh(dirs: &Dirs, config: &Config, name: &str) -> Result<Value> {
         previous_commit = previous.commit.clone();
         reply["commit"] = json!(previous.commit);
         reply["updated_at"] = json!(previous.updated_at);
-        let result = prepare(&base, cfg, config, previous.version.is_some());
+        let result = prepare(dirs, &base, cfg, config, previous.version.is_some());
         let lock = File::open(&base)?;
         lock.lock()?;
         let (temp, next) = match result {

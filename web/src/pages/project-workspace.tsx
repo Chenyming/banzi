@@ -1,5 +1,5 @@
 import { Copy, Files, GitBranch, RefreshCw } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { CommitDialog } from '../components/changes'
 import { WorkspaceFiles } from '../components/files'
 import { Blank, Button, copy, explain, Picker, Problem, Status, statusLabel } from '../components/ui'
@@ -102,8 +102,11 @@ function ProjectFiles({ team, location, choose, tasks, noPublic }: Pick<Workspac
     }, err => { if (active) fail(explain(err)) })
     return () => { active = false }
   }, [sid, ready])
-  const roots = teamRoots(team, root === 'task' ? tree : undefined, direct?.id === sid ? direct : undefined)
-    .filter(item => !noPublic || item.key !== 'public')
+  const roots = useMemo(
+    () => teamRoots(team, root === 'task' ? tree : undefined, direct?.id === sid ? direct : undefined)
+      .filter(item => !noPublic || item.key !== 'public'),
+    [team, root, tree, direct, sid, noPublic],
+  )
   const target = root ? resolveFile(roots, root, detail || '') : undefined
   const select = useCallback((key: string, path?: string, taskId?: string) => {
     choose({ project: 'workspace', view: 'files', root: key, task: key === 'task' ? taskId : undefined, detail: path }, true)
@@ -114,7 +117,7 @@ function ProjectFiles({ team, location, choose, tasks, noPublic }: Pick<Workspac
     const relative = path.slice(match.path.length).replace(/^\//, '')
     if (!resolveFile(roots, match.key, relative)) { fail('无法定位该路径。'); return }
     select(match.key, relative, task)
-  }, [team, tree, direct, sid, noPublic, select, task])
+  }, [roots, select, task])
   const available = Object.values(directs).filter(s => s.team === team.name && s.role === 'direct' && s.cwd)
   const invalid = root && !target || (task && (root !== 'task' || tree && tree.task.team !== team.name))
   return <>

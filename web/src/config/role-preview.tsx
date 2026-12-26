@@ -83,15 +83,17 @@ export function PreviewDialog({ context, close }: { context: PreviewContext; clo
   const [more, setMore] = useState(false)
   const [loading, setLoading] = useState(false)
   const [tree, detail] = useState<TaskTree>()
-  const [sourceError, fail] = useState<string>()
+  const [listError, failList] = useState<string>()
+  const [detailError, failDetail] = useState<string>()
   const [tab, open] = useState('完整 System Prompt')
   const [parts, split] = useState(false)
   const [effective, useEffective] = useState(online && !dirty && !context.pendingReload)
   const contextual = scenario === 'member' || scenario === 'superagent'
   useEffect(() => {
-    if (!online || !contextual) return
+    failList(undefined)
+    if (!before) { list([]); setMore(false) }
+    if (!online || !contextual) { setLoading(false); return }
     let active = true
-    fail(undefined)
     setLoading(true)
     void rpc<Task[]>('tasks/list', { team, all: true, limit: 100, before })
       .then(items => {
@@ -99,19 +101,19 @@ export function PreviewDialog({ context, close }: { context: PreviewContext; clo
         list(prev => before ? [...prev, ...items] : items)
         setMore(items.length === 100)
       })
-      .catch(err => { if (active) fail(explain(err)) })
+      .catch(err => { if (active) failList(explain(err)) })
       .finally(() => { if (active) setLoading(false) })
     return () => { active = false }
-  }, [contextual, online, team, before])
+  }, [contextual, scenario, online, team, before])
   useEffect(() => {
     detail(undefined)
-    if (!task || scenario !== 'member') return
+    failDetail(undefined)
+    if (!online || !task || scenario !== 'member') return
     let active = true
-    fail(undefined)
     void rpc<TaskTree>('tasks/get', { task }).then(result => { if (active) detail(result) })
-      .catch(err => { if (active) fail(explain(err)) })
+      .catch(err => { if (active) failDetail(explain(err)) })
     return () => { active = false }
-  }, [task, scenario])
+  }, [online, team, task, scenario])
   const { value, error, refresh } = usePreview(context, scenario, task, assignment, effective)
   const views = ['完整 System Prompt', '首次任务消息', '有效能力']
   return <Modal title={team + ' / ' + role.label + ' · ' + (effective ? '已生效配置' : dirty ? '未保存草稿' : '磁盘草稿')} close={close} wide>
@@ -135,7 +137,7 @@ export function PreviewDialog({ context, close }: { context: PreviewContext; clo
           options={[{ value: '', label: '使用占位分派' }, ...tree.assignments.filter(a => a.member === role.id && a.cycle === tree.task.cycle)
             .map(a => ({ value: a.id, label: a.brief + ' · ' + a.id }))]} />}
       </> : <p className="muted">独立编辑器使用占位任务。请在在线工作台选择真实任务和分派。</p>)}
-      <Problem message={sourceError ?? error} />
+      <Problem message={detailError ?? listError ?? error} />
       <div className="segmented row wrap">{views.map(view =>
         <button type="button" key={view} aria-pressed={tab === view} onClick={() => open(view)}>{view}</button>)}</div>
       {!value && !error && <p role="status">正在组装预览…</p>}

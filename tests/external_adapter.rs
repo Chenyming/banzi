@@ -227,6 +227,10 @@ async fn model_mode_and_thinking_reach_the_agent() {
     spec.options.insert("verbosity".into(), json!("low"));
     let (mut session, mut events) = start(spec).await;
     next(&mut events).await;
+    assert_eq!(
+        serde_json::to_value(session.initial_settings()).unwrap(),
+        json!({"model": "large", "mode": "default", "thinking": "high"})
+    );
 
     prompt(&mut session, "/config").await;
     let config: serde_json::Value = serde_json::from_str(&said(&mut events).await).unwrap();

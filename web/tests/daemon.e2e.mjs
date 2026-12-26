@@ -46,6 +46,95 @@ async function shot(page, filename, target = page) {
   await target.screenshot({ path: join(screenshotDir, filename) })
 }
 
+async function checkRoleEditing(origin, link, errors) {
+  // 记录真实保存请求，控制实例列表的返回时机和预览任务的读取结果。
+  const editor = await browser.newPage()
+  editor.setDefaultTimeout(8000)
+  editor.on('pageerror', error => errors.push(error))
+  const queried = []
+  let modelCalls = 0
+  let holdListing = false
+  let releaseListing
+  await editor.routeWebSocket('**/ws', route => {
+    const server = route.connectToServer()
+    route.onMessage(data => {
+      const { id, method, params } = JSON.parse(String(data))
+      const reject = message => route.send(JSON.stringify({ jsonrpc: '2.0', id, error: { code: -32004, message } }))
+      if (method === 'config/models' && params.member === 'developer') modelCalls++
+      if (method === 'roles/instances') {
+        queried.push(params.member)
+        if (holdListing && params.member === 'trial') {
+          releaseListing = () => reject('暂时无法核对实例')
+          return
+        }
+      }
+      if (method === 'tasks/list' && params.team === 'banzi' && params.all) {
+        route.send(JSON.stringify({ jsonrpc: '2.0', id, result: [{ id: 't_999991', title: '预览占位测试' }] }))
+      } else if (method === 'tasks/get' && params.task === 't_999991') reject('测试任务详情读取失败')
+      else server.send(data)
+    })
+  })
+  await editor.goto(origin + '/#' + new URLSearchParams({ link }))
+  await editor.locator('.connection-dot[data-ready=true]').waitFor()
+  await editor.goto(origin + '/#/config/banzi/members')
+  const developer = editor.locator('[data-config-name="developer"]')
+  await developer.locator('.config-item-summary').click()
+  const refreshModels = developer.getByRole('button', { name: '刷新模型', disabled: false })
+  await refreshModels.waitFor()
+  const initialCalls = modelCalls
+  assert.ok(initialCalls > 0)
+  await developer.getByLabel('角色提示词').fill('只修改提示词')
+  await editor.getByRole('button', { name: '保存角色', exact: true }).click()
+  const appliedRoles = editor.getByText(/已写盘并重读/)
+  await appliedRoles.waitFor()
+  await refreshModels.click()
+  await until(() => modelCalls > initialCalls, '手动刷新模型')
+  assert.equal(modelCalls, initialCalls + 1)
+
+  await developer.getByRole('button', { name: '预览', exact: true }).click()
+  const previewTask = editor.getByRole('combobox', { name: '预览任务' })
+  await previewTask.click()
+  await editor.getByRole('option', { name: /预览占位测试/ }).click()
+  const detailError = editor.getByText(/测试任务详情读取失败/)
+  await detailError.waitFor()
+  await previewTask.click()
+  await editor.getByRole('option', { name: '使用占位任务' }).click()
+  await detailError.waitFor({ state: 'hidden' })
+  await editor.getByRole('dialog').getByRole('button', { name: '关闭' }).click()
+
+  const rawButton = editor.getByRole('button', { name: 'TOML 源码' })
+  const rawText = editor.locator('#raw')
+  const saveRaw = async text => {
+    queried.length = 0
+    await rawText.fill(text)
+    await editor.getByRole('button', { name: '保存并生效' }).click()
+    await appliedRoles.waitFor()
+    assert.doesNotMatch(await appliedRoles.innerText(), /部分实例状态未确认/)
+  }
+  await rawButton.click()
+  const previous = await rawText.inputValue()
+  await saveRaw(previous + '\n[[members]]\nid="trial"\nengine="worker"\ndescription="测试"\n')
+  assert.ok(queried.includes('trial'))
+  holdListing = true
+  await editor.getByRole('button', { name: '表单编辑' }).click()
+  await editor.getByRole('button', { name: '移除角色 trial' }).click()
+  const confirmRemoval = editor.getByRole('button', { name: '确认移除' })
+  await until(() => releaseListing, '等待实例请求')
+  assert.ok(await confirmRemoval.isDisabled())
+  holdListing = false
+  releaseListing()
+  const recheck = editor.getByRole('button', { name: '重新核对实例' })
+  await recheck.waitFor()
+  assert.ok(await confirmRemoval.isDisabled())
+  await recheck.click()
+  await until(() => confirmRemoval.isEnabled(), '空列表允许移除')
+  await editor.getByRole('dialog').getByRole('button', { name: '取消' }).click()
+  await rawButton.click()
+  await saveRaw(previous)
+  assert.ok(!queried.includes('trial'))
+  await editor.close()
+}
+
 try {
   if (screenshotDir) await mkdir(screenshotDir, { recursive: true })
   const port = await freePort()
@@ -311,6 +400,9 @@ engine = "curator"
   await source('offline').getByText(/fetch_failed/).waitFor()
   await source('common').getByRole('button', { name: '导入' }).click()
   await source('common').getByText(/新增 2/).waitFor()
+  await sources.getByLabel('搜索技能').fill('  OFFLINE  ')
+  await source('offline').getByText(/fetch_failed/).waitFor()
+  assert.equal(await source('common').count(), 0)
   await sources.getByLabel('搜索技能').fill('demo')
   await source('common').getByRole('button', { name: 'common/demo-skill' }).click()
   const skill = page.getByRole('dialog', { name: 'common/demo-skill' })
@@ -1280,6 +1372,8 @@ engine = "curator"
   await reviews.waitForFunction(() => document.activeElement?.closest('#review-old-retry'))
   assert.equal(await reviews.locator('.mailbox-entry').count(), 2)
   await reviews.close()
+
+  await checkRoleEditing(origin, secondDevice.link, errors)
 
   const incompatible = await browser.newPage()
   incompatible.setDefaultTimeout(8000)

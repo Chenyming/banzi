@@ -710,6 +710,11 @@ impl EngineAdapter for External {
             .link
             .request("session/start", start_params(&spec), START_TIMEOUT)
             .await?;
+        let initial_settings = started
+            .get("settings")
+            .map(|settings| confirmed_settings("session/start", settings.clone()))
+            .transpose()?
+            .unwrap_or_default();
         if let Some(session_id) = started.get("session_id").and_then(Value::as_str) {
             let _ = events.send(EngineEvent::EngineSessionId(session_id.to_owned()));
         }
@@ -734,6 +739,7 @@ impl EngineAdapter for External {
             pid,
             capabilities: handshake.capabilities,
             permission_modes: start_modes(&started),
+            initial_settings,
             cancel,
             kill,
             exit,
@@ -935,6 +941,7 @@ fn start_modes(started: &Value) -> Option<Vec<String>> {
 }
 
 struct ExternalSession {
+    initial_settings: Settings,
     permission_modes: Option<Vec<String>>,
     link: Arc<Link>,
     pid: Option<u32>,
@@ -945,7 +952,7 @@ struct ExternalSession {
     exit: watch::Receiver<Option<Option<i32>>>,
 }
 
-/// `session/set_*` 的应答结构。适配器在切换模型时应同时返回最终的
+/// 启动和切换设置的应答结构。适配器在切换模型时应同时返回最终的
 /// `model` 和 `thinking`，这样上游可以保存引擎实际采用的联动回退值。
 #[derive(Debug, Default)]
 struct SettingResponse {
@@ -1010,11 +1017,14 @@ impl ExternalSession {
     }
     async fn setting(&self, supported: bool, method: &str, params: Value) -> Result<Settings> {
         let result = self.control(supported, method, params).await?;
-        let response: SettingResponse = serde_json::from_value(result).map_err(|error| {
-            Error::Config(format!("适配器 {method} 应答中的会话设置无效: {error}"))
-        })?;
-        Ok(response.into())
+        confirmed_settings(method, result)
     }
+}
+
+fn confirmed_settings(method: &str, result: Value) -> Result<Settings> {
+    serde_json::from_value::<SettingResponse>(result)
+        .map(Into::into)
+        .map_err(|error| Error::Config(format!("适配器 {method} 应答中的会话设置无效，{error}")))
 }
 
 /// `session/prompt` 的应答 → 轮次结束事件。
@@ -1044,6 +1054,9 @@ fn turn_ended(result: std::result::Result<Value, RpcFailure>) -> EngineEvent {
 
 #[async_trait]
 impl EngineSession for ExternalSession {
+    fn initial_settings(&self) -> Settings {
+        self.initial_settings.clone()
+    }
     fn permission_modes(&self) -> Option<Vec<String>> {
         self.permission_modes.clone()
     }

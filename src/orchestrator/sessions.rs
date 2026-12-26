@@ -494,7 +494,10 @@ impl Orchestrator {
             payload["proposed_diff"] = serde_json::to_value(request.proposed_diff)?;
         }
         if self.session_was_closed(session)? {
-            return Err(Error::InvalidState("会话已结束".into()));
+            let _ = request.responder.send(PermissionDecision::Deny {
+                message: "会话已结束".into(),
+            });
+            return Ok(());
         }
         let item = self.add_attention(NewAttention {
             kind: AttentionKind::Permission,

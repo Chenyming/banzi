@@ -79,7 +79,9 @@ fn binding(source: &SkillSourceConfig) -> String {
 fn parse_ref(skill: &str) -> Result<(&str, &str)> {
     skill
         .split_once('/')
-        .filter(|(source, name)| crate::config::valid_name(source) && valid_skill_name(name))
+        .filter(|(source, name)| {
+            crate::config::valid_skill_source(source) && valid_skill_name(name)
+        })
         .ok_or_else(|| Error::InvalidParams("技能须使用 source/name".into()))
 }
 

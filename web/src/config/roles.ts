@@ -1,4 +1,5 @@
-import { asRecord, asString, asStringArray, tomlLiteral, type DraftEdit, type PathPart } from './model'
+import type { ModelInfo } from '../protocol/types'
+import { ADAPTER_OPTIONS, asRecord, asString, asStringArray, tomlLiteral, type DraftEdit, type PathPart } from './model'
 
 export type EditorRequest = <T>(operation: string, params?: Record<string, unknown>) => Promise<T>
 export type Fields = Record<string, unknown>
@@ -27,10 +28,31 @@ export function projectRoles(data: Fields): RoleEntry[] {
   return roles
 }
 
-export function modelQuery(engine_name: string, saved: Fields, member: string) {
+export function modelQuery(engine_name: string, saved: Fields, member: string, global: Fields, revision = 0) {
   const team = asString(saved.name)
   const role = projectRoles(saved).find(role => role.id === member)
-  return team && member && role?.data.engine === engine_name ? { engine_name, team, member } : { engine_name }
+  const scoped = !!team && !!member && role?.data.engine === engine_name
+  const params = scoped ? { engine_name, team, member } : { engine_name }
+  const engine = asRecord(asRecord(global.engines)[engine_name])
+  const authField = ADAPTER_OPTIONS.find(item => item.value === engine.adapter)?.authField
+  const home = authField ? asRecord(global.auth)[authField] : undefined
+  // 只在本地比较已保存的查询输入。凭据位置和角色选项不进入 RPC 参数。
+  const key = JSON.stringify([params, engine, home, scoped ? role?.data.options : undefined, revision])
+  return { params, key }
+}
+
+export interface ModelList { models: ModelInfo[]; supported: boolean }
+
+// 同一编辑器中，相同参数的并发查询只启动一次。完成后释放，允许显式刷新。
+const pendingModels = new WeakMap<EditorRequest, Map<string, Promise<ModelList>>>()
+export function listModels(request: EditorRequest, { params, key }: ReturnType<typeof modelQuery>) {
+  const pending = pendingModels.get(request) ?? new Map<string, Promise<ModelList>>()
+  pendingModels.set(request, pending)
+  const existing = pending.get(key)
+  if (existing) return existing
+  const query = request<ModelList>('models', params).finally(() => pending.delete(key))
+  pending.set(key, query)
+  return query
 }
 
 export function newMember(id: string, engine: string, from?: RoleEntry, otherProject = false): Fields {

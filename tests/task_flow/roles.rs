@@ -1529,3 +1529,288 @@ async fn paused_cards_and_reference_steps_prevent_removal_without_a_running_memb
     );
     o.cancel_task(me(), task, 1).await.unwrap();
 }
+
+#[tokio::test]
+async fn skill_refresh_accepts_a_linked_worktree_and_a_later_mounted_bare_repo() {
+    let (h, repo) = with_skills().await;
+    let o = &h.s.orchestrator;
+    let linked = repo.with_file_name("linked library");
+    let bare = repo.with_file_name("bare.git");
+    git::run_ok(
+        &repo,
+        &["worktree", "add", "--detach", linked.to_str().unwrap()],
+    )
+    .await
+    .unwrap();
+    let url = format!("file://{}", linked.display()).replace(' ', "%20");
+    let global = fs::read_to_string(o.dirs.global_config()).unwrap();
+    fs::write(
+        o.dirs.global_config(),
+        format!(
+            "{global}\n[skill_sources.linked]\nurl={url:?}\n[skill_sources.bare]\nurl={bare:?}\n"
+        ),
+    )
+    .unwrap();
+    apply(&h, &fs::read_to_string(file(&h)).unwrap());
+    let source = o.refresh_skills("repo".into()).await.unwrap();
+    assert!(source["commit"].is_string(), "{source}");
+    // 登记时尚未挂载的裸仓库在首次刷新时必须重新检查。
+    git::run_ok(&repo, &["clone", "--bare", ".", bare.to_str().unwrap()])
+        .await
+        .unwrap();
+    for name in ["linked", "bare"] {
+        let result = o.refresh_skills(name.into()).await.unwrap();
+        assert_eq!(result["commit"], source["commit"], "{result}");
+        assert_eq!(
+            result["added"],
+            json!([format!("{name}/check"), format!("{name}/other")]),
+        );
+    }
+}
+
+#[tokio::test]
+async fn skill_refresh_checks_the_local_repository_again_and_retains_the_snapshot() {
+    let (h, repo) = with_skills().await;
+    let o = &h.s.orchestrator;
+    let first = o.refresh_skills("repo".into()).await.unwrap();
+    assert!(first["commit"].is_string(), "{first}");
+    let moved = repo.with_file_name("library-moved");
+    fs::rename(&repo, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &repo).unwrap();
+    let result = o.refresh_skills("repo".into()).await.unwrap();
+    assert_eq!(result["error"]["code"], "fetch_failed");
+    assert_eq!(result["commit"], first["commit"]);
+    assert_eq!(result["affected"], json!([]));
+    assert_eq!(
+        o.skill_catalog(None, None).await.unwrap()["sources"][0]["commit"],
+        first["commit"]
+    );
+}
+
+#[tokio::test]
+async fn curator_retirement_commits_before_cleanup_and_can_finish_after_interruption() {
+    let h = memory::with_curator(json!([{"steps":[]}]), "['global']").await;
+    let o = &h.s.orchestrator;
+    let new = || {
+        rpc(
+            &h,
+            m::MEMORY_CURATOR_NEW,
+            json!({"team":"demo","expected_session":null}),
+        )
+    };
+    let session = new().await.unwrap();
+    let sid = SessionId::from(session["session"].as_str().unwrap());
+    let seq = banzi::store::seq_of(sid.as_str());
+    let cwd = o.router.get_session(&sid).unwrap().cwd;
+    fs::write(cwd.join("work"), "管理员工作文件").unwrap();
+    let state = || {
+        o.store
+            .conn()
+            .query_row(
+                "SELECT retired,error IS NOT NULL FROM conversation_archives WHERE session_id=?",
+                [seq],
+                |r| Ok((r.get::<_, bool>(0)?, r.get::<_, bool>(1)?)),
+            )
+            .unwrap()
+    };
+    let reconcile = || rpc(&h, m::MEMORY_RECONCILE, json!({"team":"demo"}));
+    // 延迟外键只在提交时失败，覆盖事务内全部写入成功但未能提交的路径。
+    o.store.conn().execute_batch(
+        "CREATE TEMP TABLE retire_guard(id INTEGER PRIMARY KEY);
+         CREATE TEMP TABLE retire_checks(id INTEGER REFERENCES retire_guard(id) DEFERRABLE INITIALLY DEFERRED);
+         CREATE TEMP TRIGGER refuse_retire AFTER UPDATE OF retired ON conversation_archives
+         WHEN NEW.retired BEGIN INSERT INTO retire_checks VALUES(NEW.session_id); END;"
+    ).unwrap();
+    assert!(
+        rpc(
+            &h,
+            m::MEMORY_CURATOR_CLOSE,
+            json!({"team":"demo","expected_session":sid})
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(state(), (false, true));
+    assert_eq!(
+        fs::read_to_string(cwd.join("work")).unwrap(),
+        "管理员工作文件"
+    );
+    assert!(new().await.is_err());
+    // 第二次让封存提交成功，模拟目录已经清理但还没清掉待核对状态。
+    o.store
+        .conn()
+        .execute_batch(
+            "DROP TRIGGER refuse_retire;
+         CREATE TEMP TRIGGER refuse_cleanup BEFORE UPDATE OF cwd ON sessions
+         WHEN NEW.cwd='' BEGIN SELECT RAISE(ABORT,'cleanup interrupted'); END;",
+        )
+        .unwrap();
+    assert!(reconcile().await.is_err());
+    assert_eq!(state(), (true, true));
+    assert!(!cwd.exists());
+    assert!(new().await.is_err());
+    o.store
+        .conn()
+        .execute_batch("DROP TRIGGER refuse_cleanup")
+        .unwrap();
+    let path = o.dirs.curator_conversation(&"demo".into(), &sid);
+    let original = fs::read(&path).unwrap();
+    fs::write(&path, "档案已变化").unwrap();
+    assert!(reconcile().await.is_err());
+    assert_eq!(state(), (true, true));
+    fs::write(&path, original).unwrap();
+    reconcile().await.unwrap();
+    assert_eq!(state(), (true, false));
+    assert!(
+        o.router
+            .get_session(&sid)
+            .unwrap()
+            .cwd
+            .as_os_str()
+            .is_empty()
+    );
+    assert!(!o.host.is_running(&sid));
+}
+
+#[tokio::test]
+async fn failed_session_registration_rolls_back_and_shuts_down_the_started_engine() {
+    let h = setup(json!([{"steps":[]}]), "read").await;
+    let o = &h.s.orchestrator;
+    let log = external(&h, "in_band", true);
+    let project = fs::read_to_string(file(&h))
+        .unwrap()
+        .replace("id='dev'\nengine='fake'", "id='dev'\nengine='external'");
+    apply(&h, &project);
+    for (index, action) in ["IGNORE", "ABORT,'registration failed'"].iter().enumerate() {
+        o.store
+            .conn()
+            .execute_batch(&format!(
+                "CREATE TEMP TRIGGER refuse_registration BEFORE UPDATE OF generation ON sessions
+             BEGIN SELECT RAISE({action}); END;"
+            ))
+            .unwrap();
+        let result = o
+            .create_session(
+                me(),
+                CreateSessionParams {
+                    team: "demo".into(),
+                    member: "dev".into(),
+                    workdir: None,
+                    title: None,
+                },
+            )
+            .await;
+        assert!(matches!(result, Err(banzi::Error::Sqlite(_))), "{result:?}");
+        assert_eq!(o.host.running_count(), 0);
+        let count: i64 = o
+            .store
+            .conn()
+            .query_row("SELECT count(*) FROM instances", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 0);
+        let starts = received(&log, "session/start");
+        assert_eq!(starts.len(), index + 1);
+        let pid = &starts[index]["pid"];
+        assert!(pid.is_number());
+        assert!(
+            received(&log, "shutdown")
+                .iter()
+                .any(|entry| &entry["pid"] == pid)
+        );
+        o.store
+            .conn()
+            .execute_batch("DROP TRIGGER refuse_registration")
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn failed_direct_archive_is_reported_before_launching_a_replacement() {
+    let h = setup(json!([{"steps":[]}]), "read").await;
+    let o = &h.s.orchestrator;
+    let old = direct(&h).await;
+    let row = instances(&h, "dev").await[0].clone();
+    let archive = o.dirs.direct_conversation(&old.id);
+    fs::create_dir_all(archive.parent().unwrap()).unwrap();
+    fs::write(&archive, "需要核对").unwrap();
+    fs::write(old.cwd.join("notes"), "工作记录").unwrap();
+    let result = reload(&h, "dev", json!([target(&row)])).await;
+    assert_eq!(result[0]["status"], "start_failed", "{result}");
+    assert_eq!(result[0]["error"]["code"], "archive_error");
+    assert!(
+        result[0]["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("直接对话")
+    );
+    assert!(result[0].get("new_session").is_none());
+    assert_eq!(o.host.running_count(), 0);
+    assert_eq!(fs::read_to_string(&archive).unwrap(), "需要核对");
+    assert_eq!(
+        fs::read_to_string(old.cwd.join("notes")).unwrap(),
+        "工作记录"
+    );
+
+    let (responder, answer) = tokio::sync::oneshot::channel();
+    o.authorize(
+        &old.id,
+        banzi::event::PermissionRequest {
+            action: banzi::event::ToolAction::Execute {
+                command: "echo test".into(),
+            },
+            tool_name: "test".into(),
+            input: json!({}),
+            tool_call_id: None,
+            proposed_diff: vec![],
+            responder,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        answer.await.unwrap(),
+        banzi::event::PermissionDecision::Deny { .. }
+    ));
+}
+
+#[tokio::test]
+async fn reload_rechecks_selected_sources_after_async_preflight() {
+    let (h, repo) = with_skills().await;
+    let o = &h.s.orchestrator;
+    let log = external(&h, "in_band", true);
+    let global = fs::read_to_string(o.dirs.global_config()).unwrap();
+    fs::write(
+        o.dirs.global_config(),
+        format!("{global}\n[skill_sources.extra]\nurl={repo:?}\n"),
+    )
+    .unwrap();
+    let original = fs::read_to_string(file(&h)).unwrap();
+    apply(&h, &original);
+    for name in ["repo", "extra"] {
+        let result = o.refresh_skills(name.into()).await.unwrap();
+        assert!(result["commit"].is_string(), "{result}");
+    }
+    let old = direct(&h).await;
+    let requested = original.replace("id='dev'\nengine='fake'", "id='dev'\nengine='external'");
+    apply(&h, &requested);
+    let row = instances(&h, "dev").await[0].clone();
+    let params =
+        serde_json::from_value(json!({"team":"demo","member":"dev","targets":[target(&row)]}))
+            .unwrap();
+    // 外置测试引擎首次异步握手时让出执行权，配置在获取来源锁之前切换。
+    let mut replacing = Box::pin(o.reload_roles(me(), params));
+    assert!(futures_util::poll!(&mut replacing).is_pending());
+    apply(
+        &h,
+        &requested.replace(
+            "skills=['repo/check']",
+            "skills=['repo/check','extra/other']",
+        ),
+    );
+    let result = replacing.await.unwrap();
+    assert!(!received(&log, "initialize").is_empty());
+    assert_eq!(result[0]["error"]["code"], "stale_target", "{result}");
+    assert!(o.host.is_running(&old.id));
+    assert!(received(&log, "session/start").is_empty());
+    assert_ne!(instances(&h, "dev").await[0]["expected"], row["expected"]);
+}

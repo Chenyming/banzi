@@ -8,13 +8,14 @@ pub mod editor;
 mod global;
 mod sources;
 mod team;
+pub(crate) mod text;
 mod validate;
 pub mod watch;
 
 pub use global::*;
 pub use team::*;
 pub use validate::validate_team;
-pub(crate) use validate::{valid_name, valid_skill_name};
+pub(crate) use validate::{valid_name, valid_skill_name, valid_skill_source};
 
 use crate::error::{Error, Result};
 use crate::ids::TeamId;
@@ -46,7 +47,20 @@ pub enum PromptScope {
 }
 
 impl GlobalConfig {
-    pub(crate) fn resolve_paths(&mut self, dirs: &Dirs) -> Result<()> {
+    /// 磁盘加载和全局配置保存共用相同的路径解析及来源边界。
+    pub(crate) fn resolve_and_validate(&mut self, dirs: &Dirs, check_fs: bool) -> Result<()> {
+        self.resolve_paths(dirs)?;
+        self.validate()?;
+        if check_fs {
+            self.memory.resolve_sources(dirs)?;
+            for (name, source) in &mut self.skill_sources {
+                source.resolve_source(dirs, name)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn resolve_paths(&mut self, dirs: &Dirs) -> Result<()> {
         // 脚本相对配置目录解析,不随 daemon 的工作目录或成员 cwd 改变。
         for engine in self.engines.values_mut() {
             if let Some(script) = &mut engine.script {
@@ -114,14 +128,7 @@ impl Config {
     ) -> Result<Self> {
         let global_path = dirs.global_config();
         let mut global: GlobalConfig = read_toml(&global_path)?;
-        if global.limits.max_turns == 0 || global.limits.max_cards == 0 {
-            return Err(Error::Config("max_turns 和 max_cards 必须大于零".into()));
-        }
-        global.resolve_paths(dirs)?;
-        global.validate()?;
-        if check_fs {
-            global.memory.resolve_sources(dirs)?;
-        }
+        global.resolve_and_validate(dirs, check_fs)?;
 
         let mut teams = BTreeMap::new();
         let teams_dir = dirs.teams_config_dir();
@@ -292,19 +299,8 @@ impl TeamConfig {
 }
 
 pub(crate) fn read_rule_text(path: &Path) -> std::io::Result<String> {
-    use std::io::Read;
-    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-    let mut file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)?;
-    let meta = file.metadata()?;
-    if !meta.is_file() || meta.nlink() != 1 {
-        return Err(std::io::Error::other("规则路径必须是普通文件"));
-    }
-    let mut text = String::new();
-    file.read_to_string(&mut text)?;
-    Ok(text)
+    let (dir, name) = text::parent(path)?;
+    Ok(text::read(&dir, name)?.text)
 }
 
 fn load_templates(dir: &Path, team: &mut TeamConfig, errors: &mut Vec<String>) -> Result<()> {

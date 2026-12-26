@@ -115,14 +115,15 @@ function SearchSkills({ value, change }: { value: string; change: (value: string
     <input type="search" aria-label="搜索技能" placeholder="按来源、名称或简介搜索" value={value} onChange={e => change(e.target.value)} />
   </label>
 }
-function matches(item: Skill, query: string) {
-  return (item.skill + ' ' + item.description).toLowerCase().includes(query.trim().toLowerCase())
+function matches(item: Skill, needle: string) {
+  return (item.skill + ' ' + item.description).toLowerCase().includes(needle)
 }
 
 export function SkillLibrary({ locked, ...editor }: SkillEditor & { locked: boolean }) {
   const library = useLibrary(editor.request)
   const [busy, setBusy] = useState<string>()
   const [query, filter] = useState('')
+  const needle = query.trim().toLowerCase()
   const [detail, show] = useState<string>()
   const [results, report] = useState<Record<string, Publication>>({})
   const [error, fail] = useState<string>()
@@ -146,8 +147,8 @@ export function SkillLibrary({ locked, ...editor }: SkillEditor & { locked: bool
     <SearchSkills value={query} change={filter} />
     {library.sources?.length === 0 && <Blank>尚未登记来源。请在下方添加 Git 仓库。</Blank>}
     {library.sources?.map(source => {
-      const items = source.skills.filter(skill => matches(skill, query))
-      if (query && !items.length && !source.source.toLowerCase().includes(query.toLowerCase())) return null
+      const items = source.skills.filter(skill => matches(skill, needle))
+      if (needle && !items.length && !source.source.toLowerCase().includes(needle)) return null
       const result = results[source.source]
       return <section key={source.source} className="stack sub-card">
         <div className="row spread wrap">
@@ -180,6 +181,7 @@ export function SkillChoices({ role, library, change, direct, ...editor }: Skill
 }) {
   const [detail, show] = useState<string>()
   const [query, filter] = useState('')
+  const needle = query.trim().toLowerCase()
   const [missingId, choose] = useState<string>()
   const selected = asStringArray(role.data.skills)
   const preload = asStringArray(role.data.preload)
@@ -198,7 +200,7 @@ export function SkillChoices({ role, library, change, direct, ...editor }: Skill
       const conflict = conflictingSkill(selected, id)
       const enabled = selected.includes(id)
       const loaded = preload.includes(id)
-      if (entry && !matches(entry, query)) return null
+      if (entry && !matches(entry, needle)) return null
       const access = direct?.capabilities.skills.find(item => item.skill === id)
       return <div className="role-line stack" key={id}>
         <div className="row spread wrap">

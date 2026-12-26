@@ -179,6 +179,7 @@ add_dirs = { src = "read" }
   await assert.rejects(rpc('memory/read', { team: 'demo', block: 'team:demo', key: 'pi/result' }))
   const direct = await rpc('sessions/create', { team: 'demo', member: 'dev' })
   assert(direct.capabilities.permission_requests)
+  assert.equal(direct.settings.thinking, 'medium')
   assert.deepEqual(await readdir(direct.cwd), [])
   const settings = async () => (await rpc('sessions/get', { session: direct.id })).settings
   const db = new DatabaseSync(join(tmp, 'data', 'state.sqlite'), { readOnly: true })
@@ -186,6 +187,7 @@ add_dirs = { src = "read" }
     const query = db.prepare('SELECT setting_overrides FROM sessions WHERE id=?')
     const overrides = () => JSON.parse(query.get(Number(direct.id.slice(2))).setting_overrides)
     const set = (method, changes) => rpc(method, { session: direct.id, ...changes })
+    assert.deepEqual(overrides(), {})
     await set('sessions/set_model', { model: 'plain' })
     assert.equal((await settings()).model, 'offline/plain')
     // 当前快照省略未设置项，用户覆盖记录保留显式清除。

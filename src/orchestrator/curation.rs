@@ -136,7 +136,7 @@ impl Orchestrator {
             .conn()
             .query_row(
                 "SELECT a.error FROM conversation_archives a JOIN sessions s ON s.id=a.session_id
-             WHERE s.team=? AND s.role='memory_curator' AND a.error IS NOT NULL AND a.retired=0
+             WHERE s.team=? AND s.role='memory_curator' AND a.error IS NOT NULL
              ORDER BY s.id DESC LIMIT 1",
                 [team.as_str()],
                 |r| r.get(0),
@@ -150,7 +150,7 @@ impl Orchestrator {
         let _guard = self.curator_guard(team).await;
         let rows = self.store.conn().prepare(
             "SELECT s.id,s.closed_at IS NOT NULL FROM conversation_archives a JOIN sessions s ON s.id=a.session_id
-             WHERE s.team=? AND s.role='memory_curator' AND a.error IS NOT NULL AND a.retired=0 ORDER BY s.id")?
+             WHERE s.team=? AND s.role='memory_curator' AND a.error IS NOT NULL ORDER BY s.id")?
             .query_map([team.as_str()], |r| Ok((SessionId::from_seq(r.get(0)?), r.get::<_,bool>(1)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         for (s, closed) in rows {

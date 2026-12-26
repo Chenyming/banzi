@@ -11,6 +11,14 @@ pub(crate) fn valid_name(s: &str) -> bool {
         && s.chars()
             .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_'))
 }
+pub(crate) fn valid_skill_source(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('-')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
+}
+
 pub(crate) fn valid_skill_name(name: &str) -> bool {
     valid_name(name) && !name.starts_with('-')
 }
@@ -87,7 +95,7 @@ pub fn validate_team(global: &GlobalConfig, team: &TeamConfig, check_fs: bool) -
         let mut names = BTreeSet::new();
         for skill in selected.iter() {
             match skill.split_once('/') {
-                Some((source, name)) if valid_name(source) && valid_skill_name(name) => {
+                Some((source, name)) if valid_skill_source(source) && valid_skill_name(name) => {
                     if !global.skill_sources.contains_key(source) {
                         errors.push(format!(
                             "成员 {id} 的 Skill {skill} 引用了不存在的来源 {source}"
@@ -408,6 +416,22 @@ mod tests {
     }
 
     #[test]
+    fn source_names_use_lowercase_ascii_and_cannot_start_with_a_dash() {
+        for name in ["", "-", "-lib", "A", "项目", "a/b", "a.b"] {
+            assert!(!valid_skill_source(name), "{name}");
+        }
+        for name in ["common", "a-b_c", "_1", "42"] {
+            assert!(valid_skill_source(name), "{name}");
+        }
+        let mut cfg = global();
+        cfg.skill_sources.insert(
+            "-lib".into(),
+            toml::from_str("url='https://host/repo'").unwrap(),
+        );
+        assert!(cfg.validate().is_err());
+    }
+
+    #[test]
     fn git_skill_identity_and_source_authorization_are_checked() {
         let mut global = global();
         global.skill_sources.insert(
@@ -416,6 +440,7 @@ mod tests {
                 url: "./skills".into(),
                 branch: "main".into(),
                 root: "skills".into(),
+                resolved_sources: Vec::new(),
             },
         );
         let team = team(

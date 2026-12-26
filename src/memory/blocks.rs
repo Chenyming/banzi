@@ -507,6 +507,10 @@ impl Memory {
             json!({"block":block,"key":path,"commit":sha,"entry_version":m.entry_version(&path,&text)?,"content":text,"banzi_archived":archived(&text)}),
         )
     }
+    pub(crate) fn text_version(text: &str) -> String {
+        git_source::digest(text)
+    }
+
     pub fn file_version(path: &Path) -> Result<String> {
         Ok(git_source::digest(std::fs::read(path)?))
     }

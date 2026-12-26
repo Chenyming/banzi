@@ -308,6 +308,8 @@ export function GlobalForm({
               onChange={(value, raw) => onChange(['skills', 'max_bundle_bytes'], value, raw)} />
           </div>
           <AddNamedBar placeholder="技能源名称（如 common）" buttonLabel="添加技能源" existingKeys={sourceNames}
+            validate={name => /^[a-z0-9_][a-z0-9_-]*$/.test(name) ? null
+              : '名称仅允许小写字母、数字、下划线和短横线，不能以短横线开头。'}
             onAdd={name => {
               const source = { url: '' }
               onChange(['skill_sources', name], source, tomlLiteral(source))

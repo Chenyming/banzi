@@ -384,38 +384,64 @@ impl Host {
             return Err(Error::InvalidState("启动前配置已变化，请重新核对".into()));
         }
         let mut session = adapter.start(spec, sender).await?;
+        // 启动校正值先于会话对外可见，迟到的启动通知不能覆盖之后的手动切换。
+        let initial = session.initial_settings();
+        settings.model = initial.model.or(settings.model);
+        settings.mode = initial.mode.or(settings.mode);
+        if let Some(thinking) = initial.thinking {
+            settings.thinking = thinking.map(Some);
+        }
         let mode_reason = session.effective_mode().and_then(|(mode, reason)| {
             settings.mode = Some(mode);
             reason
         });
         let pid = session.pid();
-        let started = if let Some(pid) = pid {
-            process_identity(pid).await?
-        } else {
-            None
-        };
-        if let Some(store) = self.store.get() {
-            let result = store.conn().execute("INSERT OR REPLACE INTO instances(team,member,idx,pid,started_at,port_base,session_id) VALUES(?,?,?,?,?,?,?)", rusqlite::params![request.team.as_str(),request.instance.member.as_str(),crate::store::seq_of(request.session.as_str()),pid,started,port_base(slot),crate::store::seq_of(request.session.as_str())]);
-            if let Err(error) = result {
-                let _ = session.shutdown().await;
-                return Err(error.into());
-            }
-        }
-        let generation = if let Some(store) = self.store.get() {
-            store.conn().query_row(
-                "UPDATE sessions SET launch_signature=?,tool_schema=?,settings=?,mode_reason=?,engine_session_id=CASE WHEN ? THEN NULL ELSE engine_session_id END,generation=generation+1,closed_at=NULL WHERE id=? AND user_closed=0 RETURNING generation",
+        // 进程启动后的所有登记操作共用失败出口。数据库锁在等待引擎退出前释放。
+        let registration: Result<i64> = async {
+            let Some(store) = self.store.get() else {
+                return Ok(0);
+            };
+            let started = match pid {
+                Some(pid) => process_identity(pid).await?,
+                None => None,
+            };
+            let id = crate::store::seq_of(request.session.as_str());
+            let schema = serde_json::to_string(&tools)?;
+            let settings = serde_json::to_string(&settings)?;
+            let mut conn = store.conn();
+            let tx = conn.transaction()?;
+            tx.execute(
+                "INSERT OR REPLACE INTO instances(team,member,idx,pid,started_at,port_base,session_id)
+                 VALUES(?,?,?,?,?,?,?)",
                 rusqlite::params![
-                    definition,
-                    serde_json::to_string(&tools)?,
-                    serde_json::to_string(&settings)?,
-                    mode_reason,
-                    fresh,
-                    crate::store::seq_of(request.session.as_str())
+                    request.team.as_str(),
+                    request.instance.member.as_str(),
+                    id,
+                    pid,
+                    started,
+                    port_base(slot),
+                    id,
                 ],
-                |row| row.get::<_,i64>(0),
-            )?
-        } else {
-            0
+            )?;
+            let generation = tx.query_row(
+                "UPDATE sessions SET launch_signature=?,tool_schema=?,settings=?,mode_reason=?,
+                 engine_session_id=CASE WHEN ? THEN NULL ELSE engine_session_id END,generation=generation+1,closed_at=NULL
+                 WHERE id=? AND user_closed=0 RETURNING generation",
+                rusqlite::params![definition, schema, settings, mode_reason, fresh, id],
+                |row| row.get(0),
+            )?;
+            tx.commit()?;
+            Ok(generation)
+        }
+        .await;
+        let generation = match registration {
+            Ok(generation) => generation,
+            Err(error) => {
+                if let Err(stop) = session.shutdown().await {
+                    tracing::warn!(event="engine.registration_cleanup_failed", session_id=%request.session, error_code=stop.code());
+                }
+                return Err(error);
+            }
         };
         self.running
             .lock()
