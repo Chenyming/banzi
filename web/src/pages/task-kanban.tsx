@@ -2,7 +2,7 @@ import { rowsFor, type Row } from '../protocol/task-desk'
 import { toast } from 'sonner'
 import { CardOverview, CardTitle, Times } from './task-overview'
 import { useEffect, useState } from 'react'
-import { Plus } from 'lucide-react'
+import { ListChecks, Pause, Play, Plus } from 'lucide-react'
 import type { TaskTree, Team } from '../protocol/types'
 import { RichText, PathChip, display } from '../components/content'
 import { Blank, Button, Modal, Picker, namedOptions, Status, elapsed, terminalTask, explain, statusLabel } from '../components/ui'
@@ -31,7 +31,10 @@ function CardDetail({ row, tree, close, chat, assign, cancel, openFile, edit }: 
   const report = row.assignment?.report ?? row.request?.report
   return <Modal wide title="任务卡详情" close={close}>
     <div className="kanban-detail stack">
-      <strong>第 {row.cycle} 次工作 · {row.summary}</strong>
+      <div className="stack">
+        <small className="muted">第 {row.cycle} 次工作</small>
+        <h3>{row.summary}</h3>
+      </div>
       <dl className="kanban-meta">
         <div><dt>来源</dt><dd>{row.origin}</dd></div>
         <div><dt>执行者</dt><dd>{row.member ?? '待选择'}</dd></div>
@@ -228,7 +231,7 @@ export function TaskKanban({
       ) : (
         <>
           <div className="row wrap board-tools">
-            <h2>共 {rows.length} 张</h2>
+            <h2 className="section-title"><ListChecks size={18} aria-hidden />共 {rows.length} 张</h2>
             {tree.task.cycle > 1 && <Picker label="选择工作序号" value={String(current)} change={value => {
               setCycle(Number(value) === tree.task.cycle ? undefined : Number(value))
               setFilter('')
@@ -253,6 +256,7 @@ export function TaskKanban({
                   aria-label={tree.board.paused ? '恢复全板' : '暂停全板'}
                   onClick={() => void control(tree.board.paused ? 'resume' : 'pause')}
                 >
+                  {tree.board.paused ? <Play size={14} aria-hidden /> : <Pause size={14} aria-hidden />}
                   {tree.board.paused ? '恢复' : '暂停'}
                 </Button>
                 <Button
@@ -260,7 +264,7 @@ export function TaskKanban({
                   disabled={disabled || (tree.task.state !== 'running' && !tree.task.recovery_pending)}
                   onClick={() => assign()}
                 >
-                  <Plus size={14} />
+                  <Plus size={16} aria-hidden />
                   分派任务
                 </Button>
               </div>

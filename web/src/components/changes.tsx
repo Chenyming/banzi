@@ -1,4 +1,4 @@
-import { GitBranch, MessageSquare, RefreshCw } from 'lucide-react'
+import { FileDiff, GitBranch, GitCommitHorizontal, MessageSquare, RefreshCw, Upload } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { diffGroups, parseDiff } from '../protocol/diff'
@@ -342,17 +342,19 @@ export function Changes({ tree, saved }: { tree: TaskTree; saved: () => void }) 
   if (task.workspace_mode !== 'independent') return <Blank>旧版任务保留历史记录。请先核对原工作区。</Blank>
   if (!view) return error ? <Problem message={error} retry={refresh} /> : <Blank>正在读取任务改动…</Blank>
   return <div className="stack">
-    <section className="card padded stack">
+    <section className="branch-summary card padded stack">
       <div className="row spread wrap">
-        <h2 className="row"><GitBranch size={16} /><code>{view.branch}</code></h2>
+        <h2 className="section-title"><GitBranch size={17} aria-hidden /><code>{view.branch}</code></h2>
         <div className="row wrap">
-          <Button disabled={!ready || !!task.archive.error || !view.files.length} onClick={() => setCommit(true)}>查看改动并提交</Button>
-          <Button disabled={!ready || !!task.archive.error || !!view.public_error} onClick={() => setPublish(true)}>发布成果</Button>
+          <Button variant={view.files.length ? 'primary' : 'outline'} disabled={!ready || !!task.archive.error || !view.files.length} onClick={() => setCommit(true)}>
+            <GitCommitHorizontal size={16} aria-hidden />查看改动并提交
+          </Button>
+          <Button disabled={!ready || !!task.archive.error || !!view.public_error} onClick={() => setPublish(true)}><Upload size={15} aria-hidden />发布成果</Button>
           <IconButton label="刷新改动" disabled={!ready} onClick={refresh}><RefreshCw size={15} /></IconButton>
         </div>
       </div>
       <div className="row wrap">
-        <span className="badge muted">{view.files.length ? '未提交 ' + view.files.length + ' 项' : view.ignored.length ? '仅有被忽略的文件' : '工作区干净'}</span>
+        <span className={`badge ${view.files.length ? 'warning' : 'muted'}`}>{view.files.length ? '未提交 ' + view.files.length + ' 项' : view.ignored.length ? '仅有被忽略的文件' : '工作区干净'}</span>
         <span className="badge muted">{view.head ? '最近提交 ' + view.head.slice(0, 12) : '尚无提交'}</span>
         <span className="badge muted">{view.publications.length ? '已有发布记录' : '尚未发布'}</span>
       </div>
@@ -370,7 +372,10 @@ export function Changes({ tree, saved }: { tree: TaskTree; saved: () => void }) 
       {!!view.ignored.length && <details><summary>Git 已忽略 {view.ignored.length} 项，仍保存在本机</summary>{view.ignored.map(path => <p key={path}><code>{path}</code></p>)}</details>}
     </section>
     <div className="row spread wrap">
-      <strong>任务改动 · {files.length} 文件　+{files.reduce((n, f) => n + f.added, 0)} −{files.reduce((n, f) => n + f.removed, 0)}</strong>
+      <h2 className="section-title wrap"><FileDiff size={17} aria-hidden />任务改动 · {files.length} 文件
+        <span className="mono text-success">+{files.reduce((n, f) => n + f.added, 0)}</span>
+        <span className="mono text-danger">−{files.reduce((n, f) => n + f.removed, 0)}</span>
+      </h2>
       {task.state === 'running' && !!byMember.size && <Picker label="批注接收人" value={selected?.member ?? ''} change={setRecipient}
         options={[{ value: '', label: '选择批注接收人' }, ...[...byMember.keys()].map(name => ({value: name, label: name}))]} />}
       <div className="segmented diff-toggle"><Button variant="ghost" aria-pressed={!split} onClick={() => setSplit(false)}>统一视图</Button>

@@ -2,12 +2,12 @@ import { CommitDialog } from '../components/changes'
 import { ReloadConfig, PromptFiles, SkillPicker, SkillProposals } from '../components/team-settings'
 import {
   Activity, ArrowLeft, BookOpen, Bot, ChevronRight, FolderCode, GitBranch, LayoutGrid,
-  ListTodo, Puzzle, Settings, Users, Wrench,
+  Crown, Inbox, ListTodo, Plus, Puzzle, Settings, ShieldCheck, ShieldAlert, Users, Wrench,
 } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AttentionList } from '../components/attention'
 import type { AttentionActions } from '../components/attention'
-import { Blank, Button, dollars, elapsed, explain, Modal, PageHeader, Picker, Problem, Status } from '../components/ui'
+import { Blank, Button, dollars, elapsed, explain, Modal, PageHeader, TeamPicker, Problem, Status } from '../components/ui'
 import type { EngineHealth, Session, Task, TaskTree, Team } from '../protocol/types'
 import { pendingPermission, openResource, refreshTeams, reloadResource, rpc, useData } from '../store'
 import { WorkspaceFiles } from '../components/files'
@@ -70,6 +70,7 @@ export function BoardPage({ memory, actions, teamPage, taskPage, create, nav }: 
   actions: AttentionActions; teamPage: (team: string) => void
   taskPage: (task: string, session?: string) => void; create: (team?: string) => void; nav: React.ReactNode
 }) {
+  const [feedback, setFeedback] = useState('')
   const drafts = useDraftCounts()
   const board = useData(s => s.board)
   const teams = useData(s => s.teams)
@@ -82,21 +83,27 @@ export function BoardPage({ memory, actions, teamPage, taskPage, create, nav }: 
   const queued = board?.queued ?? []
   const recent = board?.recent ?? []
   return <>
-    <PageHeader>
+    <PageHeader className="board-header">
       <div className="row wrap min-zero">{nav}<h1>总览</h1>
         {board && <div className="row wrap"><span className="badge brand mono"><Activity size={14} /> 运行实例 {board.agents_running}</span>
           <span className="badge muted mono">排队 {queued.length}</span></div>}
       </div>
-      <div className="row wrap"><ReloadConfig /><Button variant="primary" onClick={() => create()} disabled={!ready || !teams.some(team => team.ok)}>＋ 新建任务</Button></div>
+      <div className="row wrap">
+        <ReloadConfig feedback={setFeedback} />
+        <Button variant="primary" title="新建任务" aria-label="新建任务" onClick={() => create()} disabled={!ready || !teams.some(team => team.ok)}>
+          <Plus size={16} /><span>新建任务</span>
+        </Button>
+      </div>
     </PageHeader>
     <div className="page-body board-body stack">
-      <section aria-labelledby="board-attention" className="stack">
-        <h2 id="board-attention" className="section-title">权限审批 {attentionLoaded && <span className={`count ${pending.length ? 'has-count' : ''}`}>{pending.length}</span>}</h2>
+      {feedback && <p className="reload-status" role="status">{feedback}</p>}
+      <section aria-labelledby="board-attention" className="stack board-approvals">
+        <h2 id="board-attention" className="section-title"><ShieldCheck size={18} />权限审批 {attentionLoaded && <span className={`count ${pending.length ? 'has-count' : ''}`}>{pending.length}</span>}</h2>
         <Problem message={errors.attention} retry={() => reloadResource('attention')} />
         {attentionLoaded ? <AttentionList items={pending} actions={actions} /> : !errors.attention && <Blank>正在读取权限审批项…</Blank>}
       </section>
       <section className="stack">
-        <h2 className="section-title"><LayoutGrid size={17} /> 项目组状态</h2>
+        <h2 className="section-title"><LayoutGrid size={18} />项目组状态</h2>
         <Problem message={errors.board || errors.teams} retry={() => { reloadResource('board'); void refreshTeams() }} />
         {drafts === null && <p role="alert">草稿数读取失败</p>}
         <div className="team-grid">
@@ -107,23 +114,35 @@ export function BoardPage({ memory, actions, teamPage, taskPage, create, nav }: 
               recent.filter(task => task.team === team.name),
             )
             const count = pending.filter(item => item.team === team.name).length
-            return <section className="card padded stack team-card" key={team.name}>
-              <div className="row spread wrap">
-                <div className="row wrap min-zero"><h3 className="mono">{team.name}</h3>{count > 0
-                  ? <span className="badge warning">⚠ {count} 权限审批</span> : <Status state={team.ok ? 'ok' : 'error'} />}</div>
-                {!!drafts?.[team.name] && <Button onClick={() => memory(team.name, 'inbox')}>待审草稿 {drafts[team.name]}</Button>}
-                <Button variant="ghost" onClick={() => teamPage(team.name)}>项目组面板 <ChevronRight size={15} /></Button>
+            const draftCount = drafts?.[team.name]
+            return <section className="card team-card" key={team.name}>
+              <div className="team-card-head row wrap">
+                <div className="row wrap min-zero">
+                  <span className="team-icon"><Users size={18} /></span>
+                  <h3>{team.name}</h3>
+                  <Status state={team.ok ? 'ok' : 'error'} />
+                  {count > 0 && <span className="badge danger"><ShieldAlert size={14} />{count} 权限审批</span>}
+                </div>
+                <div className="row">
+                  {team.ok && (draftCount
+                    ? <Button variant="ghost" className="draft-link" onClick={() => memory(team.name, 'inbox')}><Inbox size={15} />待审草稿 {draftCount}</Button>
+                    : <Button variant="ghost" onClick={() => memory(team.name)}><BookOpen size={15} />记忆</Button>)}
+                  <Button variant="ghost" onClick={() => teamPage(team.name)}>项目组面板 <ChevronRight size={15} /></Button>
+                </div>
               </div>
-              <div className="row wrap">
-                <span className="badge muted mono">{active.length} 运行任务</span>
-                <span className="badge muted mono">{new Set(active.flatMap(t => t.assignments.filter(a => a.session && !a.ended_at).map(a => a.member))).size} 名成员执行中</span>
-                <span className="badge muted mono">{team.members.length} 名成员</span>
-                {tasks.length > 0 && <span className="badge muted mono" title="当前任务列表的费用小计">{dollars(tasks.reduce((sum, task) => sum + task.cost_usd, 0))}</span>}
+              <div className="team-metrics row wrap">
+                <span><b>{active.length}</b> 运行任务</span>
+                <span><b>{new Set(active.flatMap(t => t.assignments.filter(a => a.session && !a.ended_at).map(a => a.member))).size}</b> 名成员执行中</span>
+                <span><b>{team.members.length}</b> 名成员</span>
+                {tasks.length > 0 && <span className="mono" title="当前任务列表的费用小计">{dollars(tasks.reduce((sum, task) => sum + task.cost_usd, 0))}</span>}
               </div>
               <div className="team-tasks">
                 {tasks.slice(0, 5).map(task => <TaskRow key={task.id} task={task} tree={active.find(tree => tree.task.id === task.id)}
                   open={() => taskPage(task.id)} openAgent={session => taskPage(task.id, session)} />)}
-                {!tasks.length && team.ok && <Button disabled={!ready} onClick={() => create(team.name)}>新建任务</Button>}
+                {!tasks.length && team.ok && <div className="row spread team-start">
+                  <span>暂无任务</span>
+                  <Button variant="ghost" disabled={!ready} onClick={() => create(team.name)}><Plus size={15} />新建任务</Button>
+                </div>}
               </div>
             </section>
           })}
@@ -196,7 +215,7 @@ export function TeamPage({ memory, team, nav, back, actions, taskPage, create, f
   return <>
     <PageHeader className="team-header">
       <div className="row wrap min-zero">{nav}<Button className="desktop-back" variant="ghost" onClick={back}><ArrowLeft size={16} />总览</Button>
-        <h1 className="mono">{team.name}</h1><Status state={team.ok ? 'ok' : 'error'} /></div>
+        <h1>{team.name}</h1><Status state={team.ok ? 'ok' : 'error'} /></div>
       <div className="row team-secondary">
         <Button onClick={() => memory(team.name)}><BookOpen size={15} />记忆工作台</Button>
         {!!drafts?.[team.name] && <Button onClick={() => memory(team.name, 'inbox')}>待审 {drafts[team.name]}</Button>}
@@ -204,7 +223,7 @@ export function TeamPage({ memory, team, nav, back, actions, taskPage, create, f
         <Button onClick={files}><FolderCode size={16} /><span>工作区文件</span></Button>
       </div>
       <div className="row">
-        {team.ok && <Button disabled={!ready} variant="primary" onClick={create}>新建任务</Button>}
+        {team.ok && <Button disabled={!ready} variant="primary" onClick={create}><Plus size={15} />新建任务</Button>}
         <Button className="team-more" onClick={() => showMore(true)}>更多</Button>
         {moreOpen && <Modal close={() => showMore(false)} title="项目组操作"><div className="stack">
           <Button onClick={() => memory(team.name)}>记忆工作台</Button>
@@ -221,8 +240,8 @@ export function TeamPage({ memory, team, nav, back, actions, taskPage, create, f
         setOperations(next)
         document.getElementById(next ? 'ops-tab' : 'members-tab')?.focus()
       }}>
-        <button role="tab" id="members-tab" aria-controls="members-panel" tabIndex={operations ? -1 : 0} data-state={!operations ? 'active' : 'inactive'} aria-selected={!operations} onClick={() => setOperations(false)}>任务与成员</button>
-        <button role="tab" id="ops-tab" aria-controls="ops-panel" tabIndex={!operations ? -1 : 0} data-state={operations ? 'active' : 'inactive'} aria-selected={operations} onClick={() => setOperations(true)}>项目运维</button>
+        <button role="tab" id="members-tab" aria-controls="members-panel" tabIndex={operations ? -1 : 0} data-state={!operations ? 'active' : 'inactive'} aria-selected={!operations} onClick={() => setOperations(false)}><Users size={16} />任务与成员</button>
+        <button role="tab" id="ops-tab" aria-controls="ops-panel" tabIndex={!operations ? -1 : 0} data-state={operations ? 'active' : 'inactive'} aria-selected={operations} onClick={() => setOperations(true)}><Wrench size={16} />项目运维</button>
       </div>
     </div>
     <div className="page-body stack team-panel" role="tabpanel" id="members-panel" aria-labelledby="members-tab" hidden={operations}>
@@ -258,7 +277,7 @@ export function TeamPage({ memory, team, nav, back, actions, taskPage, create, f
         </div>
         {memberCount > 0 ? <ul className="card team-agents">
           {team.superagent && <li>
-            <Bot size={17} />
+            <Crown size={16} aria-hidden />
             <div className="row wrap"><strong className="mono">superagent</strong>
               <span className="badge brand">带队人</span><span className="muted small">Agent · {team.superagent}</span>
             </div>
@@ -266,7 +285,7 @@ export function TeamPage({ memory, team, nav, back, actions, taskPage, create, f
           {team.members.map(member => {
             const active = sessions.get(member.id)
             return <li key={member.id}>
-              <Bot size={17} />
+              <Bot size={16} aria-hidden />
               <div className="row wrap">
                 <strong className="mono">{member.id}</strong>
                 <span className="row wrap muted small">
@@ -415,8 +434,10 @@ export function FilesPage({ teams, current, choose, nav, openFile, task, root, r
   const target = root && resolveFile(roots, root, relative ?? '')
   const invalid = task && tree && tree.task.team !== current || root && !target
   return <>
-    <PageHeader><div className="row wrap">{nav}<h1>工作区文件</h1></div>
-      {team && <Picker label="选择项目组" value={team.name} options={teams.map(item => ({ value: item.name, label: item.name }))} change={choose} />}
+    <PageHeader className="files-header">
+      <div className="row">{nav}<h1>工作区文件</h1>
+      {team && <TeamPicker label="选择项目组" value={team.name} options={teams.map(item => ({ value: item.name, label: item.name }))} change={choose} />}
+      </div>
     </PageHeader>
     <div className="page-body files-page">{(task && !tree || sid && direct?.id !== sid) ? <Blank>{problem || error || '正在读取工作目录…'}</Blank>
       : invalid ? <Blank>任务或根目录已失效，无法定位此文件。</Blank>

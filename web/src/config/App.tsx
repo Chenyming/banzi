@@ -1,6 +1,7 @@
 import { useGuardedHistory } from '../history'
 import {
   AlertTriangle,
+  BookOpen,
   CheckCircle2,
   FileCode,
   FileText,
@@ -10,6 +11,7 @@ import {
   Plus,
   RefreshCw,
   Save,
+  Search,
   ShieldCheck,
   SlidersHorizontal,
   X,
@@ -50,13 +52,7 @@ import { TemplateForm } from './template-form'
 import { globalErrorTarget, teamErrorTarget } from './error-target'
 import type { ModelInfo } from '../protocol/types'
 import { useData } from '../store'
-
-type Theme = 'system' | 'light' | 'dark'
-const THEMES = [
-  { value: 'system', label: '跟随系统' },
-  { value: 'light', label: 'One Light' },
-  { value: 'dark', label: 'One Dark' },
-]
+import { themes, useTheme, type Theme } from '../theme'
 
 function stableJson(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`
@@ -64,42 +60,6 @@ function stableJson(value: unknown): string {
     return `{${Object.keys(value as Record<string, unknown>).sort().map((key) => `${JSON.stringify(key)}:${stableJson((value as Record<string, unknown>)[key])}`).join(',')}}`
   }
   return JSON.stringify(value)
-}
-
-function initialTheme(): Theme {
-  try {
-    const saved = localStorage.getItem('banzi.theme')
-    if (saved === 'light' || saved === 'dark') return saved
-  } catch {
-    /* 浏览器禁用存储时跟随系统。 */
-  }
-  return 'system'
-}
-
-function useTheme(enabled = true) {
-  const [theme, setTheme] = useState<Theme>(initialTheme)
-  const [resolved, setResolved] = useState<'light' | 'dark'>('dark')
-  useEffect(() => {
-    if (!enabled) return
-    const media = matchMedia('(prefers-color-scheme: dark)')
-    const apply = () => {
-      const mode = theme === 'system' ? (media.matches ? 'dark' : 'light') : theme
-      document.documentElement.dataset.theme = mode
-      document
-        .querySelector('meta[name="theme-color"]')
-        ?.setAttribute('content', mode === 'dark' ? '#21252b' : '#f3f4f6')
-      setResolved(mode)
-    }
-    apply()
-    media.addEventListener('change', apply)
-    try {
-      localStorage.setItem('banzi.theme', theme)
-    } catch {
-      /* 仅当前页生效。 */
-    }
-    return () => media.removeEventListener('change', apply)
-  }, [enabled, theme])
-  return { theme, setTheme, resolved }
 }
 
 const token = location.hash.slice(1)
@@ -142,10 +102,8 @@ export interface ReloadOutcome {
 }
 
 function FileIcon({ kind }: { kind: FileKind }) {
-  if (kind === 'global') return <SlidersHorizontal size={15} />
-  if (kind === 'team') return <FolderKanban size={15} />
-  if (kind === 'blueprint') return <FileCode size={15} />
-  return <FileText size={15} />
+  const Icon = { global: SlidersHorizontal, team: FolderKanban, blueprint: FileCode, template: FileText }[kind]
+  return <Icon size={17} aria-hidden />
 }
 
 export interface ConfigTransport {
@@ -156,6 +114,7 @@ export interface ConfigTransport {
 interface ConfigAppProps {
   embedded?: boolean
   nav?: React.ReactNode
+  memory?: (team?: string) => void
   route?: { id?: string; detail?: string }
   navigate?: (section: string) => void
   transport?: ConfigTransport
@@ -193,19 +152,20 @@ function ConfigTabs<Key extends string>({ scope, items, selected, disabled, sele
         }}>
         {item.label}
         {item.count !== undefined && <span className="tab-count">{item.count}</span>}
-        {item.changed && <span className="tab-dirty" aria-label="已修改">●</span>}
+        {item.changed && <span className="dirty-dot"><span className="sr-only">已修改</span></span>}
         {!!item.errors && <span className="text-danger"> {item.errors} 错误</span>}
       </button>
     ))}
   </div>
 }
 
-export default function ConfigApp({ nav, embedded = false, route, transport, navigate }: ConfigAppProps = {}) {
+export default function ConfigApp({ nav, memory, embedded = false, route, transport, navigate }: ConfigAppProps = {}) {
   const { theme, setTheme, resolved } = useTheme(!embedded)
   const request = transport?.request ?? api
   const reload = transport?.reload ?? (() => api<ReloadOutcome>('daemon/reload'))
   const configGeneration = useData((state) => state.configGeneration)
   const [showNav, setShowNav] = useState(false)
+  const [fileQuery, setFileQuery] = useState('')
   const [busy, setBusy] = useState(false)
   const [pending, setPending] = useState(false)
   const [readVersion, setReadVersion] = useState(0)
@@ -323,6 +283,17 @@ export default function ConfigApp({ nav, embedded = false, route, transport, nav
   const formRef = useRef<HTMLDivElement>(null)
   const bodyRef = useRef<HTMLDivElement>(null)
   const openNavRef = useRef<HTMLButtonElement>(null)
+  const fileNavRef = useRef<HTMLElement>(null)
+  const closeNav = useCallback(() => {
+    setShowNav(false)
+    requestAnimationFrame(() => openNavRef.current?.focus())
+  }, [])
+  useEffect(() => {
+    if (!showNav) return
+    const nav = fileNavRef.current
+    const target = nav?.querySelector<HTMLButtonElement>('[aria-current="page"]') ?? nav?.querySelector('input')
+    target?.focus()
+  }, [showNav])
 
   const teams = useMemo(() => Object.keys(catalog.team_files), [catalog.team_files])
   const kind = typeOfFile(doc.file)
@@ -352,13 +323,17 @@ export default function ConfigApp({ nav, embedded = false, route, transport, nav
   })
 
 
-  useEffect(() => {
+  const scrollToTop = useCallback(() => {
+    // 矮视口下滚动容器移到配置舞台，以便同时滚走页签。
+    bodyRef.current?.closest('.stage')?.scrollTo(0, 0)
     bodyRef.current?.scrollTo(0, 0)
-  }, [doc.file, doc.raw, globalTab, teamTab])
+  }, [])
+
+  useEffect(scrollToTop, [doc.file, doc.raw, globalTab, teamTab, scrollToTop])
 
   useEffect(() => {
-    if (error || (checkResult && !checkResult.ok)) bodyRef.current?.scrollTo(0, 0)
-  }, [error, checkResult])
+    if (error || (checkResult && !checkResult.ok)) scrollToTop()
+  }, [error, checkResult, scrollToTop])
 
   const run = useCallback(async (fn: () => Promise<void>, inDialog = false) => {
     setBusy(true)
@@ -474,14 +449,11 @@ export default function ConfigApp({ nav, embedded = false, route, transport, nav
         e.preventDefault()
         if (!newOpen && !showNav && !e.repeat) document.getElementById('save-file')?.click()
       }
-      if (e.key === 'Escape' && !newOpen && showNav) {
-        setShowNav(false)
-        requestAnimationFrame(() => openNavRef.current?.focus())
-      }
+      if (e.key === 'Escape' && !e.defaultPrevented && !newOpen && showNav) closeNav()
     }
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
-  }, [newOpen, showNav])
+  }, [closeNav, newOpen, showNav])
 
   function locateError(message: string) {
     if (!formInputsValid()) return
@@ -668,7 +640,7 @@ export default function ConfigApp({ nav, embedded = false, route, transport, nav
       setError(undefined)
       const res = await request<CheckResult>('check')
       setCheckResult(res)
-      bodyRef.current?.scrollTo(0, 0)
+      scrollToTop()
     })
   }
 
@@ -739,11 +711,14 @@ export default function ConfigApp({ nav, embedded = false, route, transport, nav
       setNewOpen(false)
       installDoc(file, null, rendered, true)
       if (newKind === 'team' || newKind === 'blueprint') setTeamTab('basic')
-      setShowNav(false)
+      setFileQuery('')
+      if (showNav) closeNav()
     }, true)
   }
 
   const allFiles = useMemo(() => [...new Set([...catalog.files, doc.file])], [catalog.files, doc.file])
+  const query = fileQuery.trim().toLowerCase()
+  const visibleFiles = query ? allFiles.filter(file => file.toLowerCase().includes(query)) : allFiles
   const copySources = useMemo(
     () => [
       { value: '__blank__', label: '空白配置' },
@@ -783,6 +758,13 @@ export default function ConfigApp({ nav, embedded = false, route, transport, nav
     },
   ]
 
+  // 使用已登记的文件归属，避免将未保存的标识带入工作台。
+  const owner = teams.find(name => catalog.team_files[name] === doc.file)
+  const memoryLink = memory && (kind === 'global' || owner) && (
+    <Button disabled={busy} onClick={() => memory(owner)}>
+      <BookOpen size={16} aria-hidden />{owner ? '打开本组记忆工作台' : '打开记忆工作台'}
+    </Button>
+  )
   const modified = doc.dirty || pending || doc.previous === null
   const activeVersion = reloadOutcome?.ok ? reloadOutcome.generation : configGeneration
   const statusText = pending ? '输入未完成' : doc.dirty ? '有未保存修改' : doc.previous === null ? '新文件'
@@ -793,20 +775,32 @@ export default function ConfigApp({ nav, embedded = false, route, transport, nav
   return (
     <div className="config-workspace" data-embedded={embedded}>
       <div className={`config-shell ${showNav ? 'show-nav' : ''}`}>
-        <aside id="file-nav" className="sidebar" aria-label="配置导航">
+        <aside id="file-nav" ref={fileNavRef} className="sidebar" aria-label="配置导航">
         <div className="sidebar-brand row spread">
-          {!embedded && <Brand />}
+          {embedded ? <h2>配置文件</h2> : <Brand />}
           <Button variant="outline" onClick={openNewModal} disabled={busy}>
             <Plus size={15} /> 新建
           </Button>
         </div>
+        <div className="config-search">
+          <Search size={16} aria-hidden />
+          <input type="search" aria-controls="files" aria-label="筛选配置文件" placeholder="筛选配置文件" value={fileQuery}
+            onChange={e => setFileQuery(e.target.value)}
+            onKeyDown={e => {
+              if (e.key === 'Escape' && fileQuery) {
+                e.preventDefault()
+                setFileQuery('')
+              }
+            }} />
+        </div>
         <nav id="files" className="sidebar-scroll stack" aria-label="配置文件">
+          {!visibleFiles.length && <small className="muted" role="status">没有匹配的配置文件</small>}
           {(['global', 'team', 'blueprint', 'template'] as const).map((groupKind) => {
-            const files = allFiles.filter((f) => typeOfFile(f) === groupKind)
+            const files = visibleFiles.filter((f) => typeOfFile(f) === groupKind)
             if (!files.length) return null
             return (
-              <div key={groupKind} className="sidebar-section stack">
-                <h2>{FILE_TYPE_NAMES[groupKind]}</h2>
+              <div key={groupKind} className="sidebar-section stack" data-kind={groupKind}>
+                <h2 className="row spread">{FILE_TYPE_NAMES[groupKind]}<span>{files.length}</span></h2>
                 {files.map((file) => (
                   <button
                     key={file}
@@ -817,18 +811,18 @@ export default function ConfigApp({ nav, embedded = false, route, transport, nav
                     disabled={busy}
                     onClick={() => {
                       if (file === doc.file) {
-                        setShowNav(false)
+                        if (showNav) closeNav()
                       } else if (canLeave()) {
                         void run(async () => {
                           await openFile(file)
-                          setShowNav(false)
+                          if (showNav) closeNav()
                         })
                       }
                     }}
                   >
                     <FileIcon kind={groupKind} />
                     <span className="file-label">{fileLabel(file)}</span>
-                    {file === doc.file && (doc.dirty || pending) && <span className="right dirty-dot" aria-label="未保存" />}
+                    {file === doc.file && (doc.dirty || pending) && <span className="right dirty-dot"><span className="sr-only">未保存</span></span>}
                   </button>
                 ))}
               </div>
@@ -846,7 +840,7 @@ export default function ConfigApp({ nav, embedded = false, route, transport, nav
             <Picker
               label="主题"
               value={theme}
-              options={THEMES}
+              options={themes}
               change={(v) => setTheme(v as Theme)}
             />
           </div>}
@@ -856,7 +850,7 @@ export default function ConfigApp({ nav, embedded = false, route, transport, nav
       <section className="stage">
         <PageHeader className="config-header">
           {nav}
-          <IconButton label={embedded ? '打开配置导航' : '打开导航'} className="config-nav-toggle"
+          <IconButton ref={openNavRef} label={embedded ? '打开配置导航' : '打开导航'} className="config-nav-toggle"
             aria-controls="file-nav" aria-expanded={showNav} onClick={() => setShowNav(true)}>
             {embedded ? <FolderKanban size={19} /> : <Menu size={19} />}
           </IconButton>
@@ -889,6 +883,7 @@ export default function ConfigApp({ nav, embedded = false, route, transport, nav
         {embedded && reloadOutcome && (!reloadOutcome.ok || reloadOutcome.broken_teams.length > 0 ||
           !!reloadOutcome.restart_required?.length) && <div className="config-reload-state">
           <div className={`notice validation-banner ${reloadOutcome.ok ? '' : 'failed'}`} role="status">
+            <AlertTriangle size={17} aria-hidden />
             <div className="min-zero">
               <strong>{reloadOutcome.ok ? `已加载配置 v${reloadOutcome.generation}` : '配置重载失败，服务仍使用重载前的配置'}</strong>
               {reloadOutcome.error && <p>{reloadOutcome.error}</p>}
@@ -993,7 +988,7 @@ export default function ConfigApp({ nav, embedded = false, route, transport, nav
                   <div className="card setup-guide row wrap">
                     <div className="min-zero">
                       <strong>配置第一个项目组</strong>
-                      <p className="muted small">先登记引擎，再定义 Agent。保存全局配置后，从左侧「新建」创建项目组。</p>
+                      <p className="muted small">先登记引擎，再定义 Agent。保存全局配置后，在配置文件目录中点击「新建」。</p>
                     </div>
                     <div className="row wrap">
                       <Button onClick={() => formInputsValid() && setGlobalTab('engines')}>登记引擎</Button>
@@ -1015,6 +1010,7 @@ export default function ConfigApp({ nav, embedded = false, route, transport, nav
                   </section>}
                 {kind === 'global' && (
                   <GlobalForm
+                    memoryLink={memoryLink}
                     mounts={mounts?.blocks}
                     configure={name => {
                       if (!canLeave()) return
@@ -1030,6 +1026,7 @@ export default function ConfigApp({ nav, embedded = false, route, transport, nav
                 )}
                 {(kind === 'team' || kind === 'blueprint') && (
                   <TeamForm
+                    memoryLink={memoryLink}
                     tab={teamTab}
                     navigate={(tab) => { if (formInputsValid()) setTeamTab(tab) }}
                     data={doc.data}
@@ -1053,7 +1050,7 @@ export default function ConfigApp({ nav, embedded = false, route, transport, nav
 
       {showNav && (
         <div className="mobile-nav-footer">
-          <Button variant="outline" onClick={() => setShowNav(false)}>
+          <Button variant="outline" onClick={closeNav}>
             关闭导航
           </Button>
         </div>

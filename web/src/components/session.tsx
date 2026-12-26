@@ -6,7 +6,7 @@ import { SessionMaterials } from '../memory/handoff'
 import { turnActivity, foldReferences } from '../protocol/transcript'
 import { Mailbox } from './delivery'
 import { useVirtualizer } from '@tanstack/react-virtual'
-import { Bot, ChevronDown, GitBranch, Maximize2, Minimize2, Pencil, Send, Square, Terminal } from 'lucide-react'
+import { Bot, ChevronDown, GitBranch, LayoutGrid, Maximize2, Minimize2, Pencil, Send, Square, Terminal } from 'lucide-react'
 import { memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import type { Row } from '../protocol/transcript'
@@ -71,7 +71,10 @@ const EventRow = memo(function EventRow({ row, team, identity, thinking, current
     case 'assistant_delta': {
       const label = actorLabel[source]
       return <div className={`message ${source}`}>
-        <div className="message-meta row"><span className={`actor ${source}`}>{label}</span><time>{clock(ts)}</time></div>
+        <div className="message-meta row">
+          {(source === 'agent' || source === 'superagent') && <Bot size={16} aria-hidden />}
+          <span className={`actor ${source}`}>{label}</span><time dateTime={ts}>{clock(ts)}</time>
+        </div>
         <RichText text={event.text} cwd={cwd} open={actions.openFile} memory={memory} />
         {event.type === 'user_message' && filePaths(event.attachments?.map(item => item.path) ?? [], cwd, actions.openFile)}
       </div>
@@ -437,10 +440,15 @@ export const SessionPanel = memo(function SessionPanel({ id, title, assignment, 
 
   return <section ref={panel} className={`card session-panel ${collapsed ? 'collapsed-session' : ''}`} aria-label={`${name} 会话`}>
     <div className="session-head stack">
-      <div className="row spread min-zero">
-        <div className="row min-zero">{toggle ? <IconButton label={collapsed ? "展开会话" : "折叠会话"} aria-expanded={!collapsed} onClick={toggle}><ChevronDown size={15} className={collapsed ? "collapsed-chevron" : undefined} /></IconButton> : <Bot size={18} />}<h2 className="ellipsis" title={name}>{name}</h2>
-          {info && <Status state={info.status !== 'active' ? info.status : superagent && turn === 'idle' && info.capabilities ? 'online' : turn} />}</div>
-        <div className="row">
+      <div className="row spread wrap min-zero">
+        <div className="session-title row min-zero">
+          {toggle ? <IconButton label={collapsed ? "展开会话" : "折叠会话"} aria-expanded={!collapsed} onClick={toggle}>
+            <ChevronDown size={15} className={collapsed ? "collapsed-chevron" : undefined} />
+          </IconButton> : <span className="session-emblem"><Bot size={19} aria-hidden /></span>}
+          <h2 className="ellipsis" title={name}>{name}</h2>
+          {info && <Status state={info.status !== 'active' ? info.status : superagent && turn === 'idle' && info.capabilities ? 'online' : turn} />}
+        </div>
+        <div className="session-actions row wrap right">
           <span tabIndex={0} className="usage-ring" style={{ '--usage-share': `${Math.min(percent ?? 0, 100)}%` } as React.CSSProperties}
             aria-label={percent === undefined ? '暂无上下文统计' : `上下文窗口占用 ${percent}%`}>
             <span role="tooltip">{percent === undefined ? '暂无上下文统计' : `上下文 ${usageFormat.format(used!)} / ${usageFormat.format(windowSize!)} · ${percent}%`}</span>
@@ -453,6 +461,7 @@ export const SessionPanel = memo(function SessionPanel({ id, title, assignment, 
       </div>
       {info && !collapsed && <>
         <div className="session-meta row wrap">
+          {direct && <><strong>{info.team} / {info.member}</strong><span className="separator" /></>}
           <code title={location.host}>{location.host}</code><span className="separator" />
           <code className="ellipsis" title={info.cwd}>{info.cwd}</code>
           {assignment?.branch && <><span className="separator" /><span className="row"><GitBranch size={13} /><code>{assignment.branch}</code></span></>}
@@ -556,13 +565,13 @@ export function Agents({ tree, selected, select, start, actions, sidebar, divide
   ])]
   return <div className="workspace-agents" data-sidebar={sidebar}>
     {sidebar && <nav className="agent-sidebar" aria-label="Agent 列表">
-      <div className="row spread"><strong>Agents</strong><small>{names.length}</small></div>
-      <Button variant="ghost" aria-current={!selected} onClick={() => select(undefined)}>总览</Button>
+      <div className="row spread"><strong>成员</strong><small>{names.length}</small></div>
+      <Button variant="ghost" aria-current={!selected} onClick={() => select(undefined)}><LayoutGrid size={15} aria-hidden />总览</Button>
       {names.map(name => {
         const base = latest.get(name)
         const info = base && (views[base.id]?.info ?? base)
         const attention = tree.attention.filter(item => !item.resolution && ['permission','question'].includes(item.kind) && item.session === info?.id).length
-        return <Button key={name} variant="ghost" aria-current={chosen?.member === name || selected === name} onClick={() => select(info?.id ?? name)}>
+        return <Button key={name} variant="ghost" title={name} aria-current={chosen?.member === name || selected === name} onClick={() => select(info?.id ?? name)}>
           <span className={`agent-dot ${attention ? 'waiting' : info?.turn === 'running' ? 'live' : ''}`} />
           <span className="ellipsis">{name}</span>
           <small className="right">{attention ? `${attention} 待处理` : info?.status === 'dormant' ? '休眠' : info?.status === 'closed' ? '已关闭' : info ? info.turn === 'idle' ? '空闲' : info.turn === 'running' ? '执行中' : '等待应答' : '待启动'}</small>

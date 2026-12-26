@@ -11,7 +11,7 @@ export function deliveryReviews({ deliveries, sessions }: Pick<TaskTree, 'delive
   })
 }
 
-export type WorkspaceRoot = Root & { key?: string }
+export type WorkspaceRoot = Root & { key?: string; max_access?: 'read' | 'write' }
 export function teamRoots(team?: Team, tree?: TaskTree, direct?: Session): WorkspaceRoot[] {
   const roots: WorkspaceRoot[] = []
   if (direct?.role === 'direct' && !direct.task && direct.team === team?.name && direct.cwd) {
@@ -21,10 +21,10 @@ export function teamRoots(team?: Team, tree?: TaskTree, direct?: Session): Works
     roots.push({ name: '任务工作区 · ' + tree.task.id, path: tree.task.task_dir, key: 'task' })
   }
   if (team?.repo) {
-    roots.push({ name: '公共资料 · main/public（只读）', path: team.repo.path, key: 'public' })
+    roots.push({ name: '公共资料 · main/public', path: team.repo.path, key: 'public', max_access: 'read' })
   }
   for (const { name, path, max_access } of team?.roots ?? []) {
-    roots.push({ name: name + (max_access === 'write' ? '（可授权读写）' : '（只读）'), path, key: `root:${name}` })
+    roots.push({ name, path, key: `root:${name}`, max_access })
   }
   return roots.filter((root, index) => roots.findIndex(item => item.path === root.path) === index)
 }

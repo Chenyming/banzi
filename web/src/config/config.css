@@ -1,3 +1,52 @@
+/* 配置列表与正文分别滚动，依据主导航之后的可用宽度收起目录。 */
+.config-workspace {
+  container: config / inline-size;
+  height: 100dvh;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+.config-workspace[data-embedded=true] { flex: 1; height: auto; }
+.config-shell {
+  display: grid;
+  grid-template-columns: clamp(210px, 20cqw, 250px) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  height: 100%;
+}
+.config-shell > .stage {
+  container: editor / inline-size;
+  overflow: hidden;
+}
+.config-shell .page-body {
+  padding-bottom: max(48px, env(safe-area-inset-bottom));
+  overscroll-behavior: contain;
+}
+.config-shell .config-nav-toggle { display: none; }
+.config-shell .sidebar-scroll { overscroll-behavior: contain; }
+.config-shell .sidebar-foot { max-height: 30%; overflow: auto; }
+.config-shell .sidebar-brand h2 { font-size: 15px; }
+.config-workspace[data-embedded=true] .sidebar { background: var(--panel); }
+.config-search { position: relative; margin: 16px 12px 0; }
+.config-search svg {
+  position: absolute;
+  inset: 50% auto auto 10px;
+  translate: 0 -50%;
+  color: var(--muted);
+  pointer-events: none;
+}
+.config-search input[type="search"] {
+  padding: 6px 10px 6px 33px;
+  font-size: 13px;
+  background: var(--surface);
+}
+.config-shell .nav-row svg { color: var(--brand); }
+.config-shell [data-kind=blueprint] svg { color: var(--violet); }
+.config-shell [data-kind=template] svg { color: var(--teal); }
+.config-shell .sidebar-section h2 span { font-weight: 400; }
+.config-header .config-page-heading { flex: 1; }
+.config-header #title { white-space: normal; overflow-wrap: anywhere; overflow: visible; }
+.config-header #status { flex-shrink: 0; }
+.config-reload-state { max-height: 25%; overflow: auto; }
 .config-workspace .config-page-heading, .config-workspace .config-directory {
   gap: 2px;
   min-width: 0;
@@ -11,16 +60,25 @@
   min-width: 0;
 }
 .config-workspace .config-body {
+  container-type: inline-size;
   flex: 1 0 auto;
   width: 100%;
 }
+.config-body > * { flex-shrink: 0; }
+.config-body #fields > .stack { gap: 24px; }
 .config-workspace .config-card {
-  gap: 14px;
+  gap: 16px;
+  border: 0;
+  padding: 0;
+  overflow-wrap: anywhere;
 }
-.config-workspace .config-card-head {
-  padding-bottom: 10px;
-  border-bottom: 1px solid var(--border);
+.config-workspace .config-card + .config-card {
+  padding-top: 20px;
+  border-radius: 0;
+  border-top: 1px solid var(--border);
 }
+.config-workspace .config-card-head { padding-block: 4px; }
+.config-workspace .config-card-title h2 { font-size: 17px; }
 .config-workspace .config-card-title {
   gap: 3px;
   min-width: 0;
@@ -34,17 +92,21 @@
 .config-workspace .config-item-head {
   padding: 11px 14px;
   border-bottom: 1px solid var(--border);
-  background: color-mix(in srgb, var(--raised) 55%, var(--surface));
+  background: var(--soft);
   border-radius: var(--radius) var(--radius) 0 0;
 }
 .config-workspace .config-item-body {
   padding: 14px;
-  gap: 12px;
+  gap: 16px;
 }
 .config-workspace .config-item-card.collapsed .config-item-head {
   border-bottom: 0;
   border-radius: var(--radius);
+  background: var(--panel);
 }
+.config-workspace .config-item-head:has(.config-item-summary:hover) { background: var(--hover); }
+.config-workspace .config-item-summary > svg { color: var(--muted); }
+.config-workspace .config-item-summary[aria-expanded=true] > :is(svg, strong) { color: var(--brand); }
 .config-workspace .config-item-summary {
   display: flex;
   align-items: center;
@@ -55,16 +117,10 @@
   text-align: left;
   min-height: var(--hit);
 }
-.config-workspace .form-grid {
+.config-workspace .form-grid, .config-workspace .form-grid-3 {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 12px;
-  align-items: start;
-}
-.config-workspace .form-grid-3 {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 12px;
+  gap: 16px;
   align-items: start;
 }
 .config-workspace .config-body .field, .config-workspace .dialog .field {
@@ -89,7 +145,7 @@
 .config-workspace .field-help {
   color: var(--muted);
   font-size: 12px;
-  line-height: 1.45;
+  line-height: 1.6;
   white-space: pre-wrap;
 }
 .config-workspace .field-error {
@@ -113,7 +169,7 @@
   min-height: 28px;
   padding: 2px 9px;
   border: 1px solid var(--strong-border);
-  border-radius: 5px;
+  border-radius: 7px;
   font-size: 12px;
   color: var(--secondary);
   background: var(--canvas);
@@ -124,7 +180,7 @@
 }
 .config-workspace .chip-toggle.active {
   border-color: color-mix(in srgb, var(--brand) 48%, var(--border));
-  background: color-mix(in srgb, var(--brand) 14%, var(--surface));
+  background: var(--active);
   color: var(--brand);
 }
 .config-workspace .chip-value {
@@ -134,8 +190,8 @@
 .config-workspace .chip-remove {
   display: inline-grid;
   place-items: center;
-  width: 18px;
-  height: 18px;
+  width: 24px;
+  height: 24px;
   border-radius: 4px;
   color: var(--muted);
 }
@@ -189,42 +245,36 @@
   padding: 12px;
   border: 1px solid var(--border);
   border-radius: 6px;
-  background: color-mix(in srgb, var(--canvas) 60%, var(--surface));
+  background: var(--panel);
 }
 .config-workspace .sub-card h3 {
   font-size: 14px;
 }
 .config-workspace .config-tabs-bar {
-  gap: 10px;
+  flex: none;
+  gap: 8px;
 }
 .config-workspace .config-tabs-bar .tabs-list {
   flex-wrap: wrap;
   overflow: visible;
   row-gap: 5px;
 }
-.config-tabs-bar .tab-dirty { margin-inline-start: 5px; color: var(--warning); font-size: 11px; }
-.config-tabs-bar .tabs-list button { max-width: 100%; }
+.config-tabs-bar .tabs-list button { max-width: 100%; white-space: normal; gap: 5px; }
 .config-workspace .policy-list { min-inline-size: 0; }
 .policy-list .check-line {
   display: flex;
   padding: 5px 8px;
   min-height: max(38px, var(--hit));
-  border-radius: 5px;
+  border-radius: 7px;
   cursor: pointer;
 }
 .policy-list .check-line:hover, .policy-list .check-line:focus-within { background: var(--hover); }
 .policy-list .check-line code { margin-inline-start: 4px; }
 .policy-list + .policy-list { border-top: 1px solid var(--border); }
 .policy-list + .policy-list legend { padding-top: 8px; padding-right: 12px; }
-@media (max-width: 799px) {
-  .config-workspace .form-grid, .config-workspace .form-grid-3 {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .config-workspace .kv-row, .config-workspace .kv-add {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
 @media (pointer: coarse) {
+  .config-workspace .reset-inline { --hit: 44px; }
+  .config-workspace .config-search input[type=search] { font-size: 16px; }
   .config-workspace .chip-toggle {
     min-height: 44px;
     padding: 4px 11px;
@@ -266,6 +316,7 @@
 }
 
 .config-workspace .dirty-dot {
+  flex: none;
   width: 7px;
   height: 7px;
   border-radius: 50%;
@@ -275,7 +326,8 @@
   justify-content: space-between;
   padding: 12px 16px;
   margin-bottom: 10px;
-  border-inline-start: 3px solid var(--brand);
+  border-color: transparent;
+  background: var(--active);
 }
 .config-workspace .team-links {
   display: grid;
@@ -291,7 +343,7 @@
   border-radius: var(--radius);
 }
 .config-workspace .team-links button + button {
-  border-inline-start: 1px solid var(--border);
+  border-top: 1px solid var(--border);
 }
 .config-workspace .team-links button:hover {
   background: var(--hover);
@@ -315,13 +367,12 @@
   justify-content: space-between;
   text-align: left;
 }
+.config-workspace .config-card-head .select-trigger { width: auto; }
 .config-workspace .config-body .select-trigger > span, .config-workspace .config-item-summary, .config-workspace .config-body .field-label, .config-workspace .config-body .badge {
   overflow-wrap: anywhere;
 }
 .config-workspace .config-tabs-bar .tab-count {
-  margin-inline-start: 6px;
-  font: 12px var(--mono);
-  color: var(--muted);
+  margin-inline-start: 0;
 }
 .config-workspace .validation-banner {
   display: grid;
@@ -352,113 +403,57 @@
 .config-workspace .block-order .right {
   gap: 2px;
 }
-@media (max-width: 799px) {
-  .config-workspace .config-header {
-    flex-wrap: wrap;
-    gap: 8px;
+@container config (width < 800px) {
+  .config-shell { grid-template-columns: minmax(0, 1fr); }
+  .config-shell > .sidebar, .config-shell.show-nav > .stage { display: none; }
+  .config-shell .config-nav-toggle { display: inline-flex; }
+  .config-shell.show-nav { grid-template-rows: minmax(0, 1fr) auto; }
+  .config-shell.show-nav > .sidebar { display: flex; height: auto; }
+  .config-shell.show-nav .mobile-nav-footer {
+    display: flex;
+    padding: 8px 12px max(8px, env(safe-area-inset-bottom));
+    justify-content: flex-end;
   }
-  .config-workspace .config-header > .row {
-    margin-inline-start: auto;
-  }
-  .config-workspace .team-links {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .config-workspace .team-links button + button {
-    border-inline-start: 0;
-    border-top: 1px solid var(--border);
-  }
-  .config-workspace .team-links button {
-    padding: 9px 12px;
-  }
+}
+@container editor (width < 850px) {
+  .config-shell .config-header { flex-wrap: wrap; padding: 6px 10px; }
+  .config-header .config-actions .button-ghost span { display: none; }
+  .config-shell .config-actions .button-ghost { padding: 0; width: var(--hit); }
+  .config-workspace .config-tabs-bar .tabs-list button { font-size: 13px; padding-inline: 7px; }
+}
+@container editor (width < 650px) {
+  .config-workspace[data-embedded=true] .config-actions { order: 1; width: 100%; justify-content: flex-end; }
+  .config-workspace .config-tabs-bar .tabs-list { width: 100%; }
+  .config-workspace .config-tabs-bar .tabs-list button { flex: 1 0 auto; }
+  .config-workspace .team-links button { padding: 9px 12px; }
   .config-workspace .block-order li {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr) auto;
     row-gap: 0;
   }
-  .config-workspace .block-order .small {
-    grid-column: 2;
-  }
-  .config-workspace .block-order .right {
-    grid-column: 3;
-    grid-row: 1 / 3;
-  }
-  .config-workspace .config-item-head, .config-workspace .config-item-body {
-    padding: 10px;
-  }
+  .config-workspace .block-order .small { grid-column: 2; }
+  .config-workspace .block-order .right { grid-column: 3; grid-row: 1 / 3; }
+  .config-workspace .config-item-head, .config-workspace .config-item-body { padding: 10px; }
 }
-@media (max-width: 599px) {
-  .config-workspace .config-tabs-bar {
-    gap: 5px;
-    padding-block: 6px;
-  }
-  .config-workspace .config-tabs-bar .tab-count {
-    display: none;
-  }
-  .config-workspace .config-tabs-bar .tabs-list {
-    width: 100%;
-    justify-content: space-between;
-  }
-  .config-workspace .config-tabs-bar .tabs-list button {
-    font-size: 13px;
-    padding-inline: 5px;
-    flex: 1 0 auto;
-  }
-  .config-workspace .config-tabs-bar .tabs-list[data-scope="global"] button {
-    flex-basis: 19%;
-  }
-  .config-workspace .config-tabs-bar .tabs-list[data-scope="global"] button:is(:first-child, :last-child) {
-    flex-basis: 31%;
-  }
+@container editor (width < 530px) {
+  .config-workspace .config-tabs-bar .tabs-list button { padding-inline: 5px; }
+  .config-workspace .config-tabs-bar .tabs-list[data-scope="global"] button { flex-basis: 19%; }
+  .config-workspace .config-tabs-bar .tabs-list[data-scope="global"] button:is(:first-child, :last-child) { flex-basis: 31%; }
+  .config-workspace .config-tabs-bar .tabs-list[data-scope="team"] button { flex-basis: 30%; }
+  .config-workspace .config-tabs-bar .tabs-list[data-scope="team"] button:nth-child(-n+2) { flex-basis: 44%; }
 }
-
-.config-workspace .config-shell { display: grid; grid-template-columns: var(--sidebar) minmax(0, 1fr); height: 100%; min-width: 0; min-height: 0; grid-template-rows: minmax(0, 1fr); }
-.config-workspace .config-shell > .sidebar { display: flex; flex-direction: column; min-height: 0; }
-.config-workspace .config-shell > .stage { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
-@media (max-width: 799px) {
-  .config-workspace .config-shell { display: block; height: 100%; }
-  .config-workspace .config-shell > .sidebar { display: none; }
-  .config-workspace .config-shell > .stage { height: 100%; }
-  .config-workspace .config-shell.show-nav > .stage { display: none; }
-  .config-workspace .config-shell.show-nav > .sidebar { display: flex; height: calc(100% - 57px); }
+@container editor (width < 440px) {
+  .config-workspace .config-tabs-bar .tab-count { display: none; }
+  .config-header .config-actions { order: 1; width: 100%; justify-content: flex-end; }
 }
-
-.config-workspace { height: 100dvh; min-height: 0; min-width: 0; }
-.config-workspace[data-embedded=true] { flex: 1; height: auto; }
-.config-shell > .sidebar .sidebar-scroll, .config-shell .page-body { overscroll-behavior: contain; min-height: 0; }
-.config-shell .page-body { padding-bottom: max(48px, env(safe-area-inset-bottom)); }
-.config-shell .config-tabs-bar { flex: none; }
-.config-shell .tabs-list { overflow-x: auto; min-width: 0; }
-.config-shell .tabs-list button { flex: none; white-space: nowrap; }
-.config-page-heading { flex: 1; }
-.config-header .config-page-heading > .row { flex-wrap: nowrap; }
-.config-header #status { flex-shrink: 0; }
-.config-reload-state { max-height: 25%; overflow: auto; }
-.config-shell .config-nav-toggle { display: none; }
-.config-workspace .config-card, .config-item-body, .config-item-head { overflow-wrap: anywhere; }
-.config-shell .config-body > * { flex-shrink: 0; }
-.config-shell .config-header { padding-inline: 12px; }
-.config-shell .config-actions { gap: 4px; }
-@media (max-width: 1279px) {
-  .config-header .config-actions .button-ghost span { display: none; }
-  .config-shell .config-header { flex-wrap: wrap; }
-}
-@media (max-width: 799px) {
-  .config-shell .config-nav-toggle { display: inline-flex; }
-  .config-shell.show-nav .mobile-nav-footer { display: flex; justify-content: flex-end; }
-  .config-shell .config-header .config-actions { order: 1; width: 100%; justify-content: flex-end; }
-  .config-header .config-page-heading > .row { flex-wrap: wrap; }
-}
-.config-shell .config-body { container-type: inline-size; }
-#root:has(.config-workspace), .config-workspace, .config-shell, .config-shell > .stage { min-height: 0; overflow: hidden; }
-#root:has(.config-workspace) { height: 100dvh; }
-.config-shell .config-card-head { gap: 8px; }
-
-.config-header #title { white-space: normal; overflow-wrap: anywhere; overflow: visible; }
-.config-workspace .chip-remove { min-width: 24px; min-height: 24px; }
-.config-workspace .config-card-head { padding-block-start: 4px; }
-.config-workspace .config-card-head .select-trigger { width: auto; }
 @container (max-width: 440px) {
   .policy-list .check-line { display: grid; grid-template-columns: auto 1fr; row-gap: 0; }
   .policy-list .check-line input { grid-row: span 2; }
   .policy-list .check-line code { grid-column: 2; margin: 0; }
+}
+/* 横屏或软键盘压缩高度时，页签随表单滚动，避免挤掉正文。 */
+@media (max-height: 520px) {
+  .config-shell > .stage { overflow-y: auto; }
+  .config-shell .config-reload-state { flex-shrink: 0; }
+  .config-shell .page-body { overflow: visible; flex: 1 0 auto; }
 }

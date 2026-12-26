@@ -300,6 +300,7 @@ function AgentModelField({
 
 export function GlobalForm({
   mounts, configure,
+  memoryLink,
   tab,
   data,
   modelCache,
@@ -309,6 +310,7 @@ export function GlobalForm({
 }: {
   mounts?: Record<string, string[]>
   configure: (team: string) => void
+  memoryLink?: React.ReactNode
   tab: GlobalTab
   data: Record<string, unknown>
   modelCache: Record<string, ModelCacheEntry>
@@ -930,6 +932,7 @@ export function GlobalForm({
 
         {tab === 'memory' && <SectionCard
           title="记忆设置与自定义块"
+          actions={memoryLink}
           items={blockNames.map(name => 'block:' + name)} setCollapsed={setCollapsed}
           subtitle="控制引擎原生记忆隔离，并登记可被多个项目组挂载的自定义 Markdown 资料块。"
         >

@@ -108,14 +108,21 @@ export function useDebounced<T>(value: T, delay = 240) {
   return debounced
 }
 
-export function useNarrow() {
-  const [narrow, set] = useState(() => window.matchMedia('(width < 600px)').matches)
-  useEffect(() => {
-    const media = window.matchMedia('(width < 600px)')
-    const update = () => set(media.matches)
-    update()
-    media.addEventListener('change', update)
-    return () => media.removeEventListener('change', update)
+// 主导航展开或收起都会改变工作台可用宽度。只在跨过布局断点时更新组件。
+export function useDeskSize() {
+  const container = useRef<HTMLDivElement>(null)
+  const [size, setSize] = useState<'single' | 'compact' | 'medium' | 'wide'>('wide')
+  useLayoutEffect(() => {
+    const el = container.current
+    if (!el) return
+    const measure = () => {
+      const width = el.clientWidth
+      if (width) setSize(width < 600 ? 'single' : width < 960 ? 'compact' : width < 1110 ? 'medium' : 'wide')
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(el)
+    return () => observer.disconnect()
   }, [])
-  return narrow
+  return { container, size }
 }

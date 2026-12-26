@@ -1,16 +1,16 @@
 import {
-  ArrowLeft, ChevronLeft, CircleHelp, Headphones, Layers, ListChecks, Moon, PanelRightOpen,
-  RefreshCw, Sparkles, SquarePen, Sun,
+  ArrowLeft, ChevronLeft, CircleHelp, Ellipsis, Layers, ListChecks, PanelRightOpen,
+  RefreshCw, Sparkles, SquarePen,
 } from 'lucide-react'
 import { Activity, useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
-import { Brand, Blank, Button, IconButton, Modal, Picker, Problem } from '../components/ui'
+import { Blank, Button, IconButton, Modal, PageHeader, TeamPicker, Problem } from '../components/ui'
 import type { Team } from '../protocol/types'
 import { useData } from '../store'
 import { CuratorPanel } from '../memory/curator'
 import { ArchiveDialog, DraftReader } from '../memory/drafts'
 import { DraftEditor } from '../memory/editor'
-import { DeskContext, useDebounced, useNarrow, useQuery, type Assistance, type Desk, type Edit, type Focus } from '../memory/hooks'
+import { DeskContext, useDebounced, useDeskSize, useQuery, type Assistance, type Desk, type Edit, type Focus } from '../memory/hooks'
 import { Listing } from '../memory/list'
 import { Manage } from '../memory/manage'
 import { browseParams, identity, readingKey, targetOf, type Catalog, type DraftRef, type Filters, type Handoff, type Hit, type Page, type Summary, type Target } from '../memory/model'
@@ -22,28 +22,28 @@ type Mode = 'side' | 'expanded' | 'folded'
 type Props = {
   nav: ReactNode; active: boolean; teams: Team[]; current?: string; tab?: string; handoff?: Handoff
   choose: (team: string, transfer?: Handoff) => void; home: () => void; tasks: (team: string) => void
-  task: (id: string) => void; settings: (team: string) => void; theme: () => void; light: boolean
+  task: (id: string) => void; settings: (team: string) => void
+  origin?: { team: string; label: string; back: () => void }
 }
 
 export function MemoryPage(props: Props) {
-  const { teams, active, current, nav } = props
+  const { teams, active, current: name, nav } = props
   const [visited, set] = useState<string[]>([])
-  const [last, select] = useState('')
-  const name = current || (teams.find(t => t.ok && t.name === last) ?? teams.find(t => t.ok))?.name
   const team = teams.find(t => t.name === name)
   useEffect(() => {
     if (!active || !name) return
-    select(name)
     set(old => old.includes(name) ? old : [...old, name])
   }, [active, name])
   if (!active && !visited.length) return null
   return <>
-    {active && !team?.ok && <div className="stack padded">
-      <div className="row">{nav}<Button onClick={props.home}><ArrowLeft size={16} />返回总览</Button>记忆工作台</div>
-      <Problem message={team?.errors?.join('、')} />
-      <Blank>{teams.length ? '请选择配置正常的项目组' : '等待加载可用项目组…'}</Blank>
-      {teams.filter(t => t.ok).map(t => <Button key={t.name} onClick={() => props.choose(t.name)}>{t.name}</Button>)}
-    </div>}
+    {active && !team?.ok && <>
+      <PageHeader><div className="row">{nav}<IconButton label="返回总览" onClick={props.home}><ArrowLeft size={16} /></IconButton><h1>记忆工作台</h1></div></PageHeader>
+      <div className="page-body stack">
+        <Problem message={team?.errors?.join('、')} />
+        <Blank>{teams.length ? '请选择配置正常的项目组' : '等待加载可用项目组…'}</Blank>
+        {teams.filter(t => t.ok).map(t => <Button key={t.name} onClick={() => props.choose(t.name)}>{t.name}</Button>)}
+      </div>
+    </>}
     {teams.filter(t => t.ok && (visited.includes(t.name) || active && t.name === name)).map(t =>
       <Activity mode={active && t.name === name ? 'visible' : 'hidden'} key={t.name}>
         <Workspace {...props} team={t} active={active && t.name === name}
@@ -52,14 +52,19 @@ export function MemoryPage(props: Props) {
   </>
 }
 
-function Workspace({ team, nav, choose, teams, tasks, task, home, settings, theme, light, tab, handoff, active }: Props & { team: Team }) {
+function Workspace({ team, nav, choose, teams, tasks, task, home, settings, origin, tab, handoff, active }: Props & { team: Team }) {
   const ready = useData(s => s.connection.phase === 'ready')
   const [tick, reload] = useState(0)
   const refresh = useCallback(() => reload(n => n + 1), [])
   const catalog = useQuery<Catalog>('memory/blocks', { team: team.name }, tick)
   const data = catalog.data
-  const narrow = useNarrow()
-  const [mode, display] = useState<Mode>(() => window.innerWidth < 1150 ? 'folded' : 'side')
+  const { container, size } = useDeskSize()
+  const narrow = size === 'single'
+  const [more, showMore] = useState(false)
+  const back = origin?.team === team.name ? origin : undefined
+  const [preferredMode, display] = useState<Mode>()
+  const mode = preferredMode === 'expanded' ? 'expanded'
+    : size === 'single' || size === 'compact' ? 'folded' : preferredMode ?? (size === 'wide' ? 'side' : 'folded')
   const [panel, show] = useState<Panel>(tab === 'inbox' ? 'list' : 'scope')
   const [previous, remember] = useState<Panel>('list')
   const [restoreChat, restore] = useState(false)
@@ -109,7 +114,7 @@ function Workspace({ team, nav, choose, teams, tasks, task, home, settings, them
   }
   function chatOpen() {
     if (panel !== 'chat') remember(panel)
-    if (!narrow) display(restoreChat || window.innerWidth < 960 ? 'expanded' : 'side')
+    if (!narrow) display(restoreChat || size === 'compact' ? 'expanded' : 'side')
     restore(false)
     show('chat')
   }
@@ -119,7 +124,7 @@ function Workspace({ team, nav, choose, teams, tasks, task, home, settings, them
   }
   function expand() {
     if (mode === 'expanded') {
-      display(originalMode.current)
+      display(size === 'compact' ? 'folded' : originalMode.current)
       const focus = focusBefore.current
       requestAnimationFrame(() => focus?.focus({ preventScroll: true }))
     } else {
@@ -170,7 +175,7 @@ function Workspace({ team, nav, choose, teams, tasks, task, home, settings, them
   }
   useEffect(() => {
     if (!active) return
-    if (tab === 'inbox') { switchInbox(true); show('list'); openEditor(false) }
+    if (tab === 'inbox') { switchInbox(true); goPanel('list'); openEditor(false) }
     if (!handoff || processed.current === handoff) return
     processed.current = handoff
     if (handoff.target) {
@@ -217,25 +222,34 @@ function Workspace({ team, nav, choose, teams, tasks, task, home, settings, them
   }
   function leaveEditor() { write(undefined); openEditor(false); show('list') }
   return <DeskContext.Provider value={desk}>
-    <div className="mem" data-page={panel} data-mode={mode} data-inbox={inbox} data-edit={editing}>
-      <header className="mem-top row">
-        {nav}
-        <button type="button" className="plain" title="返回总览" onClick={home}><Brand /></button>
-        <h1>记忆工作台</h1>
-        <div className="mem-team row"><Headphones size={16} />
-          <Picker label="切换项目组" value={team.name} change={switchTeam}
-            options={teams.map(t => ({ value: t.name, label: t.name, disabled: !t.ok }))} /></div>
-        <div className="right row">
-          {restoreChat && <Button aria-label="返回管理员" className="mem-tiny" onClick={chatOpen}><ChevronLeft size={15} />返回管理员</Button>}
+    <div className="mem" ref={container} data-page={panel} data-mode={mode} data-inbox={inbox} data-edit={editing}>
+      <PageHeader className="mem-top">
+        <div className="row mem-heading">
+          {nav}
+          {back ? <Button className="mem-return" variant="ghost" onClick={back.back}><ArrowLeft size={16} />{back.label}</Button>
+            : <IconButton className="mem-home" label="返回总览" onClick={home}><ArrowLeft size={16} /></IconButton>}
+          <h1>记忆工作台</h1>
+          <TeamPicker label="切换项目组" value={team.name} change={switchTeam}
+            options={teams.map(t => ({ value: t.name, label: t.name, disabled: !t.ok }))} />
+        </div>
+        <div className="row mem-actions">
+          {restoreChat && !chat && <Button aria-label="返回管理员" className="mem-tiny" onClick={chatOpen}><ChevronLeft size={15} /><span>返回管理员</span></Button>}
           {editor && !editing && <IconButton label="继续编辑草稿" onClick={() => { openEditor(true); goPanel('read') }}><SquarePen size={16} /></IconButton>}
-          <IconButton label="工作台帮助" className="mem-help" onClick={() => helpOpen(true)}><CircleHelp size={16} /></IconButton>
-          <IconButton label="刷新记忆" className="mem-reload" onClick={refresh}><RefreshCw size={15} /></IconButton>
-          <Button aria-label="返回项目组任务" variant="ghost" onClick={() => tasks(team.name)}><ListChecks size={16} /><span>任务</span></Button>
-          <IconButton label="切换主题" className="mem-theme" onClick={theme}>{light ? <Moon size={16} /> : <Sun size={16} />}</IconButton>
+          {narrow ? <IconButton label="更多记忆操作" onClick={() => showMore(true)}><Ellipsis size={17} /></IconButton> : <>
+            <IconButton label="工作台帮助" onClick={() => helpOpen(true)}><CircleHelp size={16} /></IconButton>
+            <IconButton label="刷新记忆" onClick={refresh}><RefreshCw size={15} /></IconButton>
+            <Button aria-label="返回项目组任务" variant="ghost" onClick={() => tasks(team.name)}><ListChecks size={16} /><span>项目组任务</span></Button>
+          </>}
           <IconButton label={chat ? '收起管理员' : '打开管理员'} aria-pressed={chat} onClick={chat ? chatBack : chatOpen}>
             {narrow ? <Sparkles size={18} /> : <PanelRightOpen size={17} />}</IconButton>
         </div>
-      </header>
+      </PageHeader>
+      {active && more && <Modal title="记忆工作台" close={() => showMore(false)}>
+        {back && <Button onClick={() => { showMore(false); back.back() }}><ArrowLeft size={16} />{back.label}</Button>}
+        <Button onClick={() => { showMore(false); tasks(team.name) }}><ListChecks size={16} />返回项目组任务</Button>
+        <Button onClick={() => { showMore(false); refresh() }}><RefreshCw size={16} />刷新记忆</Button>
+        <Button onClick={() => { showMore(false); helpOpen(true) }}><CircleHelp size={16} />工作台帮助</Button>
+      </Modal>}
       <div className="mem-grid">
         <Scope inbox={inbox} block={search.block} counts={!search.member && !search.task ? entries.data?.counts : undefined}
           incomplete={entries.data?.incomplete} error={catalog.error} choose={scope} back={() => show('list')} />

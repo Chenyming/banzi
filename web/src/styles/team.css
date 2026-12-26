@@ -1,4 +1,49 @@
+/* 总览与项目组共用任务列表。用卡片自身的宽度决定是否将状态换行。 */
+.board-body > * { flex: none; }
+.board-body .reload-status { background: var(--soft); border-radius: var(--radius); padding: 10px 14px; overflow-wrap: anywhere; }
+.board-approvals:has(> .blank:only-of-type) { flex-direction: row; align-items: center; flex-wrap: wrap; }
+.board-approvals > .blank { border: 0; padding: 0; font-size: 13px; gap: 5px; }
+.board-approvals > .blank svg { color: var(--success); }
+.board-approvals { border-bottom: 1px solid var(--border); padding-bottom: 18px; }
+.team-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,462px),1fr)); align-items: start; gap: 16px; }
+.team-card { container-type: inline-size; overflow-wrap: anywhere; }
+.team-card-head { justify-content: space-between; padding: 14px 16px 8px; }
+.team-card-head > .row { gap: 6px; }
+.team-icon { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 9px; background: var(--active); color: var(--brand); }
+.team-card-head h3 { margin-inline: 3px 5px; font-size: 16px; }
+.team-card-head .button { padding-inline: 6px; }
+.team-card-head .draft-link { color: var(--warning); background: color-mix(in srgb, currentColor 9%, var(--surface)); }
+.team-card-head .button:last-child, .team-start .button, .team-header .desktop-back { color: var(--brand); }
+.team-metrics { padding: 0 16px 14px; gap: 6px 17px; color: var(--muted); font-size: 13px; }
+.team-metrics b { color: var(--secondary); font-weight: 600; }
+.team-tasks:not(:empty) { border-top: 1px solid var(--border); }
+.team-start { padding: 9px 16px; background: var(--panel); border-radius: 0 0 var(--radius) var(--radius); color: var(--muted); font-size: 13px; }
+.task-list-item + .task-list-item { border-top: 1px solid var(--border); }
+.task-list-item { padding: 6px 8px; }
+.task-list-button {
+  display: flex; align-items: center; justify-content: space-between; gap: 9px; width: 100%; text-align: left;
+  min-height: var(--hit); padding: 8px; border-radius: 7px; overflow-wrap: anywhere;
+}
+.task-list-button:hover { background: var(--soft); color: var(--brand); }
+.task-list-button strong { display: block; font-size: 14px; }
+.task-list-button > .row { flex: none; color: var(--muted); }
+.pulse { gap: 6px; padding: 0 8px 6px; }
+.pulse-chip {
+  display: inline-flex; align-items: center; gap: 5px; background: var(--soft); border-radius: 6px; color: var(--secondary);
+  font-size: 12px; min-height: 26px; padding: 1px 7px; max-width: 100%; overflow-wrap: anywhere;
+}
+button.pulse-chip:hover { background: var(--active); color: var(--brand); }
+@container (max-width: 480px) {
+  .team-card-head { padding-inline: 12px; }
+  .team-metrics { padding-inline: 12px; gap: 4px 12px; }
+  .task-list-button { flex-direction: column; gap: 4px; align-items: start; }
+  .task-list-button .right { margin-inline-start: 0; }
+  .task-list-button .right > svg { display: none; }
+}
+
 .team-header .team-more { display: none; }
+.team-header.page-header > .row:first-child { flex-wrap: nowrap; }
+.team-header .row > :is(.button, .badge) { flex: none; }
 .team-header h1 { white-space: normal; overflow-wrap: anywhere; }
 .team-tabs {
   display: flex; flex: none; padding: 12px var(--pad);
@@ -6,18 +51,20 @@
 }
 .team-panel { container-type: inline-size; overflow-wrap: anywhere; }
 .team-panel > * { flex: none; }
-.team-panel .section-title > svg { color: var(--brand); }
 .team-stats { gap: 4px 16px; }
-.team-panel .task-list-item { padding: 6px 8px; }
-.team-panel .pulse { padding: 0 8px 6px; }
 .task-list-more { border-top: 1px solid var(--border); padding: 6px; justify-content: center; }
 .team-agents > li {
-  display: grid; grid-template-columns: 17px minmax(0, 1fr); column-gap: 8px; padding: 13px 16px;
+  display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 10px; padding: 13px 16px;
 }
 .team-agents > li + li { border-top: 1px solid var(--border); }
-.team-agents > li > svg { margin-top: 3px; color: var(--muted); }
+.team-agents > li > svg {
+  align-self: start; box-sizing: content-box; padding: 4px; border-radius: 6px;
+  color: var(--brand); background: color-mix(in srgb, currentColor 7%, var(--surface));
+}
+.team-agents > li > .lucide-crown { color: var(--violet); background: color-mix(in srgb, currentColor 9%, var(--surface)); }
 .team-agents > li > :not(svg) { grid-column: 2; }
 .team-agents > li .row { row-gap: 3px; }
+.team-agents > li > .row > strong { line-height: max(24px, 1.6em); }
 .team-agents > li > p { margin: 3px 0 0; color: var(--secondary); font-size: 13px; }
 .team-agents > li > .button {
   justify-self: start; margin-top: 5px; max-width: 100%; padding-inline-start: 0;
@@ -53,14 +100,11 @@
 @container (max-width: 580px) {
   .ops-section { --inset: 12px; }
   .ops-head > div:first-child { flex-basis: 100%; }
-  .team-panel .task-list-button { flex-direction: column; gap: 4px; align-items: start; }
-  .team-panel .task-list-button .right { margin-inline-start: 0; flex-direction: row; align-items: center; }
-  .team-panel .task-list-button .right svg { display: none; }
   .team-agents > li { padding-inline: 12px; }
 }
 @media (max-width: 1079px) {
   .team-header .team-secondary { display: none; }
-  .team-header .team-more, .team-header .row .badge { display: inline-flex; }
+  .team-header .team-more { display: inline-flex; }
 }
 @media (max-width: 599px) {
   .team-tabs { padding-block: 8px; }

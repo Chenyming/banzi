@@ -33,7 +33,7 @@ export function TaskMaterials({ tree }: { tree: TaskTree }) {
         <strong>{task.title} · {task.id}</strong>
         <Picker label="工作轮次" value={String(cycle)} change={v => { select(Number(v)); set([]) }}
           options={available.map(c => ({ value: String(c), label: `第 ${c} 轮` }))} />
-        <Button onClick={() => navigate(task.team, { inbox: scope })}><Inbox size={15} />查看本轮草稿{drafts.data && ' · ' + drafts.data.total}</Button>
+        <Button onClick={() => { show(false); navigate(task.team, { inbox: scope }) }}><Inbox size={15} />查看本轮草稿{drafts.data && ' · ' + drafts.data.total}</Button>
         <Problem message={drafts.error} retry={drafts.retry} />
         {materials.map(item => {
           const id = JSON.stringify(item.value)
@@ -46,7 +46,7 @@ export function TaskMaterials({ tree }: { tree: TaskTree }) {
         <p>可从成员或带队人会话中另选消息。管理员收到材料前会再次核对范围。</p>
         <div className="row actions">
           <Button onClick={() => show(false)}>取消</Button>
-          <Button variant="primary" disabled={!picked.length} onClick={() => navigate(task.team, { materials: picked })}>
+          <Button variant="primary" disabled={!picked.length} onClick={() => { show(false); navigate(task.team, { materials: picked }) }}>
             <Sparkles size={15} />加入管理员对话 · {picked.length}</Button>
         </div>
       </div>
@@ -78,8 +78,8 @@ export function SessionMaterials({ session, rows, older }: { session: Session; r
         </label>)}
         {!messages.length && <p>暂无可选消息</p>}
         <div className="mem-dialog-footer row actions wrap">
-          <Button disabled={invalid} onClick={() => navigate(session.team, { draft: source })}>作为草稿依据</Button>
-          <Button variant="primary" disabled={invalid} onClick={() => navigate(session.team, { materials: [{ title, value: source }] })}>加入管理员对话</Button>
+          <Button disabled={invalid} onClick={() => { show(false); navigate(session.team, { draft: source }) }}>作为草稿依据</Button>
+          <Button variant="primary" disabled={invalid} onClick={() => { show(false); navigate(session.team, { materials: [{ title, value: source }] }) }}>加入管理员对话</Button>
         </div>
       </div>
     </Modal>}

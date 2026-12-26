@@ -138,7 +138,7 @@ export function PublishFiles({ plan, diff }: { plan: Publication; diff?: string 
       {plan.external && ' 本次仅在本机提交，另行推送后外部 Git 读者也可见。'}</div>
     {diff && <details open className="mem-details"><summary>正式版本差异</summary><Patch diff={diff} /></details>}
     {plan.files.map(file => <details key={file.path} open className="mem-details">
-      <summary>{file.after == null ? '删除' : file.before == null ? '新增' : '更新'} · {file.path}</summary>
+      <summary>{file.after == null ? '删除' : file.before == null ? '新增' : '更新'} · <code>{file.path}</code></summary>
       <SensitiveNote detected={file.sensitive} />
       {file.after == null ? <span>归档后移除此路径。</span> : <>
         <pre className="mem-text">{file.after}</pre>

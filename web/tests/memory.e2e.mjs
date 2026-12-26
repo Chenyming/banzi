@@ -71,7 +71,7 @@ const publish = item => {
 }
 async function verifyLayout(width) {
   const over = await page.evaluate(() => {
-    return [...document.querySelectorAll('.mem,.mem-grid,.mem-top,.mem-list,.mem-scope,.mem-read,.mem-crumb,.mem-main footer,.mem-chat,.mem-chat header,.mem-composer,.mem-scroll,.dialog')].filter(el =>
+    return [...document.querySelectorAll('.mem,.mem-grid,.mem-top,.mem-heading,.team-picker,.mem-list,.mem-scope,.mem-read,.mem-crumb,.mem-main footer,.mem-chat,.mem-chat header,.mem-composer,.mem-scroll,.dialog')].filter(el =>
       el.clientWidth && el.scrollWidth > el.clientWidth + 1).map(el => [el.className, el.scrollWidth, el.clientWidth])
   })
   assert.deepEqual(over, [], `${width}px 水平溢出 ${JSON.stringify(over)}`)
@@ -224,6 +224,19 @@ ${curator}
   await article().getByRole('heading', {name:'出盒回连超时排查'}).waitFor()
   await shot('01-desktop')
   await verifyLayout(1440)
+  // 同一窗口下，折叠主导航后可用宽度才足够并排显示四栏。
+  await page.setViewportSize({width:1240,height:940})
+  const adminPane = active().locator('.mem-chat')
+  await adminPane.waitFor({state:'hidden'})
+  await button('收起侧边栏').click()
+  await adminPane.waitFor()
+  await active().locator('.mem-scope').waitFor()
+  await verifyLayout(1240)
+  await button('展开侧边栏').click()
+  await adminPane.waitFor({state:'hidden'})
+  await page.setViewportSize({width:1440,height:940})
+  await adminPane.waitFor()
+  assert.equal(await list().getByLabel('检索记忆').inputValue(),'出盒回连超时排查')
   assert.equal(await article().locator('.markdown .mem-link').count(), 2)
   await article().getByText('反向引用', {exact:false}).waitFor()
   await button('复制引用', article()).click()

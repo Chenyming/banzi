@@ -1,3 +1,4 @@
+import { themes, useTheme, type Theme } from './theme'
 import { useGuardedHistory } from './history'
 import { BookOpen, Bell, ChevronDown, ChevronRight, CircleAlert, Command, FolderCode, LayoutGrid, Menu, MessageSquare, PanelLeftClose, PanelLeftOpen, Plus, Search, Settings, X } from 'lucide-react'
 import { Activity, useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -24,8 +25,6 @@ import type { ConfigTransport, ReloadOutcome } from './config/App'
 
 type Page = 'board' | 'team' | 'task' | 'direct' | 'files' | 'memory' | 'config' | 'nav'
 interface Route { page: Page; memory?: Handoff; id?: string; tab?: TaskTab; detail?: string; root?: string; task?: string }
-type Theme = 'system' | 'light' | 'dark'
-const themes = [{ value: 'system', label: '跟随系统' }, { value: 'light', label: 'One Light' }, { value: 'dark', label: 'One Dark' }]
 
 function readRoute(): Route {
   try {
@@ -65,33 +64,6 @@ function useRoute() {
     setRoute(next)
   }, [accept, writeHistory])
   return [route, navigate] as const
-}
-
-function initialTheme(): Theme {
-  try {
-    const preference = localStorage.getItem('banzi.theme')
-    if (preference === 'light' || preference === 'dark') return preference
-  } catch { /* 跟随系统。 */ }
-  return 'system'
-}
-
-function useTheme() {
-  const [theme, setTheme] = useState(initialTheme)
-  const [resolved, setResolved] = useState<'light' | 'dark'>('dark')
-  useEffect(() => {
-    const media = matchMedia('(prefers-color-scheme: dark)')
-    const apply = () => {
-      const mode = theme === 'system' ? media.matches ? 'dark' : 'light' : theme
-      document.documentElement.dataset.theme = mode
-      document.querySelector('meta[name="theme-color"]')?.setAttribute('content', mode === 'dark' ? '#21252b' : '#f3f4f6')
-      setResolved(mode)
-    }
-    apply()
-    media.addEventListener('change', apply)
-    try { localStorage.setItem('banzi.theme', theme) } catch { /* 当前页仍可切换。 */ }
-    return () => media.removeEventListener('change', apply)
-  }, [theme])
-  return { theme, setTheme, resolved }
 }
 
 function Sidebar({ route, go, newSession, settings, theme, setTheme, collapsed, toggle }: {
@@ -138,8 +110,8 @@ function Sidebar({ route, go, newSession, settings, theme, setTheme, collapsed, 
             <div className="nav-row team-nav" data-selected={route.page === 'team' && route.id === team.name}>
               <IconButton aria-expanded={!closed[team.name]} label={`${closed[team.name] ? '展开' : '收起'} ${team.name}`}
                 onClick={() => setClosed(current => ({ ...current, [team.name]: !current[team.name] }))}>{closed[team.name] ? <ChevronRight size={15} /> : <ChevronDown size={15} />}</IconButton>
-              <button type="button" className="nav-label mono" onClick={() => go({ page: 'team', id: team.name })}>{team.name}</button>
-              <IconButton label={`${team.name} 记忆工作台`} onClick={() => go({ page: 'memory', id: team.name })}><BookOpen size={14} /></IconButton>
+              <button type="button" className="nav-label" title={team.name} onClick={() => go({ page: 'team', id: team.name })}>{team.name}</button>
+              <IconButton label={`${team.name} 记忆工作台`} aria-pressed={route.page === 'memory' && route.id === team.name} onClick={() => go({ page: 'memory', id: team.name })}><BookOpen size={14} /></IconButton>
               {!!tasks.length && <small className="muted right mono">{tasks.length}</small>}
             </div>
             {!closed[team.name] && <div className="nav-tasks">{tasks.slice(0, 8).map(task => <button key={task.id} type="button" title={task.title}
@@ -263,7 +235,7 @@ function Workbench({ theme, setTheme }: { theme: Theme; setTheme: (theme: Theme)
   const [request, setRequest] = useState<string>()
   const ready = useData(s => s.connection.phase === 'ready')
   const teams = useData(s => s.teams)
-  const memory = (id: string, detail?: string) => go({ page: 'memory', id, detail })
+  const memory = (id?: string, detail?: string) => go({ page: 'memory', id, detail })
   const activeTeam = teams.find(team => team.name === route.id)
   const pending = useData(s => s.visibleAttention)
   const count = useMemo(() => pending.filter(pendingPermission).length, [pending])
@@ -323,10 +295,30 @@ function Workbench({ theme, setTheme }: { theme: Theme; setTheme: (theme: Theme)
   const openTask = (id: string, detail?: string) => go({ page: 'task', id, tab: detail ? 'agents' : 'summary', detail })
   const nav = <IconButton className="mobile-nav" label="打开导航" onClick={() => { setPreviousPage(target); go({ page: 'nav' }) }}><Menu size={20} /></IconButton>
 
+  // 从任务或对话切入记忆时保留来源页，在同组提供返回原页签的捷径。
+  const [origin, setOrigin] = useState<Route>()
+  const [lastMemoryTeam, rememberMemoryTeam] = useState<string>()
+  useEffect(() => {
+    if (route.page === 'memory') {
+      if (route.id) rememberMemoryTeam(route.id)
+    } else setOrigin(route.page === 'task' || route.page === 'direct' ? route : undefined)
+  }, [route])
+  const work = route.page === 'memory' ? origin : route
+  const workTeam = useData(s => work?.id && work.page === 'task' ? s.tasks[work.id]?.task.team
+    : work?.id && work.page === 'direct' ? s.direct[work.id]?.team ?? s.sessions[work.id]?.info?.team : undefined)
+  const memoryTeam = route.page === 'memory'
+    ? route.id ?? teams.find(t => t.ok && t.name === lastMemoryTeam)?.name ?? teams.find(t => t.ok)?.name : undefined
+  const contextTeam = target.page === 'files' ? target.id ?? teams.find(t => t.ok)?.name
+    : target.page === 'team' || target.page === 'config' ? target.id : memoryTeam ?? workTeam
+  function openSection(next: Route) {
+    if (!next.id && (next.page === 'files' || next.page === 'memory') && teams.some(t => t.ok && t.name === contextTeam)) {
+      go({ ...next, id: contextTeam })
+    } else go(next)
+  }
   const openMemory = (id: string, memory: Handoff) => go({ page: 'memory', id, memory })
   return <MemoryNavigation.Provider value={openMemory}><div className={`app-shell ${viewingNav ? 'show-nav' : ''}`}
-    data-memory={!viewingNav && target.page === 'memory'} data-sidebar-collapsed={collapsed}>
-    <Sidebar route={target} go={go} newSession={() => setNewSession(true)}
+    data-sidebar-collapsed={collapsed}>
+    <Sidebar route={target.page === 'memory' ? { ...target, id: memoryTeam } : target} go={openSection} newSession={() => setNewSession(true)}
       settings={() => setSettings(true)} theme={theme} setTheme={setTheme}
       collapsed={collapsed} toggle={() => setCollapsed(value => !value)} />
     <main className="stage" id="main">
@@ -346,25 +338,33 @@ function Workbench({ theme, setTheme }: { theme: Theme; setTheme: (theme: Theme)
         editConfig={() => go({ page: 'config', id: activeTeam.name })} />
         : <><PageHeader><div className="row">{nav}<h1>{route.id}</h1></div></PageHeader><div className="page-body">
           <Problem message={teamError} /><Blank>等待加载项目组配置，或该项目组已从配置中移除。</Blank></div></>)}
-      {route.page === 'task' && <TaskPage key={route.id} id={route.id!} tab={route.tab ?? 'summary'}
-        session={route.tab === 'agents' ? route.detail : undefined}
-        pendingRequest={request} clearRequest={() => setRequest(undefined)} nav={nav} teamPage={openTeam} actions={actions}
-        navigate={(tab, detail) => go({ page: 'task', id: route.id, tab, detail }, route.tab === tab)} />}
-      <MemoryPage nav={nav} teams={teams} active={route.page === 'memory'} current={route.page === 'memory' ? route.id : undefined}
+      <Activity mode={route.page === 'memory' ? 'hidden' : 'visible'}>
+        {work?.page === 'task' && <TaskPage key={work.id} id={work.id!} tab={work.tab ?? 'summary'}
+          session={work.tab === 'agents' ? work.detail : undefined}
+          pendingRequest={request} clearRequest={() => setRequest(undefined)} nav={nav} teamPage={openTeam} actions={actions}
+          navigate={(tab, detail) => go({ page: 'task', id: work.id, tab, detail }, work.tab === tab)} />}
+        {work?.page === 'direct' && <>
+          <PageHeader className="direct-header">
+            <div className="row">{nav}<h1>直接对话</h1></div>
+            <div className="row">
+              {workTeam && <Button title="记忆工作台" aria-label="打开本组记忆工作台" onClick={() => memory(workTeam)}>
+                <BookOpen size={16} /><span>记忆工作台</span>
+              </Button>}
+              <Button variant="primary" title="新建对话" aria-label="新建对话" disabled={!ready || !teams.some(team => team.ok && team.members.length)}
+                onClick={() => setNewSession(true)}><Plus size={16} /><span>新建对话</span></Button>
+            </div>
+          </PageHeader>
+          <div className="page-body direct-page"><Problem message={directError} retry={() => void loadDirect()} />
+            {work.id ? <SessionPanel key={work.id} id={work.id} actions={actions} onReopen={id => go({ page: 'direct', id })} /> : <Blank>从导航选择一个对话，或新建对话。</Blank>}
+          </div>
+        </>}
+      </Activity>
+      <MemoryPage nav={nav} teams={teams} active={route.page === 'memory'} current={memoryTeam}
         tab={route.page === 'memory' ? route.detail : undefined} handoff={route.memory}
         choose={(id, transfer) => go({ page: 'memory', id, memory: transfer })}
         tasks={openTeam} home={() => go({ page: 'board' })} task={openTask} settings={id => go({ page: 'config', id, detail: 'basic' })}
-        light={theme === 'light' || (theme === 'system' && document.documentElement.dataset.theme === 'light')}
-        theme={() => setTheme(document.documentElement.dataset.theme === 'light' ? 'dark' : 'light')} />
-      {route.page === 'config' && <ConfigApp nav={nav} embedded transport={configTransport} route={route} navigate={detail => go({page:'config',id:'@global',detail})} />}
-      {route.page === 'direct' && <>
-        <PageHeader><div className="row">{nav}<h1>直接对话</h1></div>
-          <Button disabled={!ready || !teams.some(team => team.ok && team.members.length)} onClick={() => setNewSession(true)}><Plus size={16} />新建对话</Button>
-        </PageHeader>
-        <div className="page-body direct-page"><Problem message={directError} retry={() => void loadDirect()} />
-          {route.id ? <SessionPanel key={route.id} id={route.id} actions={actions} onReopen={id => go({ page: 'direct', id })} /> : <Blank>从导航选择一个对话，或新建对话。</Blank>}
-        </div>
-      </>}
+        origin={origin && workTeam ? { team: workTeam, label: origin.page === 'task' ? '返回原任务' : '返回原对话', back: () => go(origin) } : undefined} />
+      {route.page === 'config' && <ConfigApp nav={nav} memory={memory} embedded transport={configTransport} route={route} navigate={detail => go({page:'config',id:'@global',detail})} />}
       {inbox && <Modal title={`权限审批 · ${count}`} close={() => setInbox(false)} sheet><AttentionList items={pending.filter(pendingPermission)} actions={actions} /></Modal>}
       </Activity>
       {reading && fileInbox && <Modal title={`权限审批 · ${count}`} close={() => setFileInbox(false)} sheet>
@@ -377,7 +377,7 @@ function Workbench({ theme, setTheme }: { theme: Theme; setTheme: (theme: Theme)
     {viewingNav && <div className="mobile-nav-footer"><Button onClick={() => go(previousPage)}><X size={16} />关闭导航</Button></div>}
     {createTask && <CreateTask teams={teams} preferred={createTask.team} close={() => setCreateTask(undefined)} complete={(task: Task) => openTask(task.id)} />}
     {newSession && <CreateSession teams={teams} close={() => setNewSession(false)} complete={session => go({ page: 'direct', id: session.id })} />}
-    {search && <QuickSearch close={() => setSearch(false)} go={go} />}
+    {search && <QuickSearch close={() => setSearch(false)} go={openSection} />}
     {settings && <Modal title="连接设置" close={() => setSettings(false)}>
       <code className="mono">{device}</code>
       <Login key={device} embedded />

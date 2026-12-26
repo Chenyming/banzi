@@ -1,45 +1,119 @@
-/* 任务固定栏、纵排概览和任务看板共用的控件 */
-.task-header .desk-heading { min-width: 0; }
-.desk-heading h1 { font-size: 1.12rem; max-width: min(45vw, 52ch); }
-.task-summary, .task-kanban { container-type: inline-size; }
+/* 顶栏以任务内容区为准，侧栏展开时也给任务名和操作留出空间。 */
+.task-header {
+  container-type: inline-size;
+  display: grid;
+  grid-template-columns: minmax(0,1fr) auto auto;
+  padding-block: 5px;
+}
+.task-header > .row.desk-heading { width: 100%; flex-wrap: nowrap; }
+.desk-heading .button:not(.mobile-nav) { max-width: 35%; color: var(--brand); }
+.desk-heading :is(code,.badge) { flex: none; white-space: nowrap; }
+.task-controls > .button:first-child { gap: 5px; }
+.task-operations > [aria-expanded=true] { background: var(--active); color: var(--brand); }
+.task-operations .dropdown-menu .button-outline { justify-content: start; border-color: transparent; }
+.task-tabs .tabs-bar { display: flex; flex: none; container-type: inline-size; }
+.task-tabs .tab-count { margin-inline-start: 0; }
+@container (max-width: 940px) {
+  .desk-heading code { display: none; }
+}
+@container (max-width: 720px) {
+  .desk-heading { grid-column: 1/3; }
+  .task-header .toolbar-actions { grid-area: 1/3; }
+  .task-header .task-controls { grid-column: 1/-1; flex-wrap: wrap; justify-content: end; }
+}
+@container (max-width: 530px) {
+  .task-tabs .tabs-list { width: 100%; }
+  .task-tabs .tabs-list button { flex: auto; padding-inline: 4px; gap: 2px; font-size: 13px; }
+  .task-tabs .tabs-list svg { display: none; }
+}
+@container (max-width: 360px) {
+  .task-header .task-controls { justify-content: space-between; }
+  .task-controls > .button > svg { display: none; }
+}
+
+/* 任务概览 */
+.task-summary, .task-kanban, .task-trace { container-type: inline-size; }
 .task-summary > * { flex-shrink: 0; }
-.task-kanban select, .desk-filters button { width: auto; padding: 5px 10px; border-radius: 7px; font-size: .9rem; }
-.desk-filters button { color: var(--muted); }
-.desk-filters button:hover, .desk-filters button[aria-pressed=true] { background: var(--raised); color: var(--brand); }
-.agent-cards { display: grid; grid-template-columns: repeat(6,minmax(0,1fr)); gap: 10px; }
-.agent-cards button, .desk-tile { padding: 12px; text-align: left; display: grid; min-width: 0; gap: 8px; }
-.agent-cards button:hover:enabled, .desk-tile:hover { border-color: var(--brand); background: var(--raised); }
-.agent-cards button:disabled { cursor: default; }
+.task-summary.page-body { gap: 24px; }
+.ownership { padding: 14px 16px; gap: 12px; }
+.ownership-icon { --tone: var(--brand); flex: none; }
+.ownership p { margin-top: 2px; font-size: 13px; }
+.ownership .button-ghost { color: var(--brand); }
+.task-files { padding-block: 16px; border-top: 1px solid var(--border); }
+.desk-filters { gap: 5px; }
+.desk-filters h2 { margin-inline-end: 8px; }
+.desk-filters button { min-height: 30px; padding: 4px 10px; border-radius: 7px; font-size: 13px; color: var(--muted); }
+.desk-filters button:hover { color: var(--text); background: var(--hover); }
+.desk-filters button[aria-pressed=true] { background: var(--active); color: var(--brand); font-weight: 600; }
+.agent-cards { display: grid; grid-template-columns: repeat(auto-fit,minmax(180px,1fr)); gap: 10px; }
+.agent-cards button, .desk-tile {
+  display: grid; grid-template-columns: minmax(0,1fr); gap: 8px; padding: 14px;
+  text-align: left; min-width: 0; overflow-wrap: anywhere;
+}
+.agent-cards button:hover:enabled, .desk-tile:focus-within {
+  border-color: color-mix(in srgb, var(--brand) 33%, var(--border)); background: var(--panel);
+}
+.agent-cards button { container-type: inline-size; align-content: start; }
+.agent-cards button:disabled { opacity: 1; color: var(--muted); }
+.agent-cards .row { gap: 6px; }
+.agent-cards .row > svg { color: var(--brand); }
+.agent-cards .row > .lucide-crown { color: var(--violet); }
+.agent-cards .state { margin-inline-start: auto; }
+@container (max-width: 180px) {
+  .agent-cards .row { display: grid; grid-template-columns: auto minmax(0,1fr); }
+  .agent-cards .state { grid-column: 1/-1; margin-inline-start: 0; }
+}
 .desk-columns { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 14px; align-items: start; }
-.desk-column > .row { padding-bottom: 7px; border-bottom: 1px solid var(--border); }
-.desk-tile strong, .desk-title { overflow-wrap: anywhere; }
+.desk-column h3 { --tone: var(--muted); padding: 0 4px 4px; font-size: 14px; }
+.desk-column:nth-child(2) h3 { --tone: var(--brand); }
+.desk-column:nth-child(3) h3 { --tone: var(--success); }
+.desk-column h3 > svg { color: var(--tone); }
+.desk-column .blank { background: var(--soft); justify-content: center; font-size: 13px; }
 .desk-tile .row { min-width: 0; gap: 6px; }
+.desk-tile > .row:last-child { padding-top: 6px; border-top: 1px solid var(--border); }
+.desk-tile .button-ghost { color: var(--brand); gap: 3px; padding-inline: 6px; }
+.desk-tile .flow { color: var(--secondary); font-size: 13px; }
+.desk-tile .executor { color: var(--brand); }
+.desk-tile .unassigned { color: var(--warning); }
+.desk-title, .brief-toggle { min-height: 24px; text-align: left; overflow-wrap: anywhere; }
+.desk-title { font-weight: 600; }
+.desk-title:hover, .brief-toggle:hover { color: var(--brand); }
+.brief-toggle { width: fit-content; gap: 4px; font-size: 12px; }
+.full-brief { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; color: var(--secondary); }
 .card-times { display: flex; flex-wrap: wrap; gap: 2px 14px; min-width: 0; }
-.party { display: inline-block; max-width: 100%; width: fit-content; min-width: 0; padding: 3px 8px; border-radius: 8px; color: var(--secondary); background: var(--raised); font-size: .87rem; overflow-wrap: anywhere; }
-.party.executor, .party.unassigned { color: var(--brand); background: color-mix(in srgb,currentColor 12%,transparent); }
-.party.unassigned { color: var(--warning); }
 .compact-states { display: none; }
-.desk-row { display: grid; grid-template-columns: minmax(0,1fr) 98px repeat(2, minmax(96px,12%)) 216px; align-items: center; gap: 12px; min-height: 56px; padding: 8px 16px; }
+
+/* 五列看板与单卡详情 */
+.board-tools { padding: 0 17px 4px; }
+.party {
+  display: inline-block; max-width: 100%; width: fit-content; min-width: 0; padding: 3px 8px; border-radius: 6px;
+  color: var(--secondary); background: var(--soft); font-size: 12px; overflow-wrap: anywhere;
+}
+.party.executor, .party.unassigned { color: var(--brand); background: color-mix(in srgb,currentColor 9%,var(--surface)); }
+.party.unassigned { color: var(--warning); }
+.desk-row {
+  display: grid; grid-template-columns: minmax(0,1fr) 98px repeat(2, minmax(96px,12%)) 216px;
+  align-items: center; gap: 12px; min-height: 56px; padding: 12px 16px;
+}
 .desk-row + .desk-row { border-top: 1px solid var(--border); }
+.desk-row > .stack { gap: 4px; }
+.desk-row:not(.kanban-heading):is(:hover,:focus-within) { background: var(--panel); }
+.desk-actions { gap: 8px; justify-content: center; }
+.desk-actions .button { width: 104px; white-space: nowrap; padding-inline: 5px; }
+.kanban-detail { overflow-wrap: anywhere; }
+.kanban-detail > .stack:first-child { gap: 4px; }
+.kanban-detail > .stack:first-child h3 { font-size: 18px; }
+.kanban-detail .kanban-meta { padding: 12px 16px; background: var(--soft); border-radius: var(--radius); }
 @container (width > 735px) {
   .desk-row.kanban-heading {
     min-height: 44px; border-radius: var(--radius) var(--radius) 0 0;
-    background: var(--hover); color: var(--text); font-size: 1rem; font-weight: 650;
+    background: var(--soft); color: var(--text); font-size: 13px; font-weight: 600;
   }
-  .kanban-heading + .desk-row { border-top-color: color-mix(in srgb, var(--strong-border) 50%, var(--border)); }
   .desk-row > :not(:first-child) { text-align: center; }
   .desk-row > .party { justify-self: center; }
 }
-.desk-actions { gap: 8px; justify-content: center; }
-.desk-actions .button { width: 104px; white-space: nowrap; padding-inline: 5px; }
-.desk-title { text-align: left; font-weight: 550; }
-.desk-title:hover { color: var(--brand); }
-.agent-wave { width: 32px; height: 12px; background: radial-gradient(circle, var(--brand) 2px, transparent 2.5px) 0 center/10px 10px; animation: agent-wait 1.1s linear infinite; }
-@keyframes agent-wait { to { background-position-x: 10px; } }
-@media (prefers-reduced-motion: reduce) { .agent-wave { animation: none; } }
-@container (max-width: 1060px) { .agent-cards { grid-template-columns: repeat(3,minmax(0,1fr)); } }
 @container (max-width: 735px) {
-  .agent-cards { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .board-tools { padding-inline: 0; }
   .desk-row.kanban-heading { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
   .desk-row { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 9px; padding: 14px; }
   .desk-row > :first-child { grid-column: 1/-1; }
@@ -50,29 +124,55 @@
   .desk-row .desk-actions .button { flex: 1; }
 }
 @container (max-width: 580px) {
+  .ownership { padding: 12px; }
+  .ownership > .row:last-child { display: grid; width: 100%; grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .ownership .button { width: 100%; padding-inline: 4px; }
+  .ownership .button:last-child:nth-child(odd) { grid-column: 1/-1; }
+  .desk-filters h2 { width: 100%; }
+  .agent-cards { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .agent-cards button { padding: 10px; }
   .compact-states { display: flex; }
-  .desk-column { max-height: 70dvh; overflow-y: auto; padding: 3px; }
+  .desk-column { max-height: 70dvh; overflow-y: auto; padding: 4px; }
   .desk-column > * { flex: none; }
   .desk-column[data-selected=false] { display: none; }
   .desk-columns { display: block; }
-  .agent-cards button { padding: 9px; }
-  .agent-cards button > .row { flex-wrap: wrap; }
+  .board-tools .desk-actions { width: 100%; }
+  .board-tools .desk-actions .button { flex: auto; width: auto; }
 }
-@media (max-width: 740px) {
-  .task-header { flex-wrap: wrap; gap: 6px; }
-  .desk-heading h1 { max-width: 55vw; }
-  .task-header > .row:last-child { margin-inline-start: auto; }
+@container (max-width: 380px) {
+  .ownership .button-ghost > svg { display: none; }
 }
+@media (pointer: coarse) { .desk-title, .brief-toggle, .desk-filters button { min-height: 44px; } }
+
+/* 事件时间线 */
+.timeline { margin: 0; padding: 0 16px; list-style: none; }
+.timeline-event { display: grid; grid-template-columns: 86px minmax(0,1fr); gap: 16px; overflow-wrap: anywhere; }
+.timeline-time { position: relative; padding: 16px 14px 0 0; text-align: right; border-inline-end: 1px solid var(--border); }
+.timeline-time time { display: block; font: 14px/1.6 var(--mono); }
+.timeline-time::before {
+  content: ''; width: 9px; height: 9px; border-radius: 50%; background: var(--brand);
+  position: absolute; right: -5px; top: 22px; box-shadow: 0 0 0 4px var(--surface);
+}
+.timeline-event > .stack { padding-block: 16px; gap: 5px; color: var(--secondary); font-size: 13px; }
+.timeline-event > .stack strong { font-size: 14px; color: var(--text); }
+.timeline-event + .timeline-event > .stack { border-top: 1px solid var(--border); }
+.timeline-event .detail summary { font-size: 12px; color: var(--muted); }
+.timeline-event .detail summary:hover { color: var(--brand); }
+@container (max-width: 580px) {
+  .timeline { padding-inline: 12px; }
+  .timeline-event { grid-template-columns: minmax(0,1fr); gap: 0; }
+  .timeline-time { display: flex; gap: 12px; align-items: baseline; padding: 10px 0 0; border: none; }
+  .timeline-time::before { display: none; }
+  .timeline-event + .timeline-event { border-top: 1px solid var(--border); }
+  .timeline-event > .stack { padding-block: 6px 10px; }
+  .timeline-event + .timeline-event > .stack { border: none; }
+}
+
+.agent-wave { width: 32px; height: 12px; background: radial-gradient(circle, var(--brand) 2px, transparent 2.5px) 0 center/10px 10px; animation: agent-wait 1.1s linear infinite; }
+@keyframes agent-wait { to { background-position-x: 10px; } }
+@media (prefers-reduced-motion: reduce) { .agent-wave { animation: none; } }
 .approval-wave { width: 16px; height: 16px; background: radial-gradient(circle, var(--warning) 1.3px, transparent 1.5px) 0 0/4px 4px; clip-path: polygon(0 0,100% 0,64% 50%,100% 100%,0 100%,36% 50%); }
 @media (prefers-reduced-motion: no-preference) {
   .approval-wave { animation: approval-wait 2.5s ease-in-out infinite; }
   @keyframes approval-wait { 70% { transform: rotate(0); } 100% { transform: rotate(180deg); } }
 }
-
-.board-tools { padding-inline: 17px; }
-.desk-column { min-width: 0; }
-.desk-tile { grid-template-columns: minmax(0,1fr); overflow-wrap: anywhere; }
-.desk-title, .brief-toggle { min-height: 24px; text-align: left; }
-.full-brief { white-space: pre-wrap; overflow-wrap: anywhere; }
-.kanban-detail .kanban-meta { flex-direction: column; gap: 8px; }
-@media (pointer: coarse) { .desk-title, .brief-toggle, .desk-filters button { min-height: 44px; } }

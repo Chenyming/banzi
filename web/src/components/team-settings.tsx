@@ -1,3 +1,4 @@
+import { RefreshCw } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import type { Team } from '../protocol/types'
 import { refreshTeams, rpc, useData } from '../store'
@@ -24,7 +25,9 @@ export function ReloadConfig({ onReload, feedback }: { onReload?: () => void; fe
     } catch (error) { setMessage(explain(error)) }
     finally { setBusy(false) }
   }
-  const button = <Button disabled={!ready || busy} onClick={reload}>{busy ? '正在重载…' : '重载配置'}</Button>
+  const button = <Button className="reload-config" disabled={!ready || busy} onClick={reload} title="重载配置" aria-label={busy ? '正在重载' : '重载配置'}>
+    <RefreshCw size={15} /><span>{busy ? '正在重载…' : '重载配置'}</span>
+  </Button>
   return feedback ? button : <div className="row wrap">{button}{message && <span role="status">{message}</span>}</div>
 }
 

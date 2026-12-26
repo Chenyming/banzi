@@ -1,7 +1,10 @@
 import * as Dialog from '@radix-ui/react-dialog'
 import * as Select from '@radix-ui/react-select'
-import { Check, ChevronDown, PanelsTopLeft, X } from 'lucide-react'
-import { createContext, useContext, useEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from 'react'
+import {
+  ArrowUpRight, Ban, Check, ChevronDown, Circle, CircleAlert, CircleCheck, CircleDashed, CircleDot,
+  CircleHelp, CirclePause, CircleX, Clock3, LoaderCircle, ShieldAlert, Users, X, type LucideIcon,
+} from 'lucide-react'
+import { createContext, useContext, useEffect, useId, useRef, useState, type ComponentPropsWithRef, type ReactNode } from 'react'
 import { toast } from 'sonner'
 
 export const HeaderActions = createContext<ReactNode>(null)
@@ -12,10 +15,10 @@ export function PageHeader({ className = '', children }: { className?: string; c
 }
 
 export function Brand() {
-  return <span className="brand-lockup"><span className="brand-mark"><PanelsTopLeft size={19} strokeWidth={1.8} /></span><strong>banzi</strong></span>
+  return <span className="brand-lockup"><img className="brand-mark" src="/banzi.svg" alt="" width="27" height="27" /><strong>banzi</strong></span>
 }
 
-export function Button({ variant = 'outline', className = '', ...props }: ButtonHTMLAttributes<HTMLButtonElement> & {
+export function Button({ variant = 'outline', className = '', ...props }: ComponentPropsWithRef<'button'> & {
   variant?: 'outline' | 'primary' | 'ghost' | 'danger'
 }) {
   return <button type="button" {...props} className={`button button-${variant} ${className}`} />
@@ -32,9 +35,10 @@ export function namedOptions(names: string[]) {
 export function Picker({ label, value, options, change, disabled, placeholder, describedBy }: {
   describedBy?: string
   placeholder?: string
-  label: string; value: string; options: { value: string; label: string; disabled?: boolean }[]
+  label: string; value: string; options: { value: string; label: string; badge?: string; disabled?: boolean }[]
   change: (value: string) => void; disabled?: boolean
 }) {
+  const badgeId = useId()
   const trigger = useRef<HTMLButtonElement>(null)
   const popup = useRef<HTMLDivElement>(null)
   const [open, setOpen] = useState(false)
@@ -57,13 +61,22 @@ export function Picker({ label, value, options, change, disabled, placeholder, d
     </Select.Trigger>
     <Select.Portal><Select.Content ref={popup} position="popper" sideOffset={5} className="select-content">
       <Select.Viewport>
-        {options.map(option => <Select.Item key={option.value} value={':' + option.value} disabled={option.disabled} className="select-item">
+        {options.map((option, index) => <Select.Item key={option.value} value={':' + option.value} disabled={option.disabled}
+          aria-describedby={option.badge ? `${badgeId}-${index}` : undefined} className="select-item">
           <Select.ItemText>{option.label}</Select.ItemText>
+          {option.badge && <span className="badge right" id={`${badgeId}-${index}`}>{option.badge}</span>}
           <Select.ItemIndicator><Check size={15} /></Select.ItemIndicator>
         </Select.Item>)}
       </Select.Viewport>
     </Select.Content></Select.Portal>
   </Select.Root>
+}
+
+export function TeamPicker(props: Parameters<typeof Picker>[0]) {
+  return <div className="team-picker row">
+    <Users size={16} aria-hidden />
+    <Picker {...props} />
+  </div>
 }
 
 export function Modal({ title, description, close, children, sheet = false, wide = false }: {
@@ -89,35 +102,35 @@ export function Modal({ title, description, close, children, sheet = false, wide
   </Dialog.Root>
 }
 
-const statuses: Record<string, [string, string, string]> = {
-  starting: ['◌','启动中','brand'], paused: ['Ⅱ','已暂停','warning'], preparing: ['◌','启动中','brand'], dormant: ['◯','休眠','muted'],
-  unstarted: ['○','未启动','muted'], approval: ['◷','待审批','warning'],
-  running: ['●', '执行中', 'brand'], closed: ['○', '已关闭', 'muted'],
-  waiting: ['◐', '等待中', 'muted'], waiting_for_input: ['⚠', '等待应答', 'warning'],
-  blocked: ['?', '受阻', 'warning'], waiting_for_me: ['⏸', '等待处理', 'warning'],
-  awaiting_dispatch: ['◐', '待分派', 'warning'],
-  new: ['○', '新建', 'muted'], queued: ['○', '排队中', 'muted'], pending: ['○', '待处理', 'warning'],
-  idle: ['◐', '空闲', 'muted'], accepted: ['◐', '已受理', 'muted'], assigned: ['●', '已分派', 'brand'],
-  dispatched: ['●', '已分派', 'brand'], in_progress: ['●', '进行中', 'brand'], progress: ['●', '进展', 'brand'],
-  done: ['✓', '已完成', 'success'], completed: ['✓', '已完成', 'success'],
-  failed: ['✕', '失败', 'danger'], error: ['✕', '异常', 'danger'],
-  cancelled: ['✕', '已取消', 'danger'], interrupted: ['✕', '已中断', 'danger'],
-  unreported: ['?', '未上报', 'warning'],
-  unconfirmed: ['?', '结果未确认', 'muted'],
-  declined: ['✕', '已拒绝', 'muted'], timeout: ['✕', '已超时', 'danger'], timed_out: ['✕', '已超时', 'danger'],
-  permission: ['⚠', '等待授权', 'danger'], breaker_opened: ['⛔', '熔断中', 'danger'],
-  connected: ['●', '已连接', 'success'], disconnected: ['○', '已断开', 'muted'],
-  in_flight: ['↗', '投递中', 'accent'], acknowledged: ['✓','已确认','success'],
-  uncertain: ['?', '待核查','warning'], fenced: ['×','已失效','muted'],
-  online: ['●', '在线待命', 'success'], ok: ['✓', '配置正常', 'success'],
+const statuses: Record<string, [LucideIcon, string, string]> = {
+  starting: [LoaderCircle,'启动中','brand'], paused: [CirclePause,'已暂停','warning'], preparing: [LoaderCircle,'启动中','brand'], dormant: [Circle,'休眠','muted'],
+  unstarted: [Circle,'未启动','muted'], approval: [Clock3,'待审批','warning'],
+  running: [CircleDot, '执行中', 'brand'], closed: [Circle, '已关闭', 'muted'],
+  waiting: [CircleDashed, '等待中', 'muted'], waiting_for_input: [CircleAlert, '等待应答', 'warning'],
+  blocked: [CircleHelp, '受阻', 'warning'], waiting_for_me: [CirclePause, '等待处理', 'warning'],
+  awaiting_dispatch: [CircleDashed, '待分派', 'warning'],
+  new: [Circle, '新建', 'muted'], queued: [Circle, '排队中', 'muted'], pending: [Circle, '待处理', 'warning'],
+  idle: [CircleDashed, '空闲', 'muted'], accepted: [CircleDashed, '已受理', 'muted'], assigned: [CircleDot, '已分派', 'brand'],
+  dispatched: [CircleDot, '已分派', 'brand'], in_progress: [CircleDot, '进行中', 'brand'], progress: [CircleDot, '进展', 'brand'],
+  done: [CircleCheck, '已完成', 'success'], completed: [CircleCheck, '已完成', 'success'],
+  failed: [CircleX, '失败', 'danger'], error: [CircleX, '异常', 'danger'],
+  cancelled: [CircleX, '已取消', 'danger'], interrupted: [CircleX, '已中断', 'danger'],
+  unreported: [CircleHelp, '未上报', 'warning'],
+  unconfirmed: [CircleHelp, '结果未确认', 'muted'],
+  declined: [CircleX, '已拒绝', 'muted'], timeout: [CircleX, '已超时', 'danger'], timed_out: [CircleX, '已超时', 'danger'],
+  permission: [ShieldAlert, '等待授权', 'danger'], breaker_opened: [Ban, '熔断中', 'danger'],
+  connected: [CircleDot, '已连接', 'success'], disconnected: [Circle, '已断开', 'muted'],
+  in_flight: [ArrowUpRight, '投递中', 'brand'], acknowledged: [CircleCheck,'已确认','success'],
+  uncertain: [CircleHelp, '待核查','warning'], fenced: [CircleX,'已失效','muted'],
+  online: [CircleDot, '在线待命', 'success'], ok: [CircleCheck, '配置正常', 'success'],
 }
 
 export function statusLabel(state: string) { return statuses[state]?.[1] ?? state }
 
 export function Status({ state, compact = false }: { state: string; compact?: boolean }) {
-  const [symbol, label, tone] = statuses[state] ?? ['◦', state, 'muted']
+  const [Icon, label, tone] = statuses[state] ?? [Circle, state, 'muted']
   return <span className={`badge state ${tone} ${state === 'running' ? 'running' : ''}`} title={label}>
-    <span className="state-symbol" aria-hidden>{symbol}</span><span className={compact ? 'sr-only' : undefined}>{label}</span>
+    <Icon className="state-symbol" size={compact ? 12 : 14} aria-hidden /><span className={compact ? 'sr-only' : undefined}>{label}</span>
   </span>
 }
 

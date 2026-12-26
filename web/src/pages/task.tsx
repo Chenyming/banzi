@@ -1,7 +1,10 @@
 import { TaskMaterials } from '../memory/handoff'
 import { drivers } from '../components/drivers'
 import * as Tabs from '@radix-ui/react-tabs'
-import { ArrowLeft, Bot, Radio, Waypoints } from 'lucide-react'
+import {
+  ArrowLeft, Bot, ChevronDown, Columns3, Files, FolderCode, History, LayoutDashboard,
+  MessageSquarePlus, PanelsTopLeft, Plus, Radio, ShieldCheck, Waypoints,
+} from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { AttentionList } from '../components/attention'
@@ -21,7 +24,8 @@ import { AgentOverview } from './task-overview'
 import { AssignDialog, FormDialog, EditTaskSettings } from './forms'
 
 export const taskTabs = [
-  ['summary', '概览'], ['plan', '任务看板'], ['agents', '工作台'], ['changes', '改动'], ['timeline', '时间线'],
+  ['summary', '概览', LayoutDashboard], ['plan', '任务看板', Columns3], ['agents', '工作台', PanelsTopLeft],
+  ['changes', '改动', Files], ['timeline', '时间线', History],
 ] as const
 export type TaskTab = typeof taskTabs[number][0]
 type TaskDialog = { kind: 'settings' } | { kind: 'assign'; request?: string; continueOf?: string }
@@ -45,10 +49,12 @@ function Timeline({ tree, actions }: { tree: TaskTree; actions: AttentionActions
     }, error => { if (active) setError(explain(error)) })
     return () => { active = false }
   }, [id, ready, cursor])
-  return <div className="stack">
+  return <div className="stack task-trace">
     <Problem message={error} />
-    {trace && <div className="row wrap"><span className="badge muted mono">{trace.turns} 轮次</span>
-      <span className="badge muted mono">{trace.tool_calls} 工具请求</span>{trace.cost_usd != null && <span className="badge muted mono">{dollars(trace.cost_usd)}</span>}</div>}
+    {trace && <div className="row wrap">
+      <h2 className="section-title"><History size={17} aria-hidden />任务事件</h2>
+      <small className="muted">{trace.turns} 轮次 · {trace.tool_calls} 工具请求{trace.cost_usd != null && ' · ' + dollars(trace.cost_usd)}</small>
+    </div>}
     {trace?.entries.length ? <ol className="card timeline">
       {trace.entries.slice(-limit).reverse().map(entry => {
         const card = entry.assignment && cards.get(entry.assignment)
@@ -58,13 +64,18 @@ function Timeline({ tree, actions }: { tree: TaskTree; actions: AttentionActions
         const decision = entry.kind === 'attention_resolved' && data?.answer?.option
         const permission = decision === 'allow' || decision === 'deny'
         return <li className="timeline-event" key={entry.seq}>
-          <time className="mono muted">第 {entry.cycle} 次工作<br/>{clock(entry.ts)}</time>
-          <div className="stack"><div className="row wrap"><strong>{permission ? '权限审批' : entry.title}</strong><code className="muted small">{actor}{card && ` · ${card.member} · ${card.summary}`}</code></div>
-            {permission && <span>{data?.by} · {decision === 'allow' ? '允许执行' : '拒绝执行'}</span>}
+          <div className="timeline-time">
+            <time dateTime={entry.ts} title={new Date(entry.ts).toLocaleString()}>{clock(entry.ts)}</time>
+            <small className="muted">第 {entry.cycle} 次工作</small>
+          </div>
+          <div className="stack">
+            <div className="row wrap"><strong>{permission ? '权限审批' : entry.title}</strong><span className="badge">{actor}</span></div>
+            {card && <span>{card.member && card.member + ' · '}{card.summary}</span>}
+            {permission && <span className={decision === 'allow' ? 'text-success' : 'text-danger'}>{data?.by} · {decision === 'allow' ? '允许执行' : '拒绝执行'}</span>}
             {entry.kind === 'access_requested' && <code>{data?.member} 请求登记 {data?.path}</code>}
             {entry.kind === 'access_requested' && <Button onClick={() => actions.editConfig(tree.task.team)}>前往配置登记目录</Button>}
             {log && <PathChip path={log} open={actions.openFile} />}
-            {entry.data != null && <details className="detail"><summary>{entry.kind}</summary><pre className="payload">{display({assignment:entry.assignment,actor:entry.actor,data:entry.data})}</pre></details>}
+            {entry.data != null && <details className="detail"><summary>事件详情 · <code>{entry.kind}</code></summary><pre className="payload">{display({assignment:entry.assignment,actor:entry.actor,data:entry.data})}</pre></details>}
           </div>
         </li>
       })}
@@ -174,7 +185,7 @@ export function TaskPage({ id, tab, session, pendingRequest, clearRequest, navig
     {task.state === 'done' && <Button variant="primary" disabled={!ready || busy} onClick={() => setCycleDialog({ kind: 'reopen' })}>重开任务</Button>}
     {!end && <div className="task-operations" ref={operations}>
       <button type="button" ref={trigger} className="button button-outline" aria-expanded={menuOpen}
-        aria-controls="task-operations" onClick={() => setMenuOpen(open => !open)}>任务操作</button>
+        aria-controls="task-operations" onClick={() => setMenuOpen(open => !open)}>任务操作<ChevronDown size={14} aria-hidden /></button>
       {menuOpen && <div className="dropdown-menu stack" id="task-operations">
         <Button disabled={!ready} onClick={() => show({ kind: 'settings' })}>任务设置</Button>
         {task.recovery_available && <Button disabled={!ready} onClick={() => show({ kind: 'recover' })}>恢复任务</Button>}
@@ -188,12 +199,17 @@ export function TaskPage({ id, tab, session, pendingRequest, clearRequest, navig
   return <>
     <PageHeader className="task-header">
       <div className="row min-zero desk-heading">
-        {nav}<Button variant="ghost" onClick={()=>teamPage(task.team)}><ArrowLeft size={15}/>{task.team}</Button>
+        {nav}<Button variant="ghost" title={task.team} onClick={()=>teamPage(task.team)}><ArrowLeft size={15} aria-hidden /><span className="ellipsis">{task.team}</span></Button>
         <h1 className="ellipsis" title={task.title}>{task.title}</h1>
         <Status state={task.state==='new' && task.wait_reason==='queued'?'queued':task.state}/>
         <code className="muted small">第 {task.cycle} 次工作 · {dollars(task.cost_usd)}</code>
       </div>
-      <div className="row wrap"><Button variant={pending.length?'primary':'outline'} onClick={()=>setApprovalFor('')}>权限审批 {pending.length}</Button>{worktreeActions}</div>
+      <div className="row task-controls">
+        <Button variant="ghost" onClick={()=>setApprovalFor('')}>
+          <ShieldCheck size={16} aria-hidden />权限审批 <span className={pending.length ? 'count has-count' : 'muted'}>{pending.length}</span>
+        </Button>
+        {worktreeActions}
+      </div>
     </PageHeader>
     {approvalFor!==undefined && <Modal wide title="权限审批" close={()=>setApprovalFor(undefined)}>
       <AttentionList items={pending.filter(i=>!approvalFor || i.assignment===approvalFor)} actions={actions}/>
@@ -214,15 +230,15 @@ export function TaskPage({ id, tab, session, pendingRequest, clearRequest, navig
     <Tabs.Root value={tab} onValueChange={value => navigate(value as TaskTab)} className="task-tabs">
       <div className="tabs-bar">
         <Tabs.List className="tabs-list" aria-label="任务视图">
-          {taskTabs.map(([key, label]) => <Tabs.Trigger value={key} key={key}>
-            {label}{key === 'changes' && changeCount > 0 && <span className="tab-count">{changeCount}</span>}
+          {taskTabs.map(([key, label, Icon]) => <Tabs.Trigger value={key} key={key}>
+            <Icon size={16} aria-hidden />{label}{key === 'changes' && changeCount > 0 && <span className="tab-count">{changeCount}</span>}
           </Tabs.Trigger>)}
         </Tabs.List>
       </div>
       <Tabs.Content forceMount value="summary" className="page-body stack task-summary">
         <Problem message={error} retry={() => reloadResource(`task:${id}`)} />
         <div className="ownership card row spread wrap">
-          <div className="row min-zero"><span className="ownership-icon">{task.driver === 'me' ? <Radio size={18} /> : <Waypoints size={18} />}</span>
+          <div className="row min-zero"><span className="ownership-icon" aria-hidden>{task.driver === 'me' ? <Radio size={18} /> : <Waypoints size={18} />}</span>
             <div><strong>{end && '结束时的驱动方式 · '}{driver?.label ?? task.driver}</strong>
               {!end && <p className="muted">{driver?.help}</p>}</div></div>
           <div className="row wrap">
@@ -235,19 +251,23 @@ export function TaskPage({ id, tab, session, pendingRequest, clearRequest, navig
               : <Button disabled={!ready || busy || task.state === 'new'} onClick={() => void mutate('tasks/take_over')}>切回由我驱动</Button>)}
             {running && <>
               <Button disabled={!ready} onClick={() => setCycleDialog({ kind: 'requirement' })}>补充需求</Button>
-              <Button disabled={!ready} onClick={() => start()}>发起对话</Button>
+              <Button disabled={!ready} onClick={() => start()}><MessageSquarePlus size={15} aria-hidden />发起对话</Button>
             </>}
-            {!end && <Button variant="primary" disabled={!ready || !!tree.board.edit_blocked} onClick={()=>show({kind:'assign'})}>分派任务</Button>}
-            {task.superagent_session && <Button variant="ghost" onClick={() => chat(task.superagent_session!)}><Bot size={16} />{end ? '查看 superagent 历史' : '与 superagent 对话'}</Button>}
+            {task.superagent_session && <Button variant="ghost" onClick={() => chat(task.superagent_session!)}><Bot size={16} aria-hidden />{end ? '查看 superagent 历史' : '与 superagent 对话'}</Button>}
+            {!end && <Button variant="primary" disabled={!ready || !!tree.board.edit_blocked} onClick={()=>show({kind:'assign'})}><Plus size={16} aria-hidden />分派任务</Button>}
           </div>
         </div>
         {task.wait_reason && task.wait_reason !== 'queued' && <Problem message={task.wait_reason} />}
         {task.card_count >= task.max_cards && !end && <p className="notice warning">任务卡已达上限，已受理的卡片继续执行。<Button onClick={() => show({kind:'settings'})}>调整上限</Button></p>}
-        {independent && task.state !== 'new' && <section className="card padded stack">
+        {pending.length>0 && <section className="stack"><h2 className="section-title"><ShieldCheck size={17} aria-hidden />权限审批</h2><AttentionList items={pending} actions={actions}/></section>}
+        <AttentionList items={others} empty={false} actions={actions}/>
+        <AgentOverview tree={cardProps.tree} team={team} open={chat} start={running ? start : undefined}/>
+        <TaskKanban key={task.cycle} {...cardProps} overview/>
+        {independent && task.state !== 'new' && <section className="task-files stack">
           <div className="row spread wrap">
-            <strong>任务工作区</strong>
+            <h2 className="section-title"><FolderCode size={17} aria-hidden />任务工作区</h2>
             <div className="row wrap">
-              {changes.status && <span className="muted">{changeCount ? `${changeCount} 项未提交改动` : '暂无未提交改动'}{changes.status.ignored > 0 && ` · 已忽略 ${changes.status.ignored} 项`}</span>}
+              {changes.status && <small className="muted">{changeCount ? `${changeCount} 项未提交改动` : '暂无未提交改动'}{changes.status.ignored > 0 && ` · 已忽略 ${changes.status.ignored} 项`}</small>}
               <Button onClick={() => navigate('changes')}>查看改动</Button>
               <Button disabled={!ready || busy} onClick={() => void mutate('tasks/check_archive')}>核对任务档案</Button>
               {end && <Button disabled={!ready || busy || task.archive.pending} onClick={() => void mutate('tasks/archive')}>创建归档副本</Button>}
@@ -259,10 +279,6 @@ export function TaskPage({ id, tab, session, pendingRequest, clearRequest, navig
         </section>}
         {task.summary && task.state !== 'done' && <section className="card padded stack"><h2>任务总结</h2><RichText text={task.summary} /></section>}
         <CycleHistory tree={tree} open={actions.openFile} />
-        {pending.length>0 && <section className="stack"><h2>权限审批</h2><AttentionList items={pending} actions={actions}/></section>}
-        <AttentionList items={others} empty={false} actions={actions}/>
-        <AgentOverview tree={cardProps.tree} team={team} open={chat} start={running ? start : undefined}/>
-        <TaskKanban key={task.cycle} {...cardProps} overview/>
       </Tabs.Content>
       <Tabs.Content value="plan" className="page-body">
         <TaskKanban key={task.cycle} {...cardProps}/>

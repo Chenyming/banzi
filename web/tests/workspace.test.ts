@@ -61,7 +61,7 @@ const team = { repo: { path: '/main/public', branch: 'main' }, roots: [] } as un
 const tree = { task: { id: 't_1', workspace_mode: 'independent', task_dir: '/task' }, assignments: [] } as unknown as TaskTree
 
 test('独立文件页只展示公共资料，任务页以任务工作区为首选', () => {
-  assert.deepEqual(teamRoots(team), [{ key: 'public', name: '公共资料 · main/public（只读）', path: '/main/public' }])
+  assert.deepEqual(teamRoots(team), [{ key: 'public', name: '公共资料 · main/public', path: '/main/public', max_access: 'read' }])
   assert.deepEqual(teamRoots(team, tree).map(root => root.path), ['/task', '/main/public'])
   assert.deepEqual(teamRoots({ ...team, repo: null }), [])
 })
@@ -79,8 +79,8 @@ test('分派不改变文件根，可另选公共资料和外部目录', () => {
     { name: 'src', path: '/src', max_access: 'write' },
     { name: 'docs', path: '/docs', max_access: 'read' },
   ] }, { ...tree, assignments: [member, member] })
-  assert.deepEqual(roots.map(root => root.name), [
-    '任务工作区 · t_1', '公共资料 · main/public（只读）', 'src（可授权读写）', 'docs（只读）',
+  assert.deepEqual(roots.map(root => [root.name, root.max_access]), [
+    ['任务工作区 · t_1', undefined], ['公共资料 · main/public', 'read'], ['src', 'write'], ['docs', 'read'],
   ])
 })
 

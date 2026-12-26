@@ -1,5 +1,5 @@
-import { ArrowLeft, ChevronRight, Copy, Eye, File, FileCode2, Folder, FolderOpen, Link2, RefreshCw } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { ArrowLeft, ChevronRight, Copy, Eye, File, FileCode2, FileText, Folder, FolderOpen, KeyRound, Link2, LockKeyhole, RefreshCw, WrapText } from 'lucide-react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { RpcError } from '../protocol/connection'
 import type { Directory, FilePage } from '../protocol/types'
 import type { WorkspaceRoot } from '../protocol/workspace'
@@ -8,6 +8,7 @@ import { basename, RichText, SourceCode } from './content'
 import { Blank, Button, bytes, copy, explain, IconButton, Picker, Problem } from './ui'
 
 interface Selection { path: string; size?: number }
+const accessLabels = { read: '只读', write: '可授权读写' }
 const binaryExtension = /\.(?:avif|bmp|gif|ico|jpe?g|png|svg|webp|pdf|mp[34]|mov|wasm|zip|gz|zst|exe|woff2?|sqlite)$/i
 
 function useDirectory(path: string, revision: number) {
@@ -72,8 +73,8 @@ function DirectoryTree({ path, revision, hidden, current, select, nested = false
           aria-current={current === entry.path ? 'true' : undefined}
           onClick={() => entry.directory ? setOpen(prev => ({ ...prev, [entry.path]: !expanded }))
             : entry.symlink ? void openLink(entry) : select(entry)}>
-          {directory ? <ChevronRight className={expanded ? 'turned' : ''} size={13} /> : <span className="tree-indent" />}
-          {directory ? expanded ? <FolderOpen size={16} /> : <Folder size={16} /> : <File size={16} />}
+          {directory ? <ChevronRight className={expanded ? 'turned' : ''} size={13} aria-hidden /> : <span className="tree-indent" />}
+          {directory ? expanded ? <FolderOpen size={16} aria-hidden /> : <Folder size={16} aria-hidden /> : <File size={16} aria-hidden />}
           <span className="ellipsis mono" title={entry.name}>{entry.name}</span>
           {entry.symlink && <Link2 size={14} aria-label="符号链接" />}
           {entry.size !== undefined && <small className="file-size muted">{bytes(entry.size)}</small>}
@@ -167,8 +168,10 @@ export function FileReader({ file, revision = 0, openFile }: {
     <div className="reader-head row spread wrap">
       <span className="row min-zero"><FileCode2 size={17} /><strong className="mono ellipsis" title={file.path}>{basename(file.path)}</strong></span>
       <div className="row wrap">
-        {page && markdown && <Button aria-pressed={preview} onClick={() => setPreview(!preview)}>{preview ? '源码' : '预览'}</Button>}
-        {page && !binary && (!markdown || !preview) && <Button aria-pressed={wrap} onClick={() => setWrap(!wrap)}>软换行</Button>}
+        {page && markdown && <Button onClick={() => setPreview(!preview)}>
+          {preview ? <FileCode2 size={15} aria-hidden /> : <FileText size={15} aria-hidden />}{preview ? '源码' : '预览'}
+        </Button>}
+        {page && !binary && (!markdown || !preview) && <Button aria-pressed={wrap} onClick={() => setWrap(!wrap)}><WrapText size={15} aria-hidden />软换行</Button>}
         {!error && (page || binary) && <IconButton label="复制文件路径" onClick={() => copy(file.path)}><Copy size={15} /></IconButton>}
         <IconButton label="刷新文件" disabled={!ready || busy} onClick={() => setRefresh(current => current + 1)}><RefreshCw size={15} /></IconButton>
       </div>
@@ -194,6 +197,7 @@ export function FileReader({ file, revision = 0, openFile }: {
 
 export function WorkspaceFiles({ roots, openFile, divider, tools, initial }: { initial?: {root: WorkspaceRoot; path?: string}; roots: WorkspaceRoot[]; openFile: (path: string) => void; divider?: React.ReactNode; tools?: React.ReactNode | ((root: WorkspaceRoot) => React.ReactNode) }) {
   const [rootPath, setRootPath] = useState(initial?.root.path ?? roots[0]?.path ?? '')
+  const accessId = useId()
   const root = roots.find(item => item.path === rootPath) ?? roots[0]
   const [folder, setFolder] = useState<string>()
   const [file, setFile] = useState<Selection | undefined>(initial?.path ? {path:initial.path} : undefined)
@@ -208,16 +212,24 @@ export function WorkspaceFiles({ roots, openFile, divider, tools, initial }: { i
 
   return <div className={`card workspace ${divider ? "split-files" : ""} ${reading ? 'reading' : ''}`}>
     <div className="workspace-toolbar row wrap">
-      <Picker label="切换根目录" value={root.path} options={roots.map(item => ({
-        value: item.path, label: item.name,
-      }))} change={value => { setRootPath(value); setFolder(undefined); setFile(undefined); setReading(false) }} />
-      <div className="breadcrumbs row" aria-label="目录面包屑">
-        <button onClick={() => setFolder(undefined)} type="button">{basename(root.path)}</button>
-        {fromRoot.map((part, index) => <span className="row" key={index}><ChevronRight size={13} />
-          <button type="button" onClick={() => setFolder(`${root.path}/${fromRoot.slice(0, index + 1).join('/')}`)}>{part}</button>
+      <div className="workspace-root row">
+        <Picker label="切换根目录" value={root.path} describedBy={root.max_access ? accessId : undefined}
+          options={roots.map(item => ({
+            value: item.path, label: item.name, badge: item.max_access && accessLabels[item.max_access],
+          }))} change={value => { setRootPath(value); setFolder(undefined); setFile(undefined); setReading(false) }} />
+        {root.max_access && <span className="badge" id={accessId}>
+          {root.max_access === 'read' ? <LockKeyhole size={13} aria-hidden /> : <KeyRound size={13} aria-hidden />}
+          {accessLabels[root.max_access]}
+        </span>}
+      </div>
+      <nav className="breadcrumbs row" aria-label="目录面包屑">
+        <FolderOpen size={16} aria-hidden />
+        <button onClick={() => setFolder(undefined)} type="button" aria-current={path === root.path ? 'location' : undefined}>{basename(root.path)}</button>
+        {fromRoot.map((part, index) => <span className="row" key={index}><ChevronRight size={13} aria-hidden />
+          <button type="button" aria-current={index === fromRoot.length - 1 ? 'location' : undefined} onClick={() => setFolder(`${root.path}/${fromRoot.slice(0, index + 1).join('/')}`)}>{part}</button>
         </span>)}
         {path !== root.path && !fromRoot.length && <span className="mono ellipsis">{path}</span>}
-      </div>
+      </nav>
       <div className="row right">
         {typeof tools === "function" ? tools(root) : tools}
         <IconButton label={hidden ? '隐藏隐藏文件' : '显示隐藏文件'} aria-pressed={hidden} onClick={() => setHidden(!hidden)}><Eye size={16} /></IconButton>
@@ -232,7 +244,9 @@ export function WorkspaceFiles({ roots, openFile, divider, tools, initial }: { i
       {divider}
       <div className="file-reader-panel">
         <Button className="back-to-files" variant="ghost" onClick={() => setReading(false)}><ArrowLeft size={16} />返回目录</Button>
-        {file ? <FileReader key={file.path} file={file} revision={revision} openFile={openFile} /> : <Blank>选择文件以查看内容。</Blank>}
+        {file ? <FileReader key={file.path} file={file} revision={revision} openFile={openFile} /> : <Blank>
+          <FileText size={32} aria-hidden />选择文件以查看内容。
+        </Blank>}
       </div>
     </div>
   </div>

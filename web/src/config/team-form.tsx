@@ -57,6 +57,7 @@ function memberDirectories(member: Record<string, unknown>, roots: Record<string
 
 
 export function TeamForm({
+  memoryLink,
   tab,
   navigate,
   data,
@@ -64,6 +65,7 @@ export function TeamForm({
   onChange,
   onBatchChange,
 }: {
+  memoryLink?: React.ReactNode
   tab: TeamTab
   navigate: (tab: TeamTab) => void
   data: Record<string, unknown>
@@ -215,7 +217,8 @@ export function TeamForm({
           />
           <PositionSkills position={superagent} prefix={['superagent']} sources={sourceNames} onChange={onChange} />
         </SectionCard>
-        <SectionCard title="记忆管理员" subtitle="按需在记忆工作台查阅资料、协助整理草稿。管理员不占用执行成员名额，归档由你确认。">
+        <SectionCard title="记忆管理员" actions={memoryLink}
+          subtitle="按需在记忆工作台查阅资料、协助整理草稿。管理员不占用执行成员名额，归档由你确认。">
           <SelectField label="管理员 Agent" value={asString(curator.agent) || undefined}
             unsetLabel="不启用" options={globalAgents.map(name => ({ value: name, label: name }))}
             help={curator.agent ? roleHelp(asString(curator.agent)) : '留空仍可查阅、投稿和审阅草稿。'}
