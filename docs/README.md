@@ -119,7 +119,7 @@ flowchart LR
  2  config  event                     配置模型与快照；自研会话事件与引擎控制类型
  3  store                             SQLite (WAL) 存储、追加式迁移、事件与设备表
  4  engine                            适配器边界 trait 与各引擎实现 (codex/agy/external/fake/pi_runtime)
- 5  records  workspace  skills  memory  notify   运行记录、Git 工作区、共享技能源、分治记忆、ntfy 通知
+ 5  records  workspace  skills  memory  notify   运行记录、Git 工作区、只读技能库、分治记忆、ntfy 通知
  6  host                              实例进程托管、独立 home/cache、端口分配、resume 签名
  7  router                            会话流、历史快照合并、attention 待处理项、投递账本与推送
  8  orchestrator                      核心编排：状态机、看板、委派、授权、限额、唤醒、恢复、熔断

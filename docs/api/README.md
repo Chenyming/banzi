@@ -19,6 +19,8 @@
 
 本机不需要 `token`,身份为 `local`;WebSocket 必填设备令牌。设备令牌只在创建时返回一次,服务端保存哈希。`server_id` 变更时客户端不能沿用旧游标。服务能力表示接口已接线,运行中会话的引擎能力见 `SessionInfo.capabilities`。转接程序在本机通过 `mcp:{session,token}` 握手,随后只能调用 `mcp/message`。
 
+**后续版本。** [角色接口](#role-api)接入时在 `hello.capabilities` 增加 `roles`，保留 `skills` 和 `prompts`，以升级后的协议版本区分其方法与字段。[工作树总览](#project-worktrees)归入 `teams`。两组变更均不删除现有能力位，也不为单个方法新增能力位。上例仍是 v39 的握手结果。
+
 错误统一为 `{"jsonrpc":"2.0","id":1,"error":{"code":-32004,"message":"当前状态不允许:…"}}`。下表适用于所有方法;引擎不支持的控制也明确返回错误。
 
 | code | 含义 |
@@ -64,7 +66,7 @@
 | `sessions/create` | `{team,member,title?}` | SessionInfo;仅直接对话,任务成员由 assign 创建 |
 | `sessions/get` | `{session}` | SessionInfo |
 | `sessions/history` | `{session,before?,limit?}` | `{entries:[SessionEvent],before}`;默认50,上限500,before=null为没有更早页 |
-| `sessions/models` | `{session}` | `{supported,set_model,set_thinking,models:[{id,label?,thinking_levels?,default_thinking?,context_window?,max_output_tokens?}]}`，按会话所属成员和当前引擎配置查询。`thinking_levels` 省略或为 `null` 表示未知，`[]` 表示明确不支持推理级别，非空数组列出可选值。无枚举能力时返回 `supported=false` 和空列表 |
+| `sessions/models` | `{session}` | `{supported,set_model,set_thinking,models:[{id,label?,thinking_levels?,default_thinking?,context_window?,max_output_tokens?}]}`，v39 按会话所属成员和当前引擎配置查询，[目标版本](#role-models)按该实例的启动配置查询。`thinking_levels` 省略或为 `null` 表示未知，`[]` 表示明确不支持推理级别，非空数组列出可选值。无枚举能力时返回 `supported=false` 和空列表 |
 | `sessions/prompt` | `{session,content:[PromptBlock],allow_fresh?,expected_assignment?}`(文本/附件块见[会话事件模型](event-model.md)) | `null`;接收/排队成功,不是模型完成 |
 | `sessions/cancel` | `{session}` | `null`;取消当前轮次 |
 | `sessions/close` | `{session}` | `SessionInfo`。仅直接对话可手动关闭。关闭后归档只读历史、推进 `generation` 并围栏旧投递。 |
@@ -84,6 +86,8 @@ SessionInfo 字段 `id,team,member,task,cycle,assignment,role,status,input_block
 会话快照可包含 `permission_modes: string[]`，表示当前运行实例在岗位限制下可选的权限模式。客户端只在 `capabilities.set_mode=true` 且列表非空时开放下拉。字段缺失表示未提供候选，空数组表示当前会话不可切换。两者均只读显示 `settings.mode` 和已有的 `mode_reason`。离线历史省略列表。候选与当前值来自会话实例，配置重载不会替换已运行实例的候选。
 
 打开或重连会话时，用 `sessions/get` 初始化设置。随后按 `seq` 顺序处理新于快照 `last_seq` 的 `settings_changed` 会话事件，只覆盖事件中出现的字段。设置变更通过 `session:<id>` 订阅送达，不单独广播全局 `sessions/changed`。
+
+<a id="list-pages"></a>
 
 `sessions/list` 与 `tasks/list` 均返回数组，按 ID 数字部分降序排列。`limit` 默认 100，有效范围 1–500。`before` 取上一页末项的完整 ID（如 `s_123` 或 `t_123`），该项不再返回。续页沿用相同筛选条件，返回不足 `limit` 项即结束；满页可继续请求，末页可能为空。错误的 ID 类型或超范围条数返回 `-32602`。CLI 的 `tasks list` 和 `sessions list` 默认读完所有页；指定 `--limit` 或 `--before` 时仅取一页。
 
@@ -137,7 +141,7 @@ SessionInfo 字段 `id,team,member,task,cycle,assignment,role,status,input_block
 | `tasks/fail` | `{task,expected_cycle,reason}` | TaskInfo |
 | `board/get` | `{}` | `{agents_running,running,queued,recent,teams,direct_sessions,cursor}` |
 
-`TeamSummary.roots` 的每项包含 `name,path,max_access`。`repo` 返回 `url,branch,meta_branch,commands` 与公共资料的规范路径 `path`，只指向 `main/public/`。配置损坏时 `repo` 为 null，`roots` 为空。`members[]` 只列普通成员，返回 `allow_delegate`、`add_dirs` 和 `tools`。`add_dirs` 按登记名列外部范围，实际会话另按位置取得共享目录、公共资料和必要的只读技能。
+v39 的 `TeamSummary.superagent` 是带队人使用的全局 Agent 定义名。`TeamSummary.roots` 的每项包含 `name,path,max_access`。`repo` 返回 `url,branch,meta_branch,commands` 与公共资料的规范路径 `path`，只指向 `main/public/`。配置损坏时 `repo` 为 null，`roots` 为空。`members[]` 只列普通成员，返回 `id,description,agent,engine,allow_delegate,add_dirs,tools`。`add_dirs` 按登记名列外部范围，v39 会话另按位置取得共享目录、公共资料和必要的只读技能。项目角色启用后改用[目标摘要](#role-summary)。
 
 `BoardPlan` 含 `revision,published,history,hold,reason,edit_blocked,paused,controls,preparing,phases`。`published` 是已派发的普通卡片。待分派委派从 `TaskTree.delegations` 的 `pending` 项读取。修改排队卡时须提供读取时的版本。
 
@@ -271,58 +275,122 @@ daemon 重启后所有未结束任务进入 `waiting_for_me` 并置 `recovery_pe
 
 ## 项目角色、技能库和实例重载（目标接口）
 
-**本节为已确认设计的接口约定，当前 v39 尚不支持这组行为。** 现行 `prompts/preview` 仅提供基础预览。下列变更与新增方法在实现时须同步提升客户端协议版本并更新 daemon、CLI 和 Web。适配器继续使用 v4 的 `session/start` 字段。这里的 `member` 始终是项目位置标识，包括带队人和管理员的保留标识。仅用户可管理配置、技能库和实例。v39 的既有接口以当前[分发实现](../../src/api/dispatch.rs)为准。
+**本节为目标接口，当前 v39 尚未实现。** v39 的 `prompts/preview` 只返回基础提示词。实现下列变更时提升客户端协议版本，按[握手约定](#连接身份和错误)更新能力位，同步更新 daemon、CLI 和 Web。适配器继续使用 v4 的 `session/start` 字段。
 
 [项目角色](../architecture/config-and-skills.md#roles) · [提示词预览](../architecture/sessions-and-prompts.md#prompt-preview) · [技能版本](../architecture/config-and-skills.md#skills) · [界面入口](../ui/gui-spec.md#role-reload)
 
-### 编辑与预览
+<a id="role-summary"></a>
 
-角色直接保存在项目组文件中。在线「保存角色」先按 `previous` 调用 `config/save`，成功再调用 `daemon/reload`。重读失败或本组出现在 `broken_teams` 时分别报告已写盘和服务状态。独立编辑器只写盘。两者都不重启实例。
+### 角色标识与项目摘要
 
-| 方法 | params | 目标行为 |
+仅用户可管理配置、技能库和运行实例。`team` 是项目组 ID。`member` 取本组普通成员的 `id` 或[保留标识](../../src/ids.rs) `superagent`、`memory_curator`。普通成员不得占用这两个值。管理员标识只用于支持该位置的操作，不能用于派卡或普通对话。
+
+`teams/list`、`teams/get` 和 `teams/check` 共用新版 `TeamSummary`。`members[]` 保留普通成员的 `id,description,engine,allow_delegate,add_dirs,tools`，移除 `agent`，增加 `display_name` 和 `model`，两者都是可空字符串。`superagent` 改为 `{id:"superagent",engine,model}`，`model` 同样可空。项目配置损坏时 `superagent=null`、`members=[]`。其余字段沿用[项目组摘要](#项目组任务与看板)。摘要的 `add_dirs` 只列已授权的外部目录。所有位置的 `SessionSpec.add_dirs` 均不含技能目录，原生目录通过[独立的 `skill_dirs`](../architecture/sessions-and-prompts.md#skill-access) 提供。完整角色配置由 `config/read` 读取，管理员状态仍走 `memory/curator_get`。
+
+下文 `?` 表示可省略，`null` 表示字段在响应中存在但无值。ID 和版本摘要均为字符串，时间为带时区的 RFC 3339 字符串。请求级错误使用[通用 JSON-RPC 数字错误码](#连接身份和错误)。结果内的逐项 `error` 为 `{code:string,message:string}`，`code` 是稳定标识，`message` 为脱敏说明。
+
+<a id="编辑与预览"></a>
+<a id="role-models"></a>
+
+### 模型查询与保存
+
+| 方法 | params | result 与校验 |
 |---|---|---|
-| `config/models` | `{engine_name,team?,member?}` | 返回 `{supported,models}`，模型字段同 `sessions/models`。仅使用通过校验的已保存引擎。`team` 和 `member` 成对提供，读取该角色与引擎匹配的已保存选项。未指定角色时取引擎默认值 |
-| `prompts/preview` | `{team,member,scenario,draft?,task?,assignment?}` | 返回 `{system_prompt,sections,first_message,capabilities,placeholders,issues}`。可选 `draft` 为项目组配置草稿。按位置选择 `member`、`superagent`、`direct` 或 `memory_curator` 场景，任务与分派须属于选定范围 |
-| `prompts/get`、`prompts/save` | `{scope:"team",target}`，保存另带 `previous,content` | 只处理本项目的 `meta/rules.md`。写盘后重读配置。角色 `system_prompt` 正文随项目组配置保存 |
+| `config/models` | `{engine_name,team?,member?}` | `{supported,models}`，模型字段同 [`sessions/models`](#会话)。仅传 `engine_name` 时用已保存引擎的默认选项。`team`、`member` 同时给出时，使用磁盘上已保存且通过校验的角色选项 |
+| `sessions/models` | `{session}` | 沿用 v39 返回结构。根据该运行实例的受信启动配置查询，角色编辑、保存或服务重读均不改变其查询来源。无运行实例返回 `-32004` |
+| `prompts/get` | `{scope:"team",target}` | 返回 `meta/rules.md` 的 UTF-8 正文字符串，文件缺失返回 `""`。`target` 为项目组 ID |
+| `prompts/save` | `{scope:"team",target,previous,content}` | `previous` 为上次读取的完整字符串，`content` 为新正文。全文不符返回 `-32004`，保留磁盘文件。成功仅写盘，返回 `null` |
 
-`sections` 按实际出现顺序标注文本和来源，全文与同输入下的 `SessionSpec.system_prompt` 一致。`first_message` 无对应消息时为 `null`。未代入的动态字段列在 `placeholders`。`capabilities` 展示有效参数、工具、MCP 名称、技能版本和访问范围，能力冲突列在 `issues`。未知能力标为未确认。预览不写盘、不投递、不启动引擎，不能用草稿发起命令、读取任意路径或获取凭据。会话内的 `sessions/models` 依据该实例的受信启动配置查询。
+`config/models` 只传 `team`、`member` 之一，或已保存角色的 `engine` 与 `engine_name` 不匹配时返回 `-32602`。项目、角色或引擎不存在返回 `-32003`，已保存配置无效返回 `-32008`。新建角色或在草稿中改选引擎时只传 `engine_name`。客户端不能传入 `auth_home`、命令或草稿参数探测模型。
+
+角色 `system_prompt` 随项目文件保存。在线「保存角色」按 `previous` 调用 `config/save`，项目规则单独调用 `prompts/save`。在线 `config/save` 涉及角色移除时，先校验[角色移除条件](../architecture/config-and-skills.md#role-lifecycle)，存在阻塞项时返回 `-32004` 并在 `data.blockers` 列出原因字符串，不写盘。「保存角色」「保存并生效」和在线保存项目规则均由客户端在写盘成功后调用 `daemon/reload`。分别报告写盘、服务重读和 `broken_teams` 中的本组错误。「仅保存」和独立编辑器只写盘。上述操作均不重启实例。
+
+<a id="role-preview"></a>
+
+### 预览组合提示词
+
+`prompts/preview {team,member,scenario,draft?,task?,assignment?}` 的 `draft` 为 `{text:string}`，`text` 是当前项目组完整的 TOML 草稿。省略时使用本组已生效配置。草稿中的项目名必须等于 `team`，可以预览草稿中新建的角色。项目规则及已登记资源取自受信配置。预览不写盘、不投递、不启动引擎，禁止执行草稿命令、读取草稿指定的任意文件或获取凭据。
+
+| `scenario` | `member` | `task` | `assignment` | `first_message` |
+|---|---|---|---|---|
+| `member` | 普通成员 | 可选，本组任务 | 可选，须同时传 `task`，分派属于该任务当前 `cycle` 与此成员 | 分派首条消息 |
+| `superagent` | `superagent` | 可选，本组任务 | 禁止 | 带队人任务首条消息 |
+| `direct` | 普通成员 | 禁止 | 禁止 | `null`，预加载正文计入系统提示词 |
+| `memory_curator` | `memory_curator` | 禁止 | 禁止 | `null` |
+
+场景、归属或参数组合不合法返回 `-32602`，显式指定的对象不存在返回 `-32003`。草稿无法解析或无法确定角色配置时返回 `-32008`。未代入的可选上下文使用占位符。响应字段如下。
+
+| 字段 | 类型与约定 |
+|---|---|
+| `system_prompt` | 字符串，同输入下与 `SessionSpec.system_prompt` 一致 |
+| `sections` | `[{source:string,text:string}]`。`source` 标识该段的平台规则、角色字段或材料来源。`text` 按顺序直接拼接得到全文，包含分隔符 |
+| `first_message` | `{text:string}` 或 `null`，单列首次任务消息，不拼入系统提示词 |
+| `capabilities` | `{engine,model,mode,thinking,options,tools,deny_actions,mcp,skills,add_dirs,memory_blocks}`。引擎名为字符串，模型、模式和思考强度为可空字符串，`options` 是脱敏参数对象。技能为 `[{skill,digest,channels}]`，`digest` 缺失时为 `null`，`channels` 是实际可用的 `skill_dirs`、`skill_read`、`preload` 字符串数组。目录为 `[{path,access}]`，`access` 取 `read` 或 `write`，其余各清单为名称数组 |
+| `placeholders` | `[{name:string,token:string}]`，给出每个未确定的动态字段与对应的占位文本 |
+| `issues` | `[{code:string,message:string,field?:string}]`，`field` 为相关配置路径。能力冲突、缺失技能或未确认能力分别用 `capability_conflict`、`skill_missing`、`capability_unknown`。未知能力不列作已启用。没有按需读取通道的技能用 `skill_on_demand_unavailable` 标明限制，预加载仅可提供入口正文 |
+
+<a id="skill-api"></a>
 
 ### 只读技能库
 
-| 方法 | params | 目标行为 |
+| 方法 | params | result |
 |---|---|---|
-| `skills/refresh` | `{source}` | 显式导入或更新已生效的具名 Git 来源，报告版本、更新时间及 `added,updated,removed`。按包摘要判断变化，失败保留同一绑定上次成功的快照 |
-| `skills/catalog` | `{source?,query?}` | 查询已导入的来源、技能标识、简介、提交、包摘要、更新时间及各来源的错误。浏览不触发 Git 操作 |
-| `skills/read` | `{skill,path?,offset?,limit?}` | `skill` 为 `source/name`。返回目录、引用它的项目和角色、版本及指定文件的 UTF-8 文本。默认读取 `SKILL.md`，包内相对路径校验和分页遵循文件读取上限 |
+| `skills/refresh` | `{source}` | `{source,branch,commit,updated_at,added,updated,removed,affected,error?}`。显式导入或更新一个已登记的 Git 来源。三个变更清单为完整技能 ID 数组，`affected` 为引用变更包的 `[{team,member}]` |
+| `skills/catalog` | `{source?,query?}` | `{sources:[{source,branch,commit,updated_at,error?,skills:[{skill,description,digest}]}]}`。可限定来源，`query` 匹配包名和简介。各源的错误独立展示 |
+| `skills/read` | `{skill,path?,offset?,limit?}` | `{skill,commit,digest,updated_at,files:[{path,size}],used_by:[{team,member}],path,content,offset,next_offset,size,truncated}`。`files` 以包内相对路径列出文件与字节数，`used_by` 为选用该包的角色 |
 
-角色的 `skills` 和 `preload` 随项目配置保存。取消按成员保存和同步技能的专用流程以及技能提议、决策和推送接口。技能相关的 Agent 工具仅保留获准会话的 `skill_read`，按实例版本和当前授权读文件。记忆草稿接口不变。
+- `skill` 为 `source/name`。`commit` 是来源提交，`digest` 是整包内容摘要。`updated_at` 为最近成功导入时间。仅提交号变化不计入 `updated`。浏览、读取均不触发 Git 操作。未知来源或技能返回 `-32003`。
+- 导入失败时，`skills/refresh` 和 `skills/catalog` 在对应来源的 `error.code` 区分 `fetch_failed`、`invalid_bundle` 或 `import_failed`，附脱敏 `message`。变更和影响清单为空，继续报告同一绑定上次成功的版本与内容。未导入或绑定已变更时 `commit`、`updated_at` 为 `null`，目录中的 `skills=[]`。失败不影响其他来源。
+- `skills/read` 的 `path` 默认 `SKILL.md`，只读包内普通文件。绝对路径、父目录分量、符号链接或越界目标均拒绝。`offset`、`limit` 为非负字节整数。`offset` 默认 0，`limit` 默认 64 KiB，按 [`files/read`](#文件读取与目录边界) 收窄至 4 B 至 1 MiB。偏移超出文件或切入 UTF-8 字符内部返回 `-32602`。`content` 为 UTF-8 字符串，`size` 是完整文件的字节数，`next_offset` 为本段结束后的字节偏移，`truncated=true` 时传回该值续读。翻页时 `digest` 变化须重新读取，不能拼接两个版本。
+
+**Agent 工具 `skill_read`。** 参数为 `{skill,path?,offset?,limit?}`，返回 `{skill,commit,digest,path,content,offset,next_offset,size,truncated}`。路径与分页同上。工具从调用会话确定实例及权限，不接受项目、角色或版本覆盖。支持 banzi 工具的普通任务成员、直接对话与带队人可用，管理员禁用。每次仅允许读取启动快照中选定、当前角色仍授权且来源绑定未变的包。更新同一来源不替换旧实例副本，撤权后工具立即拒绝。已下发的原生 `skill_dirs` 和已注入的 `preload` 无法即时撤回，按[技能版本与撤权规则](../architecture/config-and-skills.md#skills)处理。
+
+`skills` 和 `preload` 随角色配置保存。移除按成员同步、技能提议、决策和推送接口。记忆草稿接口不变。
+
+<a id="role-instances"></a>
 
 ### 主动重载运行实例
 
-| 方法 | params | 目标行为 |
+| 方法 | params | result |
 |---|---|---|
-| `roles/instances` | `{team,member}` | 返回当前角色的运行实例列表。逐项给出 `session,task,cycle,turn,assignment,needs_reload,changes,issues,expected`。`changes` 仅列实际差异，敏感值不回传。无差异也可重载 |
-| `roles/reload` | `{team,member,targets:[{session,expected}]}` | 仅接受用户明确确认的非空实例清单。逐项返回 `{session,status,new_session?,error?}`，`status` 区分 `reloaded`、`rejected`（原实例未被本次操作停止）、`start_failed`（旧实例已停止） |
+| `roles/instances` | `{team,member}` | `[{session,scenario,task,cycle,turn,assignment,needs_reload,changes,issues,expected}]`。只列该位置运行中的实例 |
+| `roles/reload` | `{team,member,targets:[{session,expected}]}` | `[{session,status,new_session?,error?}]`。按请求顺序每个目标一项，`session` 始终为原会话 ID |
 
-`expected` 是服务端用于复核本次确认范围的标识，覆盖实例代次、任务及 `cycle`、分派与运行轮次、待应用的角色与技能版本。客户端「全部重载」提交确认时实际列出的目标，不能用空列表代指全部。重复或过期请求不得中断新实例。预检失败时保留原实例并返回原因。
+`scenario` 与[预览场景](#role-preview)相同。休眠会话没有运行实例，不列入重载目标。`task`、`cycle` 分别是任务 ID 和正整数工作序号，直接对话和管理员均为 `null`。`turn` 是当前轮次 ID，空闲时为 `null`。`assignment` 为活动分派 ID，非任务会话或无活动分派时为 `null`。
 
-用户确认后立即中断，按[中断规则](../architecture/orchestration.md#role-interruption)保留原记录。成功后客户端改订阅新的会话 ID，管理员仍走[专用会话入口](#管理员会话与普通任务)。不带入原生线程、历史、临时设置、审批或排队消息，不重开任务、不重试。断线后重新查询角色实例核对结果。`sessions/reopen`、`tasks/reopen` 和 `daemon/reload` 均不承担此操作。经角色重载关闭的旧会话只可依原档案规则查阅，ACP 等客户端也不能用旧 ID 续接或代发。
+`needs_reload` 为可空布尔值。启动快照与当前生效配置、所选技能内容有差异时为 `true`，一致时为 `false`。`changes` 为 `[{field:string,before:string|null,after:string|null}]`，只列实际变化的字段和脱敏展示值，缺少一侧时填 `null`。`issues` 沿用[预览问题结构](#role-preview)。[项目进入 `broken_teams`](../architecture/config-and-skills.md#broken-teams) 时，仍可按实例登记信息查看诊断，返回 `needs_reload=null`、`changes=[]`、`expected=null` 和 `broken_team` 问题。修复并重读成功后重新比较。
+
+`expected` 为服务端签发的非空不透明字符串，绑定项目、位置、会话、实例代次、任务及 `cycle`、活动分派、运行轮次及待应用的角色与技能版本。无法重载时返回 `null` 并附原因。无差异也可请求重载。客户端只提交用户确认过的会话和原样的 `expected`。「全部重载」仍要逐项列出目标。
+
+- **请求级校验。** 格式错误、空列表、重复会话、缺失或空的 `expected` 均返回顶层 `-32602`，不停止任何实例。非用户调用返回 `-32005`。
+- **逐项校验。** 在停止前核对该实例的归属、运行状态和待应用版本。同一实例的检查和替换串行执行。持有旧确认值时，项目已损坏优先报告 `broken_team`，其余过期确认逐项报告 `stale_target`，均不得中断当前会话。管理员存在未核对的旧档案错误时在停止前拒绝。单项失败不回滚已完成的其他项。结果内的 `error` 沿用[逐项错误结构](#role-summary)。
+
+| `status` | 结果字段和语义 |
+|---|---|
+| `reloaded` | 返回 `new_session`，省略 `error`。原实例已停止，新会话已启动 |
+| `rejected` | 返回 `error`，省略 `new_session`。本次操作未停止该目标。`error.code` 为 `stale_target`（旧确认、目标已替换或版本变化）、`broken_team`（本组配置无效）或 `precheck_failed`（其余归属、能力、技能或目录校验失败） |
+| `start_failed` | 返回 `error`，省略 `new_session`。原实例已停止，新实例未启动。`error.code` 为 `launch_failed` 或 `archive_error`。管理员核对旧档案失败时返回后者，保留唯一数据及原临时目录，不创建新会话。此时 `memory/curator_get` 返回 `session=null` 和 `archive_error`。在 `memory/reconcile` 核对成功后才能手动启动管理员 |
+
+通过校验后立即按[中断规则](../architecture/orchestration.md#role-interruption)停止目标，保留记录和工作文件。成功后按[事件归属](event-model.md#role-reload-events)订阅新会话。新会话不继承原生线程、历史、临时设置、审批或排队消息，不重开任务、不自动继续。管理员仍走[专用会话入口](#管理员会话与普通任务)。断线后重新查询状态，不自动重试。`sessions/reopen`、`tasks/reopen` 和 `daemon/reload` 均不承担实例重载。旧记录按[各类会话的档案规则](../architecture/workspace-and-records.md#conversation-archives)保留，ACP 等客户端不能用旧 ID 续接或代发。
 
 <a id="project-worktrees"></a>
 
 ## 项目工作树总览（目标接口）
 
-**当前 v39 尚无此查询。** 以下为[项目工作区](../ui/gui-spec.md#project-workspace)拟定的只读接口，实现时同步更新客户端协议版本。现有 `tasks/worktree_status` 仍用于单个任务。项目总览无需打开任务、加载差异或逐个请求任务状态。
+**当前 v39 尚无此查询。** 以下为[项目工作区](../ui/gui-spec.md#project-workspace)拟定的只读接口，实现时同步更新客户端协议版本，沿用 `hello.capabilities` 中的 `teams`。现有 `tasks/worktree_status` 仍用于单个任务。项目总览无需打开任务、加载差异或逐个请求任务状态。
 
 | 方法 | params | result |
 |---|---|---|
-| `teams/worktrees` | `{team,limit?,before?}` | `{team,items,next_before?}`。仅用户可查。首页含主工作树、资料工作树，任务行按任务 ID 倒序分页。`limit` 只计任务，续页传回 `next_before` 作为 `before`，无下一页时省略 |
+| `teams/worktrees` | `{team,limit?,before?}` | `{team,items,next_before?}`。仅用户可查。首页依次含主工作树、资料工作树，其后为任务行。后续页只返回任务。续页将 `next_before` 原样传给 `before`，无下一页时省略 `next_before` |
 
-每项为 `{kind,path?,branch?,head?,committed_at?,unborn?,changed?,task?,title?,status?,error?}`。`kind` 取 `main`、`meta` 或 `task`。任务行附带任务 ID、标题与当前状态，包含已结束的任务，重开后仍只占一行。查询按[项目归属](../architecture/workspace-and-records.md#project-worktrees)核对登记路径、Git 公共目录和分支，不接受客户端指定目录，不扫描外部 `roots` 或直接对话。
+分页沿用 [`tasks/list`](#list-pages) 的任务 ID 规则。`limit` 只计任务，默认 100，范围 1–500。任务按 ID 数字部分降序排列，`before` 为上一页最后一个完整任务 ID，续页不含该项。无效游标或条数返回 `-32602`。项目不存在返回 `-32003`，进入 `broken_teams` 返回 `-32008`，不按旧路径扫描。
 
-- `path` 是核验后的实际工作树路径，仅供展示和复制。`branch` 为实际分支名，按 `repo.branch`、`repo.meta_branch` 或 `task/<任务>` 核对，不能从目录名推导。`head` 为当前分支头提交 ID，`committed_at` 为该提交的时间。首次提交前返回 `unborn=true`、`head=""`，省略时间，仍统计工作文件。
-- `changed` 统计含未跟踪文件的未提交路径数，排除忽略项，同一路径只计一次。主工作树只统计 `public/`，与 `public_changes` 一致。资料工作树按 `teams/meta_changes` 的范围排除 `memory/`。任务工作树与 `tasks/worktree_status.changed` 一致，包括任务档案。列表不返回文件内容、提交说明或差异。
-- 工作树缺失、归属不符或状态读取失败时保留对应行，用 `error` 说明原因，省略无法核实的字段。只有已确认无变更才返回 `changed=0`。客户端按已加载任务中终态且 `changed>0` 的项汇总，未读完时标明统计范围，部分失败时另示未知项。其他行仍可用。
+每项为 `{kind,path?,branch?,head?,committed_at?,unborn?,changed?,task?,title?,status?,error?}`。`kind` 取 `main`、`meta` 或 `task`。只有任务行携带 `task,title,status`，三者均为必填字符串。`status` 复用 `TaskInfo.state` 的 `new`、`running`、`waiting_for_me`、`done`、`failed`、`cancelled`。已结束的任务仍保留，重开后只占一行。查询按[项目归属](../architecture/workspace-and-records.md#project-worktrees)核对登记路径、Git 公共目录和分支，不接受客户端指定目录，不扫描外部 `roots` 或直接对话。
+
+- `path` 是核验后的实际工作树路径，仅供展示和复制。`branch` 为实际分支名，按 `repo.branch`、`repo.meta_branch` 或 `task/<任务>` 核对，不能从目录名推导。`path,branch,head` 均为字符串。已有提交时 `unborn=false`，`head` 为完整提交 ID，`committed_at` 为该提交带时区的 RFC 3339 时间字符串。三类工作树均按实际状态判断，只有确认分支尚无首次提交时才返回 `unborn=true`、`head=""`，省略时间并继续统计文件。正常初始化后主分支和资料分支已有提交，尚无首次提交通常只见于任务分支。读取失败不能推断为 `unborn=true`。
+- `changed` 是非负整数，统计含未跟踪文件的未提交路径数，排除忽略项，同一路径只计一次。主工作树只统计 `public/`，与 `public_changes` 一致。资料工作树按 `teams/meta_changes` 的范围排除 `memory/`。任务工作树与 `tasks/worktree_status.changed` 一致，包括任务档案。列表不返回文件内容、提交说明或差异。
+- 单行失败保留该行和已核实字段，`error` 为 `{code:string,message:string}`。工作树缺失、归属不符、状态读取失败时，`error.code` 分别用 `worktree_missing`、`worktree_mismatch`、`status_failed`。运行期间 `main/public/` 缺失时主行返回 `public_missing`，不影响其他行。变更数未知时省略 `changed`，只有确认无变更才填 0。
+- 「已结束仍有改动」统计 `done`、`failed`、`cancelled` 中 `changed>0` 的任务数。未读完全部页或有终态任务状态读取失败时，总数标为未知，可另报已确认数和已加载范围。筛选不改变统计。
 - 查询不改变仓库或任务状态。文件跳转沿用[文件读取边界](#workspace-file-boundary)。规则编辑使用[项目规则接口](#role-api)，资料提交仍经 `teams/meta_changes` 与 `teams/commit_meta`。任务差异、提交及发布走原[任务接口](#设置与提交)，总览不提供额外写操作。
 
 ## 文件读取与目录边界

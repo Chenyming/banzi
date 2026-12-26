@@ -49,7 +49,9 @@
 
 **任务内无活动分派轮次归属**：有活动分派时，用户插话沿用该分派的 `assignment`；无活动分派时，消息、工具、审批和用量事件保留任务与会话归属，省略 `assignment`，且以接收消息时确定的归属贯穿整轮（含迟到事件与历史回放），不从最近卡片补齐。同一会话休眠唤醒或确认 `allow_fresh` 后，原 `session` 不变，`seq` 继续递增。
 
-**主动重载的事件归属（目标设计）**　[重载角色](README.md#role-api)成功后改用新的 `session` 和独立的事件序号。客户端按新 ID 订阅，不沿用原游标、对话快照、临时设置或待回答项。旧轮次的迟到事件仍归原会话，不能凭同一 `member` 拼到新会话中。预览、保存角色和更新来源不会产生模型输入，也不能登记为记忆已送达。
+<a id="role-reload-events"></a>
+
+**主动重载的事件归属（目标设计）**　[重载角色](README.md#role-instances)成功后改用新的 `session` 和独立的事件序号。普通会话订阅 `session:<session>`，管理员仅订阅 `memory_curator:<team>:<session>`。按[资源订阅规则](README.md#订阅与断线续传)从新会话的游标 0 开始读取，不沿用原游标、对话快照、临时设置或待回答项。`rejected` 不因本次操作切换订阅，`start_failed` 时旧实例已停止且没有可订阅的新会话。旧轮次的迟到事件仍归原会话，不能凭同一 `member` 拼到新会话中。预览、保存角色和更新来源不会产生模型输入，也不能登记为记忆已送达。
 
 ### 任务对话档案与线上信封的对应关系
 
@@ -151,6 +153,7 @@
 | `attention_ref` | daemon | `attention_id`: string、`kind`: CardKind、`summary`: string、`status`: `pending` \| `resolved`、`resolution?`: `{ "by": string, "at": string, "choice": string }` | 在会话流中定位待处理项及其处理结果，详细载荷由 `attention/list` 提供 |
 
 - `CardKind` 包括 `permission`、`question`、`merge_proposal`、`delegation_dispatch`、`access_request`、`task_waiting`、`assignment_ended`、`breaker_opened` 和历史 `plan_approval`、`plan_modified`。仅有关联会话的待办生成 `attention_ref`，映射见[待办处理](../../src/router/attention.rs)。草稿收件箱独立于待办。
+- **重载停止原实例后（目标设计）**，只使原会话尚未解决的审批与提问失效。对应 `attention_ref` 记为 `resolved`，`resolution.by="system"`，`resolution.choice` 仅展示系统失效说明，不能用来判定用户答复。关闭原因取自 [`attention/resolved`](README.md#待处理项) 中的 `resolution.reason="session_ended"`，`attention_ref` 本身不增加 `reason`。其他实例与独立的任务待办保留原状态。
 
 ### 3.5 任务看板与投递事件
 
@@ -160,6 +163,8 @@
 | `member_report` | daemon | `assignment_id`: string、`request_id?`: string、`generation`: uint64、`status`: `progress` \| `blocked` \| `done` \| `failed`、`summary`: string、`result?`: any、`artifacts?`: string[] | 成员调用 `report_task` 并通过归属/代次/交付路径校验后生成的结构化结果卡片 |
 | `delegate_envelope_updated` | daemon | `request_id`: string、`from_member`: string、`from_assignment`: string、`kind`: `assist` \| `handoff`、`summary?`: string、`status`: `open` \| `awaiting_dispatch` \| `dispatched` \| `completed` \| `failed` \| `cancelled` \| `interrupted`、`executor_member?`: string、`executor_assignment?`: string、`refs?`: string[]、`artifacts?`: string[]、`log_path?`: string | 成员调用 `request_delegate` 生成与更新的委派信封 |
 | `delivery_state_changed` | daemon | `delivery_id`: string、`session_id`: string、`assignment_id?`: string、`generation`: uint64、`turn_id?`: string、`state`: `pending` \| `queued` \| `in_flight` \| `acknowledged` \| `uncertain` \| `fenced`、`reason?`: string | 投递账本状态机变化；进入 `in_flight` 起携带目标 `turn_id` |
+
+**重载停止原实例后（目标设计）**，因本次停止而改变状态的投递携带 `reason="role_reloaded"`。尚未送出的 `pending`、`queued` 转为 `fenced`，已在途且无法确认结果的 `in_flight` 转为 `uncertain`。已经确认的结果和既有待核查项保持原记录。所有投递仍归原会话及原代次，不能重发给新会话。任务投递按[历史核查规则](../architecture/task-reopen.md#历史投递只核查不重发)处理。
 
 ---
 

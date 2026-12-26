@@ -137,11 +137,11 @@ agent 程序不支持 banzi 给的版本时,返回错误 `-32001`，在 `data.ag
 
 - 可在 `initialize` 之后直接调用（不需要先建立会话），用于配置编辑器或客户端获取可用模型下拉候选。
 - `params.auth_home` 可选，表示此次查询参考的凭据/模型目录。
-- `params.options` 可选，由 banzi 从已保存的项目角色配置传入适配器专属的模型发现选项，具体示例见 [Pi 模型目录](pi.md#23-自动获取模型与-openai-兼容服务配置)。客户端不能借此传入未保存的引擎命令、明文密钥或任意凭据路径。
+- `params.options` 可选，由 banzi 提供适配器专属的模型发现选项，具体示例见 [Pi 模型目录](pi.md#23-自动获取模型与-openai-兼容服务配置)。客户端不能借此传入未保存的引擎命令、明文密钥或任意凭据路径。
 - `models` 数组中每项含必填 `id`，以及可选 `label`、`thinking_levels`、`default_thinking`、`context_window` 和 `max_output_tokens`。
 - `thinking_levels` 使用三态语义。省略或 `null` 表示未提供目录，空数组表示明确不支持推理级别，非空数组表示可选级别。banzi 转发时省略未知字段，保留空数组和非空数组。客户端不得把这三种情况混为一谈。
 - 上下文或输出上限缺失时保持省略或 `null`，客户端不得根据模型名称猜测数值。
-- `auth_home` 只能由 banzi 根据已保存的引擎和角色配置推导。外置适配器不得把客户端提供的任意目录当作授权凭据来源。
+- 按[项目角色目标接口](../api/README.md#role-api)，banzi 对 `config/models` 仅在 `team`、`member` 成对提供且已保存角色的引擎与 `engine_name` 匹配时传入该角色的选项。省略角色时采用引擎默认值。`sessions/models` 使用实例启动时的受信配置。两者的 `auth_home` 均由 banzi 推导，适配器不得把客户端提供的任意目录当作授权凭据来源。
 
 ### 5.2 `session/start`
 
@@ -180,19 +180,21 @@ banzi 主动读取任务入口，将路径和岗位约束写入 `system_prompt`�
 |---|---|
 | `cwd` | 会话的工作目录(与进程的工作目录相同) |
 | `add_dirs` | 工作目录之外的附加目录，`writable` 为假表示只读要求。全权限下原生工具能否强制执行由引擎决定 |
-| `system_prompt` | Banzi 组装的系统提示词，含角色正文、平台限制、项目规则及适用的目录说明。供[完整预览](../architecture/sessions-and-prompts.md#prompt-preview)核对，可能为 null |
+| `system_prompt` | Banzi 组装的系统提示词，含角色正文、身份与职责、平台限制、适用的项目规则、记忆约定及工作目录说明。任务外直接对话还包含预加载技能正文。任务成员与带队人的预加载正文在首条分派或任务消息中。供[完整预览](../architecture/sessions-and-prompts.md#prompt-preview)核对，可为 `null` |
 | `allow_tools`、`deny_tools` | 项目角色配置的原生工具允许和禁止清单，工具名由引擎定义 |
 | `deny_actions` | 按会话位置禁用的动作。`read` 禁用文件读取、搜索和网络检索工具，`edit` 禁用文件修改，`execute` 禁用命令执行，`delegate` 禁用原生子 agent。带队人和项目组记忆管理员均禁用以上四种动作，适配器按收到的列表关闭对应原生工具。 |
-| `permission_mode` | 项目角色选择的引擎权限模式名，可能为 null |
-| `model` | 可能为 null,表示用 agent 的默认值 |
+| `permission_mode` | 角色选择的引擎权限模式名。带队人和管理员省略 `mode` 时传 `null`，由引擎采用默认模式。任何模式都不能放开 `deny_actions` |
+| `model` | 为 `null` 时使用引擎默认值 |
 | `thinking` | 角色选择的思考强度，由引擎定义可用值，可能为 null |
 | `options` | 引擎特有的其余配置，键值来自角色的 `options`;没有时是空对象。不认识的键应当在这里报错(`-32602`),不要悄悄忽略 |
 | `max_turns` | 第二道保险;权威的轮次计数在 banzi |
-| `home` | 成员运行目录:agent 的设置、凭据链接放这里 |
-| `mcp_servers` | 普通角色选择、经位置授权的全局 stdio MCP 服务。引擎未声明 `external_mcp` 时选择外部服务会报错，带队人和管理员不挂载 |
-| `skill_dirs` | 本实例固定版本的只读技能目录清单（每个目录一个已选技能，含 `SKILL.md`）。有 `native_skills` 能力的 agent 把它们加载为自己的技能;没有这个能力时总是空的 |
+| `home` | 成员运行目录，存放引擎设置与凭据链接 |
+| `mcp_servers` | 普通角色选择并获准的外部 stdio MCP 服务，以及 `banzi_tools = "relay"` 时由宿主注入的内部 `banzi` 转接服务。`external_mcp` 只约束外部服务，未声明支持时选择外部服务会报错。带队人和管理员禁止外部服务，仍可使用内部转接 |
+| `skill_dirs` | 本实例固定版本的只读技能目录，每项对应一个已选包，含 `SKILL.md`。只有 `native_skills = true` 时才可下发，带队人可用，管理员始终为 `[]` |
 | `tools` | banzi 提供给这个会话的工具,见 5.9。没有内带能力时总是空的 |
 | `resume` | `{"session_id":"…","fork":false}`:接着之前的会话;`fork` 为真表示从它分叉出新会话 |
+
+**[技能读取通道](../architecture/sessions-and-prompts.md#skill-access)的目标约束。** 宿主核对实例、授权、版本及目录归属，准备只读副本并限制文件权限。适配器仅按传入清单加载，不得修改包内文件、扫描或暴露父目录及相邻包，也不得将技能目录加入 `add_dirs` 或放宽 `deny_actions`。带队人即使加载原生技能，仍禁用原生文件读取工具。只读约定适用于宿主和适配器管理的访问，全权限 Shell 等进程的隔离依赖引擎沙箱与宿主机权限。
 
 `session/start` 应答的可选字段 `permission_modes` 是本次会话可选的权限模式名称数组，考虑本实例启动参数和岗位限制。只有声明 `set_mode=true` 的适配器可提供。每个值须能直接作为 `session/set_mode` 的 `mode`，同义名称只列一种。未提供表示未知，空数组表示实例禁止切换，客户端在这两种情况下都只读显示当前值。候选在实例启动时确定，实际切换仍由适配器校验。此字段为 v4 可选扩展，旧适配器无需修改握手。
 
@@ -337,11 +339,13 @@ daemon 根据应答发布一次 `settings_changed`，并在同一事务中保存
 
 切换模型时，适配器必须校验旧的 `thinking`。如果新模型不支持旧值，应在本次 `session/set_model` 应答中返回新模型的 `default_thinking`，或者在明确不支持推理时返回 `"thinking": null`。daemon 和客户端都以该应答为权威，不能只清空界面而继续向下一轮携带旧值。
 
-模型、权限模式和思考深度的初值取自项目角色，具体取值由引擎规定。会话中途只能按适配器声明的能力临时切换。`options` 仅在 `session/start` 时传入。修改角色配置后，由用户主动重载运行实例或在后续新会话使用。
+模型、权限模式和思考深度的初值取自项目角色，具体取值由引擎规定。会话中途只能按适配器声明的能力临时切换。会话的 `options` 在 `session/start` 时确定，不能通过 `session/set_*` 修改。修改角色配置后，由用户主动重载运行实例或在后续新会话使用。
 
 ### 5.9 banzi 工具:`tools`、`session/tool_call`、`session/set_tools`
 
 banzi 按岗位提供工具。superagent 用 `status`、`list_members` 查阅看板与成员，用 `assign_card` 选人。执行成员使用 `team_info`、`report_task` 和配置授权的命令工具。仅允许投卡的成员可用 `request_delegate`。项目组管理员只使用本组授权的记忆工具，见[会话边界](#memory-target)。工具参数由会话的工具表提供，协议封装不随任务卡变化。
+
+按[技能目标设计](../architecture/sessions-and-prompts.md#skill-access)，带队人、任务成员以及有内带或转接能力的普通直接对话可以使用 `skill_read`。服务端逐次核对实例固定版本和当前授权。管理员不提供该工具。仅支持直接对话且不能投递工具的引擎若也没有原生技能能力，只能使用预加载正文。
 
 **命令工具的目标授权规则。** `[[tools]]` 仅允许当前轮次绑定 `running` 分派且获授权的普通成员调用。无活动分派的任务内对话、任务外直接对话、带队人和记忆管理员均不得调用。会话可能跨卡复用，即使适配器仍展示工具名，banzi 也要按[调用身份和本轮分派](../architecture/sessions-and-prompts.md#27-命令工具的调用资格)重新校验。内带投递与转接采用同一规则，不依赖模型传入身份，也不新增 v4 字段。引擎原生 Shell 和文件工具仍按引擎能力及授权策略处理。
 
@@ -398,8 +402,8 @@ agent 程序把它们登记给模型(怎么命名、怎么呈现由 agent 决定
 | `set_thinking` | bool | 支持会话中途换思考深度 | 同上 |
 | `resume` | bool | `session/start` 接受 `resume` | 续接和恢复改为新建会话并附上次结果 |
 | `fork` | bool | `resume.fork` 可用 | 不使用分叉 |
-| `external_mcp` | bool | 能挂 `mcp_servers` 里的服务 | 角色选用了外部 MCP 时报告配置冲突。技能目录单独下发 |
-| `native_skills` | bool,可省略(默认 false) | 能从 `skill_dirs` 加载技能 | 技能不经目录送达 |
+| `external_mcp` | bool | 能挂载 `mcp_servers` 中的外部服务 | 角色选用外部 MCP 时报配置冲突。内部 `banzi` 转接由 `banzi_tools` 决定 |
+| `native_skills` | bool，可省略，默认 `false` | 能从 `skill_dirs` 加载技能 | `skill_dirs = []`，按位置及工具能力使用 `skill_read` 或预加载 |
 | `banzi_tools` | `"in_band"` / `"relay"` / `"none"` | 见 5.9 | 见 5.9 |
 | `live_tool_update` | bool | 支持 `session/set_tools` | 工具表变化时重启实例 |
 | `reports_cost` | bool | `session/prompt` 的应答带 `cost_usd` | 跳过费用统计 |

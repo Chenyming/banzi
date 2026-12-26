@@ -154,7 +154,7 @@ env = { API_KEY = "DOCS_API_TOKEN" }
 3. 需要更新时，由用户在来源仓库提交修改，再在技能库点击「更新来源」。本地 Git 也读取所选分支已提交的版本。Banzi 只读来源，Agent 无技能投稿入口。记忆块的草稿和发布流程独立。
 4. 检查导入结果和受影响的实例。同一来源绑定更新失败时保留上一次可用版本。更换仓库、分支或包根目录后需重新导入。包被删除或改名时，原角色引用显示缺失，需在角色页改选或移除后才能启动或重载该角色。
 
-Banzi 按实例准备已启用技能的只读副本，无需手动同步成员。仅来源提交号变化、未启用的技能变化均不触发待重载。详见[技能加载与版本管理](../architecture/config-and-skills.md#skills)。
+Banzi 按实例准备已启用技能的[只读副本](../architecture/workspace-and-records.md#skill-snapshots)，无需手动同步成员。仅来源提交号变化、未启用的技能变化均不触发待重载。详见[技能加载与版本管理](../architecture/config-and-skills.md#skills)。
 
 ### 限额、授权、熔断和恢复
 
@@ -224,7 +224,9 @@ Banzi 按实例准备已启用技能的只读副本，无需手动同步成员�
 
 ### 角色管理
 
-在[项目 → 角色管理](../ui/web-guide.md#role-management)选择带队人、普通成员或记忆管理员。角色可新建或复制。复制后独立保存，跨项目复制时核对目标项目的目录、工具和记忆挂载。更换引擎保留角色 ID、职责、技能及 MCP 选择，逐项处理不支持的配置。
+在[项目 → 角色管理](../ui/web-guide.md#role-management)选择带队人、普通成员或记忆管理员。普通角色可新建或复制。复制后独立保存，跨项目复制时核对目标项目的目录、工具和记忆挂载。更换引擎保留角色 ID、职责、技能及 MCP 选择，逐项处理不支持的配置。
+
+普通成员的 `id` 首次保存后固定，改名使用 `display_name`。需要更换 ID 时先建新角色，再处理旧角色的实例、分派、排队或暂停的卡片及模板引用。移除旧角色保留工作文件与历史档案。移除管理员须先关闭会话并核对档案。具体限制见[成员身份与角色移除](../architecture/config-and-skills.md#role-lifecycle)。
 
 | 项目组位置 | 数量与职责 | 可选资源 |
 |---|---|---|
@@ -238,7 +240,7 @@ Banzi 按实例准备已启用技能的只读副本，无需手动同步成员�
 | --- | --- | --- |
 | `engine` | 必填 | 引用已登记的引擎名，例如 `"demo"`。带队人也须在本组指定引擎 |
 | `model` | 引擎默认值 | 新会话的模型 ID。Pi 可写 `"provider/model-id"` |
-| `mode` | 普通执行成员为 `"full-access"` | Codex 另支持 `"danger-full-access"`（同义）、`"workspace-write"`、`"read-only"`。agy 可显式选 `"accept-edits"`、`"auto"`、`"plan"`。Pi 可显式选 `"default"`、`"strict"`、`"read-only"`。位置的强制限制始终有效 |
+| `mode` | 普通执行成员为 `"full-access"`。带队人和管理员使用引擎默认模式（`permission_mode = null`） | Codex 另支持 `"danger-full-access"`（同义）、`"workspace-write"`、`"read-only"`。agy 可显式选 `"accept-edits"`、`"auto"`、`"plan"`。Pi 可显式选 `"default"`、`"strict"`、`"read-only"`。任何模式均不能解除带队人和管理员的原生读、写、执行及委派禁令 |
 | `thinking` | 引擎默认值 | 新会话的思考强度。Codex 接受当前模型支持的推理强度。agy 接受 `low / medium / high / xhigh / max`。Pi 接受 `off / minimal / low / medium / high / xhigh`，实际等级取决于所选模型 |
 | `options` | `{}` | 适配器专属设置，可用内联表，例如 `options = { auto_retry = false }` |
 | `system_prompt` | 省略 | 本角色自定义系统提示词正文。可用 TOML 多行字符串。平台强制约束和项目统一规则由 Banzi 另行组装 |
@@ -248,8 +250,12 @@ Banzi 按实例准备已启用技能的只读副本，无需手动同步成员�
 
 | 字段 | 默认值 | 用法 |
 |---|---|---|
-| `skills` | `[]` | 从全局技能库直接选择 `source/name`，例如 `["common/rust-review"]`。同一角色内短名须唯一。支持原生技能的引擎可加载相应目录，具备 `skill_read` 的会话可按需读包内文件 |
+| `skills` | `[]` | 从全局技能库直接选择 `source/name`，例如 `["common/rust-review"]`。同一角色内短名须唯一。任务成员、带队人和普通直接对话在 `banzi_tools` 为 `"in_band"` 或 `"relay"` 时均可用 `skill_read` 查阅包内文件 |
 | `preload` | `[]` | 选自同一角色的 `skills`。任务分派首条消息或带队人首条消息带入正文，任务外直接对话在系统提示词中带入。取消启用时一并取消预加载 |
+
+引擎声明 `native_skills = true` 时，通过独立的 `skill_dirs` 加载所选技能。带队人仍保持 `add_dirs = []`。仅直接对话可选择 `banzi_tools = "none"` 的引擎。若它也不支持原生技能，只有预加载的 `SKILL.md` 正文可用。预览会标出无法按需读取的内容，详见[技能读取通道](../architecture/sessions-and-prompts.md#skill-access)。
+
+从角色移除技能并生效后，`skill_read` 立即拒绝该包，后续分派不再注入其正文。已经进入上下文的内容无法撤回，原生目录可能仍可读取。需要立即清除这些访问时，停止或[重载相应实例](#role-reload)。
 
 **配置和预览示例**
 
@@ -283,6 +289,8 @@ system_prompt = """
 | 其他外置适配器 | 整个 `options` 表作为 `session/start.options` 交给对应程序，允许的键由该程序定义。 [外置适配器协议](../adapter/protocol.md) |
 
 ### 修改当前会话的模型或思考强度
+
+按[目标接口](../api/README.md#role-api)，角色页面查询模型时，只有已保存角色的 `engine` 与所选 `engine_name` 匹配，才传入 `team` 和 `member`，使用该角色已保存的选项。新角色或切换引擎中的草稿只按引擎默认选项查询。运行中会话采用实例启动时的受信选项，避免混用不同角色的凭据目录和服务地址。
 
 在 Web 会话页点击当前模型或思考强度，输入该引擎支持的值并保存。也可以用 CLI 修改同一个会话。
 
@@ -349,7 +357,7 @@ add_dirs = { source = "read" }
 
 | 字段 | 默认值 | 用法与可选值 |
 | --- | --- | --- |
-| `id` | 必填 | 项目组内唯一成员 ID，例如 `"reviewer"`。命名规则同项目组，保留名为 `superagent` 和 `memory_curator`。 |
+| `id` | 必填 | 项目组内唯一成员 ID，例如 `"reviewer"`。命名规则同项目组，保留名为 `superagent` 和 `memory_curator`。首次保存后[不可直接修改](../architecture/config-and-skills.md#role-lifecycle) |
 | `display_name` | 显示成员 ID | 可读名称，例如 `"资料审查"`。派卡及任务模板仍引用 `id` |
 | `description` | 必填 | 普通成员职责，例如“检查发布清单”。可供用户和带队人选人 |
 | `mcp` | `[]` | 可用的外部 MCP 服务名，例如 `["docs"]`。每项须在全局 `[mcp.<名称>]` 登记，且适配器支持外部 MCP |
@@ -443,9 +451,13 @@ Web 全局「配置 → 检查配置」调用 `config/check` 校验磁盘文件�
 
 ### 让运行实例采用最新配置
 
+项目列入 [`broken_teams`](../architecture/config-and-skills.md#broken-teams) 时，现有实例不会自动停止，但不能启动、唤醒、派发、重载或继续需要本组授权的投递及工具调用。先修复本组配置并重读成功，再查看启动快照与当前生效配置的差异，重新确认重载目标。
+
 1. 进入「项目 → 角色管理 → 具体角色 → 运行实例」，核对变更项和实例所属的任务或直接对话。选择单个或此角色的全部运行实例。也可从任务工作台的成员菜单、会话页[重载当前实例](../ui/web-guide.md#role-reload)。没有配置变化时也可以重载以清空上下文。
 2. 确认立即停止并重载，或取消操作。批量重载按实例分别处理，目标或配置已变更时需重新核对并确认。执行中的分派会标为中断，已有外部操作可能已经产生结果。预检失败时保留原实例。旧实例已停止但新实例启动失败时，按[诊断说明](diagnostics.md#role-reload)逐项核对原因。
-3. 新会话使用最新角色设置，等待用户输入或明确派发。旧对话按原档案规则保留，不续接原生线程，不注入历史或摘要，不重放旧消息或审批。任务卡、工作树、未提交文件和 `cycle` 保留。任务外直接对话沿用原目录，管理员重新分配临时目录。
+3. 新会话使用最新角色设置，等待用户操作。只有任务会话接收任务派发。旧对话按原档案规则保留，不续接原生线程，不注入历史或摘要，不重放旧消息或审批。任务卡、工作树、未提交文件和 `cycle` 保留。任务外直接对话沿用原目录。
+
+管理员停机后先核对旧会话档案。写档或核对失败时，本项返回 `start_failed` 和 `error.code=archive_error`，没有活动管理员会话。保留旧临时目录与待核对数据，通过记忆工作台「重新核对档案」处理。核对成功后才能由用户新建会话，使用新的空目录。
 
 例如，某个已启用的技能更新后，成员在任务 A、B 的实例均提示待重载。只重载任务 A 的实例，任务 B 保持原会话和原技能版本，仍可看到「待重载」。详见[按实例重载](../architecture/config-and-skills.md#role-reload)。
 
