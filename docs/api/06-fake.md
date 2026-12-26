@@ -6,12 +6,19 @@
 
 ## 配置与复测
 
+以下为[项目角色设计](../architecture/config-and-skills.md#roles)的配置片段，待实现。两个文件分别编辑，脚本格式仍为 v2。
+
 ```toml
+# config.toml
 [engines.fake]
 adapter = "fake"
 script = "scripts/session.json"
+```
 
-[agents.fake-dev]
+```toml
+# teams/demo.toml 中的普通成员
+[[members]]
+id = "fake-dev"
 engine = "fake"
 description = "测试成员"
 ```
@@ -26,7 +33,7 @@ description = "测试成员"
 # 在工作区根目录运行,临时文件留在工作区内。
 mkdir -p tmp
 TMPDIR="$PWD/tmp" TEMP="$PWD/tmp" TMP="$PWD/tmp" \
-  cargo test --manifest-path banzi/Cargo.toml --test fake_script
+  cargo test --test fake_script
 ```
 
 ## 顶层与轮次

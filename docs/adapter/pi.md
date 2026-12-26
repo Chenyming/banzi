@@ -59,7 +59,7 @@ flowchart LR
 | `set_thinking` | `true` | `session.setThinkingLevel(level)` | 支持 `off` / `minimal` / `low` / `medium` / `high` / `xhigh` |
 | `resume` | `true` | `SessionManager.open` | 首条助手消息落盘后可跨实例续接 |
 | `fork` | `true` | `SessionManager.forkFrom` | 复制完整历史为新会话文件 |
-| `external_mcp` | `false` | Pi 原生不支持外部 MCP | Agent 定义引用外部 MCP 时校验报错 |
+| `external_mcp` | `false` | Pi 原生不支持外部 MCP | 项目角色选择外部 MCP 时报告能力冲突 |
 | `native_skills` | `true` | `DefaultResourceLoader` | 通过 `additionalSkillPaths` 精准挂载 `skill_dirs` |
 | `banzi_tools` | `"in_band"` | `pi.registerTool` | 内带工具直连，不启动转接进程 |
 | `live_tool_update` | `true` | `setActiveToolsByName` | 工具表变更即时生效 |
@@ -68,13 +68,20 @@ flowchart LR
 
 ### 2.2 配置示例与 `options` 白名单
 
+以下示例采用[项目角色目标结构](../architecture/config-and-skills.md#roles)，配置入口待实现。引擎登记与角色分别写在全局和项目文件中。
+
 ```toml
+# config.toml
 [engines.pi]
 adapter = "pi"
 version = "0.76.0"                 # 可选，校验内置 SDK 版本
 # args = ["--no-permissions"]      # 可选，关闭逐次工具审批转发
+```
 
-[agents.pi-coder]
+```toml
+# teams/demo.toml
+[[members]]
+id = "pi-coder"
 engine = "pi"
 model = "anthropic/claude-sonnet-4-5"
 thinking = "high"                  # off | minimal | low | medium | high | xhigh
@@ -104,13 +111,18 @@ Pi 边车通过两种来源自动发现可用模型（`models/list` 与 `session
    - 解析顺序：`options.auth_home` → 环境变量 `PI_CODING_AGENT_DIR` → `~/.pi/agent`。
    - 读取 `<auth_home>/auth.json` 与 `<auth_home>/models.json`，仅返回已配置凭据（`hasConfiguredAuth`）的模型，并从 `reasoning`、`thinkingLevelMap`、`contextWindow`、`maxTokens` 提取三态 `thinking_levels` 与上下文容量。
 2. **OpenAI 兼容服务动态发现（如 oMLX / vLLM / LiteLLM）**：
-   - 不要求在 `config.toml` 或 `models.json` 中写死模型清单。只需在 Agent 的 `options` 中配置服务地址：
+   - 不要求在 `config.toml` 或 `models.json` 中写死模型清单。只需在项目角色的 `options` 中配置服务地址：
 
 ```toml
+# config.toml
 [engines.pi-local]
 adapter = "pi"
+```
 
-[agents.pi-local]
+```toml
+# teams/demo.toml
+[[members]]
+id = "pi-local"
 engine = "pi-local"
 description = "使用本地 OpenAI 兼容推理服务"
 # 省略 model 时默认使用服务返回的第一个模型；多服务可额外指定 openai_compatible_provider
@@ -128,9 +140,9 @@ options = { openai_compatible_base_url = "http://127.0.0.1:8001/v1" }
 - **元数据与三态 `thinking_levels`**：
   - 响应 `data` 中的模型项支持解析 `context_window` / `context_length`、`max_output_tokens` / `max_tokens`、`thinking_levels` 与 `reasoning`。
   - 仅返回模型 ID 时，Pi SDK 内部使用 `32768` 上下文窗口和 `4096` 输出上限作兼容兜底，同时在目录中**省略未声明的 `thinking_levels`（`null`）**；明确返回 `reasoning: false` 或 `thinking_levels: []` 时保留空数组 `[]`（明确不支持推理）。
-- **配置查询与会话查询的聚合边界**：
-  - **配置编辑器（`config/models`）**：在配置目录锁内从已保存且校验通过的 `config.toml` 读取所有引用该引擎的 Agent 定义（`GlobalConfig::model_discovery_options` 去重），逐组调用 `query_models` 后按模型 ID 合并返回（整体超时 30 秒），不信任前端临时传入的未保存命令或任意路径。
-  - **会话界面（`sessions/models`）**：仅使用当前会话所属 Agent 定义中保存的 `options` 与受信 `auth_home` 查询目录；`sessions/start` 省略 `model` 时自动采用服务返回的第一个可用模型。
+- **[角色查询设计](../api/README.md#role-api)（待实现）**
+  - `config/models` 只接受已保存的引擎名和可选的项目组与成员标识。指定角色时按该项目有效角色的受信 `options` 发现模型，没有指定时采用引擎默认选项。不同角色使用同一引擎时，各自的服务地址和凭据路径不能混用。缓存须区分这些选项，不执行草稿中的命令或路径。
+  - `sessions/models` 按当前实例启动时的 `options` 与受信 `auth_home` 查询目录。`session/start` 省略 `model` 时自动采用服务返回的第一个可用模型。重载角色后新会话以新的启动配置为准。
 
 ---
 

@@ -1,30 +1,54 @@
-# 配置模型、热加载与共享技能源
+# 项目角色、只读技能库与配置生效
 
-本文说明配置如何生效、命令工具从哪个目录执行，以及共享技能如何管理。字段与操作见 [TOML 配置手册](../ops/configuration.md)。记忆配置按[正式设计](../memory/design.md#storage)定义，部署前核对[实现范围](../memory/design.md#implementation)。
+**设计状态**　项目角色配置、只读技能库和按实例重载已定案，尚待实现。当前客户端协议为 v39，[目标接口](../api/README.md#role-api)单列。项目尚未上线，按新结构直接配置。
 
----
+[角色配置](#roles) · [技能库](#skills) · [重载角色](#role-reload) · [TOML 手册](../ops/configuration.md) · [界面](../ui/gui-spec.md#role-management) · [验收场景](roles-and-skills-review.md#acceptance)
 
-## 1. 配置模型与分离原则
+## 1. 配置模型与生效范围
 
-### 1.1 定义与位置分离
+<a id="roles"></a>
 
-- **全局配置（`config.toml`）**：定义可跨项目组复用的基础设施——网关 `[gateway]`、引擎 `[engines.<名>]`、外部服务 `[mcp.<名>]`、Agent 定义 `[agents.<名>]`、具名 Git 技能源 `[skill_sources.<名>]`、独立记忆块 `[memory.blocks.<名>]`、默认带队人 `[superagent]` 及全局策略 `[limits]` / `[policies.*]` / `[breakers]`。
-- **项目组配置（`teams/<项目组>.toml`）**：定义具体项目的协作绑定——唯一受管仓库 `[repo]`、外部目录 `[roots.<名>]`、本组记忆挂载 `[memory]`、带队位置 `[superagent]`、可选的记忆管理员 `[memory_curator]`、成员位置 `[[members]]`、命令工具 `[[tools]]` 与任务模板 `[[templates]]`（支持拆分到 `teams/<项目组>.templates.d/*.toml`）。
-- **单向故障隔离**：`banzi config check` 与运行时加载器对每个项目组单独校验。单个项目组配置错误时仅将该组标为损坏（`broken_teams`），不影响全局及其他有效项目组运行。
+### 1.1 全局登记资源，项目定义角色
+
+| 层次 | 配置归属 | 影响范围 |
+|---|---|---|
+| 全局 `config.toml` | `[engines.<名>]` 登记适配器、程序和版本。`[mcp.<名>]` 登记外部服务，`[skill_sources.<名>]` 登记 Git 来源，`[memory.blocks.<名>]` 登记知识块。网关及全局策略保持独立 | 修改共享资源时核对所有实际引用它的角色。全局没有 Agent 定义或默认带队人 |
+| 项目 `teams/<项目组>.toml` | `[repo]`、`[roots.<名>]`、`[memory]`、命令工具、任务模板及项目独有的角色。项目规则来自 `meta/rules.md` | 本项目。模板也可放在 `teams/<项目组>.templates.d/*.toml` |
+| 角色 Role | 项目内的 `[superagent]`、`[[members]]`、`[memory_curator]` 直接选择 `engine`，各自保存 `model`、`mode`、`thinking`、`options`、`system_prompt` 和适用的资源选择 | 本项目的这个位置。换引擎保留身份和配置选择，显式报告能力冲突 |
+| 运行实例 | 某个任务、直接对话或管理员会话使用的启动配置和技能副本 | 单个实例。临时切换会话模型或思考强度不会改写角色 |
+
+[项目设置](../ui/gui-spec.md#project-team)打开本组配置文件，和「角色管理」共用角色编辑器。跨角色共用的[项目规则](../ui/gui-spec.md#project-rules)单独保存到 `meta/rules.md`，需要提交时在[资料工作树](workspace-and-records.md#project-worktrees)预览并确认。角色自身的 `system_prompt` 随角色保存。
+
+**一个普通角色对应一个成员。** 用户从项目进入「角色管理」，创建角色后即可用其 `id` 派卡。模板、任务、API 和历史记录沿用 `member`，无需另建成员。同一角色可在多个任务中分别运行，同一任务内仍串行处理卡片。
+
+| 项目位置 | 角色页可配置的能力 | 系统边界 |
+|---|---|---|
+| `[superagent]` | 每组一位，自选引擎与运行参数、自定义提示词、技能和记忆范围 | 通过编排工具带队和查看材料，无外部 MCP、外部目录或项目命令 |
+| `[[members]]` | 每位成员填写 `id`、`description`，可设 `display_name`。选择技能、`mcp`、原生工具规则、项目命令、外部目录、委派、审批、记忆范围和缓存环境 | 受项目授权上限、引擎能力及会话位置限制。项目命令还须绑定运行中的分派 |
+| `[memory_curator]` | 每组至多一位，独立选择引擎与运行参数、自定义提示词和记忆范围 | 不接任务卡，无技能、外部 MCP、外部目录或项目命令，沿用[独立会话规则](../memory/design.md#curator) |
+
+系统按位置强制工具表、`deny_actions` 和授权。页面解释受限项的原因。引擎能力以 `engine::Capabilities` 为准。新引擎无法使用已选 MCP 等配置时列出冲突，保留选择供用户修改，不静默放宽权限。
+
+支持空白创建、复制本项目角色及从其他项目复制。副本不继承后续变更。跨项目复制时重新核对成员 ID、目录、命令工具和记忆挂载，不能凭同名资源直接获得新项目授权。
+
+角色页可编辑自定义正文并[预览完整提示词](sessions-and-prompts.md#prompt-preview)。预览与启动共用组装逻辑，区分系统提示词、首次任务消息和实际能力。任务数据未指定时标出占位符。只展示 Banzi 控制的输入，不推断引擎内部附加指令。
 
 ### 1.2 统一配置编辑与热加载语义
 
-banzi 提供两个共享同一后端逻辑（`src/config/editor.rs`）的配置编辑入口：
-1. **主 Web SPA 内嵌工作区（`#/config`）**：通过已认证的 WebSocket 调用 `config/*`（`config/index`、`config/schema`、`config/read`、`config/render`、`config/save`、`config/check`、`config/models`）与 `daemon/reload`。
-2. **独立离线配置编辑器（`banzi config`）**：在无需启动 daemon 的情况下启动回环 HTTP 服务，直接编辑磁盘上的 TOML 文件并保留未修改注释，使用 `previous` 内容做乐观并发冲突检测。
+在线和独立编辑器使用同一份配置结构、校验及草稿预览逻辑。保留未修改的 TOML 注释，按 `previous` 防止覆盖外部编辑。
 
-配置编辑器保存时只写入磁盘。用户执行 `banzi reload` 或 `daemon/reload` 时，`Orchestrator::reload_config()` 串行加载配置。加载成功后替换配置并递增 `generation`，整体加载失败则保留原配置与代数。重载结果写入 `config_changed` 业务事件，并通过 `daemon/config_changed` 广播给已认证客户端。
+- **在线保存角色**通过一次操作依次完成 `config/save` 和 `daemon/reload`。分开反馈写盘和生效结果。配置编辑器的「仅保存」只写盘，稍后需显式重读配置。
+- **独立编辑器**（`banzi config`）仅写盘并检查。运行中的 daemon 通过 `banzi reload` 读取修改。离线编辑不操作实例。
+- **更新来源**只在用户导入或刷新指定 Git 来源时读取新内容。保存角色、浏览技能和启动会话均不会主动拉取远端。
+- **重载角色**只替换用户选中的运行实例，不重新读取未生效的磁盘草稿，也不更新 Git 来源。
+
+`Orchestrator::reload_config()` 串行加载配置。全局加载成功后替换配置并递增 `generation`，整体失败保留原配置和代数。单个项目组校验失败列入 `broken_teams`，其余有效项目组仍可使用。客户端应检查本组结果。重读结果写入 `config_changed` 并通过 `daemon/config_changed` 广播。代数变化本身不产生实例待重载提示。
 
 | 配置类别 | 生效时机 |
 |---|---|
 | 查询、分派校验、授权策略、命令定义、`notify.ntfy_url`、`gateway.public_url` | 重载成功后立即对下一次操作生效 |
 | 记忆挂载、位置范围和来源绑定 | 后续投递、检索、读取、暂存、预览与归档均按最新配置核对。共享范围或绑定变化使对应预览失效。已投递的内容无法撤回 |
-| Agent 模型、模式、思考强度、系统提示词、规则与技能清单 | 对新建任务或新启动/重建的空闲会话生效；运行中会话保留启动快照 |
+| 角色、引擎、提示词、项目规则、MCP、工具及已启用技能 | 新会话按最新有效配置启动。运行实例保留启动快照并按实际差异提示[重载角色](#role-reload)，服务端仍逐次复核授权 |
 | 任务卡上限 `max_cards`、分派轮次上限 `max_turns` | 创建任务时按单次参数、模板、全局默认值的优先级写入任务。重载不覆盖已有任务。用户对尚未结束的任务通过 `tasks/settings` 调整 |
 | 项目组 `[[tools]].max_calls_per_task` | 每次请求入队时读取该工具当前生效的上限。修改项目组配置并显式重载后，下一次请求按新上限校验，原有调用次数保留。`tasks/settings` 无此字段 |
 | `gateway.listen` 与 `gateway.socket` | **需重启 daemon**；重载结果在 `restart_required` 字段中持续提示 |
@@ -58,15 +82,17 @@ banzi 提供两个共享同一后端逻辑（`src/config/editor.rs`）的配置�
 
 1. **来源登记。** 全局 `[memory.blocks.<名>]` 登记自定义 Block。`directory` 和 `git` 是两种来源。登记不自动挂载。本地目录、本地 Git 与快照在登记和重载时统一检查[真实路径与根目录重叠](../memory/blocks-and-git.md#source-boundaries)。`MEMORY.md` 的受限键映射须由用户在块外启用对应版本，来源绑定或声明变化后需重新确认。[`authority` 快照](../memory/design.md#authority)只提供手动 Dreaming 的可选依据。
 2. **可见范围。** 项目组 `[memory].blocks` 省略时使用默认清单，显式设置替换默认值，`[]` 禁用全部记忆。位置以 `memory_blocks` 收窄。任务保留创建时的模板限制，后续设置不能越过该限制。解析引用、投递和调用工具都以接收方实际范围为准。
-3. **管理员位置。** 每组可配置一个 `[memory_curator]`，引用全局 Agent 定义。独立于普通成员与模板，禁止作为派卡对象。系统按位置禁用外部 MCP、技能和命令工具。共享同一块的各组可选不同管理员，未配置管理员仍可检索、投稿和人工归档。
+3. **管理员位置。** 每组可配置一个 `[memory_curator]`，直接配置本组角色。独立于普通成员与模板，禁止作为派卡对象。系统按位置禁用外部 MCP、技能和命令工具。共享同一块的各组可选不同管理员，未配置管理员仍可检索、投稿和人工归档。
 
 ---
 
-## 2. 共享 Git 技能源与原生加载
+<a id="skills"></a>
 
-Skill 是独立于项目组与 Agent 定义的可复用工作方法，统一由具名 Git 技能源管理，不写入全局 `[agents.<名>]` 定义中。
+## 2. 只读 Git 技能库
 
-### 2.1 技能源登记与唯一身份
+### 2.1 导入、查看和更新
+
+技能由用户在来源仓库维护并自行提交。Banzi 只读已提交的内容，支持远端 Git 和本地 Git 仓库。普通目录、项目内 `meta/skills` 和 `skit` 均不作为来源。
 
 ```toml
 # config.toml
@@ -76,44 +102,56 @@ branch = "main"
 root = "skills"
 ```
 
-- `root` 下的每个直接子目录为一个 Skill 包，目录名必须与 `SKILL.md` frontmatter 中的 `name` 一致。
-- **唯一身份**：Skill 统一使用 `source/name` 标识（如 `common/code-review`）。不同来源可存在同名 Skill，但在**同一成员或 `superagent` 位置的 `skills` 清单中 `name` 部分必须唯一**，避免原生加载时发生隐式覆盖。
-- **隔离 checkout**：banzi 将各来源克隆至 `<数据目录>/skill-sources/<来源>/`。所有浏览、同步与审核提交均只作用于该内部 checkout，不直接改写用户配置指向的本地源码工作树。
+1. 登记来源及分支、包根目录。用户在[全局技能库](../ui/gui-spec.md#skill-library)点击「导入」或「更新来源」。Banzi 在内部副本中读取指定分支，不改用户工作树，不提交、不推送。来源绑定发生变化后重新导入，不能把之前的内容当作新来源。
+2. 校验整次导入后切换该来源的可用快照，记录来源、分支、提交、更新时间和各包内容摘要。失败时报告具体来源与原因，保留同一绑定上次成功的快照。其他来源可独立使用。浏览和搜索只读已导入快照。
+3. 支持按来源、名称、简介筛选。详情提供 `SKILL.md` 的渲染与原文、包内文件树和文本、来源版本、更新时间和选用此技能的项目与角色。读取限制在指定包内，不执行包内脚本。
 
-### 2.2 位置级选择与权限控制
+`root` 下的直接子目录各为一包。目录名必须与 `SKILL.md` frontmatter 的 `name` 一致。包内只允许 UTF-8 文本，拒绝二进制、符号链接、特殊文件及越界路径。默认上限为单文件 4 MiB、整包 16 MiB，由全局 `[skills]` 调整。内部副本置于任务工作树以外。
+
+### 2.2 角色选用
 
 ```toml
-# teams/<项目组>.toml
+# teams/zed.toml 中的角色片段
 [superagent]
-agent = "lead"
-skill_sources = ["common"]
+engine = "demo"
+system_prompt = "派卡时明确交付物和完成标准。"
 skills = ["common/orchestration"]
-preload = ["common/orchestration"]
 
 [[members]]
-id = "developer"
-agent = "coder"
-skill_sources = ["common", "release"]
-skills = ["common/git-commit", "release/release-check"]
-preload = ["release/release-check"]
-allow_skill_propose = true
+id = "server-dev"
+description = "负责服务端开发和验证"
+engine = "demo"
+system_prompt = "修改服务端代码前先核对接口约定。"
+skills = ["common/rust-review", "common/git-commit"]
+preload = ["common/rust-review"]
 ```
 
-- `skill_sources`：授权浏览目录及作为新 Skill 提议的目标来源，本身不授予提议权。首次浏览技能目录时，服务端在来源锁内准备尚不存在的 Git 副本，已有副本按本地 HEAD 列出。每个来源独立读取，失败时通过 `source_errors` 报告来源名称和原因，保留完整的已选清单。目录部分可用时，Web 允许修改健康来源，锁定失败来源原有的选项。
-- `skills`：决定可被读取（`skill_read`）并同步至成员私有目录原生加载的 Skill 清单（须属于已授权的 `skill_sources`）。
-- `preload`：从 `skills` 中挑选需要在分派首条 Prompt 预加载正文的技能。
-- `allow_skill_propose`：仅普通成员可选配置（默认 `false`），允许调用 `skill_propose` / `skill_proposals`。`[superagent]` 与 `[memory_curator]` 由系统强制关闭且禁止配置该字段。
+- 直接勾选 `skills`。每项使用 `source/name`，同一角色的短名 `name` 唯一。角色不维护第二份来源授权名单。取消启用时一并取消预加载。手写 `preload` 必须是 `skills` 的子集。
+- 引擎声明 `native_skills` 时按实例下发选定包目录。任务成员与带队人可用 `skill_read` 读取该实例已启用且当前仍获准的包内文本。预加载另外注入入口正文，实际通道见[提示词组装](sessions-and-prompts.md#prompt-preview)。能力不足时只展示实际可用的读取途径。
+- 无需手动同步成员。移除技能提议开关、Agent 投稿工具、差异审核、批准、重命名迁移、发布意图及推送链路。记忆投稿、记忆 Git 流程和项目资料提交不受影响。
 
-### 2.3 技能包校验、提议审核与同步
+### 2.3 按实例固定版本
 
-1. **包规范校验**：必须包含 `SKILL.md`（frontmatter `name` 匹配目录名）；仅允许 UTF-8 文本脚本、引用与资源，禁止二进制文件、符号链接与特殊文件；默认单文件上限 4 MiB、整包上限 16 MiB（可在 `[skills]` 配置调整）；提议接收、编辑与批准阶段均执行疑似密钥扫描。
-2. **提议与发布事务**：
-   - 允许提议的成员通过受限的 `bundle_path` 提交创建、更新（携带基线 commit）、删除或重命名提议。
-   - 预览只读取本地快照，批准时刷新来源。两者共用来源校验，非新建提议要求 HEAD 和包摘要均与基线一致，新建和重命名检查目标冲突。非删除提议另行核对提议包摘要。新建或删除时，对应的空侧使用空目录。差异按 UTF-8 完整字符截断至 256 KiB 以内，截断时界面明确提示。
-   - 用户在技能工作台审核批准时，系统按固定锁序 `branch_lock -> repo_lock` 获取来源锁，并在 SQLite `intents` 写入 `skill_publish` 意图后提交来源 Git。
-   - 删除仍被任何成员引用的 Skill 时阻止发布；重命名操作会校验所有受影响项目组 TOML 的基线哈希，提交来源后逐个原子替换 TOML 引用并直接刷新 daemon 内存配置（崩溃重启时由恢复流程继续核对 `skill_publish` 意图完成迁移）。
-   - 本地提交与远端推送分离（`skills/decide` 可选同时 `push`，也可后续调用 `skills/push`）。
-3. **原子同步到成员运行环境**：
-   - 用户通过 `banzi skills sync <team> [member]` 或 Web 手动同步。完整技能包保存在 `teams/<项目组>/runtime/<成员>/synced-skills/version-*/`，`.manifest.json` 记录来源、名称、提交和 SHA-256 摘要。
-   - `current` 原子切换到同级版本目录。读取清单、预加载资源和下发原生目录前均核对归属。已同步的技能按成员复用，保留在任务工作树外。
-   - 存在活跃会话的成员会跳过同步并返回提示，待其空闲后再同步。
+每次启动选择已导入的有效快照。原生目录、`skill_read`、预加载均使用该实例同一版本。刷新来源只更新可供新会话使用的版本，不替换已有实例正在读取的目录。仍有实例使用的副本不得清理。同一角色在两个任务中可以同时使用不同版本。
+
+按完整包内容判断变更，包括脚本与引用文件。只改变提交号或未选包不提示重载。成功更新后若已选包被删除或改名，保留原引用，标出缺失和受影响的角色。已有实例保留原副本，新启动或重载该角色之前须由用户改选或移除，禁止按短名替换。其他角色可照常启动。
+
+<a id="role-reload"></a>
+
+## 3. 主动重载角色
+
+**待重载是实例状态。** 比较该实例的启动快照和当前有效角色配置，包括引用的引擎与参数、自定义和项目提示词、适用的资源绑定、工具与授权、技能清单和各包摘要。仅报告有差异的实例。未保存草稿、会话临时模型选择、任务进度或无关来源提交不触发提示。撤销变更后重新比较。
+
+| [操作入口](../ui/gui-spec.md#role-reload) | 目标 |
+|---|---|
+| 项目 → 角色管理 → 运行实例 | 看差异，选择单个实例或本项目该角色的全部运行实例 |
+| 任务工作台 → 成员菜单 | 本任务内该成员的当前实例 |
+| 会话页 → 重载角色 | 该会话对应的实例。有变化时显示提示，无变化也允许清空上下文 |
+
+1. **确认。** 列出目标、差异与中断影响。用户可取消，或确认立即停止并重载。没有「本轮结束后重载」选项。批量操作只针对确认时列出的实例。
+2. **先校验。** 逐实例核对会话、所属任务和工作序号、运行状态、最新配置、能力和技能可用性。目标或待应用版本已变时刷新后重新确认。校验失败不关闭原会话。
+3. **替换。** 用户确认后停止原实例，封存旧会话，[活动分派](orchestration.md#role-interruption)记为 `interrupted`，旧审批、排队消息和迟到结果不转给新会话。建立新的 banzi 会话和新的引擎上下文，使用最新配置。历史按原规则留存，不续接原生线程、不做摘要或交接、不重放输入、不自动继续工作。
+4. **保留现场。** 任务、看板记录、`cycle`、成员身份、工作树、未提交文件及累计用量不变。直接对话沿用工作目录，管理员仍使用专用临时空目录。新会话等待用户输入或明确派发。详见[会话生命周期](sessions-and-prompts.md#instance-reload)。
+5. **反馈。** 返回各实例的新会话或失败原因。原实例已停止但启动失败时保留记录和文件，不自动重试，不把失败显示为已应用。其他实例独立处理。
+
+[需求索引](requirements.md#role-requirements) · [用户操作](../ui/web-guide.md#role-reload) · [接口约定](../api/README.md#role-api) · [验收场景](roles-and-skills-review.md#acceptance)

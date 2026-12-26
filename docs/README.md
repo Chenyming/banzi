@@ -4,13 +4,15 @@ banzi 是面向单用户的自托管多智能体协作管理系统。服务端�
 
 > 本仓库使用[客户端协议 v39](api/README.md)、适配器协议 v4 和 SQLite v25。[记忆工作台](ui/web-guide.md#memory-workbench) · [配置手册](ops/configuration.md) · [Memory 设计](memory/design.md) · [验收索引](architecture/requirements.md#memory-requirements)
 
+> **项目工作区、角色与只读技能库已定案，待实现。** 从[项目页](ui/gui-spec.md#project-team)进入任务与成员、工作区或角色管理。在项目内为角色选择引擎。技能和配置变化共用「重载角色」入口。[正式设计](architecture/config-and-skills.md) · [界面与操作](ui/web-guide.md#role-management) · [验收场景](architecture/roles-and-skills-review.md#acceptance) · [目标接口](api/README.md#role-api)。协议版本和源码导览仍指当前实现。
+
 ## 1. 文档导航
 
 | 我要查什么 | 主要依据 | 相关参考 |
 |---|---|---|
 | 系统约束、编排与会话 | [核心需求索引](architecture/requirements.md) | [任务看板](architecture/orchestration.md) · [会话与提示词](architecture/sessions-and-prompts.md) · [重开任务](architecture/task-reopen.md) |
-| 项目目录、文件权限和档案 | [工作区与任务档案](architecture/workspace-and-records.md) | [工作区验收](ops/workspace-acceptance.md) · [升级前检查](ops/configuration.md#升级到-v39) |
-| 配置、技能源与模板 | [配置与共享技能源](architecture/config-and-skills.md) | [TOML 字段](ops/configuration.md) · [任务和项目组模板](playbook/templates.md) |
+| 项目目录、文件权限和档案 | [工作区与任务档案](architecture/workspace-and-records.md) | [项目工作区验收](ops/workspace-acceptance.md#project-worktrees) · [部署前检查](ops/configuration.md#部署前检查) |
+| 项目角色、技能与重载 | [角色与只读技能库](architecture/config-and-skills.md) | [角色配置](ops/configuration.md#role-settings) · [提示词预览](architecture/sessions-and-prompts.md#prompt-preview) · [任务和项目组模板](playbook/templates.md) |
 | 查阅、整理与发布知识 | [Memory 正式设计](memory/design.md) | [模块导航](memory/README.md) · [Block 与 Git 来源](memory/blocks-and-git.md) · [定义和挂载示例](playbook/memory-blocks.md) |
 | 客户端与引擎协议 | [客户端协议](api/README.md) · [会话事件模型](api/event-model.md) | [适配器索引](adapter/README.md) · [适配器协议](adapter/protocol.md) · [fake 测试脚本](api/06-fake.md) |
 | 客户端界面与交互 | [GUI 规范](ui/gui-spec.md) | [多端定位与原型](ui/README.md) · [Web 使用与接入](ui/web-guide.md) |
@@ -38,11 +40,13 @@ banzi 是面向单用户的自托管多智能体协作管理系统。服务端�
 5. **控制直连，不经 MCP 转发（`R-ENG-9`）**：banzi 对 Agent 的所有控制（prompt、取消、换模型/模式/思考强度、权限请求回答、提问回答）直接走适配器与引擎间的官方通道。banzi 提供的编排/记忆/命令工具默认内带（`ToolDelivery::InBand`），仅对不支持内带工具的引擎回退到 `banzi mcp` stdio 转接（`ToolDelivery::Relay`），两条路径在 `tools::ToolService::call` 汇合。
 6. **待处理项分离登记与生效**：`router::attention` 只负责登记、先到者生效与推送广播；回答生效后的业务动作（放行工具、恢复任务等）由 `Orchestrator::answer_attention` 统一执行。
 7. **上游按能力降级，不认引擎名（`R-ENG-10`）**：引擎特有类型和工具名只允许存在于 `src/engine/<adapter>/` 内部。适配器通过 `engine::Capabilities` 如实声明能力；`host` 与 `orchestrator` 仅按能力字段降级，缺失的能力不伪造、不补做。
-8. **定义与位置分离（`R-TEAM-8` 至 `R-TEAM-10`）**。全局 `[agents.<名>]` 描述引擎、模型、思考强度、系统提示词和 MCP。项目组的 `[superagent]` 与 `[[members]]` 引用定义并绑定项目级目录权限、命令工具、委派开关和技能清单。Memory 正式设计增加独立可选的 `[memory_curator]` 位置，每组最多一位。工具表和 `deny_actions` 由系统按位置强制执行。
+8. **角色属于项目（`R-TEAM-8` 至 `R-TEAM-10`）**。全局登记引擎、MCP、技能源等共享资源。每组的 `[superagent]`、`[[members]]` 和可选 `[memory_curator]` 直接配置引擎、模型、参数、提示词及适用资源。一个普通角色对应一个成员。角色按项目独立维护，系统按位置强制工具表、`deny_actions` 和授权。
 
 ### 2.3 工作区与版本管理
 
 [每个项目组](architecture/workspace-and-records.md#1-一个项目组的目录)用一个受管 Git 仓库保存项目资料与任务分支。每个任务独占一个分支和工作树，普通成员从各自的 `homes/<成员>/` 启动，交接使用任务根相对路径 `shared/`。用户分别决定提交哪些文件、将哪些成果发布到 `main/public/`。外部源码通过 `roots` 接入。结束或重开任务保留工作现场。
+
+[项目工作区](ui/web-guide.md#project-workspace)默认展示[受管工作树](architecture/workspace-and-records.md#project-worktrees)，便于核对主分支、资料分支和各任务分支的状态，尤其是已结束仍有变更的任务。「文件浏览」沿用已有的公共资料、任务、直接对话和外部源码入口。项目规则在项目设置中编辑，资料提交从资料工作树发起。
 
 ### 2.4 Memory 正式设计
 
@@ -132,14 +136,14 @@ flowchart LR
 | 概念 | 定义与作用域 |
 |---|---|
 | **引擎 (`[engines.<名>]`)** | 对接底层 Agent 运行时的适配器配置（`codex-app-server`、`agy-headless`、`pi`、`external`、`fake`、`claude-headless`）。 |
-| **Agent 定义 (`[agents.<名>]`)** | 全局可复用的能力模板：绑定引擎、默认模型、权限模式、思考深度、`options`、系统提示词文件与外部 MCP。不含项目特定路径与技能。 |
+| **角色（Role）** | 项目内一个成员或特殊位置的完整配置。普通角色以 `member` 标识，换引擎不改变身份。同一角色在不同任务中可有独立的[运行实例](architecture/config-and-skills.md#role-reload) |
 | **项目组 (`teams/<组>.toml`)** | 协作单元：绑定唯一受管 Git 仓库 `[repo]`、外部可读/写目录 `[roots]`、`[superagent]`、`[[members]]`、命令工具 `[[tools]]` 与任务模板 `[[templates]]`。 |
 | **受管仓库** | 由 `[repo]` 标识。资料与任务分支的分工见第 2.3 节。外部目录的 Git 历史由其所属仓库管理。 |
 | **任务 (`t_<n>`)** | 一次完整需求及其看板、分派与委派、成员会话、工作文件、交付材料和执行记录。 |
 | **分派 (`a_<n>`)** | 任务内向某位成员发出的一次具体工作指派（包括续接）。同一工作轮次内同一成员复用会话且串行执行卡片。重开后，下一轮沿用文件并新建会话。 |
 | **委派 (`c_<n>`)** | 成员通过 `request_delegate` 提交的后续卡片，支持 `assist`（等报告返回后继续）和 `handoff`（独立移交，来源可先完成）。 |
 | **驱动方式 (`driver`)** | `me`（默认手动，`superagent` 仅响应直接对话）、`collab`（自动唤醒 `superagent` 并同步用户操作摘要）、`superagent`（由带队人自动接管派发）。 |
-| **Skill (`source/name`)** | 由具名 Git 技能源 `[skill_sources.<源>]` 管理的可复用工作方法，在项目组位置显式配置 `skill_sources`、`skills` 和 `allow_skill_propose`，手动同步至成员私有目录原生加载。 |
+| **Skill (`source/name`)** | 用户自行维护 Git 来源，Banzi [只读导入和查看](architecture/config-and-skills.md#skills)。角色按 `skills` 启用、按 `preload` 预加载。更新只提示受影响实例，由用户[主动重载](ui/web-guide.md#role-reload)开启新会话 |
 | **Memory Block** | 独立命名和挂载的知识块。[四类 Block](memory/design.md#22-四类-block)包括项目记忆、任务摘要、全局记忆和自定义 Block。目录与 Git 为自定义 Block 的两种来源。 |
 
 ---
@@ -156,7 +160,7 @@ flowchart LR
   banzi serve                        # 启动 daemon（含内置 Web 服务）
   banzi devices add web              # 生成 Web/App 设备连接链接
   banzi teams check                  # 核对配置与运行中引擎自检状态
-  banzi reload                       # 热重载已保存的配置文件与规则
+  banzi reload                       # 重读已保存配置与规则，不替换运行实例
   banzi status --watch               # 实时巡检任务与待处理项
   banzi adapter-check -- <cmd>       # 校验外置适配器协议一致性
   ```

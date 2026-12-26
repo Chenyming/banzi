@@ -57,7 +57,7 @@ banzi 提供两类模板：**任务模板**（运行时直接用于创建任务�
 - 看板改派 `tasks/control_card`；
 - 开启 `hint_dispatch` 时成员提交的 `target_hint` 自动匹配。
 
-若模板省略 `members` 或设为 `[]`，则允许项目组内全部普通成员参与。
+若模板省略 `members` 或设为 `[]`，则允许项目组内全部普通成员参与。模板的 `members` 与 `reference_flow.member` 都填写项目内稳定的成员 ID。[项目角色设计](../architecture/config-and-skills.md#roles)中，更换引擎或显示名不改变模板引用。模板的 `prompt` 提供任务说明，角色的 `system_prompt` 保留在项目配置内。
 
 ### 3.3 `reference_flow` 的边界
 
@@ -86,7 +86,7 @@ banzi tasks save-template t_1 --id release-check
 
 ### 4.1 编写参数化任务模板
 
-创建 `~/.config/banzi/teams/demo.templates.d/release-check.toml`：
+确认 `demo` 组已配置 `developer`、`reviewer` 和 `builder` 三名普通成员，再创建 `~/.config/banzi/teams/demo.templates.d/release-check.toml`。
 
 ```toml
 id = "release-check"
@@ -140,4 +140,4 @@ banzi tasks create --team demo --template release-check \
 - **与任务模板的合并**：若从现有项目组生成项目组模板，系统会将其 `teams/<组>.templates.d/*.toml` 中的独立任务模板一并合入蓝图的 `[[templates]]`，并在复制记忆挂载时自动将原 `team:<旧组>` / `tasks:<旧组>` 映射为新组名。
 - **隔离性**：`daemon` 加载活跃项目组时**只读取 `teams/*.toml`**，不会把 `team-templates/*.toml` 作为项目组运行；生成后修改蓝图不影响已创建的项目组。
 
-按[正式设计](../memory/design.md#curator)，蓝图可以复用管理员位置配置。每个新组独立创建自己的草稿箱和会话，不复制原组草稿、私有证据、对话或运行实例。挂载相同的 `global` 或自定义 Block 时，共用该块的正式知识。复制后核对模板正文中的显式引用，旧组的私有引用不能作为访问原组数据的授权。
+按[项目角色设计](../ops/configuration.md#role-settings)，新组独立保存带队人、普通成员及可选的[记忆管理员](../memory/design.md#curator)配置。复制后重新核对本组目录、命令工具、记忆范围、MCP 服务及技能引用。每个新组独立创建自己的草稿箱和会话，不复制原组草稿、私有证据、对话或运行实例。挂载相同的 `global` 或自定义 Block 时，共用该块的正式知识。复制后核对模板正文中的显式引用，旧组的私有引用不能作为访问原组数据的授权。

@@ -9,11 +9,17 @@
 
 ---
 
-## 1. 配置成员
+## 1. 从项目配置角色
 
-1. 在 `[agents.<名>]` 中保存要复用的引擎、模型和权限模式。运行时能否临时切换模型由该会话的 `Capabilities` 决定。
-2. 在项目组 `[[members]]` 中用 `agent` 引用定义，填写岗位 `description`，再绑定 `add_dirs`、`tools` 和需要的技能。岗位说明优先于全局描述，带队人据此选择执行人。
-3. 通过[配置检查与重载](../ops/configuration.md#检查与重载)核对实际位置。记忆管理员的[岗位配置](../ops/configuration.md#memory-target)与普通执行成员分开。
+> 以下角色与技能流程为[正式设计](../architecture/config-and-skills.md#roles)，待实现。手写示例见[配置手册](../ops/configuration.md#最小示例)。
+
+1. 在全局 `[engines.<名>]` 登记引擎，按需登记 MCP 服务和 Git 技能源。先在[技能库](../ops/configuration.md#skills-library)导入所需技能。
+2. 在「项目 → 角色管理」配置本组带队人，并为每名成员新建或复制独立角色。普通成员填写 `id`、`description` 和 `engine`，直接选择模型、权限模式和参数。按需增加[记忆管理员](../ops/configuration.md#memory-target)。
+3. 为普通成员选择 `mcp`、`add_dirs`、`tools`、技能和记忆范围。自定义 `system_prompt` 后，核对完整系统提示词、首次任务消息、实际工具和目录权限。
+4. 在线点「保存角色」，独立编辑器保存后对运行中的服务执行 `banzi config check && banzi reload`。检查本组配置是否生效。新会话采用最新配置。
+5. 日后在 Git 仓库提交了技能修改，到技能库点击「更新来源」。角色配置和技能包的变更共用[待重载提示](../ops/configuration.md#role-reload)。在任务成员菜单选择「重载角色」只替换这个任务中的实例，其他任务继续使用各自的版本。
+
+**确认前先核对现场。** 重载将立即中断执行，开启空上下文的新会话。保留任务、看板、工作文件及旧会话档案。旧消息和审批不转入新会话，旧分派不会自动继续。没有配置变更时也可主动重载。
 
 具体能力见[适配器索引](../adapter/README.md)，包括 [Pi 模型目录](../adapter/pi.md#23-自动获取模型与-openai-兼容服务配置)及 [agy 权限模式](../adapter/agy.md#会话权限模式)。
 
@@ -69,7 +75,7 @@ banzi tasks assign t_1 developer --brief "补充移动端结果" --expected-cycl
 
 ### 构建与校验的交接
 
-按[命令工具迁移示例](../ops/configuration.md#命令工具迁移示例)，开发成员按需显式调用准备和检查工具。`workdir = "root:source"` 只让命令子进程在外部代码目录执行，`dev` 的会话 `cwd` 仍为 `tasks/t_1/homes/dev/`。若工具使用默认的 `workdir = "home"`，命令从该成员的私有目录启动。
+按[命令工具示例](../ops/configuration.md#命令工具示例)，开发成员按需显式调用准备和检查工具。`workdir = "root:source"` 只让命令子进程在外部代码目录执行，`dev` 的会话 `cwd` 仍为 `tasks/t_1/homes/dev/`。若工具使用默认的 `workdir = "home"`，命令从该成员的私有目录启动。
 
 只读审查成员可查阅源码和说明。如需重新构建，通过看板交由获准写入源码且已启用工具的成员执行。不同任务共用同一份外部源码时，先协调准备和构建步骤。需要校验时显式调用 `check`。
 

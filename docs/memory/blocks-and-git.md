@@ -103,7 +103,7 @@
 
 `source = "directory"` 为默认来源。`path` 使用绝对路径、`~/` 或相对全局配置目录的路径。省略时读取 `<data>/memory/blocks/<名>/`。不能同时配置 `url`、`branch` 或 `access = "propose"`。
 
-配置根目录、其祖先、`teams/`、`team-templates/`、`prompts/`、`skills/` 以及包含已登记 `prompt_file` 的目录不能挂载。配置目录内只允许显式填写相对路径的独立只读资料子目录，例如 `reference/hardware`。本地 Git 来源、Git 管理目录和 `authority` 必须与配置目录分离。
+配置根目录、其祖先、`teams/`、`team-templates/`、`prompts/`、`skills/` 和保存角色配置的目录不能挂载。配置目录内只允许显式填写相对路径的独立只读资料子目录，例如 `reference/hardware`。本地 Git 来源、Git 管理目录和 `authority` 必须与配置目录分离。
 
 文件由原来源维护。banzi 不在只读目录内补写说明、修改条目或创建索引文件。
 

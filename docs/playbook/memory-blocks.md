@@ -48,7 +48,7 @@ inject = "search_only"
 
 Git 来源也可以在 Web「记忆工作台 → 管理记忆块 → 登记自定义 Block」中查询并登记。若填写新分支名，先核对[初始化条件](../memory/blocks-and-git.md#22-首次登记与初始化分支)。`read_only` 不创建分支。
 
-将以下节选合入 `demo` 组配置。假设 `coder` 已在全局定义，模板为成员预选一条工单记录。创建任务时的设置优先级见[模板手册](templates.md)。
+下面按[项目角色设计](../ops/configuration.md#role-settings)编写，角色字段待实现。将节选合入已有带队人和受管仓库的 `demo` 组配置。假设已全局登记 `[engines.codex]`，模板为成员预选一条工单记录。创建任务时的设置优先级见[模板手册](templates.md)。
 
 ```toml
 # ~/.config/banzi/teams/demo.toml
@@ -60,7 +60,7 @@ blocks = ["team:demo", "tasks:demo", "global", "jira_main", "jira_v2", "hardware
 # 2. 按位置收窄（可选）：只允许特定成员查阅指定块
 [[members]]
 id = "developer"
-agent = "coder"
+engine = "codex"
 description = "负责主线开发与问题修复"
 memory_blocks = ["team:demo", "tasks:demo", "jira_main", "hardware_specs"]
 
@@ -90,14 +90,15 @@ banzi memory read demo jira_main PROJ-1234
 
 ## 4. 在工作台核实这一批工单
 
-在全局定义 `librarian` 后，用[项目组位置](../ops/configuration.md#memory-target)指定本组管理员。
+在项目「角色管理」中为[本组管理员](../ops/configuration.md#memory-target)直接指定引擎和提示词。管理员独立于任务成员，不接入外部 MCP、Skill 和项目命令。
 
 > 可选的 `authority` 快照只在用户发起 Dreaming 并明确勾选时提供核对依据，不会自动改写正式内容或创建调查任务。
 
 ```toml
 # teams/demo.toml 节选
 [memory_curator]
-agent = "librarian"
+engine = "codex"
+system_prompt = "核对工单的证据和适用分支，列出有分歧的结论。"
 memory_blocks = ["team:demo", "jira_main", "hardware_specs"]
 ```
 
